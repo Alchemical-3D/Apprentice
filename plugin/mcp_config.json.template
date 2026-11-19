@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "sidecar": {
+      "command": "{{PYTHON_BIN}}",
+      "args": [
+        "-B",
+        "-m",
+        "apprentice",
+        "mcp"
+      ],
+      "env": {
+        "PYTHONPATH": "{{APPRENTICE_REPO_ROOT}}"
+      }
+    }
+  }
+}

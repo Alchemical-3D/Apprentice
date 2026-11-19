@@ -1,0 +1,107 @@
+"""CLI entrypoint for Apprentice v3.0 (`python3 -m apprentice <command>`)."""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+
+from . import __version__
+from .core import run_draft, run_read, run_review, run_runtime
+from .hook import run_hook_cli
+from .mcp_stdio import serve_stdio
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="apprentice",
+        description=f"Apprentice v{__version__} — Portable, Goal-Driven Local LLM Sidecar",
+    )
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("mcp", help="Run pure-stdlib JSON-RPC 2.0 MCP stdio server.")
+    sub.add_parser("hook", help="Run Antigravity lifecycle hook handler (reads stdin JSON).")
+
+    p_st = sub.add_parser("status", help="Auto-discover local backend, Tier S/M/L, and goal metrics.")
+    p_st.add_argument("--api-url", default=None)
+
+    p_cal = sub.add_parser("calibrate", help="Run 1-shot micro-probe to calibrate live model speed.")
+    p_cal.add_argument("--api-url", default=None)
+
+    p_rd = sub.add_parser("read", help="Map, extract, or sieve files/logs/diffs.")
+    p_rd.add_argument("--task", required=True)
+    p_rd.add_argument("--file", dest="files", action="append", default=[])
+    p_rd.add_argument("--repo", default=None)
+    p_rd.add_argument("--include-git-diff", action="store_true")
+    p_rd.add_argument("--deep", action="store_true")
+    p_rd.add_argument("--api-url", default=None)
+
+    p_dr = sub.add_parser("draft", help="Draft isolated scratch code/artifact with syntax + smoke check.")
+    p_dr.add_argument("--target-file", required=True)
+    p_dr.add_argument("--prompt", required=True)
+    p_dr.add_argument("--context-file", dest="context_files", action="append", default=[])
+    p_dr.add_argument("--repo", default=None)
+    p_dr.add_argument("--staging-dir", default=None)
+    p_dr.add_argument("--smoke-cmd", default=None)
+    p_dr.add_argument("--api-url", default=None)
+
+    p_rv = sub.add_parser("review", help="Run CPU checks + Second-Eyes critique.")
+    p_rv.add_argument("--repo", required=True)
+    p_rv.add_argument("--file", dest="files", action="append", default=[])
+    p_rv.add_argument("--no-git-diff", action="store_true")
+    p_rv.add_argument("--focus", default="")
+    p_rv.add_argument("--deep", action="store_true")
+    p_rv.add_argument("--api-url", default=None)
+
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    if args.cmd == "mcp":
+        return serve_stdio()
+    if args.cmd == "hook":
+        return run_hook_cli()
+    if args.cmd == "status":
+        res = run_runtime(action="status", api_url=args.api_url)
+    elif args.cmd == "calibrate":
+        res = run_runtime(action="calibrate", api_url=args.api_url)
+    elif args.cmd == "read":
+        res = run_read(
+            task=args.task,
+            files=args.files,
+            repo=args.repo,
+            include_git_diff=args.include_git_diff,
+            deep=args.deep,
+            async_job=False,
+            api_url=args.api_url,
+        )
+    elif args.cmd == "draft":
+        res = run_draft(
+            target_file=args.target_file,
+            prompt=args.prompt,
+            context_files=args.context_files,
+            repo=args.repo,
+            staging_dir=args.staging_dir,
+            smoke_cmd=args.smoke_cmd,
+            async_job=False,
+            api_url=args.api_url,
+        )
+    elif args.cmd == "review":
+        res = run_review(
+            repo=args.repo,
+            files=args.files,
+            include_git_diff=not args.no_git_diff,
+            focus=args.focus,
+            deep=args.deep,
+            async_job=False,
+            api_url=args.api_url,
+        )
+    else:
+        raise ValueError(f"Unsupported command: {args.cmd}")
+
+    print(json.dumps(res, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

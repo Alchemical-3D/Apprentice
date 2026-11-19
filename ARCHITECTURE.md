@@ -1,0 +1,36 @@
+# Apprentice v3.0 — Architecture, Pillar Treaties & Anti-Bloat Ceilings
+
+## 1. Unified Pillar Matrix
+
+Apprentice v3.0 balances **Apprentice's 4 Core Goals** directly against **Alchemical-3D's Engineering Mission** and **Homunculus's Governing Priority Law** (`1. Accuracy & Truth > 2. Efficiency -> 3. Data Safety > 4. Speed`):
+
+| Governing Pillar | Architectural Treaty in Apprentice v3.0 |
+| :--- | :--- |
+| **Alchemical-3D: Scalpel vs. Sledgehammer** | Exactly **4 strictly orthogonal tools** (`read`, `draft`, `review`, `runtime`) and `<= 26` total schema parameters. Zero overlapping monoliths (`repo_audit` retired; Quarantine note writing stays in Homunculus `memory_gateway.py`). |
+| **Alchemical-3D: Self-Tuning Accessibility** | Auto-discovers loopback backends (`LM Studio`, `Ollama`, `llama.cpp`, `openai_compat`), loaded `model_id`, and `context_length`; self-calibrates speed via rolling EMA and scales chunk/output budgets dynamically as `%` of live `ctx`. |
+| **Zero-Install Drop-In Portability** | `100%` pure Python 3.10+ stdlib including our own JSON-RPC 2.0 MCP stdio server (`apprentice/mcp_stdio.py`) supporting both newline-delimited and `Content-Length` framing. Zero third-party `pip` packages, zero external venvs, zero developer paths. |
+| **Homunculus #1 Accuracy & Truth** | Structured JSON extraction verified in `<1 ms` pure Python (`verify_grounded_items`: longest POSIX relative path suffix match, bounds check, verbatim quote match with `±3` line auto-snap) + `ast.parse`/smoke validation + optional Homunculus CPU oracles. |
+| **Goal #1 Reduce Quota Usage** | Universal **"Map Locally (`>= 4 KB`), Zoom Natively"** routing rule across all host models. |
+| **Goal #2 Accuracy Support** | Deterministic CPU checks always execute first (even if the local model is offline), followed by fast structured Second-Eyes review. |
+| **Goal #3 Simple Tasks** | Fast `STANDARD` (`deep=False`) is the universal default across all tools. Zero manual `prev_call_id`/`prev_verdict` ceremony. |
+| **Goal #4 Agile-Sprint Parallelism** | Built-in `apprentice_read(tasks=[...])` 1-turn fan-out + `async_job=True` across all 3 work tools + single-barrier `apprentice_runtime(action="collect")`, auto-throttled to `1` slot (Tier S), `2` slots (Tier M), or `3` slots (Tier L). |
+
+---
+
+## 2. Hard Module Anti-Bloat Ceilings
+
+To prevent band-aid monolith accretion, every production module enforces a strict single responsibility and line ceiling (with all tests isolated in `tests/`):
+
+| Module | Responsibility | Hard Ceiling |
+| :--- | :--- | :---: |
+| `apprentice/safety.py` | Loopback lock, CAD/secret/repo/staging firewalls | `<= 300` lines |
+| `apprentice/backends.py` | Multi-backend auto-discovery, EMA profiler, Tier S/M/L classifier | `<= 600` lines |
+| `apprentice/planner.py` | Dynamic `%`-of-ctx budgeting, line-preserving chunking, ETA math | `<= 400` lines |
+| `apprentice/grounding.py` | Structured JSON parser, `<1 ms` line/quote verifier, AST/smoke, optional Homunculus adapter | `<= 450` lines |
+| `apprentice/sprint.py` | Slot-governed async sprint pool, barrier collect, goal-aligned telemetry | `<= 350` lines |
+| `apprentice/core.py` | 4-tool orchestration (`read`, `draft`, `review`, `runtime`) | `<= 750` lines |
+| `apprentice/mcp_stdio.py` | Pure-stdlib JSON-RPC 2.0 MCP stdio server | `<= 320` lines |
+| `apprentice/hook.py` | Backend-agnostic Antigravity `SessionStart`/`PreInvocation`/`PreToolUse` hook | `<= 250` lines |
+| **Total Production Python (`apprentice/*.py`)** | Full standalone engine + MCP + hook | **`<= 3,300` lines** |
+| `plugin/rules/AGENTS.md` | Universal always-on routing rule | `<= 1,800` bytes |
+| `plugin/skills/apprentice/SKILL.md` | On-demand tool & Agile-Sprint runbook | `<= 3,500` bytes |

@@ -1,0 +1,30 @@
+{
+  "apprentice-guard": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "env PYTHONPATH={{APPRENTICE_REPO_ROOT}} {{PYTHON_BIN}} -B -m apprentice hook",
+        "timeout": 5
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "env PYTHONPATH={{APPRENTICE_REPO_ROOT}} {{PYTHON_BIN}} -B -m apprentice hook",
+        "timeout": 5
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "env PYTHONPATH={{APPRENTICE_REPO_ROOT}} {{PYTHON_BIN}} -B -m apprentice hook",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
