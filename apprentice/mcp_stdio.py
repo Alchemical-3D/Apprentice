@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import json
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from . import __version__
@@ -32,7 +34,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "name": "apprentice_read",
         "description": (
             "Map, extract, or sieve files, #L slices, logs, or git diffs into compact line-anchored JSON. "
-            "Pass `tasks=[...]` for 1-turn Agile-Sprint parallel fan-out."
+            "Pass `tasks=[...]` for 1-turn Agile-Sprint parallel fan-out (<= max_slots sync; set `async_job=True` for larger batches)."
         ),
         "inputSchema": {
             "type": "object",
@@ -40,7 +42,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "task": {"type": "string", "description": "Extraction/summary question (optional when `tasks` is set)."},
                 "tasks": {
                     "type": "array",
-                    "description": "Optional list of sub-tasks `{task, files, repo, include_git_diff, deep}` for parallel sprint fan-out.",
+                    "description": "Optional list of sub-tasks `{task, files, repo, include_git_diff, deep}` for parallel fan-out (<= max_slots sync, else async_job=True).",
                     "items": {"type": "object"},
                 },
                 "files": {"type": "array", "items": {"type": "string"}, "description": "File paths or `path#Lstart-Lend` slices."},
@@ -213,51 +215,72 @@ def handle_jsonrpc_message(msg: dict[str, Any]) -> dict[str, Any] | None:
     return _err(-32601, f"Method not found: {method}")
 
 
+def _write_reply(
+    stdout: Any,
+    reply: dict[str, Any],
+    use_content_length: bool,
+    write_lock: threading.Lock,
+) -> None:
+    """Serialize one JSON-RPC reply safely across concurrent tool worker threads."""
+    encoded = json.dumps(reply, separators=(",", ":")).encode("utf-8")
+    frame = (
+        f"Content-Length: {len(encoded)}\r\n\r\n".encode("ascii") + encoded
+        if use_content_length
+        else encoded + b"\n"
+    )
+    with write_lock:
+        stdout.write(frame)
+        stdout.flush()
+
+
 def serve_stdio() -> int:
-    """Run the pure-stdlib MCP JSON-RPC stdio event loop."""
+    """Run the pure-stdlib MCP JSON-RPC stdio event loop with concurrent tools/call dispatch."""
     stdin = sys.stdin.buffer
     stdout = sys.stdout.buffer
     use_content_length = False
+    write_lock = threading.Lock()
 
-    while True:
-        first_line = stdin.readline()
-        if not first_line:
-            break
-        stripped = first_line.strip()
-        if not stripped:
-            continue
+    def _run_tool(request: dict[str, Any], framed: bool) -> None:
+        res = handle_jsonrpc_message(request)
+        if res is not None:
+            _write_reply(stdout, res, framed, write_lock)
 
-        if stripped.lower().startswith(b"content-length:"):
-            use_content_length = True
-            length = int(stripped.split(b":", 1)[1].strip())
-            # Consume remaining headers until blank line
-            while True:
-                hdr = stdin.readline()
-                if not hdr or hdr in (b"\r\n", b"\n"):
-                    break
-            raw_body = stdin.read(length)
-        else:
-            raw_body = stripped
+    with ThreadPoolExecutor(max_workers=4, thread_name_prefix="apprentice-mcp") as pool:
+        while True:
+            first_line = stdin.readline()
+            if not first_line:
+                break
+            stripped = first_line.strip()
+            if not stripped:
+                continue
 
-        try:
-            msg = json.loads(raw_body.decode("utf-8"))
-        except Exception as exc:
-            sys.stderr.write(f"[apprentice-mcp] invalid JSON: {exc}\n")
-            sys.stderr.flush()
-            continue
+            if stripped.lower().startswith(b"content-length:"):
+                use_content_length = True
+                length = int(stripped.split(b":", 1)[1].strip())
+                # Consume remaining headers until blank line
+                while True:
+                    hdr = stdin.readline()
+                    if not hdr or hdr in (b"\r\n", b"\n"):
+                        break
+                raw_body = stdin.read(length)
+            else:
+                raw_body = stripped
 
-        if not isinstance(msg, dict):
-            continue
-        reply = handle_jsonrpc_message(msg)
-        if reply is None:
-            continue
+            try:
+                msg = json.loads(raw_body.decode("utf-8"))
+            except Exception as exc:
+                sys.stderr.write(f"[apprentice-mcp] invalid JSON: {exc}\n")
+                sys.stderr.flush()
+                continue
 
-        encoded = json.dumps(reply, separators=(",", ":")).encode("utf-8")
-        if use_content_length:
-            frame = f"Content-Length: {len(encoded)}\r\n\r\n".encode("ascii") + encoded
-        else:
-            frame = encoded + b"\n"
-        stdout.write(frame)
-        stdout.flush()
+            if not isinstance(msg, dict):
+                continue
+            if str(msg.get("method") or "") == "tools/call":
+                pool.submit(_run_tool, msg, use_content_length)
+                continue
+
+            reply = handle_jsonrpc_message(msg)
+            if reply is not None:
+                _write_reply(stdout, reply, use_content_length, write_lock)
 
     return 0

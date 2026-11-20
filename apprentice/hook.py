@@ -177,7 +177,7 @@ def _build_routing_hint(tier: str, max_slots: int) -> str:
     return (
         f"[APPRENTICE TIER {tier} — AGILE SPRINT ({max_slots} slots)] "
         "Map locally, zoom natively: offload unfamiliar >=4KB files/logs/diffs (`apprentice_read`, "
-        "or bounded `tasks=[...]`), isolated scripts/tests (`apprentice_draft`), and background "
+        f"or bounded `tasks=[<= {max_slots} sync]` / `async_job=True`), isolated scripts/tests (`apprentice_draft`), and background "
         "Second-Eyes (`apprentice_review`, fast STANDARD default). Keep core edits & architecture native."
     )
 
@@ -277,9 +277,10 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
                 msg = f"[APPRENTICE SECOND-EYES] {len(code_files)} modified code file(s) with 0 reviews (Tier {prof.tier} idle). Launch `apprentice_review(repo=..., async_job=True)` before committing."
                 code_files.clear()
             else:
-                hint = "offload 1 file at a time via `apprentice_read`" if prof.tier == "S" else "batch 2-3 files via `apprentice_read` (or `async_job=True` for larger sets)"
+                r_hint = "offload 1 file via `apprentice_read`" if prof.tier == "S" else f"batch <= {prof.max_slots} files via `apprentice_read` (`async_job=True` for more)"
+                hints = ([r_hint] if missed_reads >= 3 else []) + (["offload scripts/tests via `apprentice_draft`"] if missed_drafts >= 2 else [])
                 parts = ([f"{missed_reads} wide (>=4KB, >90L) native reads"] if missed_reads >= 3 else []) + ([f"{missed_drafts} native scratch scripts"] if missed_drafts >= 2 else [])
-                msg = f"[APPRENTICE NUDGE] {' & '.join(parts)} while ONLINE_READY (Tier {prof.tier}): {hint}."
+                msg = f"[APPRENTICE NUDGE] {' & '.join(parts)} while ONLINE_READY (Tier {prof.tier}): {' and '.join(hints)}."
                 missed_reads = missed_drafts = 0
             ignored_nudges += 1
             inv_nudge = 0

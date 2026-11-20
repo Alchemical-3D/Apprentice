@@ -27,7 +27,7 @@ Auto-discovers any active loopback backend (`LM Studio :1234`, `Ollama :11434`, 
 
 1. **`apprentice_read(task, tasks, files, repo, include_git_diff=False, deep=False, async_job=False)`**
    - Maps `>= 4 KB` files, `#Lstart-Lend` slices, logs, or diffs into compact JSON with `<1 ms` deterministic line-anchor & quote verification (`verified: true/false`).
-   - Pass `tasks=[{"task": "...", "files": [...]}, ...]` for **1-turn Agile-Sprint parallel fan-out**.
+   - Pass `tasks=[{"task": "...", "files": [...]}, ...]` for **1-turn Agile-Sprint parallel fan-out** (`<= max_slots` sync; set `async_job=True` for larger batches).
 2. **`apprentice_draft(target_file, prompt, context_files, repo, smoke_cmd, async_job=False)`**
    - Stages isolated scratch code/tests/fixtures outside live repos with syntax + optional `smoke_cmd` check and 1 fast self-heal pass. Always fast `STANDARD`.
 3. **`apprentice_review(repo, files, include_git_diff=True, focus="", deep=False, async_job=True)`**

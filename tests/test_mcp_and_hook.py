@@ -6,11 +6,16 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
+from io import BytesIO
 from pathlib import Path
+from unittest import mock
 
 from apprentice.hook import evaluate_hook_event
-from apprentice.mcp_stdio import TOOL_DEFINITIONS, handle_jsonrpc_message
+import apprentice.mcp_stdio as mcp_stdio
+from apprentice.mcp_stdio import TOOL_DEFINITIONS, handle_jsonrpc_message, serve_stdio
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -94,6 +99,42 @@ class TestMcpAndHook(unittest.TestCase):
         self.assertIn(b"Content-Length:", proc.stdout)
         body = proc.stdout.split(b"\r\n\r\n", 1)[1]
         self.assertEqual(json.loads(body.decode("utf-8"))["id"], 7)
+
+    def test_mcp_concurrent_tools_call_does_not_serialize(self) -> None:
+        req1 = json.dumps({"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {"name": "slow", "arguments": {}}}) + "\n"
+        req2 = json.dumps({"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "fast", "arguments": {}}}) + "\n"
+        in_buf = BytesIO((req1 + req2).encode("utf-8"))
+        out_buf = BytesIO()
+        started_slow = threading.Event()
+        fast_done = threading.Event()
+
+        def fake_dispatch(name: str, _args: dict | None) -> dict:
+            if name == "slow":
+                started_slow.wait(timeout=2.0)
+                if not fast_done.wait(timeout=2.0):
+                    raise RuntimeError("fast tools/call was blocked by slow tools/call")
+                return {"tool": "slow"}
+            started_slow.set()
+            res = {"tool": "fast"}
+            fast_done.set()
+            return res
+
+        class _BufWrap:
+            def __init__(self, b: BytesIO) -> None:
+                self.buffer = b
+
+        with mock.patch.object(mcp_stdio, "dispatch_tool_call", side_effect=fake_dispatch), \
+             mock.patch.object(sys, "stdin", _BufWrap(in_buf)), \
+             mock.patch.object(sys, "stdout", _BufWrap(out_buf)):
+            started_slow.set()  # Allow slow to wait cleanly on fast_done
+            t0 = time.perf_counter()
+            rc = serve_stdio()
+            dt = time.perf_counter() - t0
+
+        self.assertEqual(rc, 0)
+        self.assertLess(dt, 1.5, f"Concurrent tools/call serialized/stalled: {dt:.2f}s")
+        replies = [json.loads(ln) for ln in out_buf.getvalue().decode("utf-8").splitlines() if ln.strip()]
+        self.assertEqual([r["id"] for r in replies], [11, 10])
 
     def test_hook_blocks_raw_curl_but_allows_normal_dev_commands(self) -> None:
         deny = evaluate_hook_event(
@@ -206,6 +247,25 @@ class TestMcpAndHook(unittest.TestCase):
                 api_url=srv.api_url, now_override=1025.0,
             )
             self.assertIn("[APPRENTICE SECOND-EYES]", r_se["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            # Verify Tier M slot-aware routing hint and scratch-script nudge recommends apprentice_draft
+            self.assertIn("tasks=[<= 2 sync]", r1["injectSteps"][0]["systemMessage"]["systemMessage"])
+            tr2 = Path(self._tmp.name) / "tr_drafts.jsonl"
+            tr2.write_text(json.dumps({"step_index": 0, "type": "USER_INPUT"}) + "\n", encoding="utf-8")
+            evaluate_hook_event({"hookEventName": "SessionStart", "conversationId": "c_dr"}, now_override=2000.0)
+            evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_dr", "initialNumSteps": 1, "transcriptPath": str(tr2)}, api_url=srv.api_url, now_override=2001.0)
+            with tr2.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({
+                    "step_index": 2, "type": "PLANNER_RESPONSE",
+                    "tool_calls": [
+                        {"name": "write_file", "args": {"Path": "/tmp/scratch/a.py"}},
+                        {"name": "write_file", "args": {"Path": "/tmp/scratch/b.py"}},
+                    ],
+                }) + "\n")
+            r_dn = evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_dr", "initialNumSteps": 3, "transcriptPath": str(tr2)}, api_url=srv.api_url, now_override=2005.0)
+            dn_msg = r_dn["injectSteps"][0]["systemMessage"]["systemMessage"]
+            self.assertIn("apprentice_draft", dn_msg)
+            self.assertNotIn("apprentice_read", dn_msg)
         finally:
             srv.close()
 
