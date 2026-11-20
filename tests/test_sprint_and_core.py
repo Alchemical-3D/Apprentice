@@ -168,7 +168,8 @@ class TestSprintAndCore(unittest.TestCase):
 
     def test_draft_self_heal_and_smoke_pass(self) -> None:
         stage_dir = Path(self._tmp.name) / "stage"
-        res = run_draft(
+        # Default async_job=True returns submitted -> barrier collect yields healed ok result
+        sub = run_draft(
             target_file="calc.py",
             prompt="Write add(a, b) with __main__ self-check",
             repo=str(self.repo),
@@ -176,10 +177,105 @@ class TestSprintAndCore(unittest.TestCase):
             smoke_cmd=[],
             api_url=self.mock.api_url,
         )
+        self.assertEqual(sub["status"], "submitted")
+        col = run_runtime(action="collect", job_ids=[sub["job_id"]], wait_seconds=10.0)
+        res = col["results"][sub["job_id"]]
         self.assertEqual(res["status"], "ok")
         self.assertTrue(res["healed"])
         self.assertTrue(res["validation"]["syntax_ok"])
         self.assertTrue(Path(res["staged_path"]).is_file())
+
+        # Explicit async_job=False runs synchronously and surfaces context_truncated on multi-chunk overflow
+        big1 = self.repo / "big1.py"
+        big2 = self.repo / "big2.py"
+        big1.write_text(("x = 1234567890 # " + "a" * 80 + "\n") * 500, encoding="utf-8")
+        big2.write_text(("y = 9876543210 # " + "b" * 80 + "\n") * 500, encoding="utf-8")
+        res_sync = run_draft(
+            target_file="calc2.py",
+            prompt="Write add(a, b)",
+            context_files=["big1.py", "big2.py"],
+            repo=str(self.repo),
+            staging_dir=str(stage_dir),
+            smoke_cmd=[],
+            async_job=False,
+            api_url=self.mock.api_url,
+        )
+        self.assertEqual(res_sync["status"], "ok")
+        self.assertTrue(res_sync.get("context_truncated"))
+        self.assertTrue(res_sync.get("dropped_slices"))
+
+        # M1 & M2: Self-heal prompt re-attaches ORIGINAL TASK + REFERENCE CONTEXT, and finish_reason='length' sets output_truncated
+        from unittest import mock
+        import apprentice.core as core_mod
+        seen_prompts: list[str] = []
+
+        def _fake_chat(profile, *, system_prompt, user_prompt, max_tokens, deep, timeout_s, workers=1):
+            seen_prompts.append(user_prompt)
+            if len(seen_prompts) == 1:
+                return {"content": "```python\ndef broken(:\n", "finish_reason": "length", "prompt_tokens": 50, "completion_tokens": 12, "elapsed_s": 0.1, "saw_thinking": False}
+            return {"content": "```python\ndef ok():\n    return 1\n```", "finish_reason": "length", "prompt_tokens": 50, "completion_tokens": 15, "elapsed_s": 0.1, "saw_thinking": False}
+
+        with mock.patch.object(core_mod, "chat_completion", side_effect=_fake_chat):
+            res_m = run_draft(
+                target_file="m1m2.py",
+                prompt="Implement ok() returning 1",
+                context_files=["app.py"],
+                repo=str(self.repo),
+                staging_dir=str(stage_dir),
+                smoke_cmd=[],
+                async_job=False,
+                api_url=self.mock.api_url,
+            )
+        self.assertEqual(res_m["status"], "ok")
+        self.assertTrue(res_m["healed"])
+        self.assertTrue(res_m.get("output_truncated"))
+        self.assertEqual(len(seen_prompts), 2)
+        self.assertIn("ORIGINAL TASK: Implement ok() returning 1", seen_prompts[1])
+        self.assertIn("REFERENCE CONTEXT:", seen_prompts[1])
+        self.assertIn("NAME = 'demo'", seen_prompts[1])
+
+    def test_cross_process_gpu_lock_exclusion_timeout_and_crash_recovery(self) -> None:
+        import subprocess
+        import sys
+
+        repo_root = str(Path(__file__).resolve().parents[1])
+        cache_dir = os.environ["APPRENTICE_CACHE_DIR"]
+        env = {**os.environ, "PYTHONPATH": repo_root, "APPRENTICE_CACHE_DIR": cache_dir}
+        ready_flag = Path(self._tmp.name) / "locked.flag"
+        holder = subprocess.Popen(
+            [
+                sys.executable, "-B", "-c",
+                (
+                    "import pathlib, time; from apprentice.sprint import SprintManager; "
+                    "m = SprintManager(); ok, _ = m.acquire_gpu_batch(timeout_s=2.0); "
+                    f"assert ok; pathlib.Path({str(ready_flag)!r}).write_text('1'); time.sleep(5.0)"
+                ),
+            ],
+            env=env,
+        )
+        try:
+            t_wait = time.monotonic() + 3.0
+            while not ready_flag.is_file() and time.monotonic() < t_wait:
+                time.sleep(0.02)
+            self.assertTrue(ready_flag.is_file(), "Holder failed to acquire cross-process lock")
+
+            # Sibling process must fail fast with external_process and NOT deadlock its own local gate
+            mgr = SprintManager()
+            ok, owner = mgr.acquire_gpu_batch(priority=0, timeout_s=0.15)
+            self.assertFalse(ok)
+            self.assertEqual(owner, "external_process")
+            self.assertIsNone(mgr._gate_owner)
+
+            # SIGKILL holder -> kernel releases advisory lock immediately (zero stale zombie lock)
+            holder.kill()
+            holder.wait(timeout=3.0)
+            ok2, owner2 = mgr.acquire_gpu_batch(priority=0, timeout_s=1.0)
+            self.assertTrue(ok2, f"Expected immediate recovery after SIGKILL, got owner={owner2}")
+            mgr.release_gpu_batch()
+        finally:
+            if holder.poll() is None:
+                holder.kill()
+                holder.wait(timeout=3.0)
 
     def test_review_fast_standard_default_and_goal_telemetry(self) -> None:
         sub = run_review(repo=str(self.repo), files=["app.py"], include_git_diff=False, async_job=True, api_url=self.mock.api_url)

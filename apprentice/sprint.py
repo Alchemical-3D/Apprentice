@@ -83,6 +83,48 @@ class SprintManager:
         self._gate_owner: str | None = None  # "standard" | "deep" | None
         self._gate_waiters: list[tuple[int, int]] = []
         self._gate_seq = 0
+        self._proc_lock_fd: Any = None
+
+    @staticmethod
+    def _flock_op(fh: Any, *, unlock: bool = False) -> None:
+        if os.name == "nt":
+            import msvcrt  # type: ignore[import-not-found]
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK if unlock else msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN if unlock else (fcntl.LOCK_EX | fcntl.LOCK_NB))
+
+    def _acquire_proc_lock(self, deadline: float) -> bool:
+        """Cross-OS advisory file lock serializing GPU batches across sibling MCP processes."""
+        try:
+            fh = (resolve_cache_dir() / "gpu_gate.lock").open("a+b")
+            if fh.tell() == 0:
+                fh.write(b"0")
+                fh.flush()
+        except OSError:
+            return True
+        while True:
+            try:
+                self._flock_op(fh, unlock=False)
+                self._proc_lock_fd = fh
+                return True
+            except OSError:
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    fh.close()
+                    return False
+                time.sleep(min(0.05, max(0.005, rem)))
+
+    def _release_proc_lock(self) -> None:
+        fh, self._proc_lock_fd = self._proc_lock_fd, None
+        if fh is not None:
+            try:
+                self._flock_op(fh, unlock=True)
+            except OSError:
+                pass
+            finally:
+                fh.close()
 
     def acquire_gpu_batch(self, *, priority: int = 0, is_deep: bool = False, timeout_s: float = 40.0) -> tuple[bool, str | None]:
         """Acquire exclusive batch ownership of the GPU gate (priority 0=sync foreground, 1=async bg)."""
@@ -96,7 +138,7 @@ class SprintManager:
                 while True:
                     if self._gate_owner is None and self._gate_waiters[0] == ticket:
                         self._gate_owner = "deep" if is_deep else "standard"
-                        return True, None
+                        break
                     rem = deadline - time.monotonic()
                     if rem <= 0:
                         return False, self._gate_owner
@@ -104,8 +146,15 @@ class SprintManager:
             finally:
                 if ticket in self._gate_waiters:
                     self._gate_waiters.remove(ticket)
+        if not self._acquire_proc_lock(deadline):
+            with self._gate_cond:
+                self._gate_owner = None
+                self._gate_cond.notify_all()
+            return False, "external_process"
+        return True, None
 
     def release_gpu_batch(self) -> None:
+        self._release_proc_lock()
         with self._gate_cond:
             self._gate_owner = None
             self._gate_cond.notify_all()
@@ -248,11 +297,7 @@ def parse_utc_iso(ts_str: str) -> float | None:
 def record_telemetry_event(event: dict[str, Any]) -> None:
     """Append one compact goal-aligned telemetry event (0600, pure JSONL)."""
     path = _telemetry_path()
-    row = {
-        "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "session_id": _GLOBAL_SPRINT_MANAGER.session_id,
-        **event,
-    }
+    row = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "session_id": _GLOBAL_SPRINT_MANAGER.session_id, **event}
     try:
         with path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(row, separators=(",", ":")) + "\n")
@@ -261,18 +306,11 @@ def record_telemetry_event(event: dict[str, Any]) -> None:
         pass
 
 
-def summarize_goal_metrics(
-    limit: int = 500,
-    *,
-    since_ts: float | None = None,
-    session_id: str | None = None,
-    now: float | None = None,
-) -> dict[str, Any]:
+def summarize_goal_metrics(limit: int = 500, *, since_ts: float | None = None, session_id: str | None = None, now: float | None = None) -> dict[str, Any]:
     """Compute goal-aligned summary (lifetime or session-scoped) with honest outcome counts."""
     empty = {
-        "calls": 0, "ok_calls": 0, "partial_calls": 0, "error_calls": 0,
-        "standard_calls": 0, "deep_calls": 0, "cloud_tokens_saved_est": 0,
-        "median_standard_s": 0.0, "verified_pct": 100.0, "handoffs": 0,
+        "calls": 0, "ok_calls": 0, "partial_calls": 0, "error_calls": 0, "standard_calls": 0, "deep_calls": 0,
+        "cloud_tokens_saved_est": 0, "median_standard_s": 0.0, "verified_pct": 100.0, "handoffs": 0,
         "by_tool": {"read": 0, "draft": 0, "review": 0}, "recent_failure": False,
     }
     path = _telemetry_path()
@@ -288,7 +326,6 @@ def summarize_goal_metrics(
     ok_cnt = part_cnt = err_cnt = deep_cnt = std_cnt = saved_tok = ver_total = ver_ok = handoffs = 0
     by_tool = {"read": 0, "draft": 0, "review": 0}
     recent_fail = False
-
     for ln in lines:
         if not ln.strip():
             continue
@@ -297,9 +334,7 @@ def summarize_goal_metrics(
         except json.JSONDecodeError:
             continue
         row_ts = parse_utc_iso(str(r.get("ts") or ""))
-        if since_ts is not None and (row_ts is None or row_ts < since_ts):
-            continue
-        if session_id is not None and r.get("session_id") != session_id:
+        if (since_ts is not None and (row_ts is None or row_ts < since_ts)) or (session_id is not None and r.get("session_id") != session_id):
             continue
         st = str(r.get("status") or "ok")
         if st in {"handoff", "handoff_to_cloud"}:
@@ -310,8 +345,7 @@ def summarize_goal_metrics(
             by_tool[tool] += 1
         if st in {"timeout", "error", "busy"}:
             err_cnt += 1
-            if row_ts is not None and (cur_ts - row_ts) <= 300.0:
-                recent_fail = True
+            recent_fail = recent_fail or (row_ts is not None and (cur_ts - row_ts) <= 300.0)
             continue
         if st == "partial":
             part_cnt += 1
@@ -325,40 +359,21 @@ def summarize_goal_metrics(
                 std_lat.append(float(r["elapsed_s"]))
         saved_tok += max(0, int(r.get("cloud_tokens_saved_est") or 0))
         vc, fc = int(r.get("verified_count") or 0), int(r.get("flagged_count") or 0)
-        ver_ok += vc
-        ver_total += vc + fc
-
+        ver_ok, ver_total = ver_ok + vc, ver_total + vc + fc
     return {
-        "calls": ok_cnt + part_cnt + err_cnt,
-        "ok_calls": ok_cnt, "partial_calls": part_cnt, "error_calls": err_cnt,
-        "standard_calls": std_cnt, "deep_calls": deep_cnt,
-        "cloud_tokens_saved_est": saved_tok,
+        "calls": ok_cnt + part_cnt + err_cnt, "ok_calls": ok_cnt, "partial_calls": part_cnt, "error_calls": err_cnt,
+        "standard_calls": std_cnt, "deep_calls": deep_cnt, "cloud_tokens_saved_est": saved_tok,
         "median_standard_s": round(statistics.median(std_lat), 2) if std_lat else 0.0,
         "verified_pct": round(100.0 * ver_ok / ver_total, 1) if ver_total > 0 else 100.0,
         "handoffs": handoffs, "by_tool": by_tool, "recent_failure": recent_fail,
     }
 
 
-def format_ledger_status_line(
-    profile_dict: dict[str, Any],
-    metrics: dict[str, Any],
-    *,
-    session_only: bool = False,
-) -> str:
+def format_ledger_status_line(profile_dict: dict[str, Any], metrics: dict[str, Any], *, session_only: bool = False) -> str:
     """One-line human-readable status for Project State Ledger (Session-only in hooks)."""
-    state = profile_dict.get("state", "OFFLINE")
-    model = profile_dict.get("model_id", "none")
-    ctx = profile_dict.get("context_length", 0)
-    tier = profile_dict.get("tier", "S")
-    saved = metrics.get("cloud_tokens_saved_est", 0)
+    state, model, ctx, tier = profile_dict.get("state", "OFFLINE"), profile_dict.get("model_id", "none"), profile_dict.get("context_length", 0), profile_dict.get("tier", "S")
+    saved, err_c = metrics.get("cloud_tokens_saved_est", 0), metrics.get("error_calls", 0)
     if session_only:
-        ok_c = metrics.get("ok_calls", 0)
-        part_c = metrics.get("partial_calls", 0)
-        err_c = metrics.get("error_calls", 0)
-        return f"{state} ({model}, Tier {tier}, ctx={ctx}) | Session: {ok_c} ok, {part_c} partial, {err_c} err (~{saved:,} tok)"
-    calls = metrics.get("calls", 0)
-    err_c = metrics.get("error_calls", 0)
-    med = metrics.get("median_standard_s", 0.0)
-    vpct = metrics.get("verified_pct", 100.0)
+        return f"{state} ({model}, Tier {tier}, ctx={ctx}) | Session: {metrics.get('ok_calls', 0)} ok, {metrics.get('partial_calls', 0)} partial, {err_c} err (~{saved:,} tok)"
     err_s = f" ({err_c} err)" if err_c else ""
-    return f"{state} ({model}, Tier {tier}, ctx={ctx}) | Calls={calls}{err_s} · Saved~{saved:,} tok · Med={med}s · Verified={vpct}%"
+    return f"{state} ({model}, Tier {tier}, ctx={ctx}) | Calls={metrics.get('calls', 0)}{err_s} · Saved~{saved:,} tok · Med={metrics.get('median_standard_s', 0.0)}s · Verified={metrics.get('verified_pct', 100.0)}%"

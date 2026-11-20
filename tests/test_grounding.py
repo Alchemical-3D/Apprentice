@@ -78,6 +78,21 @@ class TestGroundingAndOracles(unittest.TestCase):
             self.assertTrue(v_smoke["smoke"]["ok"])
             self.assertIn("SMOKE_PASS", v_smoke["smoke"]["stdout"])
 
+            # R2-1: `-m unittest` runs Python module runner (catching failures even without __main__)
+            ut_pass = repo / "test_ut_pass.py"
+            ut_pass.write_text("import unittest\nclass T(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(2+2, 4)\n", encoding="utf-8")
+            v_ut_ok = validate_staged_file(ut_pass, smoke_cmd=["-m", "unittest"], repo_root=repo)
+            self.assertTrue(v_ut_ok["smoke"]["ok"])
+            ut_fail = repo / "test_ut_fail.py"
+            ut_fail.write_text("import unittest\nclass T(unittest.TestCase):\n    def test_bad(self):\n        self.assertEqual(2+2, 5)\n", encoding="utf-8")
+            v_ut_fail = validate_staged_file(ut_fail, smoke_cmd="-m unittest -v", repo_root=repo)
+            self.assertFalse(v_ut_fail["smoke"]["ok"])
+
+            # R2-2: Unclosed fenced code block (with or without preamble) strips opening fence cleanly
+            from apprentice.grounding import extract_fenced_code
+            self.assertEqual(extract_fenced_code("Here is code:\n```python\nx = 1\ny = 2\n"), "x = 1\ny = 2\n")
+            self.assertEqual(extract_fenced_code("```py\ndef f():\n    return 3\n```"), "def f():\n    return 3\n")
+
             bad_py = repo / "broken.py"
             bad_py.write_text("def broken(:\n    pass\n", encoding="utf-8")
             v_bad = validate_staged_file(bad_py)

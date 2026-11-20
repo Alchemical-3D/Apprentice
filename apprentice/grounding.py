@@ -266,11 +266,15 @@ def verify_grounded_items(
 
 
 def extract_fenced_code(raw_text: str) -> str:
-    """Extract the first fenced code block if present, else return trimmed text."""
-    m = FENCED_BLOCK_RE.search(raw_text or "")
+    """Extract the first fenced code block, gracefully stripping unclosed fences on truncation."""
+    text = (raw_text or "").strip()
+    m = FENCED_BLOCK_RE.search(text)
     if m:
         return m.group(1).strip() + "\n"
-    return (raw_text or "").strip() + "\n"
+    m_open = re.search(r"```[a-zA-Z0-9_+-]*\s*\n(.*)", text, re.DOTALL)
+    if m_open:
+        text = re.sub(r"\n?```\s*$", "", m_open.group(1))
+    return text.strip() + "\n"
 
 
 def validate_staged_file(
@@ -304,6 +308,8 @@ def validate_staged_file(
         # Replace {file} placeholder or pass staged_path directly if args start with flags
         if any("{file}" in a for a in args):
             cmd = [a.replace("{file}", str(staged_path)) for a in args]
+        elif suffix == ".py" and args[:1] == ["-m"]:
+            cmd = [sys.executable, "-B", *args, staged_path.name]
         elif suffix == ".py" and (not args or args[0].startswith("-")):
             cmd = [sys.executable, "-B", str(staged_path), *args]
         else:

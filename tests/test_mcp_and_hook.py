@@ -248,24 +248,114 @@ class TestMcpAndHook(unittest.TestCase):
             )
             self.assertIn("[APPRENTICE SECOND-EYES]", r_se["injectSteps"][0]["systemMessage"]["systemMessage"])
 
-            # Verify Tier M slot-aware routing hint and scratch-script nudge recommends apprentice_draft
+            # Verify Tier M slot-aware routing hint and >=80L standalone draft nudge (while tiny <80L skips)
             self.assertIn("tasks=[<= 2 sync]", r1["injectSteps"][0]["systemMessage"]["systemMessage"])
             tr2 = Path(self._tmp.name) / "tr_drafts.jsonl"
             tr2.write_text(json.dumps({"step_index": 0, "type": "USER_INPUT"}) + "\n", encoding="utf-8")
             evaluate_hook_event({"hookEventName": "SessionStart", "conversationId": "c_dr"}, now_override=2000.0)
             evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_dr", "initialNumSteps": 1, "transcriptPath": str(tr2)}, api_url=srv.api_url, now_override=2001.0)
+            # Tiny 20-line scratch scripts must NOT trigger a draft nudge
+            small_code = "x = 1\n" * 20
             with tr2.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps({
                     "step_index": 2, "type": "PLANNER_RESPONSE",
                     "tool_calls": [
-                        {"name": "write_file", "args": {"Path": "/tmp/scratch/a.py"}},
-                        {"name": "write_file", "args": {"Path": "/tmp/scratch/b.py"}},
+                        {"name": "write_file", "args": {"Path": "/tmp/scratch/tiny1.py", "Content": small_code}},
+                        {"name": "write_file", "args": {"Path": "/tmp/scratch/tiny2.py", "Content": small_code}},
                     ],
                 }) + "\n")
-            r_dn = evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_dr", "initialNumSteps": 3, "transcriptPath": str(tr2)}, api_url=srv.api_url, now_override=2005.0)
+            self.assertEqual(
+                evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_dr", "initialNumSteps": 3, "transcriptPath": str(tr2)}, api_url=srv.api_url, now_override=2002.0),
+                {},
+            )
+            # Substantial >=80L standalone scratch/test scripts MUST trigger apprentice_draft nudge
+            big_code = "def f():\n    return 1\n" * 45
+            with tr2.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({
+                    "step_index": 4, "type": "PLANNER_RESPONSE",
+                    "tool_calls": [
+                        {"name": "write_file", "args": {"Path": "/tmp/scratch/a.py", "Content": big_code}},
+                        {"name": "write_file", "args": {"Path": "/repo/tests/test_new_mod.py", "Content": big_code}},
+                    ],
+                }) + "\n")
+            r_dn = evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_dr", "initialNumSteps": 5, "transcriptPath": str(tr2)}, api_url=srv.api_url, now_override=2005.0)
             dn_msg = r_dn["injectSteps"][0]["systemMessage"]["systemMessage"]
             self.assertIn("apprentice_draft", dn_msg)
             self.assertNotIn("apprentice_read", dn_msg)
+
+            # Round 2 Precision: exempt paths, 87-line >=4KB file, mapped_files zoom, and one-shot [APPRENTICE READY]
+            tr3 = Path(self._tmp.name) / "tr_r2.jsonl"
+            tr3.write_text(json.dumps({"step_index": 0, "type": "USER_INPUT"}) + "\n", encoding="utf-8")
+            base_dir = Path(self._tmp.name)
+            short_dense = base_dir / "dense_87.md"
+            short_dense.write_text(("x" * 75 + "\n") * 87, encoding="utf-8")  # >6KB, only 87 lines
+            sys_out = base_dir / ".system_generated" / "steps" / "1" / "output.txt"
+            sys_out.parent.mkdir(parents=True)
+            sys_out.write_text("# out padding 1234567890\n" * 300, encoding="utf-8")
+            skill_f = base_dir / "skills" / "demo" / "SKILL.md"
+            skill_f.parent.mkdir(parents=True)
+            skill_f.write_text("# skill padding 1234567890\n" * 300, encoding="utf-8")
+            stage_f = base_dir / "apprentice_staging" / "draft.py"
+            stage_f.parent.mkdir(parents=True)
+            stage_f.write_text("# draft padding 1234567890\n" * 300, encoding="utf-8")
+            mem_active = base_dir / "memory" / "Projects" / "Apprentice" / "Apprentice.md"
+            mem_active.parent.mkdir(parents=True)
+            mem_active.write_text("# mem padding 1234567890\n" * 300, encoding="utf-8")
+            mem_arch = base_dir / "memory" / "Projects" / "Apprentice" / "Archive" / "old.md"
+            mem_arch.parent.mkdir(parents=True)
+            mem_arch.write_text("# arch padding 1234567890\n" * 300, encoding="utf-8")
+            mapped_src = base_dir / "repo" / "apprentice" / "core.py"
+            mapped_src.parent.mkdir(parents=True)
+            mapped_src.write_text("# code padding 1234567890\n" * 300, encoding="utf-8")
+
+            evaluate_hook_event({"hookEventName": "SessionStart", "conversationId": "c_r2"}, now_override=3000.0)
+            evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_r2", "initialNumSteps": 1, "transcriptPath": str(tr3)}, api_url=srv.api_url, now_override=3001.0)
+            # Map core.py via apprentice_read (real JSON-string Arguments format), then zoom read + read exempt files -> ZERO nudges
+            with tr3.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({
+                    "step_index": 2, "type": "PLANNER_RESPONSE",
+                    "tool_calls": [{
+                        "name": "call_mcp_tool",
+                        "args": {
+                            "ToolName": '"apprentice_read"',
+                            "Arguments": json.dumps({"repo": str(base_dir / "repo"), "tasks": [{"files": ["apprentice/core.py#L1-L200"], "task": "map"}]}),
+                        },
+                    }],
+                }) + "\n")
+            evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_r2", "initialNumSteps": 3, "transcriptPath": str(tr3)}, api_url=srv.api_url, now_override=3002.0)
+            with tr3.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({
+                    "step_index": 4, "type": "PLANNER_RESPONSE",
+                    "tool_calls": [
+                        {"name": "read_file", "args": {"Path": str(short_dense)}},
+                        {"name": "read_file", "args": {"Path": str(sys_out)}},
+                        {"name": "read_file", "args": {"Path": str(skill_f)}},
+                        {"name": "read_file", "args": {"Path": str(stage_f)}},
+                        {"name": "read_file", "args": {"Path": str(mem_active)}},
+                        {"name": "read_file", "args": {"Path": str(mapped_src), "StartLine": 1, "EndLine": 250}},
+                    ],
+                }) + "\n")
+            self.assertEqual(
+                evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_r2", "initialNumSteps": 5, "transcriptPath": str(tr3)}, api_url=srv.api_url, now_override=3003.0),
+                {},
+            )
+            # Reading 3 unmapped Archive files MUST still nudge
+            with tr3.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({
+                    "step_index": 6, "type": "PLANNER_RESPONSE",
+                    "tool_calls": [{"name": "read_file", "args": {"Path": str(mem_arch)}}] * 3,
+                }) + "\n")
+            r_arch = evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_r2", "initialNumSteps": 7, "transcriptPath": str(tr3)}, api_url=srv.api_url, now_override=3004.0)
+            self.assertIn("[APPRENTICE NUDGE]", r_arch["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            # One-shot [APPRENTICE READY] fires once when active_jobs.json flips to done, then stays quiet
+            aj = Path(os.environ["APPRENTICE_CACHE_DIR"]) / "active_jobs.json"
+            aj.write_text(json.dumps([{"job_id": "SPR-ready1", "kind": "draft", "status": "done", "pid": os.getpid(), "updated_at": 3005.0, "collected": False}]), encoding="utf-8")
+            r_rdy1 = evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_r2", "initialNumSteps": 8, "transcriptPath": str(tr3)}, api_url=srv.api_url, now_override=3006.0)
+            self.assertIn("[APPRENTICE READY]", r_rdy1["injectSteps"][0]["systemMessage"]["systemMessage"])
+            self.assertIn("SPR-ready1", r_rdy1["injectSteps"][0]["systemMessage"]["systemMessage"])
+            r_rdy2 = evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_r2", "initialNumSteps": 9, "transcriptPath": str(tr3)}, api_url=srv.api_url, now_override=3007.0)
+            self.assertEqual(r_rdy2, {})
         finally:
             srv.close()
 

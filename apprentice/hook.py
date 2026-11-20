@@ -45,10 +45,8 @@ def _hook_state_path(conv_id: str) -> Path:
 
 def _load_state(conv_id: str) -> dict[str, Any]:
     p = _hook_state_path(conv_id)
-    if not p.is_file():
-        return {}
     try:
-        obj = json.loads(p.read_text(encoding="utf-8"))
+        obj = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
         return obj if isinstance(obj, dict) else {}
     except (OSError, json.JSONDecodeError):
         return {}
@@ -69,11 +67,14 @@ def _clean_arg(val: Any) -> str:
 
 
 def _int_arg(val: Any) -> int | None:
-    s = _clean_arg(val)
     try:
+        s = _clean_arg(val)
         return int(s) if s else None
     except ValueError:
         return None
+
+
+READ_EXEMPT_SEGS = ("/.system_generated/", "/.cache/apprentice/", "/apprentice_staging/")
 
 
 def _is_code_repo_path(fp: str) -> bool:
@@ -81,10 +82,61 @@ def _is_code_repo_path(fp: str) -> bool:
     return bool(norm) and not any(k in norm for k in ("/scratch/", "/memory/", "/.cache/", "/.system_generated/"))
 
 
+def _is_exempt_read(fp: str) -> bool:
+    norm = fp.replace("\\", "/")
+    return (
+        any(s in norm for s in READ_EXEMPT_SEGS) or norm.endswith(("/SKILL.md", "/AGENTS.md", "/CLAUDE.md"))
+        or (norm.endswith((".md", ".mdc")) and any(k in norm for k in ("/rules/", "/.gemini/", "/.claude/", "/.cursor/")))
+        or ("/memory/" in norm and norm.endswith(".md") and "/Archive/" not in norm and "/Version_Logs/" not in norm)
+    )
+
+
+def _file_line_count(fp: str) -> int:
+    try:
+        if os.path.getsize(fp) > 65536:
+            return 9999
+        data = Path(fp).read_bytes()
+        return data.count(b"\n") + (0 if not data or data.endswith(b"\n") else 1)
+    except OSError:
+        return 0
+
+
+def _extract_mapped_files(args: dict[str, Any]) -> list[str]:
+    raw = args.get("Arguments")
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except json.JSONDecodeError:
+            raw = {}
+    pl = raw if isinstance(raw, dict) else args
+    repo = _clean_arg(pl.get("repo")).replace("\\", "/").rstrip("/")
+    specs = [(repo, str(f)) for f in (pl.get("files") or [])]
+    for sub in pl.get("tasks") or []:
+        if isinstance(sub, dict):
+            sr = _clean_arg(sub.get("repo")).replace("\\", "/").rstrip("/") or repo
+            specs.extend((sr, str(f)) for f in (sub.get("files") or []))
+    out: list[str] = []
+    for r, s in specs:
+        base = s.split("#", 1)[0].strip().replace("\\", "/")
+        if base:
+            out.append(base if (base.startswith("/") or not r) else f"{r}/{base.lstrip('./')}")
+    return out
+
+
+def _is_substantial_draft(fp: str, args: dict[str, Any]) -> bool:
+    norm = fp.replace("\\", "/")
+    if not (("/scratch/" in norm and norm.endswith((".py", ".sh", ".json"))) or (("/tests/" in norm or "/test_" in norm) and norm.endswith(".py"))):
+        return False
+    txt = args.get("Content") if "Content" in args else args.get("content")
+    if isinstance(txt, str) and txt:
+        return len(txt) >= 2500 or (txt.count("\n") + 1) >= 80
+    return os.path.exists(fp) and (os.path.getsize(fp) >= 2500 or _file_line_count(fp) >= 80)
+
+
 def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) -> dict[str, Any]:
     """Incremental JSONL scan (<0.3ms) for compaction, wide native reads, scratch drafts, & repo edits."""
     out: dict[str, Any] = {
-        "compacted": False, "new_offset": prev_offset, "wide_reads": 0, "scratch_drafts": 0,
+        "compacted": False, "new_offset": prev_offset, "wide_read_paths": [], "mapped_files": [], "scratch_drafts": 0,
         "code_edits": [], "precommit_seen": False, "committed": False, "apprentice_used": False, "review_used": False,
     }
     if not transcript_path:
@@ -139,22 +191,24 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
                     tname = _clean_arg(args.get("ToolName")) if name == "call_mcp_tool" else name
                     if tname in APPRENTICE_TOOLS or "apprentice_" in tname:
                         out["apprentice_used"] = True
+                        if "read" in tname:
+                            out["mapped_files"].extend(_extract_mapped_files(args))
                         if "review" in tname:
                             out["review_used"] = True
                     elif name in READ_TOOLS:
                         fp = _clean_arg(args.get("Path") or args.get("file_path"))
                         if "pre-commit-gate" in fp:
                             out["precommit_seen"] = True
-                        if fp and os.path.exists(fp) and os.path.getsize(fp) >= 4096:
+                        if fp and not _is_exempt_read(fp) and os.path.exists(fp) and os.path.getsize(fp) >= 4096:
                             sl, el = _int_arg(args.get("StartLine") or args.get("offset")), _int_arg(args.get("EndLine"))
-                            span = (el - sl + 1) if (sl is not None and el is not None) else 9999
+                            span = (el - sl + 1) if (sl is not None and el is not None) else _file_line_count(fp)
                             if span > 90:
-                                out["wide_reads"] += 1
+                                out["wide_read_paths"].append(fp)
                     elif name in EDIT_TOOLS:
                         fp = _clean_arg(args.get("Path") or args.get("file_path"))
-                        if name in WRITE_TOOLS and "/scratch/" in fp.replace("\\", "/") and fp.endswith((".py", ".sh")):
+                        if name in WRITE_TOOLS and _is_substantial_draft(fp, args):
                             out["scratch_drafts"] += 1
-                        elif _is_code_repo_path(fp):
+                        if _is_code_repo_path(fp):
                             out["code_edits"].append(fp)
                     elif name == "run_command":
                         cmd = _clean_arg(args.get("CommandLine"))
@@ -170,15 +224,11 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
 
 def _build_routing_hint(tier: str, max_slots: int) -> str:
     if tier == "S":
-        return (
-            "[APPRENTICE TIER S — COMPACT] Map locally (>=4KB files, logs, diffs) via fast STANDARD "
-            "`apprentice_read` (1 file at a time) / `apprentice_draft` (1 slot); keep deep reasoning native on cloud."
-        )
+        return "[APPRENTICE TIER S — COMPACT] Map locally (>=4KB files/logs/diffs) via fast STANDARD `apprentice_read` (1 file) / `apprentice_draft` (1 slot); keep deep reasoning native on cloud."
     return (
         f"[APPRENTICE TIER {tier} — AGILE SPRINT ({max_slots} slots)] "
-        "Map locally, zoom natively: offload unfamiliar >=4KB files/logs/diffs (`apprentice_read`, "
-        f"or bounded `tasks=[<= {max_slots} sync]` / `async_job=True`), isolated scripts/tests (`apprentice_draft`), and background "
-        "Second-Eyes (`apprentice_review`, fast STANDARD default). Keep core edits & architecture native."
+        f"Map locally (>=4KB), zoom natively: `tasks=[<= {max_slots} sync]` only when blocked + single-chunk (<25KB), else `async_job=True`; "
+        "paired >=80L drafts (`apprentice_draft`), wrap-up Second-Eyes (`apprentice_review`)."
     )
 
 
@@ -189,14 +239,10 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
         tc = payload.get("toolCall") or {}
         if str(tc.get("name") or "") != "run_command":
             return {"decision": "allow"}
-        cmd = str(((tc.get("args") or {}).get("CommandLine")) or "")
-        if RAW_LOOPBACK_INFERENCE_RE.search(cmd):
+        if RAW_LOOPBACK_INFERENCE_RE.search(str(((tc.get("args") or {}).get("CommandLine")) or "")):
             return {
                 "decision": "deny",
-                "reason": (
-                    "[APPRENTICE_REQUIRED] Direct HTTP calls to local inference ports (:1234/:11434/:8080) "
-                    "bypass safety firewalls. Route via `apprentice_read`, `apprentice_draft`, `apprentice_review`, or `apprentice_runtime`."
-                ),
+                "reason": "[APPRENTICE_REQUIRED] Direct HTTP calls to local inference ports (:1234/:11434/:8080) bypass safety firewalls. Route via `apprentice_read`, `apprentice_draft`, `apprentice_review`, or `apprentice_runtime`.",
             }
         return {"decision": "allow"}
 
@@ -219,30 +265,28 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
     live_jobs = read_live_active_jobs(now=now)
     ledger_line = format_ledger_status_line(asdict(prof), sess, session_only=True)
 
-    missed_reads = 0 if delta["apprentice_used"] else int(prev.get("missed_reads") or 0) + delta["wide_reads"]
+    mapped_files = set(prev.get("mapped_files") or []) | set(delta["mapped_files"])
+    new_wide = sum(1 for fp in delta["wide_read_paths"] if not any(fp.replace("\\", "/") == m or fp.replace("\\", "/").endswith("/" + m.lstrip("/")) for m in mapped_files))
+    missed_reads = 0 if delta["apprentice_used"] else int(prev.get("missed_reads") or 0) + new_wide
     missed_drafts = 0 if delta["apprentice_used"] else int(prev.get("missed_drafts") or 0) + delta["scratch_drafts"]
     ignored_nudges = 0 if delta["apprentice_used"] else int(prev.get("ignored_nudges") or 0)
-    code_files = set() if (delta["review_used"] or delta["committed"]) else set(prev.get("unreviewed_code_files") or [])
-    code_files.update(delta["code_edits"])
+    code_files = (set() if (delta["review_used"] or delta["committed"]) else set(prev.get("unreviewed_code_files") or [])) | set(delta["code_edits"])
+
+    live_ids = {j.get("job_id") for j in live_jobs if j.get("job_id")}
+    announced_done = {jid for jid in (prev.get("announced_done_jobs") or []) if jid in live_ids}
+    newly_done = [j for j in live_jobs if j.get("status") in {"done", "error"} and j.get("job_id") not in announced_done]
 
     first_or_pending = (not prev) or bool(prev.get("pending_notice"))
-    cap_changed = bool(prev) and (
-        prev.get("state") != prof.state or prev.get("model_id") != prof.model_id
-        or prev.get("tier") != prof.tier or prev.get("ctx") != prof.context_length
-    )
+    cap_changed = bool(prev) and (prev.get("state"), prev.get("model_id"), prev.get("tier"), prev.get("ctx")) != (prof.state, prof.model_id, prof.tier, prof.context_length)
     compacted = delta["compacted"] or bool(prev.get("pending_compaction"))
 
-    cur_step = payload.get("initialNumSteps")
-    last_step = prev.get("last_notified_step")
+    cur_step, last_step = payload.get("initialNumSteps"), prev.get("last_notified_step")
     last_notified_at = float(prev.get("last_notified_at") or 0.0)
     inv_since = int(prev.get("invocations_since_notice") or 0) + 1
-    raw_in = prev.get("invocations_since_nudge")
-    inv_nudge = 999 if raw_in is None else int(raw_in) + 1
-
+    inv_nudge = 999 if prev.get("invocations_since_nudge") is None else int(prev["invocations_since_nudge"]) + 1
     step_due = cur_step is not None and last_step is not None and (int(cur_step) - int(last_step)) >= STEP_CADENCE
-    inv_due = (cur_step is None) and (inv_since >= 25)
     time_due = (last_notified_at > 0.0) and ((now - last_notified_at) >= IDLE_RENOTIFY_S)
-    drift_due = (step_due or inv_due or time_due) if prof.state == "ONLINE_READY" else time_due
+    drift_due = (step_due or ((cur_step is None) and inv_since >= 25) or time_due) if prof.state == "ONLINE_READY" else time_due
 
     gpu_busy = any(j.get("status") in {"queued", "running"} for j in live_jobs) or bool(sess.get("recent_failure"))
     cooldown_inv = 20 * (2 ** min(ignored_nudges, 2))
@@ -250,36 +294,29 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
     nudge_due = prof.state == "ONLINE_READY" and not gpu_busy and ((inv_nudge >= cooldown_inv and (missed_reads >= 3 or missed_drafts >= 2 or second_eyes_due)) or (delta["precommit_seen"] and second_eyes_due))
 
     steps: list[dict[str, Any]] = []
-    if first_or_pending or cap_changed or compacted or drift_due or nudge_due:
-        job_sfx = ""
-        if live_jobs:
-            job_sfx = " | Uncollected sprint jobs: " + ", ".join(f"{j['job_id']} ({j['kind']}:{j['status']})" for j in live_jobs[:4])
+    if first_or_pending or cap_changed or compacted or newly_done or drift_due or nudge_due:
+        job_sfx = (" | Uncollected sprint jobs: " + ", ".join(f"{j['job_id']} ({j['kind']}:{j['status']})" for j in live_jobs[:4])) if live_jobs else ""
         if prof.state != "ONLINE_READY":
-            msg = (
-                f"APPRENTICE={prof.state} ({prof.backend} at {prof.api_url}). "
-                "Surface inside `### ▪ Project State Ledger` (`**Apprentice**` field) — "
-                "start/load your local model or ask user confirmation before `apprentice_runtime(user_confirmed=True)`."
-            )
+            msg = f"APPRENTICE={prof.state} ({prof.backend} at {prof.api_url}). Surface inside `### ▪ Project State Ledger` (`**Apprentice**` field) — start/load your local model or ask user confirmation before `apprentice_runtime(user_confirmed=True)`."
         elif compacted:
             bt = sess.get("by_tool") or {}
-            msg = (
-                f"APPRENTICE={ledger_line} [read:{bt.get('read', 0)} draft:{bt.get('draft', 0)} review:{bt.get('review', 0)}]{job_sfx}. "
-                f"[COMPACTION RE-SYNC] {_build_routing_hint(prof.tier, prof.max_slots)} "
-                "Always report these exact Session counts in `### ▪ Project State Ledger` (`**Apprentice**`)."
-            )
+            msg = f"APPRENTICE={ledger_line} [read:{bt.get('read', 0)} draft:{bt.get('draft', 0)} review:{bt.get('review', 0)}]{job_sfx}. [COMPACTION RE-SYNC] {_build_routing_hint(prof.tier, prof.max_slots)} Always report these exact Session counts in `### ▪ Project State Ledger` (`**Apprentice**`)."
         elif first_or_pending or cap_changed:
-            msg = (
-                f"APPRENTICE={ledger_line}{job_sfx}. {_build_routing_hint(prof.tier, prof.max_slots)} "
-                "Always include `**Apprentice**` inside `### ▪ Project State Ledger` from this Session line."
-            )
+            msg = f"APPRENTICE={ledger_line}{job_sfx}. {_build_routing_hint(prof.tier, prof.max_slots)} Always include `**Apprentice**` inside `### ▪ Project State Ledger` from this Session line."
+        elif newly_done:
+            done_txt = ", ".join(f"{j['job_id']} ({j['kind']}:{j['status']})" for j in newly_done[:4])
+            msg = f"[APPRENTICE READY] Uncollected sprint job(s) finished: {done_txt}. Call `apprentice_runtime(action='collect')` to retrieve."
+            if second_eyes_due and delta["precommit_seen"] and not gpu_busy:
+                msg += f" [APPRENTICE SECOND-EYES] {len(code_files)} modified code file(s) unreviewed — launch `apprentice_review(repo=..., async_job=True)` before committing."
+                code_files.clear()
         elif nudge_due and not drift_due:
             if second_eyes_due:
                 msg = f"[APPRENTICE SECOND-EYES] {len(code_files)} modified code file(s) with 0 reviews (Tier {prof.tier} idle). Launch `apprentice_review(repo=..., async_job=True)` before committing."
                 code_files.clear()
             else:
                 r_hint = "offload 1 file via `apprentice_read`" if prof.tier == "S" else f"batch <= {prof.max_slots} files via `apprentice_read` (`async_job=True` for more)"
-                hints = ([r_hint] if missed_reads >= 3 else []) + (["offload scripts/tests via `apprentice_draft`"] if missed_drafts >= 2 else [])
-                parts = ([f"{missed_reads} wide (>=4KB, >90L) native reads"] if missed_reads >= 3 else []) + ([f"{missed_drafts} native scratch scripts"] if missed_drafts >= 2 else [])
+                hints = ([r_hint] if missed_reads >= 3 else []) + (["offload >=80L standalone scripts/tests via `apprentice_draft(async_job=True)`"] if missed_drafts >= 2 else [])
+                parts = ([f"{missed_reads} wide (>=4KB, >90L) native reads"] if missed_reads >= 3 else []) + ([f"{missed_drafts} native >=80L standalone drafts"] if missed_drafts >= 2 else [])
                 msg = f"[APPRENTICE NUDGE] {' & '.join(parts)} while ONLINE_READY (Tier {prof.tier}): {' and '.join(hints)}."
                 missed_reads = missed_drafts = 0
             ignored_nudges += 1
@@ -287,37 +324,33 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
         else:
             msg = f"APPRENTICE={ledger_line}{job_sfx}. Keep >=4KB reads/drafts offloaded & surface Session counts in Ledger."
             if missed_reads >= 3 and not gpu_busy:
-                missed_reads = 0
-                ignored_nudges += 1
-                inv_nudge = 0
+                missed_reads, ignored_nudges, inv_nudge = 0, ignored_nudges + 1, 0
+        if prof.state == "ONLINE_READY" and newly_done:
+            announced_done.update(j["job_id"] for j in newly_done if j.get("job_id"))
         steps.append({"systemMessage": {"systemMessage": msg}})
-        last_notified_at = now
+        last_notified_at, inv_since = now, 0
         if cur_step is not None:
             last_step = int(cur_step)
-        inv_since = 0
 
-    _save_state(
-        conv_id,
-        {
-            "session_started_at": started_at, "state": prof.state, "model_id": prof.model_id,
-            "tier": prof.tier, "ctx": prof.context_length, "pending_notice": False, "pending_compaction": False,
-            "last_notified_at": last_notified_at, "last_notified_step": last_step,
-            "invocations_since_notice": inv_since, "invocations_since_nudge": inv_nudge,
-            "missed_reads": missed_reads, "missed_drafts": missed_drafts, "ignored_nudges": ignored_nudges,
-            "unreviewed_code_files": sorted(code_files)[-32:], "transcript_offset": delta["new_offset"], "updated_at": now,
-        },
-    )
+    _save_state(conv_id, {
+        "session_started_at": started_at, "state": prof.state, "model_id": prof.model_id,
+        "tier": prof.tier, "ctx": prof.context_length, "pending_notice": False, "pending_compaction": False,
+        "last_notified_at": last_notified_at, "last_notified_step": last_step,
+        "invocations_since_notice": inv_since, "invocations_since_nudge": inv_nudge,
+        "missed_reads": missed_reads, "missed_drafts": missed_drafts, "ignored_nudges": ignored_nudges,
+        "unreviewed_code_files": sorted(code_files)[-32:], "mapped_files": sorted(mapped_files)[-32:],
+        "announced_done_jobs": sorted(announced_done)[-32:], "transcript_offset": delta["new_offset"], "updated_at": now,
+    })
     return {"injectSteps": steps} if steps else {}
 
 
 def run_hook_cli() -> int:
     """Read hook JSON from stdin and emit minimal compliant JSON to stdout."""
-    raw = sys.stdin.read().strip()
     try:
+        raw = sys.stdin.read().strip()
         payload = json.loads(raw) if raw else {}
     except json.JSONDecodeError:
         payload = {}
-    out = evaluate_hook_event(payload if isinstance(payload, dict) else {})
-    sys.stdout.write(json.dumps(out) + "\n")
+    sys.stdout.write(json.dumps(evaluate_hook_event(payload if isinstance(payload, dict) else {})) + "\n")
     sys.stdout.flush()
     return 0

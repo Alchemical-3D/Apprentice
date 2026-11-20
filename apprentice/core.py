@@ -71,7 +71,7 @@ DRAFT_SYSTEM_PROMPT = (
     "Return ONLY ONE complete fenced code block (```python ... ``` or matching target file type) "
     "with zero extra prose outside the fence. "
     "Use ONLY imports, symbols, and signatures verified in the provided context or Python stdlib. "
-    "Never add real wall-clock sleeps in self-tests."
+    "Follow stated framework, isolation constraints, and acceptance cases strictly; never add real wall-clock sleeps in self-tests."
 )
 
 REVIEW_SYSTEM_PROMPT = (
@@ -479,76 +479,70 @@ def _execute_draft(
         return {"status": "handoff_to_cloud", "reason": plan.handoff_reason}
 
     t0 = time.perf_counter()
+    dropped_slices = [s for ch in plan.chunks[1:] for s in ch.slices] if len(plan.chunks) > 1 else []
     user_msg = f"TARGET FILE: {safe_name}\nTASK: {prompt}\n"
     if plan.chunks and plan.chunks[0].text:
         user_msg += f"\nREFERENCE CONTEXT:\n{plan.chunks[0].text}\n"
 
-    comp = chat_completion(
-        profile,
-        system_prompt=DRAFT_SYSTEM_PROMPT,
-        user_prompt=user_msg,
-        max_tokens=plan.max_output_tokens,
-        deep=False,
-        timeout_s=60.0,
-    )
+    avail_out = max(plan.max_output_tokens, profile.context_length - plan.est_input_tokens - 1024)
+    draft_max_out = min(4096, avail_out, max(plan.max_output_tokens, int(profile.context_length * 0.10))) if profile.tier in {"M", "L"} else plan.max_output_tokens
+    in_tok = plan.chunks[0].est_tokens if plan.chunks else plan.est_input_tokens
+    draft_to = max(60.0, min(210.0, (in_tok / max(50.0, profile.pp_tok_s)) + (draft_max_out / max(5.0, profile.tg_tok_s)) * 1.35 + 20.0))
+    try:
+        comp = chat_completion(
+            profile, system_prompt=DRAFT_SYSTEM_PROMPT, user_prompt=user_msg,
+            max_tokens=draft_max_out, deep=False, timeout_s=draft_to,
+        )
+    except Exception as exc:
+        st = "timeout" if "timed out" in str(exc).lower() else "error"
+        record_telemetry_event({"tool": "draft", "status": st, "deep": False, "tier": profile.tier, "model_id": profile.model_id})
+        return {"status": st, "error": str(exc), "retry_hint": RETRY_HINT}
+    last_comp_tok, last_finish = int(comp.get("completion_tokens") or 0), str(comp.get("finish_reason") or "")
     code_text = extract_fenced_code(comp["content"])
     out_path.write_text(code_text, encoding="utf-8")
     validation = validate_staged_file(out_path, smoke_cmd=smoke_cmd, repo_root=repo_root)
 
-    # Single fast self-heal pass ONLY if syntax or smoke check failed
-    healed = False
+    # Single fast self-heal pass ONLY if syntax or smoke check failed (re-attaching spec + slice when ctx permits)
+    healed, heal_err = False, ""
     if not validation["syntax_ok"] or (validation["smoke"] and not validation["smoke"]["ok"]):
         err_detail = validation["syntax_error"] or (validation["smoke"] or {}).get("stderr") or "smoke failed"
-        fix_prompt = (
-            f"Fix the error in `{safe_name}` and return ONLY ONE complete fenced code block.\n"
-            f"ERROR:\n{err_detail}\n\n"
-            f"PREVIOUS CODE:\n```\n{code_text}\n```"
-        )
-        comp2 = chat_completion(
-            profile,
-            system_prompt=DRAFT_SYSTEM_PROMPT,
-            user_prompt=fix_prompt,
-            max_tokens=plan.max_output_tokens,
-            deep=False,
-            timeout_s=45.0,
-        )
-        code_text = extract_fenced_code(comp2["content"])
-        out_path.write_text(code_text, encoding="utf-8")
-        validation = validate_staged_file(out_path, smoke_cmd=smoke_cmd, repo_root=repo_root)
-        healed = bool(validation["syntax_ok"] and (not validation["smoke"] or validation["smoke"]["ok"]))
+        fit_ctx = bool(plan.chunks and plan.chunks[0].text and (plan.chunks[0].est_tokens + estimate_tokens(code_text, code_heavy=True) + draft_max_out + 512) <= profile.context_length)
+        ctx_ref = f"\nREFERENCE CONTEXT:\n{plan.chunks[0].text}\n" if fit_ctx else "\n"
+        fix_prompt = f"Fix the error in `{safe_name}` and return ONLY ONE complete fenced code block.\nORIGINAL TASK: {prompt}\nERROR:\n{err_detail}{ctx_ref}PREVIOUS CODE:\n```\n{code_text}\n```"
+        try:
+            comp2 = chat_completion(
+                profile, system_prompt=DRAFT_SYSTEM_PROMPT, user_prompt=fix_prompt,
+                max_tokens=draft_max_out, deep=False, timeout_s=draft_to,
+            )
+            last_comp_tok, last_finish = int(comp2.get("completion_tokens") or 0), str(comp2.get("finish_reason") or "")
+            code_text = extract_fenced_code(comp2["content"])
+            out_path.write_text(code_text, encoding="utf-8")
+            validation = validate_staged_file(out_path, smoke_cmd=smoke_cmd, repo_root=repo_root)
+            healed = bool(validation["syntax_ok"] and (not validation["smoke"] or validation["smoke"]["ok"]))
+        except Exception as exc:
+            heal_err = str(exc)
 
     elapsed_s = round(time.perf_counter() - t0, 3)
     draft_ok = bool(validation["syntax_ok"] and (not validation["smoke"] or validation["smoke"]["ok"]))
     saved_tok = max(0, estimate_tokens(code_text, code_heavy=True) + plan.est_input_tokens // 2)
-
-    record_telemetry_event(
-        {
-            "tool": "draft",
-            "status": "ok" if draft_ok else "needs_review",
-            "deep": False,
-            "tier": profile.tier,
-            "model_id": profile.model_id,
-            "elapsed_s": elapsed_s,
-            "cloud_tokens_saved_est": saved_tok,
-            "verified_count": 1 if draft_ok else 0,
-            "flagged_count": 0 if draft_ok else 1,
-        }
-    )
-
-    return {
-        "status": "ok" if draft_ok else "needs_review",
-        "staged_path": str(out_path),
-        "bytes": len(code_text.encode("utf-8")),
-        "lines": len(code_text.splitlines()),
-        "healed": healed,
-        "validation": validation,
-        "metrics": {
-            "elapsed_s": elapsed_s,
-            "cloud_tokens_saved_est": saved_tok,
-            "model_id": profile.model_id,
-            "tier": profile.tier,
-        },
+    record_telemetry_event({
+        "tool": "draft", "status": "ok" if draft_ok else "needs_review", "deep": False,
+        "tier": profile.tier, "model_id": profile.model_id, "elapsed_s": elapsed_s,
+        "cloud_tokens_saved_est": saved_tok, "verified_count": 1 if draft_ok else 0, "flagged_count": 0 if draft_ok else 1,
+    })
+    out: dict[str, Any] = {
+        "status": "ok" if draft_ok else "needs_review", "staged_path": str(out_path),
+        "bytes": len(code_text.encode("utf-8")), "lines": len(code_text.splitlines()),
+        "healed": healed, "validation": validation,
+        "metrics": {"elapsed_s": elapsed_s, "cloud_tokens_saved_est": saved_tok, "model_id": profile.model_id, "tier": profile.tier},
     }
+    if heal_err:
+        out["heal_error"] = heal_err
+    if last_finish == "length" or last_comp_tok >= max(64, draft_max_out - 8):
+        out["output_truncated"] = True
+    if dropped_slices:
+        out["context_truncated"], out["dropped_slices"] = True, dropped_slices
+    return out
 
 
 def run_draft(
@@ -559,7 +553,7 @@ def run_draft(
     repo: str | None = None,
     staging_dir: str | None = None,
     smoke_cmd: list[str] | str | None = None,
-    async_job: bool = False,
+    async_job: bool = True,
     api_url: str | None = None,
 ) -> dict[str, Any]:
     """Draft isolated scratch code/tests/snippets with automatic syntax & smoke checks."""

@@ -56,19 +56,20 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "apprentice_draft",
         "description": (
-            "Draft isolated scratch code, tests, fixtures, or templates outside live repos with "
-            "automatic syntax check + optional smoke command."
+            "Draft paired >=80-line standalone tests, fixtures, templates, or scratch scripts outside live repos "
+            "(`async_job=True` default) with syntax + optional smoke check. Use a 4-point Mini-Contract: "
+            "#L interface+style slices, hard constraints, numbered cases, and smoke_cmd."
         ),
         "inputSchema": {
             "type": "object",
             "required": ["target_file", "prompt"],
             "properties": {
                 "target_file": {"type": "string", "description": "Output filename (staged safely in isolated staging_dir)."},
-                "prompt": {"type": "string", "description": "Concise specification of the code/artifact to draft."},
-                "context_files": {"type": "array", "items": {"type": "string"}, "description": "Reference files or `#L` signature slices."},
+                "prompt": {"type": "string", "description": "Mini-Contract spec: hard constraints (framework/isolation) + numbered acceptance cases."},
+                "context_files": {"type": "array", "items": {"type": "string"}, "description": "Compact `#L` interface slices + short style header (fits 1 chunk)."},
                 "repo": {"type": "string", "description": "Optional repository root for relative context_files and PYTHONPATH."},
-                "smoke_cmd": {"description": "Optional smoke test args (string or array, e.g. `['--self-test']`)."},
-                "async_job": {"type": "boolean", "default": False},
+                "smoke_cmd": {"description": "Deterministic smoke check args (e.g. `['-m', 'unittest']` or `['--self-test']`)."},
+                "async_job": {"type": "boolean", "default": True},
             },
         },
     },
@@ -136,7 +137,7 @@ def dispatch_tool_call(name: str, arguments: dict[str, Any] | None) -> dict[str,
             repo=args.get("repo"),
             staging_dir=args.get("staging_dir"),
             smoke_cmd=args.get("smoke_cmd"),
-            async_job=bool(args.get("async_job", False)),
+            async_job=bool(args.get("async_job", True)),
         )
     if name == "apprentice_review":
         return run_review(
