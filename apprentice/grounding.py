@@ -119,10 +119,13 @@ def _normalize_ws(text: str) -> str:
     return " ".join(cleaned.split()).lower()
 
 
-def _quote_matches_in_order(quote: str, window_norm: str) -> tuple[bool, bool]:
+def _quote_matches_in_order(quote: str, window_norm: str, *, strip_md_bold: bool = False) -> tuple[bool, bool]:
     """Check exact contiguous match, or ordered verbatim match across `...` elided fragments."""
-    cleaned = re.sub(r"^\s*\d+:\s*", "", quote or "").strip()
+    cleaned = re.sub(r"^\s*(?:\d+:\s*)?(?:[+-](?![+-])\s*)?", "", quote or "").strip()
     q_norm = _normalize_ws(cleaned)
+    if strip_md_bold:
+        q_norm = q_norm.replace("**", "")
+        window_norm = window_norm.replace("**", "")
     if not q_norm:
         return False, False
     if q_norm in window_norm:
@@ -218,6 +221,9 @@ def verify_grounded_items(
             if ok_win:
                 entry["verified"] = True
                 entry["verify_note"] = "EXACT_ELIDED_SEGMENTS" if was_elided else "EXACT_ANCHOR_AND_QUOTE"
+            elif canonical_rel.lower().endswith(".md") and _quote_matches_in_order(quote, window_text, strip_md_bold=True)[0]:
+                entry["verified"] = True
+                entry["verify_note"] = "EXACT_MD_EMPHASIS_NORMALIZED"
             else:
                 # Auto-snap within ±3 lines if the exact quote shifted slightly
                 lo = max(1, s_ln - 3)

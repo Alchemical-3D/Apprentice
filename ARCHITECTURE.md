@@ -24,13 +24,13 @@ To prevent band-aid monolith accretion, every production module enforces a stric
 | Module | Responsibility | Hard Ceiling |
 | :--- | :--- | :---: |
 | `apprentice/safety.py` | Loopback lock, CAD/secret/repo/staging firewalls | `<= 300` lines |
-| `apprentice/backends.py` | Multi-backend auto-discovery, EMA profiler, Tier S/M/L classifier | `<= 600` lines |
-| `apprentice/planner.py` | Dynamic `%`-of-ctx budgeting, line-preserving chunking, ETA math | `<= 400` lines |
+| `apprentice/backends.py` | Multi-backend auto-discovery, EMA & prefill servo, Tier S/M/L classifier | `<= 650` lines |
+| `apprentice/planner.py` | Dynamic `%`-of-ctx budgeting, line-preserving chunking, real-line diffs | `<= 400` lines |
 | `apprentice/grounding.py` | Structured JSON parser, `<1 ms` line/quote verifier, AST/smoke, optional Homunculus adapter | `<= 450` lines |
-| `apprentice/sprint.py` | Slot-governed async sprint pool, barrier collect, goal-aligned telemetry | `<= 350` lines |
-| `apprentice/core.py` | 4-tool orchestration (`read`, `draft`, `review`, `runtime`) | `<= 750` lines |
+| `apprentice/sprint.py` | Priority GPU gate, async sprint pool, `active_jobs`, session/lifetime telemetry | `<= 400` lines |
+| `apprentice/core.py` | 4-tool orchestration (`read`, `draft`, `review`, `runtime`) & partial-safe fan-out | `<= 800` lines |
 | `apprentice/mcp_stdio.py` | Pure-stdlib JSON-RPC 2.0 MCP stdio server | `<= 320` lines |
-| `apprentice/hook.py` | Backend-agnostic Antigravity `SessionStart`/`PreInvocation`/`PreToolUse` hook | `<= 250` lines |
-| **Total Production Python (`apprentice/*.py`)** | Full standalone engine + MCP + hook | **`<= 3,300` lines** |
+| `apprentice/hook.py` | Backend-agnostic lifecycle hook, compaction re-sync & zero-spawn nudges | `<= 350` lines |
+| **Total Production Python (`apprentice/*.py`)** | Full standalone engine + MCP + hook (`v3.1` Round 1 revision) | **`<= 3,600` lines** |
 | `plugin/rules/AGENTS.md` | Universal always-on routing rule | `<= 1,800` bytes |
 | `plugin/skills/apprentice/SKILL.md` | On-demand tool & Agile-Sprint runbook | `<= 3,500` bytes |

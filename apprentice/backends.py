@@ -16,6 +16,7 @@ import os
 import re
 import shlex
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -62,9 +63,29 @@ class ModelProfile:
     samples: int = 0
     error: str | None = None
     loaded_models: list[str] | None = None
+    safe_chunk_tokens: int = 0
+    timeout_ceiling: int = 0
+    timeout_ceiling_at: float = 0.0
+    fast_streak: int = 0
+    effective_slots: int = 0
+    slot_stepdown_at: float = 0.0
+    recent_conc_timeouts: list[float] | None = None
 
     def cache_key(self) -> str:
         return f"{self.backend}|{self.model_id}|{self.context_length}"
+
+
+def get_effective_slots(profile: ModelProfile, *, deep: bool = False, now: float | None = None) -> int:
+    """Return active slot count (1 for deep; auto-recovers stepped-down slots after 15 min)."""
+    if deep:
+        return 1
+    ts = now if now is not None else time.time()
+    eff = profile.effective_slots if profile.effective_slots > 0 else profile.max_slots
+    if eff < profile.max_slots and profile.slot_stepdown_at > 0 and (ts - profile.slot_stepdown_at) >= 900.0:
+        profile.effective_slots = profile.max_slots
+        profile.slot_stepdown_at = 0.0
+        eff = profile.max_slots
+    return max(1, min(profile.max_slots, eff))
 
 
 def resolve_cache_dir() -> Path:
@@ -160,10 +181,8 @@ def classify_capability_tier(
     total_b, is_moe = parse_param_billions(model_id)
     ctx = max(2048, int(context_length))
 
-    # Tight context or compact dense models -> Tier S (focus on high-ROI lightwork)
-    if ctx <= 12288:
-        return "S"
-    if total_b is not None and total_b <= 9.0 and not is_moe:
+    # Tight context, compact dense models, or unknown <=16k aliases -> Tier S
+    if ctx <= 12288 or (total_b is not None and total_b <= 9.0 and not is_moe) or (total_b is None and ctx <= 16384):
         return "S"
 
     # Large dense models with big context -> Tier L
@@ -296,6 +315,14 @@ def discover_backend(
             break
         last_err = res["error"]
 
+    def _inactive(st: str, mid: str, err: str | None = None, loaded_m: list[str] | None = None) -> ModelProfile:
+        return ModelProfile(
+            backend=chosen_backend, api_url=chosen_url, state=st, model_id=mid,
+            context_length=env_ctx or 8192, tier="S", is_thinking_model=False,
+            pp_tok_s=TIER_SEED_DEFAULTS["S"]["pp_tok_s"], tg_tok_s=TIER_SEED_DEFAULTS["S"]["tg_tok_s"],
+            max_slots=1, allow_deep=False, error=err, loaded_models=loaded_m or [],
+        )
+
     if probe_res is None:
         checked = ", ".join(f"{b} ({u})" for b, u in candidates)
         err_summary = (
@@ -303,39 +330,12 @@ def discover_backend(
             if len(candidates) > 1
             else (last_err or f"Backend {chosen_backend} unreachable at {chosen_url}.")
         )
-        return ModelProfile(
-            backend=chosen_backend,
-            api_url=chosen_url,
-            state="OFFLINE",
-            model_id=pref_model or "none",
-            context_length=env_ctx or 8192,
-            tier="S",
-            is_thinking_model=False,
-            pp_tok_s=TIER_SEED_DEFAULTS["S"]["pp_tok_s"],
-            tg_tok_s=TIER_SEED_DEFAULTS["S"]["tg_tok_s"],
-            max_slots=1,
-            allow_deep=False,
-            error=err_summary,
-            loaded_models=[],
-        )
+        return _inactive("OFFLINE", pref_model or "none", err=err_summary)
 
     loaded: list[tuple[str, int | None]] = probe_res["loaded"]
     loaded_ids = [mid for mid, _ in loaded]
     if not loaded:
-        return ModelProfile(
-            backend=chosen_backend,
-            api_url=chosen_url,
-            state="UNLOADED",
-            model_id=pref_model or "none",
-            context_length=env_ctx or 8192,
-            tier="S",
-            is_thinking_model=False,
-            pp_tok_s=TIER_SEED_DEFAULTS["S"]["pp_tok_s"],
-            tg_tok_s=TIER_SEED_DEFAULTS["S"]["tg_tok_s"],
-            max_slots=1,
-            allow_deep=False,
-            loaded_models=[],
-        )
+        return _inactive("UNLOADED", pref_model or "none")
 
     selected_id, selected_ctx = loaded[0]
     if pref_model:
@@ -343,43 +343,24 @@ def discover_backend(
         if exact:
             selected_id, selected_ctx = exact[0]
         else:
-            return ModelProfile(
-                backend=chosen_backend,
-                api_url=chosen_url,
-                state="UNLOADED",
-                model_id=pref_model,
-                context_length=env_ctx or 8192,
-                tier="S",
-                is_thinking_model=False,
-                pp_tok_s=TIER_SEED_DEFAULTS["S"]["pp_tok_s"],
-                tg_tok_s=TIER_SEED_DEFAULTS["S"]["tg_tok_s"],
-                max_slots=1,
-                allow_deep=False,
-                error=f"Preferred model {pref_model!r} not loaded; loaded={loaded_ids}",
-                loaded_models=loaded_ids,
-            )
+            return _inactive("UNLOADED", pref_model, err=f"Preferred model {pref_model!r} not loaded; loaded={loaded_ids}", loaded_m=loaded_ids)
 
     live_ctx = int(selected_ctx or env_ctx or 8192)
     tier = classify_capability_tier(selected_id, live_ctx)
     seeds = TIER_SEED_DEFAULTS[tier]
     is_think = bool(THINKING_HINT_RE.search(selected_id))
+    env_slots = int(os.environ.get("APPRENTICE_SLOTS", "0") or "0")
+    max_slots = max(1, min(4, env_slots)) if env_slots > 0 else int(seeds["max_slots"])
 
     prof = ModelProfile(
-        backend=chosen_backend,
-        api_url=chosen_url,
-        state="ONLINE_READY",
-        model_id=selected_id,
-        context_length=live_ctx,
-        tier=tier,
-        is_thinking_model=is_think,
-        pp_tok_s=float(seeds["pp_tok_s"]),
-        tg_tok_s=float(seeds["tg_tok_s"]),
-        max_slots=int(seeds["max_slots"]),
-        allow_deep=bool(seeds["allow_deep"]),
-        loaded_models=loaded_ids,
+        backend=chosen_backend, api_url=chosen_url, state="ONLINE_READY",
+        model_id=selected_id, context_length=live_ctx, tier=tier,
+        is_thinking_model=is_think, pp_tok_s=float(seeds["pp_tok_s"]),
+        tg_tok_s=float(seeds["tg_tok_s"]), max_slots=max_slots,
+        allow_deep=bool(seeds["allow_deep"]), loaded_models=loaded_ids,
+        effective_slots=max_slots,
     )
 
-    # Apply learned EMA calibration if cached for this exact (backend, model, ctx)
     cached = _load_cached_profiles().get(prof.cache_key())
     if isinstance(cached, dict):
         prof.pp_tok_s = float(cached.get("pp_tok_s") or prof.pp_tok_s)
@@ -387,7 +368,34 @@ def discover_backend(
         prof.samples = int(cached.get("samples") or 0)
         if "is_thinking_model" in cached:
             prof.is_thinking_model = bool(cached["is_thinking_model"])
+        prof.safe_chunk_tokens = int(cached.get("safe_chunk_tokens") or 0)
+        prof.timeout_ceiling = int(cached.get("timeout_ceiling") or 0)
+        prof.timeout_ceiling_at = float(cached.get("timeout_ceiling_at") or 0.0)
+        prof.fast_streak = int(cached.get("fast_streak") or 0)
+        if cached.get("effective_slots"):
+            prof.effective_slots = max(1, min(prof.max_slots, int(cached["effective_slots"])))
+        prof.slot_stepdown_at = float(cached.get("slot_stepdown_at") or 0.0)
     return prof
+
+
+_PROFILE_CACHE_LOCK = threading.Lock()
+
+
+def _persist_profile(profile: ModelProfile) -> None:
+    with _PROFILE_CACHE_LOCK:
+        all_cached = _load_cached_profiles()
+        all_cached[profile.cache_key()] = {
+            "backend": profile.backend, "model_id": profile.model_id,
+            "context_length": profile.context_length, "tier": profile.tier,
+            "pp_tok_s": profile.pp_tok_s, "tg_tok_s": profile.tg_tok_s,
+            "is_thinking_model": profile.is_thinking_model, "samples": profile.samples,
+            "safe_chunk_tokens": profile.safe_chunk_tokens, "timeout_ceiling": profile.timeout_ceiling,
+            "timeout_ceiling_at": profile.timeout_ceiling_at, "fast_streak": profile.fast_streak,
+            "effective_slots": profile.effective_slots or profile.max_slots,
+            "slot_stepdown_at": profile.slot_stepdown_at,
+            "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        }
+        _save_cached_profiles(all_cached)
 
 
 def update_profile_ema(
@@ -397,34 +405,95 @@ def update_profile_ema(
     completion_tokens: int,
     elapsed_s: float,
     saw_thinking: bool = False,
+    workers: int = 1,
+    deep: bool = False,
+    now: float | None = None,
 ) -> ModelProfile:
-    """Continuously self-calibrate tg_tok_s (and thinking flag) via rolling EMA."""
-    if elapsed_s <= 0.1 or completion_tokens < 16:
+    """Self-calibrate tg/pp speed and prefill-isolated deadband chunk cap without ping-pong."""
+    if elapsed_s <= 0.1:
         return profile
-    # Approximate decode rate after subtracting estimated prefill time
-    est_prefill = max(0.0, prompt_tokens / max(50.0, profile.pp_tok_s))
-    decode_s = max(0.15, elapsed_s - min(est_prefill, elapsed_s * 0.65))
-    obs_tg = max(2.0, min(500.0, completion_tokens / decode_s))
-
-    alpha = 0.35 if profile.samples > 0 else 0.70
-    profile.tg_tok_s = round((1.0 - alpha) * profile.tg_tok_s + alpha * obs_tg, 2)
-    profile.samples += 1
+    ts = now if now is not None else time.time()
     if saw_thinking:
         profile.is_thinking_model = True
+    if not deep:
+        if elapsed_s < 15.0:
+            profile.fast_streak += 1
+            if profile.timeout_ceiling > 0 and profile.fast_streak >= 5:
+                profile.timeout_ceiling = 0
+                profile.timeout_ceiling_at = 0.0
+        else:
+            profile.fast_streak = 0
+    if workers > 1:
+        _persist_profile(profile)
+        return profile
 
-    all_cached = _load_cached_profiles()
-    all_cached[profile.cache_key()] = {
-        "backend": profile.backend,
-        "model_id": profile.model_id,
-        "context_length": profile.context_length,
-        "tier": profile.tier,
-        "pp_tok_s": profile.pp_tok_s,
-        "tg_tok_s": profile.tg_tok_s,
-        "is_thinking_model": profile.is_thinking_model,
-        "samples": profile.samples,
-        "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-    }
-    _save_cached_profiles(all_cached)
+    if completion_tokens >= 16:
+        pp_frac = 0.35 if completion_tokens >= 300 else 0.60
+        est_prefill = min(prompt_tokens / max(50.0, profile.pp_tok_s), elapsed_s * pp_frac)
+        decode_s = max(0.15, elapsed_s - est_prefill)
+        obs_tg = max(2.0, min(500.0, completion_tokens / decode_s))
+        alpha = 0.35 if profile.samples > 0 else 0.70
+        profile.tg_tok_s = round((1.0 - alpha) * profile.tg_tok_s + alpha * obs_tg, 2)
+        profile.samples += 1
+
+    # Prefill-isolated deadband servo (STANDARD only; Decode-Noise Gate holds cap when decode >= 60%)
+    if not deep:
+        est_dec_s = completion_tokens / max(5.0, profile.tg_tok_s)
+        if est_dec_s < elapsed_s * 0.60:
+            obs_prefill_s = elapsed_s - est_dec_s
+            if prompt_tokens >= 6000 and obs_prefill_s >= 4.0 and est_dec_s < elapsed_s * 0.50:
+                obs_pp = max(50.0, min(4000.0, prompt_tokens / obs_prefill_s))
+                profile.pp_tok_s = round(0.70 * profile.pp_tok_s + 0.30 * obs_pp, 1)
+            live_ctx = max(2048, profile.context_length)
+            max_out = min(2048, max(512 if live_ctx < 8192 else 1024, int(live_ctx * 0.18)))
+            in_budget = max(1024, live_ctx - max_out - max(512, int(live_ctx * 0.10)) - 320)
+            cur_cap = profile.safe_chunk_tokens or (in_budget if live_ctx <= 16384 else min(in_budget, max(2048, int(profile.pp_tok_s * 20))))
+            if obs_prefill_s > 22.0:
+                implied = int(prompt_tokens * (15.0 / obs_prefill_s))
+                profile.safe_chunk_tokens = max(2048, min(in_budget, int(0.70 * cur_cap + 0.30 * implied)))
+            elif obs_prefill_s < 10.0 and prompt_tokens >= int(0.75 * cur_cap) and profile.samples >= 1:
+                factor = 1.60 if (obs_prefill_s < 8.0 and profile.samples <= 2) else 1.20
+                grown = int(cur_cap * factor)
+                if profile.timeout_ceiling > 0 and (ts - profile.timeout_ceiling_at) < 900.0:
+                    grown = min(grown, profile.timeout_ceiling)
+                profile.safe_chunk_tokens = max(2048, min(in_budget, grown))
+    _persist_profile(profile)
+    return profile
+
+
+def record_profile_timeout(
+    profile: ModelProfile,
+    *,
+    prompt_tokens: int,
+    elapsed_s: float = 60.0,
+    workers: int = 1,
+    now: float | None = None,
+) -> ModelProfile:
+    """Staged timeout backoff: preserves --parallel 2 on oversized timeouts; steps down on slot contention."""
+    ts = now if now is not None else time.time()
+    profile.fast_streak = 0
+    live_ctx = max(2048, profile.context_length)
+    max_out = min(2048, max(512 if live_ctx < 8192 else 1024, int(live_ctx * 0.18)))
+    in_budget = max(1024, live_ctx - max_out - max(512, int(live_ctx * 0.10)) - 320)
+    cur_cap = profile.safe_chunk_tokens or (in_budget if live_ctx <= 16384 else min(in_budget, max(2048, int(profile.pp_tok_s * 20))))
+
+    if workers > 1:
+        recent = [t for t in (profile.recent_conc_timeouts or []) if (ts - t) <= 600.0]
+        recent.append(ts)
+        profile.recent_conc_timeouts = recent
+        if prompt_tokens <= int(0.75 * cur_cap) or len(recent) >= 2:
+            profile.effective_slots = 1
+            profile.slot_stepdown_at = ts
+            if prompt_tokens <= int(0.75 * cur_cap):
+                _persist_profile(profile)
+                return profile
+
+    ceil_tok = max(2048, int(prompt_tokens * 0.85))
+    profile.timeout_ceiling = min(profile.timeout_ceiling, ceil_tok) if profile.timeout_ceiling > 0 else ceil_tok
+    profile.timeout_ceiling_at = ts
+    implied_25s = max(2048, int(prompt_tokens * (25.0 / max(30.0, elapsed_s))))
+    profile.safe_chunk_tokens = max(2048, min(profile.timeout_ceiling, int(cur_cap * 0.50), implied_25s))
+    _persist_profile(profile)
     return profile
 
 
@@ -437,6 +506,7 @@ def chat_completion(
     deep: bool = False,
     temperature: float = 0.1,
     timeout_s: float = 120.0,
+    workers: int = 1,
 ) -> dict[str, Any]:
     """Execute one OpenAI-compatible chat completion and self-calibrate EMA speed."""
     if profile.state != "ONLINE_READY":
@@ -472,22 +542,20 @@ def chat_completion(
     content = str(msg.get("content") or "")
     reasoning = str(msg.get("reasoning_content") or "")
     finish_reason = str((choices[0].get("finish_reason") if choices else None) or "unknown")
-    saw_think = bool(reasoning) or ("<think>" in content)
+    usage = raw.get("usage") or {}
+    r_tok = int(((usage.get("completion_tokens_details") or {}).get("reasoning_tokens")) or 0)
+    saw_think = bool(reasoning) or ("<think>" in content) or r_tok > 0
 
     # Strip <think>...</think> wrappers if a server leaks them into content
     if "<think>" in content and "</think>" in content:
         content = re.sub(r"<think>.*?</think>", "", content, flags=re.DOTALL).strip()
 
-    usage = raw.get("usage") or {}
     p_tok = int(usage.get("prompt_tokens") or 0)
     c_tok = int(usage.get("completion_tokens") or 0)
     if p_tok > 0 and c_tok > 0:
         update_profile_ema(
-            profile,
-            prompt_tokens=p_tok,
-            completion_tokens=c_tok,
-            elapsed_s=elapsed_s,
-            saw_thinking=saw_think,
+            profile, prompt_tokens=p_tok, completion_tokens=c_tok,
+            elapsed_s=elapsed_s, saw_thinking=saw_think, workers=workers, deep=deep,
         )
 
     return {
@@ -501,9 +569,13 @@ def chat_completion(
 
 
 def calibrate_profile(profile: ModelProfile) -> dict[str, Any]:
-    """Run a tiny 1-shot micro-probe to measure real decode speed & thinking behavior."""
+    """Run a tiny 1-shot micro-probe to measure real decode speed & reset stale backoff locks."""
     if profile.state != "ONLINE_READY":
         return {"ok": False, "error": f"Backend is {profile.state}", "profile": asdict(profile)}
+    profile.timeout_ceiling = 0
+    profile.timeout_ceiling_at = 0.0
+    profile.effective_slots = profile.max_slots
+    profile.slot_stepdown_at = 0.0
     res = chat_completion(
         profile,
         system_prompt="Reply concisely with a JSON list of 20 integers.",

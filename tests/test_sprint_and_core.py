@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from apprentice.core import run_draft, run_read, run_review, run_runtime
-from apprentice.sprint import summarize_goal_metrics
+from apprentice.sprint import SprintManager, parse_utc_iso, read_live_active_jobs, summarize_goal_metrics
 
 
 class _EndToEndMockLLM:
@@ -196,10 +196,61 @@ class TestSprintAndCore(unittest.TestCase):
         self.assertGreaterEqual(metrics["calls"], 1)
         self.assertEqual(metrics["verified_pct"], 100.0)
 
-        # Status surfaces clean ledger line
+        # Status surfaces clean ledger line + session_ledger_line
         st = run_runtime(action="status", api_url=self.mock.api_url)
         self.assertIn("ONLINE_READY", st["ledger_line"])
         self.assertIn("Tier M", st["ledger_line"])
+        self.assertIn("Session:", st["session_ledger_line"])
+
+    def test_round1_priority_gate_dst_utc_and_zombie_active_jobs(self) -> None:
+        # 1) DST-safe UTC parsing (winter vs summer exact 181*86400s)
+        t_win = parse_utc_iso("2026-01-15T12:00:00Z")
+        t_sum = parse_utc_iso("2026-07-15T12:00:00Z")
+        self.assertIsNotNone(t_win)
+        self.assertIsNotNone(t_sum)
+        assert t_win is not None and t_sum is not None
+        self.assertEqual(int(t_sum - t_win), 181 * 86400)
+
+        # 2) Priority gate puts foreground sync (priority=0) ahead of queued async (priority=1)
+        mgr = SprintManager()
+        order: list[str] = []
+        ok, _ = mgr.acquire_gpu_batch(priority=1, is_deep=False, timeout_s=1.0)
+        self.assertTrue(ok)
+
+        def _waiter(prio: int, tag: str) -> None:
+            got, _ = mgr.acquire_gpu_batch(priority=prio, is_deep=False, timeout_s=2.0)
+            if got:
+                order.append(tag)
+                mgr.release_gpu_batch()
+
+        t_bg = threading.Thread(target=_waiter, args=(1, "async"))
+        t_fg = threading.Thread(target=_waiter, args=(0, "sync"))
+        t_bg.start()
+        time.sleep(0.02)
+        t_fg.start()
+        time.sleep(0.02)
+        mgr.release_gpu_batch()
+        t_bg.join(2.0)
+        t_fg.join(2.0)
+        self.assertEqual(order, ["sync", "async"])
+
+        # 3) Zombie pruning drops collected, expired, and dead-PID jobs
+        aj = Path(os.environ["APPRENTICE_CACHE_DIR"]) / "active_jobs.json"
+        aj.parent.mkdir(parents=True, exist_ok=True)
+        now = 5000.0
+        aj.write_text(
+            json.dumps(
+                [
+                    {"job_id": "SPR-live", "kind": "review", "status": "done", "pid": os.getpid(), "updated_at": now - 5, "collected": False},
+                    {"job_id": "SPR-done", "kind": "review", "status": "done", "pid": os.getpid(), "updated_at": now - 5, "collected": True},
+                    {"job_id": "SPR-old", "kind": "draft", "status": "running", "pid": os.getpid(), "updated_at": now - 900, "collected": False},
+                    {"job_id": "SPR-dead", "kind": "read", "status": "running", "pid": 99999999, "updated_at": now - 5, "collected": False},
+                ]
+            ),
+            encoding="utf-8",
+        )
+        live = read_live_active_jobs(now=now)
+        self.assertEqual([j["job_id"] for j in live], ["SPR-live"])
 
 
 if __name__ == "__main__":

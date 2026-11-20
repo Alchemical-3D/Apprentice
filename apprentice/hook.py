@@ -1,13 +1,12 @@
-"""Lightweight, backend-agnostic Antigravity lifecycle hook for Apprentice v3.0.
+"""Lightweight, backend-agnostic lifecycle hook for Apprentice v3.0.
 
 Handles:
-  - `SessionStart`: Marks Turn-1 notice pending (zero pre-prompt noise).
-  - `PreInvocation`: Fast (<150ms) auto-discovery across LM Studio / Ollama /
-    llama.cpp; injects concise Turn-1 / state-transition guidance with live
-    model, discovered Tier S/M/L, and goal metrics (Calls, Saved tokens, Median s).
-  - `PreToolUse` (`run_command`): Blocks ONLY raw loopback inference HTTP calls
-    (e.g., `curl http://127.0.0.1:1234/v1/chat/completions`) so Apprentice safety
-    firewalls apply — never false-blocking normal Python/git developer commands.
+  - `SessionStart`: Sticky `session_started_at` + Turn-1 / compaction re-sync trigger.
+  - `PreInvocation`: Fast (<150ms) auto-discovery across LM Studio / Ollama / llama.cpp;
+    session-only Ledger surface; model/tier swap re-sync; spoof-proof incremental JSONL
+    compaction & zero-spawn offload/Second-Eyes nudge detection with GPU-busy suppression
+    and exponential backoff.
+  - `PreToolUse` (`run_command`): Blocks ONLY raw loopback inference HTTP calls.
 """
 from __future__ import annotations
 
@@ -21,9 +20,16 @@ from pathlib import Path
 from typing import Any
 
 from .backends import discover_backend, resolve_cache_dir
-from .sprint import format_ledger_status_line, summarize_goal_metrics
+from .sprint import format_ledger_status_line, read_live_active_jobs, summarize_goal_metrics
 
 IDLE_RENOTIFY_S = 900.0
+STEP_CADENCE = 80
+MAX_TAIL_SCAN_BYTES = 512 * 1024
+COMPACTION_TYPES = frozenset({"CHECKPOINT", "compact_boundary"})
+READ_TOOLS = frozenset({"read_file", "Read", "view_file"})
+WRITE_TOOLS = frozenset({"write_file", "Write"})
+EDIT_TOOLS = frozenset({"edit_file", "Edit", "write_file", "Write"})
+APPRENTICE_TOOLS = frozenset({"apprentice_read", "apprentice_draft", "apprentice_review"})
 RAW_LOOPBACK_INFERENCE_RE = re.compile(
     r"\b(?:curl|wget|http|xh)\b[^\n]*(?:127\.0\.0\.1|localhost|\[::1\]):(?:1234|11434|8080)",
     re.IGNORECASE,
@@ -57,24 +63,128 @@ def _save_state(conv_id: str, data: dict[str, Any]) -> None:
         pass
 
 
+def _clean_arg(val: Any) -> str:
+    s = str(val or "").strip()
+    return s[1:-1] if len(s) >= 2 and s[0] == '"' and s[-1] == '"' else s
+
+
+def _int_arg(val: Any) -> int | None:
+    s = _clean_arg(val)
+    try:
+        return int(s) if s else None
+    except ValueError:
+        return None
+
+
+def _is_code_repo_path(fp: str) -> bool:
+    norm = fp.replace("\\", "/")
+    return bool(norm) and not any(k in norm for k in ("/scratch/", "/memory/", "/.cache/", "/.system_generated/"))
+
+
+def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) -> dict[str, Any]:
+    """Incremental JSONL scan (<0.3ms) for compaction, wide native reads, scratch drafts, & repo edits."""
+    out: dict[str, Any] = {
+        "compacted": False, "new_offset": prev_offset, "wide_reads": 0, "scratch_drafts": 0,
+        "code_edits": [], "precommit_seen": False, "committed": False, "apprentice_used": False, "review_used": False,
+    }
+    if not transcript_path:
+        return out
+    p = Path(transcript_path)
+    try:
+        size = p.stat().st_size
+    except OSError:
+        return out
+    if size < prev_offset:
+        out["compacted"] = True
+        out["new_offset"] = size
+        return out
+    if size == prev_offset:
+        return out
+
+    start_off = prev_offset if (size - prev_offset) <= MAX_TAIL_SCAN_BYTES else max(0, size - MAX_TAIL_SCAN_BYTES)
+    new_offset = start_off
+    try:
+        with p.open("rb") as fh:
+            fh.seek(start_off)
+            if start_off > prev_offset:
+                fh.readline()
+                new_offset = fh.tell()
+            while True:
+                line_start = fh.tell()
+                raw = fh.readline()
+                if not raw:
+                    break
+                if not raw.endswith(b"\n"):
+                    new_offset = line_start
+                    break
+                new_offset = fh.tell()
+                is_comp = (b"CHECKPOINT" in raw) or (b"compact_boundary" in raw)
+                is_tc = (b'"tool_calls"' in raw) and (b'"PLANNER_RESPONSE"' in raw)
+                if not (is_comp or is_tc):
+                    continue
+                try:
+                    obj = json.loads(raw.decode("utf-8", errors="replace"))
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(obj, dict):
+                    continue
+                tp = obj.get("type")
+                if tp in COMPACTION_TYPES:
+                    out["compacted"] = True
+                if tp != "PLANNER_RESPONSE":
+                    continue
+                for tc in obj.get("tool_calls") or []:
+                    name = str(tc.get("name") or "")
+                    args = tc.get("args") or {}
+                    tname = _clean_arg(args.get("ToolName")) if name == "call_mcp_tool" else name
+                    if tname in APPRENTICE_TOOLS or "apprentice_" in tname:
+                        out["apprentice_used"] = True
+                        if "review" in tname:
+                            out["review_used"] = True
+                    elif name in READ_TOOLS:
+                        fp = _clean_arg(args.get("Path") or args.get("file_path"))
+                        if "pre-commit-gate" in fp:
+                            out["precommit_seen"] = True
+                        if fp and os.path.exists(fp) and os.path.getsize(fp) >= 4096:
+                            sl, el = _int_arg(args.get("StartLine") or args.get("offset")), _int_arg(args.get("EndLine"))
+                            span = (el - sl + 1) if (sl is not None and el is not None) else 9999
+                            if span > 90:
+                                out["wide_reads"] += 1
+                    elif name in EDIT_TOOLS:
+                        fp = _clean_arg(args.get("Path") or args.get("file_path"))
+                        if name in WRITE_TOOLS and "/scratch/" in fp.replace("\\", "/") and fp.endswith((".py", ".sh")):
+                            out["scratch_drafts"] += 1
+                        elif _is_code_repo_path(fp):
+                            out["code_edits"].append(fp)
+                    elif name == "run_command":
+                        cmd = _clean_arg(args.get("CommandLine"))
+                        if "git " in cmd and " commit " in cmd:
+                            out["committed"] = True
+                        elif "git " in cmd and " add " in cmd:
+                            out["precommit_seen"] = True
+    except OSError:
+        return out
+    out["new_offset"] = new_offset
+    return out
+
+
 def _build_routing_hint(tier: str, max_slots: int) -> str:
     if tier == "S":
         return (
             "[APPRENTICE TIER S — COMPACT] Map locally (>=4KB files, logs, diffs) via fast STANDARD "
-            "`apprentice_read` / `apprentice_draft` (1 slot); keep deep cross-file reasoning native on cloud."
+            "`apprentice_read` (1 file at a time) / `apprentice_draft` (1 slot); keep deep reasoning native on cloud."
         )
     return (
         f"[APPRENTICE TIER {tier} — AGILE SPRINT ({max_slots} slots)] "
         "Map locally, zoom natively: offload unfamiliar >=4KB files/logs/diffs (`apprentice_read`, "
-        "or parallel `tasks=[...]`), isolated scripts/tests (`apprentice_draft`), and background "
+        "or bounded `tasks=[...]`), isolated scripts/tests (`apprentice_draft`), and background "
         "Second-Eyes (`apprentice_review`, fast STANDARD default). Keep core edits & architecture native."
     )
 
 
-def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None) -> dict[str, Any]:
+def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, now_override: float | None = None) -> dict[str, Any]:
     """Evaluate SessionStart, PreInvocation, or PreToolUse cleanly."""
     event = str(payload.get("hookEventName") or "")
-
     if event == "PreToolUse":
         tc = payload.get("toolCall") or {}
         if str(tc.get("name") or "") != "run_command":
@@ -85,57 +195,115 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None) 
                 "decision": "deny",
                 "reason": (
                     "[APPRENTICE_REQUIRED] Direct HTTP calls to local inference ports (:1234/:11434/:8080) "
-                    "bypass safety firewalls. Route via `apprentice_read`, `apprentice_draft`, "
-                    "`apprentice_review`, or `apprentice_runtime`."
+                    "bypass safety firewalls. Route via `apprentice_read`, `apprentice_draft`, `apprentice_review`, or `apprentice_runtime`."
                 ),
             }
         return {"decision": "allow"}
 
     conv_id = str(payload.get("conversationId") or "default")
     prev = _load_state(conv_id)
-    now = time.time()
+    now = now_override if now_override is not None else time.time()
 
     if event == "SessionStart":
-        _save_state(conv_id, {**prev, "pending_notice": True, "updated_at": now})
+        # Preserve sticky session_started_at across compaction SessionStart re-fires!
+        started_at = float(prev.get("session_started_at") or now)
+        is_comp = "session_started_at" in prev
+        _save_state(conv_id, {**prev, "session_started_at": started_at, "pending_notice": True, "pending_compaction": is_comp or bool(prev.get("pending_compaction")), "updated_at": now})
         return {}
 
-    # PreInvocation: fast loopback auto-discovery
+    started_at = float(prev.get("session_started_at") or now)
+    tr_path = payload.get("transcriptPath") or payload.get("transcript_path")
+    delta = scan_transcript_delta(tr_path, int(prev.get("transcript_offset") or 0))
     prof = discover_backend(api_url=api_url, timeout_s=0.12)
-    metrics = summarize_goal_metrics()
-    ledger_line = format_ledger_status_line(asdict(prof), metrics)
+    sess = summarize_goal_metrics(since_ts=started_at, now=now)
+    live_jobs = read_live_active_jobs(now=now)
+    ledger_line = format_ledger_status_line(asdict(prof), sess, session_only=True)
 
-    prev_state = prev.get("state")
-    pending = bool(prev.get("pending_notice"))
-    idle_due = (
-        prev.get("updated_at") is not None
-        and prof.state != "ONLINE_READY"
-        and (now - float(prev["updated_at"])) >= IDLE_RENOTIFY_S
+    missed_reads = 0 if delta["apprentice_used"] else int(prev.get("missed_reads") or 0) + delta["wide_reads"]
+    missed_drafts = 0 if delta["apprentice_used"] else int(prev.get("missed_drafts") or 0) + delta["scratch_drafts"]
+    ignored_nudges = 0 if delta["apprentice_used"] else int(prev.get("ignored_nudges") or 0)
+    code_files = set() if (delta["review_used"] or delta["committed"]) else set(prev.get("unreviewed_code_files") or [])
+    code_files.update(delta["code_edits"])
+
+    first_or_pending = (not prev) or bool(prev.get("pending_notice"))
+    cap_changed = bool(prev) and (
+        prev.get("state") != prof.state or prev.get("model_id") != prof.model_id
+        or prev.get("tier") != prof.tier or prev.get("ctx") != prof.context_length
     )
+    compacted = delta["compacted"] or bool(prev.get("pending_compaction"))
+
+    cur_step = payload.get("initialNumSteps")
+    last_step = prev.get("last_notified_step")
+    last_notified_at = float(prev.get("last_notified_at") or 0.0)
+    inv_since = int(prev.get("invocations_since_notice") or 0) + 1
+    raw_in = prev.get("invocations_since_nudge")
+    inv_nudge = 999 if raw_in is None else int(raw_in) + 1
+
+    step_due = cur_step is not None and last_step is not None and (int(cur_step) - int(last_step)) >= STEP_CADENCE
+    inv_due = (cur_step is None) and (inv_since >= 25)
+    time_due = (last_notified_at > 0.0) and ((now - last_notified_at) >= IDLE_RENOTIFY_S)
+    drift_due = (step_due or inv_due or time_due) if prof.state == "ONLINE_READY" else time_due
+
+    gpu_busy = any(j.get("status") in {"queued", "running"} for j in live_jobs) or bool(sess.get("recent_failure"))
+    cooldown_inv = 20 * (2 ** min(ignored_nudges, 2))
+    second_eyes_due = prof.tier in {"M", "L"} and (len(code_files) >= 5 or (delta["precommit_seen"] and len(code_files) >= 1))
+    nudge_due = prof.state == "ONLINE_READY" and not gpu_busy and ((inv_nudge >= cooldown_inv and (missed_reads >= 3 or missed_drafts >= 2 or second_eyes_due)) or (delta["precommit_seen"] and second_eyes_due))
 
     steps: list[dict[str, Any]] = []
-    if not prev or pending or prev_state != prof.state or idle_due:
-        if prof.state == "ONLINE_READY":
-            hint = _build_routing_hint(prof.tier, prof.max_slots)
-            msg = (
-                f"APPRENTICE={ledger_line}. {hint} "
-                "Surface this line inside `### ▪ Project State Ledger` (`**Apprentice**` field) when opened or called."
-            )
-        else:
+    if first_or_pending or cap_changed or compacted or drift_due or nudge_due:
+        job_sfx = ""
+        if live_jobs:
+            job_sfx = " | Uncollected sprint jobs: " + ", ".join(f"{j['job_id']} ({j['kind']}:{j['status']})" for j in live_jobs[:4])
+        if prof.state != "ONLINE_READY":
             msg = (
                 f"APPRENTICE={prof.state} ({prof.backend} at {prof.api_url}). "
                 "Surface inside `### ▪ Project State Ledger` (`**Apprentice**` field) — "
                 "start/load your local model or ask user confirmation before `apprentice_runtime(user_confirmed=True)`."
             )
+        elif compacted:
+            bt = sess.get("by_tool") or {}
+            msg = (
+                f"APPRENTICE={ledger_line} [read:{bt.get('read', 0)} draft:{bt.get('draft', 0)} review:{bt.get('review', 0)}]{job_sfx}. "
+                f"[COMPACTION RE-SYNC] {_build_routing_hint(prof.tier, prof.max_slots)} "
+                "Always report these exact Session counts in `### ▪ Project State Ledger` (`**Apprentice**`)."
+            )
+        elif first_or_pending or cap_changed:
+            msg = (
+                f"APPRENTICE={ledger_line}{job_sfx}. {_build_routing_hint(prof.tier, prof.max_slots)} "
+                "Always include `**Apprentice**` inside `### ▪ Project State Ledger` from this Session line."
+            )
+        elif nudge_due and not drift_due:
+            if second_eyes_due:
+                msg = f"[APPRENTICE SECOND-EYES] {len(code_files)} modified code file(s) with 0 reviews (Tier {prof.tier} idle). Launch `apprentice_review(repo=..., async_job=True)` before committing."
+                code_files.clear()
+            else:
+                hint = "offload 1 file at a time via `apprentice_read`" if prof.tier == "S" else "batch 2-3 files via `apprentice_read` (or `async_job=True` for larger sets)"
+                parts = ([f"{missed_reads} wide (>=4KB, >90L) native reads"] if missed_reads >= 3 else []) + ([f"{missed_drafts} native scratch scripts"] if missed_drafts >= 2 else [])
+                msg = f"[APPRENTICE NUDGE] {' & '.join(parts)} while ONLINE_READY (Tier {prof.tier}): {hint}."
+                missed_reads = missed_drafts = 0
+            ignored_nudges += 1
+            inv_nudge = 0
+        else:
+            msg = f"APPRENTICE={ledger_line}{job_sfx}. Keep >=4KB reads/drafts offloaded & surface Session counts in Ledger."
+            if missed_reads >= 3 and not gpu_busy:
+                missed_reads = 0
+                ignored_nudges += 1
+                inv_nudge = 0
         steps.append({"systemMessage": {"systemMessage": msg}})
+        last_notified_at = now
+        if cur_step is not None:
+            last_step = int(cur_step)
+        inv_since = 0
 
     _save_state(
         conv_id,
         {
-            "state": prof.state,
-            "model_id": prof.model_id,
-            "tier": prof.tier,
-            "pending_notice": False,
-            "updated_at": now,
+            "session_started_at": started_at, "state": prof.state, "model_id": prof.model_id,
+            "tier": prof.tier, "ctx": prof.context_length, "pending_notice": False, "pending_compaction": False,
+            "last_notified_at": last_notified_at, "last_notified_step": last_step,
+            "invocations_since_notice": inv_since, "invocations_since_nudge": inv_nudge,
+            "missed_reads": missed_reads, "missed_drafts": missed_drafts, "ignored_nudges": ignored_nudges,
+            "unreviewed_code_files": sorted(code_files)[-32:], "transcript_offset": delta["new_offset"], "updated_at": now,
         },
     )
     return {"injectSteps": steps} if steps else {}

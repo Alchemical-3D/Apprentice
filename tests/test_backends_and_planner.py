@@ -4,6 +4,7 @@ from __future__ import annotations
 import http.server
 import json
 import os
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -15,9 +16,18 @@ from apprentice.backends import (
     chat_completion,
     classify_capability_tier,
     discover_backend,
+    get_effective_slots,
+    record_profile_timeout,
     update_profile_ema,
 )
-from apprentice.planner import build_execution_plan, compute_context_budgets
+from apprentice.planner import (
+    build_execution_plan,
+    capture_git_diff,
+    compute_context_budgets,
+    compute_effective_chunk_cap,
+    discover_changed_files,
+    format_diff_with_real_lines,
+)
 
 
 class _MockBackendServer:
@@ -196,6 +206,59 @@ class TestBackendsAndPlanner(unittest.TestCase):
         self.assertGreaterEqual(len(plan_std.chunks), 2)
         for ch in plan_std.chunks:
             self.assertLessEqual(ch.est_tokens, plan_std.single_shot_input_budget)
+
+    def test_round1_prefill_servo_decode_noise_gate_and_staged_timeout(self) -> None:
+        now = 1000.0
+        # 1) Small 4B @ 16k ctx runs full single-shot (zero artificial chunking)
+        p4 = ModelProfile("lmstudio", "http://127.0.0.1:1234/v1", "ONLINE_READY", "qwen3-4b", 16384, "S", False, 1200.0, 110.0, 1, False, effective_slots=1)
+        _, b4, _ = compute_context_budgets(p4, deep=False)
+        self.assertEqual(compute_effective_chunk_cap(p4, input_budget=b4, deep=False, now=now), b4)
+
+        # 2) 35B MoE @ 49k: small files cause 0 ghost growth; decode-heavy (>=70%) holds cap steady
+        p35 = ModelProfile("lmstudio", "http://127.0.0.1:1234/v1", "ONLINE_READY", "qwen3.6-35b-a3b", 49152, "M", True, 600.0, 35.0, 2, True, effective_slots=2)
+        _, b35, _ = compute_context_budgets(p35, deep=False)
+        cap0 = compute_effective_chunk_cap(p35, input_budget=b35, deep=False, now=now)
+        for _ in range(5):
+            update_profile_ema(p35, prompt_tokens=2000, completion_tokens=150, elapsed_s=7.0, workers=1, deep=False, now=now)
+        self.assertEqual(compute_effective_chunk_cap(p35, input_budget=b35, deep=False, now=now), cap0)
+        update_profile_ema(p35, prompt_tokens=5129, completion_tokens=1173, elapsed_s=51.7, workers=1, deep=False, now=now)
+        self.assertEqual(compute_effective_chunk_cap(p35, input_budget=b35, deep=False, now=now), cap0)
+
+        # 3) Staged timeout escalation: oversized concurrent timeout keeps 2 slots; safe-prompt concurrent timeout steps 2->1
+        record_profile_timeout(p35, prompt_tokens=cap0, elapsed_s=75.0, workers=2, now=now)
+        self.assertEqual(get_effective_slots(p35, deep=False, now=now + 1), 2)
+        self.assertLess(p35.safe_chunk_tokens, cap0)
+
+        p_ser = ModelProfile("lmstudio", "http://127.0.0.1:1234/v1", "ONLINE_READY", "ser-32b", 49152, "M", False, 600.0, 35.0, 2, True, effective_slots=2)
+        record_profile_timeout(p_ser, prompt_tokens=4000, elapsed_s=65.0, workers=2, now=now)
+        self.assertEqual(get_effective_slots(p_ser, deep=False, now=now + 1), 1)
+        self.assertEqual(get_effective_slots(p_ser, deep=False, now=now + 901), 2)
+        # deep=True keeps Single-Shot full input_budget + 8192 output floor
+        deep_out, deep_in, _ = compute_context_budgets(p35, deep=True)
+        self.assertEqual(deep_out, 8192)
+        self.assertEqual(compute_effective_chunk_cap(p35, input_budget=deep_in, deep=True, now=now), deep_in)
+
+    def test_round1_unborn_head_discovery_firewall_and_real_line_diff(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            (repo / "calc.py").write_text("def add(a, b):\n    return a - b\n", encoding="utf-8")
+            fake_key = "sk-" + "live1234567890abcdef1234"
+            (repo / ".env").write_text(f"API_KEY={fake_key}\n", encoding="utf-8")
+            (repo / "part.step").write_text("ISO-10303-21;\nEND-ISO-10303-21;\n", encoding="utf-8")
+            subprocess.run(["git", "add", "calc.py", ".env", "part.step"], cwd=repo, check=True)
+
+            changed = discover_changed_files(repo)
+            self.assertEqual([p.name for p in changed], ["calc.py"])
+            diff_txt = capture_git_diff(repo)
+            self.assertIn("return a - b", diff_txt)
+            self.assertNotIn(fake_key, diff_txt)
+            self.assertNotIn("ISO-10303-21", diff_txt)
+
+            secs = format_diff_with_real_lines(diff_txt)
+            self.assertEqual(len(secs), 1)
+            self.assertEqual(secs[0][0], "calc.py")
+            self.assertTrue(any(ln.startswith("2: +    return a - b") for ln in secs[0][1]))
 
 
 if __name__ == "__main__":

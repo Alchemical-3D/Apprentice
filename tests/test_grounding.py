@@ -92,6 +92,31 @@ class TestGroundingAndOracles(unittest.TestCase):
             self.assertEqual(len(chk["py_syntax_errors"]), 1)
             self.assertEqual(len(chk["secret_hits"]), 1)
 
+    def test_round1_diff_prefix_strip_and_md_only_bold_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            py_f = root / "math_ops.py"
+            py_f.write_text("def power(x):\n    return x ** 2\n", encoding="utf-8")
+            md_f = root / "guide.md"
+            md_f.write_text("- **Core Goal**: Keep `>= 4 KB` reads local.\n", encoding="utf-8")
+
+            res = verify_grounded_items(
+                [
+                    # Leading diff '+' stripped cleanly on .py
+                    {"file": "math_ops.py", "start_line": 2, "end_line": 2, "quote": "+    return x ** 2", "finding": "ok"},
+                    # '**' MUST NOT be stripped on .py (x ** 2 != x 2)
+                    {"file": "math_ops.py", "start_line": 2, "end_line": 2, "quote": "return x 2", "finding": "bad"},
+                    # '**' bold emphasis normalized ONLY on .md files
+                    {"file": "guide.md", "start_line": 1, "end_line": 1, "quote": "Core Goal: Keep >= 4 KB reads local.", "finding": "ok"},
+                ],
+                source_paths=[py_f, md_f],
+                repo_root=root,
+            )
+            self.assertTrue(res["items"][0]["verified"])
+            self.assertFalse(res["items"][1]["verified"])
+            self.assertTrue(res["items"][2]["verified"])
+            self.assertEqual(res["items"][2]["verify_note"], "EXACT_MD_EMPHASIS_NORMALIZED")
+
 
 if __name__ == "__main__":
     unittest.main()

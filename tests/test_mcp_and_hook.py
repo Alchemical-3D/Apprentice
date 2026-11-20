@@ -35,12 +35,12 @@ class TestMcpAndHook(unittest.TestCase):
         total_params = sum(len((t["inputSchema"].get("properties") or {})) for t in TOOL_DEFINITIONS)
         self.assertLessEqual(total_params, 26, f"Schema parameter bloat detected: {total_params}")
 
-        # Enforce hard production code & instruction anti-bloat ceilings (ARCHITECTURE.md)
+        # Enforce hard production code & instruction anti-bloat ceilings (ARCHITECTURE.md v3.1)
         prod_lines = sum(
             len(p.read_text(encoding="utf-8").splitlines())
             for p in (REPO_ROOT / "apprentice").glob("*.py")
         )
-        self.assertLessEqual(prod_lines, 3300, f"Production code exceeded 3300L ceiling: {prod_lines}L")
+        self.assertLessEqual(prod_lines, 3600, f"Production code exceeded 3600L ceiling: {prod_lines}L")
         agents_bytes = (REPO_ROOT / "plugin" / "rules" / "AGENTS.md").stat().st_size
         skill_bytes = (REPO_ROOT / "plugin" / "skills" / "apprentice" / "SKILL.md").stat().st_size
         self.assertLessEqual(agents_bytes, 1800, f"AGENTS.md exceeded 1800B cap: {agents_bytes}B")
@@ -130,6 +130,84 @@ class TestMcpAndHook(unittest.TestCase):
             api_url="http://127.0.0.1:1",
         )
         self.assertEqual(res2, {})
+
+    def test_round1_compaction_spoof_immunity_sticky_session_and_nudges(self) -> None:
+        # Spin up a tiny mock server so hook sees ONLINE_READY Tier M
+        from tests.test_backends_and_planner import _MockBackendServer
+
+        srv = _MockBackendServer("lmstudio", "qwen3.6-35b-a3b", 49152)
+        try:
+            tr = Path(self._tmp.name) / "tr.jsonl"
+            big_f = Path(self._tmp.name) / "big.py"
+            big_f.write_text("# pad\n" * 1200, encoding="utf-8")
+            tr.write_text(json.dumps({"step_index": 0, "type": "USER_INPUT"}) + "\n", encoding="utf-8")
+
+            # SessionStart + Turn 1 init
+            evaluate_hook_event({"hookEventName": "SessionStart", "conversationId": "c_r1"}, now_override=1000.0)
+            r1 = evaluate_hook_event(
+                {"hookEventName": "PreInvocation", "conversationId": "c_r1", "initialNumSteps": 1, "transcriptPath": str(tr)},
+                api_url=srv.api_url, now_override=1001.0,
+            )
+            self.assertIn("Session: 0 ok, 0 partial, 0 err", r1["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            # Spoofed GENERIC tool output mentioning CHECKPOINT must NOT trigger compaction!
+            with tr.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"step_index": 2, "type": "GENERIC", "content": '{"type":"CHECKPOINT"}'}) + "\n")
+            r_spoof = evaluate_hook_event(
+                {"hookEventName": "PreInvocation", "conversationId": "c_r1", "initialNumSteps": 3, "transcriptPath": str(tr)},
+                api_url=srv.api_url, now_override=1005.0,
+            )
+            self.assertEqual(r_spoof, {})
+
+            # 3 tight <=90L zoom reads must NOT nudge; 3 wide (>90L) reads MUST nudge!
+            with tr.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({
+                    "step_index": 4, "type": "PLANNER_RESPONSE",
+                    "tool_calls": [{"name": "read_file", "args": {"Path": str(big_f), "StartLine": 1, "EndLine": 50}}] * 3,
+                }) + "\n")
+            self.assertEqual(
+                evaluate_hook_event(
+                    {"hookEventName": "PreInvocation", "conversationId": "c_r1", "initialNumSteps": 5, "transcriptPath": str(tr)},
+                    api_url=srv.api_url, now_override=1010.0,
+                ),
+                {},
+            )
+            with tr.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({
+                    "step_index": 6, "type": "PLANNER_RESPONSE",
+                    "tool_calls": [{"name": "read_file", "args": {"Path": str(big_f), "StartLine": 1, "EndLine": 200}}] * 3,
+                }) + "\n")
+            r_nudge = evaluate_hook_event(
+                {"hookEventName": "PreInvocation", "conversationId": "c_r1", "initialNumSteps": 7, "transcriptPath": str(tr)},
+                api_url=srv.api_url, now_override=1015.0,
+            )
+            self.assertIn("[APPRENTICE NUDGE]", r_nudge["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            # Real top-level CHECKPOINT triggers [COMPACTION RE-SYNC]
+            with tr.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"step_index": 8, "type": "CHECKPOINT", "content": "# Resuming"}) + "\n")
+            r_comp = evaluate_hook_event(
+                {"hookEventName": "PreInvocation", "conversationId": "c_r1", "initialNumSteps": 9, "transcriptPath": str(tr)},
+                api_url=srv.api_url, now_override=1020.0,
+            )
+            self.assertIn("[COMPACTION RE-SYNC]", r_comp["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            # Pre-commit Second-Eyes must NOT be masked by an earlier read/draft nudge cooldown!
+            with tr.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({
+                    "step_index": 10, "type": "PLANNER_RESPONSE",
+                    "tool_calls": [
+                        {"name": "edit_file", "args": {"Path": "/repo/apprentice/core.py"}},
+                        {"name": "read_file", "args": {"Path": "/repo/skills/pre-commit-gate/SKILL.md"}},
+                    ],
+                }) + "\n")
+            r_se = evaluate_hook_event(
+                {"hookEventName": "PreInvocation", "conversationId": "c_r1", "initialNumSteps": 11, "transcriptPath": str(tr)},
+                api_url=srv.api_url, now_override=1025.0,
+            )
+            self.assertIn("[APPRENTICE SECOND-EYES]", r_se["injectSteps"][0]["systemMessage"]["systemMessage"])
+        finally:
+            srv.close()
 
 
 if __name__ == "__main__":

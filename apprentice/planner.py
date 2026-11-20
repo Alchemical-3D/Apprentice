@@ -7,13 +7,15 @@ rolling EMA speed — zero hardcoded single-model constants.
 from __future__ import annotations
 
 import math
+import re
 import subprocess
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .backends import ModelProfile
-from .safety import is_path_within, safe_subprocess_cwd
+from .backends import ModelProfile, get_effective_slots
+from .safety import inspect_path_security, is_path_within, safe_subprocess_cwd
 
 CODE_EXTENSIONS = frozenset(
     {".py", ".js", ".ts", ".tsx", ".c", ".cpp", ".h", ".rs", ".go", ".sh", ".json", ".yaml", ".yml", ".toml", ".cfg"}
@@ -33,6 +35,7 @@ class ContextChunk:
     est_tokens: int
     raw_bytes: int
     files_included: list[str]
+    slices: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -53,10 +56,10 @@ class ExecutionPlan:
 
 
 def estimate_tokens(text: str, *, code_heavy: bool = False) -> int:
-    """Fast token estimate calibrated for prose (~3.6 B/tok) vs code (~3.0 B/tok)."""
+    """Calibrated token estimate (~2.5 B/tok numbered code/tables/logs, ~3.0 B/tok prose)."""
     if not text:
         return 0
-    b_per_tok = 3.0 if code_heavy else 3.6
+    b_per_tok = 2.5 if code_heavy else 3.0
     return max(1, math.ceil(len(text.encode("utf-8", errors="ignore")) / b_per_tok))
 
 
@@ -69,14 +72,36 @@ def compute_context_budgets(
     """Compute (max_output_tokens, single_shot_input_budget, safety_margin) from live ctx."""
     live_ctx = max(2048, int(profile.context_length))
     safety_margin = max(512, int(live_ctx * 0.10))
-
     if deep:
         max_out = min(8192, max(2048, int(live_ctx * 0.22)))
     else:
-        max_out = min(3072, max(512, int(live_ctx * 0.18)))
-
+        floor = 512 if live_ctx < 8192 else 1024
+        max_out = min(2048, max(floor, int(live_ctx * 0.18)))
     input_budget = max(1024, live_ctx - max_out - safety_margin - system_prompt_tokens)
     return max_out, input_budget, safety_margin
+
+
+def compute_effective_chunk_cap(
+    profile: ModelProfile,
+    *,
+    input_budget: int,
+    deep: bool,
+    multi_slot: bool = False,
+    now: float | None = None,
+) -> int:
+    """Compute adaptive per-chunk token ceiling (deep stays Single-Shot; ctx<=16k runs full single-shot)."""
+    if deep:
+        return input_budget
+    ts = now if now is not None else time.time()
+    if profile.context_length <= 16384 and profile.safe_chunk_tokens <= 0:
+        cap = input_budget
+    else:
+        cap = profile.safe_chunk_tokens or min(input_budget, max(2048, int(profile.pp_tok_s * 20)))
+    if profile.timeout_ceiling > 0 and (ts - profile.timeout_ceiling_at) < 900.0:
+        cap = min(cap, profile.timeout_ceiling)
+    if multi_slot:
+        cap = int(cap * 0.75)
+    return max(2048, min(input_budget, cap))
 
 
 def format_line_numbered_block(
@@ -110,39 +135,107 @@ def format_line_numbered_block(
     return rel_label, [header, *numbered], raw_bytes, is_code
 
 
-def capture_git_diff(repo_root: Path, *, max_bytes: int = 120_000) -> str:
-    """Capture staged + unstaged git diff for a repository safely."""
+def discover_changed_files(repo_root: Path, *, max_files: int = 64) -> list[Path]:
+    """Discover staged, modified, and untracked repo files safely (works on unborn HEAD)."""
     if not (repo_root / ".git").exists():
-        return ""
+        return []
     try:
         proc = subprocess.run(
-            ["git", "--no-optional-locks", "-C", str(repo_root), "diff", "HEAD"],
-            cwd=safe_subprocess_cwd(repo_root),
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
+            ["git", "--no-optional-locks", "-C", str(repo_root), "status", "--porcelain", "-uall"],
+            cwd=safe_subprocess_cwd(repo_root), capture_output=True, text=True, timeout=10, check=False,
         )
-        diff = proc.stdout if proc.returncode == 0 else ""
-        if not diff:
-            # Handle unborn HEAD (initial repo before first commit)
-            p2 = subprocess.run(
-                ["git", "--no-optional-locks", "-C", str(repo_root), "diff"],
-                cwd=safe_subprocess_cwd(repo_root),
-                capture_output=True,
-                text=True,
-                timeout=10,
-                check=False,
-            )
-            diff = p2.stdout if p2.returncode == 0 else ""
     except Exception:
+        return []
+    if proc.returncode != 0:
+        return []
+    out: list[Path] = []
+    for ln in proc.stdout.splitlines():
+        if len(ln) < 4 or "D" in ln[:2]:
+            continue
+        rel = ln[3:].strip()
+        if " -> " in rel:
+            rel = rel.split(" -> ", 1)[1].strip()
+        p = (repo_root / rel.strip('"')).resolve(strict=False)
+        if p.is_file() and inspect_path_security(p) is None:
+            out.append(p)
+            if len(out) >= max_files:
+                break
+    return out
+
+
+def capture_git_diff(repo_root: Path, *, max_bytes: int = 120_000) -> str:
+    """Capture staged + unstaged git diff (unborn HEAD safe) filtering sensitive/CAD paths."""
+    if not (repo_root / ".git").exists():
+        return ""
+    diff = ""
+    for git_args in (["diff", "HEAD"], ["diff", "--cached"], ["diff"]):
+        try:
+            proc = subprocess.run(
+                ["git", "--no-optional-locks", "-C", str(repo_root), *git_args],
+                cwd=safe_subprocess_cwd(repo_root), capture_output=True, text=True, timeout=10, check=False,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                diff = proc.stdout
+                break
+        except Exception:
+            continue
+    if not diff:
         return ""
 
-    raw = diff.encode("utf-8", errors="replace")
+    kept: list[str] = []
+    cur: list[str] = []
+    allowed = True
+    for ln in diff.splitlines():
+        if ln.startswith("diff --git "):
+            if cur and allowed:
+                kept.append("\n".join(cur))
+            cur = [ln]
+            m = re.match(r"^diff --git a/(.+?) b/(.+)$", ln)
+            allowed = (inspect_path_security(repo_root / m.group(2).strip('"')) is None) if m else True
+        else:
+            cur.append(ln)
+    if cur and allowed:
+        kept.append("\n".join(cur))
+    filtered = "\n".join(kept)
+    raw = filtered.encode("utf-8", errors="replace")
     if len(raw) > max_bytes:
-        trimmed = raw[:max_bytes].decode("utf-8", errors="ignore")
-        return trimmed + f"\n... [diff truncated at {max_bytes} bytes]"
-    return diff
+        return raw[:max_bytes].decode("utf-8", errors="ignore") + f"\n... [diff truncated at {max_bytes} bytes]"
+    return filtered
+
+
+def format_diff_with_real_lines(diff_txt: str) -> list[tuple[str, list[str], int, bool]]:
+    """Split unified diff into per-file sections using actual target line numbers (`@@ +new @@`)."""
+    sections: list[tuple[str, list[str], int, bool]] = []
+    cur_file: str | None = None
+    cur_lines: list[str] = []
+    new_ln = 0
+
+    def _flush() -> None:
+        if cur_file and cur_lines:
+            hdr = f"=== FILE: {cur_file} (git diff) ==="
+            body = "\n".join(cur_lines)
+            sections.append((cur_file, [hdr, *cur_lines], len(body.encode("utf-8", errors="ignore")), True))
+
+    for ln in diff_txt.splitlines():
+        if ln.startswith("diff --git "):
+            _flush()
+            m = re.match(r"^diff --git a/(.+?) b/(.+)$", ln)
+            cur_file = m.group(2).strip('"') if m else "working_tree.patch"
+            cur_lines, new_ln = [], 0
+        elif ln.startswith("@@ "):
+            m = re.search(r"\+(\d+)", ln)
+            new_ln = int(m.group(1)) if m else 1
+            cur_lines.append(f"# {ln}")
+        elif ln.startswith(("+++ ", "--- ", "index ", "new file ", "deleted file ", "old mode ", "new mode ")):
+            continue
+        elif cur_file is not None and new_ln > 0:
+            if ln.startswith("-"):
+                cur_lines.append(f"-: {ln}")
+            else:
+                cur_lines.append(f"{new_ln}: {ln}")
+                new_ln += 1
+    _flush()
+    return sections
 
 
 def build_execution_plan(
@@ -154,8 +247,10 @@ def build_execution_plan(
     include_git_diff: bool = False,
     deep: bool = False,
     system_prompt_tokens: int = 320,
+    precomputed_diff: str | None = None,
+    multi_slot: bool = False,
 ) -> ExecutionPlan:
-    """Build a dynamically sized, Tier-governed execution plan with optional chunking."""
+    """Build a dynamically sized, Tier-governed execution plan with prefill-aware chunking."""
     if deep and not profile.allow_deep:
         return ExecutionPlan(
             allowed=False,
@@ -164,15 +259,8 @@ def build_execution_plan(
                 f"(ctx={profile.context_length}). Deep cross-file reasoning is disabled on "
                 "Tier S compact models; handle natively on cloud or re-run with deep=False."
             ),
-            deep=True,
-            tier=profile.tier,
-            max_output_tokens=0,
-            single_shot_input_budget=0,
-            est_input_tokens=0,
-            predicted_eta_s=0.0,
-            soft_eta_s=SOFT_ETA_DEEP_S,
-            chunks=[],
-            raw_input_bytes=0,
+            deep=True, tier=profile.tier, max_output_tokens=0, single_shot_input_budget=0,
+            est_input_tokens=0, predicted_eta_s=0.0, soft_eta_s=SOFT_ETA_DEEP_S, chunks=[], raw_input_bytes=0,
         )
 
     max_out, input_budget, _margin = compute_context_budgets(
@@ -183,152 +271,122 @@ def build_execution_plan(
 
     sections: list[tuple[str, list[str], int, bool]] = []
     total_raw_bytes = 0
-    any_code = False
-
     for fpath, lslice in context_items:
-        label, lines, rbytes, is_code = format_line_numbered_block(
-            fpath, repo_root=repo_root, line_slice=lslice
-        )
+        label, lines, rbytes, is_code = format_line_numbered_block(fpath, repo_root=repo_root, line_slice=lslice)
         sections.append((label, lines, rbytes, is_code))
         total_raw_bytes += rbytes
-        any_code = any_code or is_code
 
     if include_git_diff and repo_root is not None:
-        diff_txt = capture_git_diff(repo_root)
+        diff_txt = precomputed_diff if precomputed_diff is not None else capture_git_diff(repo_root)
         if diff_txt.strip():
-            diff_lines = [
-                f"{idx}: {ln}" for idx, ln in enumerate(diff_txt.splitlines(), start=1)
-            ]
-            d_header = f"=== FILE: working_tree.patch (lines 1-{len(diff_lines)}) ==="
-            d_bytes = len(diff_txt.encode("utf-8", errors="ignore"))
-            sections.append(("working_tree.patch", [d_header, *diff_lines], d_bytes, True))
-            total_raw_bytes += d_bytes
-            any_code = True
+            diff_secs = format_diff_with_real_lines(diff_txt)
+            if diff_secs:
+                for ds in diff_secs:
+                    sections.append(ds)
+                    total_raw_bytes += ds[2]
+            else:
+                d_lines = [f"{i}: {ln}" for i, ln in enumerate(diff_txt.splitlines(), start=1)]
+                d_bytes = len(diff_txt.encode("utf-8", errors="ignore"))
+                sections.append(("working_tree.patch", [f"=== FILE: working_tree.patch (lines 1-{len(d_lines)}) ===", *d_lines], d_bytes, True))
+                total_raw_bytes += d_bytes
 
     full_text = "\n\n".join("\n".join(lines) for _, lines, _, _ in sections)
-    est_in_tok = prompt_tok + estimate_tokens(full_text, code_heavy=any_code)
+    est_in_tok = prompt_tok + estimate_tokens(full_text, code_heavy=True)
+    base_cap = compute_effective_chunk_cap(profile, input_budget=payload_budget, deep=deep, multi_slot=False)
+    will_split = est_in_tok > base_cap and bool(sections)
+    eff_cap = compute_effective_chunk_cap(
+        profile, input_budget=payload_budget, deep=deep,
+        multi_slot=(multi_slot or (will_split and get_effective_slots(profile, deep=deep) > 1)),
+    )
 
     chunks: list[ContextChunk] = []
-    if est_in_tok <= input_budget or not sections:
+    if not will_split:
+        all_slices = [f"{lbl}#L1-L{max(1, len(lns) - 1)}" for lbl, lns, _, _ in sections]
         chunks.append(
             ContextChunk(
-                chunk_index=1,
-                total_chunks=1,
-                text=full_text,
-                est_tokens=est_in_tok,
-                raw_bytes=total_raw_bytes,
-                files_included=[lbl for lbl, _, _, _ in sections],
+                chunk_index=1, total_chunks=1, text=full_text, est_tokens=est_in_tok,
+                raw_bytes=total_raw_bytes, files_included=[lbl for lbl, _, _, _ in sections], slices=all_slices,
             )
         )
     else:
-        # Line-preserving chunk packing capped at 65% of live payload budget
-        chunk_tok_cap = max(768, int(payload_budget * 0.65))
+        chunk_tok_cap = max(768, min(int(payload_budget * 0.65), eff_cap) if deep else eff_cap)
         cur_blocks: list[str] = []
         cur_files: list[str] = []
+        cur_slices: list[str] = []
         cur_tok = 0
         cur_bytes = 0
 
         def _flush() -> None:
-            nonlocal cur_blocks, cur_files, cur_tok, cur_bytes
+            nonlocal cur_blocks, cur_files, cur_slices, cur_tok, cur_bytes
             if not cur_blocks:
                 return
             chunks.append(
                 ContextChunk(
-                    chunk_index=len(chunks) + 1,
-                    total_chunks=0,
-                    text="\n\n".join(cur_blocks),
-                    est_tokens=prompt_tok + cur_tok,
-                    raw_bytes=cur_bytes,
-                    files_included=list(dict.fromkeys(cur_files)),
+                    chunk_index=len(chunks) + 1, total_chunks=0, text="\n\n".join(cur_blocks),
+                    est_tokens=prompt_tok + cur_tok, raw_bytes=cur_bytes,
+                    files_included=list(dict.fromkeys(cur_files)), slices=list(cur_slices),
                 )
             )
-            cur_blocks, cur_files, cur_tok, cur_bytes = [], [], 0, 0
+            cur_blocks, cur_files, cur_slices, cur_tok, cur_bytes = [], [], [], 0, 0
 
-        for label, lines, rbytes, is_code in sections:
-            header = lines[0]
-            body_lines = lines[1:]
+        for label, lines, rbytes, _is_code in sections:
+            header, body_lines = lines[0], lines[1:]
             sec_text = "\n".join(lines)
-            sec_tok = estimate_tokens(sec_text, code_heavy=is_code)
-
+            sec_tok = estimate_tokens(sec_text, code_heavy=True)
             if sec_tok <= chunk_tok_cap:
                 if cur_tok + sec_tok > chunk_tok_cap and cur_blocks:
                     _flush()
                 cur_blocks.append(sec_text)
                 cur_files.append(label)
+                cur_slices.append(f"{label}#L1-L{max(1, len(body_lines))}")
                 cur_tok += sec_tok
                 cur_bytes += rbytes
                 continue
 
-            # Split large individual file strictly on line boundaries preserving header
             _flush()
-            part_lines: list[str] = [header]
-            part_tok = estimate_tokens(header, code_heavy=is_code)
-            part_bytes = 0
-            for ln in body_lines:
-                ln_tok = estimate_tokens(ln + "\n", code_heavy=is_code)
+            part_lines, part_tok, part_bytes, part_start = [header], estimate_tokens(header, code_heavy=True), 0, 1
+            for idx_ln, ln in enumerate(body_lines, start=1):
+                ln_tok = estimate_tokens(ln + "\n", code_heavy=True)
                 if part_tok + ln_tok > chunk_tok_cap and len(part_lines) > 1:
                     cur_blocks.append("\n".join(part_lines))
                     cur_files.append(label)
+                    cur_slices.append(f"{label}#L{part_start}-L{idx_ln - 1}")
                     cur_tok += part_tok
                     cur_bytes += part_bytes
                     _flush()
-                    part_lines = [header]
-                    part_tok = estimate_tokens(header, code_heavy=is_code)
-                    part_bytes = 0
+                    part_lines, part_tok, part_bytes, part_start = [header], estimate_tokens(header, code_heavy=True), 0, idx_ln
                 part_lines.append(ln)
                 part_tok += ln_tok
                 part_bytes += len(ln.encode("utf-8", errors="ignore")) + 1
             if len(part_lines) > 1:
                 cur_blocks.append("\n".join(part_lines))
                 cur_files.append(label)
+                cur_slices.append(f"{label}#L{part_start}-L{max(part_start, len(body_lines))}")
                 cur_tok += part_tok
                 cur_bytes += part_bytes
                 _flush()
         _flush()
-
         for c in chunks:
             c.total_chunks = len(chunks)
 
-    # Tier S hard cap against excessive multi-chunk fan-out
-    max_chunks = 4 if profile.tier == "S" else (8 if profile.tier == "M" else 12)
-    if len(chunks) > max_chunks:
+    # High sanity guard only (never narrow intake with small Tier S/M byte walls!)
+    if len(chunks) > 32:
         return ExecutionPlan(
             allowed=False,
-            handoff_reason=(
-                f"Payload requires {len(chunks)} chunks on Tier {profile.tier} "
-                f"(cap={max_chunks} at ctx={profile.context_length}). Narrow `files` or pass #L slices."
-            ),
-            deep=deep,
-            tier=profile.tier,
-            max_output_tokens=max_out,
-            single_shot_input_budget=input_budget,
-            est_input_tokens=est_in_tok,
-            predicted_eta_s=0.0,
-            soft_eta_s=SOFT_ETA_DEEP_S if deep else SOFT_ETA_STANDARD_S,
-            chunks=chunks,
-            raw_input_bytes=total_raw_bytes,
+            handoff_reason=f"Payload requires {len(chunks)} chunks (sanity cap=32). Narrow `files` or pass #L slices.",
+            deep=deep, tier=profile.tier, max_output_tokens=max_out, single_shot_input_budget=input_budget,
+            est_input_tokens=est_in_tok, predicted_eta_s=0.0, soft_eta_s=SOFT_ETA_DEEP_S if deep else SOFT_ETA_STANDARD_S,
+            chunks=chunks, raw_input_bytes=total_raw_bytes,
         )
 
-    # Simple, transparent ETA from rolling EMA speeds
-    est_out_per_chunk = min(max_out, 2400 if deep else 450)
+    est_out_per_chunk = min(max_out, 2400 if deep else 500)
     total_prefill = sum(c.est_tokens for c in chunks) / max(50.0, profile.pp_tok_s)
     total_decode = (est_out_per_chunk * len(chunks)) / max(5.0, profile.tg_tok_s)
-    # Account for parallel slots across chunks when not deep
-    waves = math.ceil(len(chunks) / (1 if deep else max(1, profile.max_slots)))
-    wave_scale = waves / max(1, len(chunks))
-    predicted_eta = round((total_prefill + total_decode) * wave_scale + 0.5, 2)
-    soft_eta = SOFT_ETA_DEEP_S if deep else SOFT_ETA_STANDARD_S
-
+    eff_slots = get_effective_slots(profile, deep=deep)
+    waves = math.ceil(len(chunks) / max(1, eff_slots))
+    predicted_eta = round((total_prefill + total_decode) * (waves / max(1, len(chunks))) + 0.5, 2)
     return ExecutionPlan(
-        allowed=True,
-        handoff_reason=None,
-        deep=deep,
-        tier=profile.tier,
-        max_output_tokens=max_out,
-        single_shot_input_budget=input_budget,
-        est_input_tokens=est_in_tok,
-        predicted_eta_s=predicted_eta,
-        soft_eta_s=soft_eta,
-        chunks=chunks,
-        raw_input_bytes=total_raw_bytes,
+        allowed=True, handoff_reason=None, deep=deep, tier=profile.tier, max_output_tokens=max_out,
+        single_shot_input_budget=input_budget, est_input_tokens=est_in_tok, predicted_eta_s=predicted_eta,
+        soft_eta_s=SOFT_ETA_DEEP_S if deep else SOFT_ETA_STANDARD_S, chunks=chunks, raw_input_bytes=total_raw_bytes,
     )
