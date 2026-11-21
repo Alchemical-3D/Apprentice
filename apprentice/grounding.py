@@ -113,10 +113,14 @@ def _build_source_index(
 
 
 def _normalize_ws(text: str) -> str:
-    # Collapse Python adjacent string joins (`" "` / `' '`) and Markdown backticks without touching identifiers/numbers
+    # Collapse Python adjacent string joins (`" "` / `' '`), Markdown backticks,
+    # and multi-line bracket padding (`(\n  arg,\n)` -> `(arg)`) without touching identifiers/numbers/operators.
     cleaned = re.sub(r'"\s+"|\'\s+\'', "", text or "")
     cleaned = cleaned.replace("`", "")
-    return " ".join(cleaned.split()).lower()
+    cleaned = " ".join(cleaned.split()).lower()
+    cleaned = re.sub(r"([(\[{])\s+", r"\1", cleaned)
+    cleaned = re.sub(r",?\s+([)\]}])", r"\1", cleaned)
+    return cleaned
 
 
 def _quote_matches_in_order(quote: str, window_norm: str, *, strip_md_bold: bool = False) -> tuple[bool, bool]:

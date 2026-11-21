@@ -132,6 +132,32 @@ class TestGroundingAndOracles(unittest.TestCase):
             self.assertTrue(res["items"][2]["verified"])
             self.assertEqual(res["items"][2]["verify_note"], "EXACT_MD_EMPHASIS_NORMALIZED")
 
+    def test_sprint3_multiline_pep8_signature_grounding(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            py_f = root / "sig.py"
+            py_f.write_text(
+                "def compute_budget(\n"
+                "    ctx: int,\n"
+                "    *,\n"
+                "    deep: bool = False,\n"
+                ") -> int:\n"
+                "    return ctx\n",
+                encoding="utf-8",
+            )
+            res = verify_grounded_items(
+                [
+                    # Single-line quote of a PEP-8 multi-line signature must verify cleanly
+                    {"file": "sig.py", "start_line": 1, "end_line": 5, "quote": "def compute_budget(ctx: int, *, deep: bool = False) -> int:", "finding": "ok"},
+                    # Hallucinated default value MUST still fail verification
+                    {"file": "sig.py", "start_line": 1, "end_line": 5, "quote": "def compute_budget(ctx: int, *, deep: bool = True) -> int:", "finding": "bad"},
+                ],
+                source_paths=[py_f],
+                repo_root=root,
+            )
+            self.assertTrue(res["items"][0]["verified"])
+            self.assertFalse(res["items"][1]["verified"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -58,7 +58,7 @@ READ_SYSTEM_PROMPT = (
     '{"summary": "<1-2 crisp sentences>", '
     '"items": [{"file": "<exact file label from === FILE: header>", '
     '"start_line": <int>, "end_line": <int>, '
-    '"quote": "<one short contiguous verbatim line or substring (<=120 chars), NO ... ellipses, NO line-number prefix>", '
+    '"quote": "<one short contiguous verbatim line or substring from those lines (<=120 chars), NO ... ellipses, NO line-number prefix>", '
     '"finding": "<concise technical fact or answer (<=25 words)>", '
     '"severity": "info|warn|error"}], '
     '"open_questions": ["[TBD: <missing detail>]"]}\n'
@@ -84,7 +84,7 @@ REVIEW_SYSTEM_PROMPT = (
     "Output ONLY a single valid JSON object matching:\n"
     '{"summary": "<1-2 crisp sentences>", '
     '"items": [{"file": "<exact file label>", "start_line": <int>, "end_line": <int>, '
-    '"quote": "<one short contiguous verbatim line or substring (<=120 chars), NO ... ellipses, NO line-number prefix>", '
+    '"quote": "<one short contiguous verbatim line or substring from those lines (<=120 chars), NO ... ellipses, NO line-number prefix>", '
     '"finding": "<concrete defect or risk (<=25 words)>", '
     '"severity": "info|warn|error"}], '
     '"open_questions": ["[TBD: <item>]"]}\n'
