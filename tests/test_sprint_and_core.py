@@ -348,6 +348,212 @@ class TestSprintAndCore(unittest.TestCase):
         live = read_live_active_jobs(now=now)
         self.assertEqual([j["job_id"] for j in live], ["SPR-live"])
 
+    def test_sprint3_option_a_plus_batch_busy_preemption_and_timeout_workers(self) -> None:
+        from unittest import mock
+        import apprentice.core as core_mod
+
+        # 1) Background busy sets collect status="busy" AND logs telemetry error_calls/recent_failure
+        m1 = SprintManager()
+        with mock.patch.object(m1, "acquire_gpu_batch", return_value=(False, "external_process")):
+            sub = m1.submit("read[4]", lambda: {"status": "ok"})
+            col = m1.collect([sub["job_id"]], wait_seconds=5.0)
+        self.assertEqual(col["results"][sub["job_id"]]["status"], "busy")
+        gm = summarize_goal_metrics()
+        self.assertEqual(gm["error_calls"], 1)
+        self.assertTrue(gm["recent_failure"])
+
+        # 2) submit_batch: exception isolation, early partial collect(wait_seconds=0), clean gate release on final collect
+        m2 = SprintManager()
+        gate_ev = threading.Event()
+        subs = m2.submit_batch(
+            [
+                ("read[1]", lambda _ow: {"status": "ok", "v": 1}, False),
+                ("read[2]", lambda _ow: (_ for _ in ()).throw(RuntimeError("boom")), False),
+                ("read[3]", lambda _ow: (gate_ev.wait(2.0), {"status": "ok", "v": 3})[1], False),
+            ],
+            max_slots=2,
+        )
+        time.sleep(0.08)
+        part = m2.collect([s["job_id"] for s in subs], wait_seconds=0.0)
+        self.assertEqual(part["completed_count"], 2)
+        self.assertEqual(part["pending_count"], 1)
+        self.assertEqual(part["results"][subs[1]["job_id"]]["status"], "error")
+        gate_ev.set()
+        rest = m2.collect([s["job_id"] for s in subs], wait_seconds=5.0)
+        self.assertEqual(rest["completed_count"], 3)
+        self.assertEqual(rest["pending_count"], 0)
+        self.assertIsNone(m2._gate_owner)
+
+        # 3) 2-slot fanout propagates workers=2 to BOTH chat_completion AND record_profile_timeout
+        seen_to_workers: list[int] = []
+        with mock.patch.object(core_mod, "chat_completion", side_effect=RuntimeError("timed out")), \
+             mock.patch.object(core_mod, "record_profile_timeout", side_effect=lambda p, **kw: seen_to_workers.append(int(kw.get("workers", 1)))):
+            run_read(
+                tasks=[{"task": "a", "files": ["sample.py#L1-50"]}, {"task": "b", "files": ["sample.py#L51-100"]}],
+                repo=str(self.repo), async_job=False, api_url=self.mock.api_url,
+            )
+        self.assertEqual(seen_to_workers, [2, 2])
+
+    def test_sprint3_option_b_soft_proc_lock_hardening(self) -> None:
+        import stat
+        import subprocess
+        import sys
+        from unittest import mock
+
+        # 1) Normal cache dir: 0600 mode and 0-byte file on POSIX (no pre-lock write race)
+        mgr = SprintManager()
+        ok, owner = mgr.acquire_gpu_batch(priority=0, timeout_s=1.0)
+        self.assertTrue(ok)
+        self.assertIsNone(owner)
+        mgr.release_gpu_batch()
+        lock_file = Path(os.environ["APPRENTICE_CACHE_DIR"]) / "gpu_gate.lock"
+        self.assertTrue(lock_file.is_file())
+        if os.name == "posix":
+            st = lock_file.stat()
+            self.assertEqual(st.st_size, 0)
+            self.assertEqual(stat.S_IMODE(st.st_mode), 0o600)
+
+        if os.name != "posix" or (hasattr(os, "geteuid") and os.geteuid() == 0):
+            return
+
+        # 2) Unwritable cache dir falls back to per-UID temp lock and STILL serializes cross-process
+        ro_cache = Path(self._tmp.name) / "ro_cache"
+        ro_cache.mkdir()
+        ro_nested = ro_cache / "nested"
+        iso_tmp = Path(self._tmp.name) / "iso_tmp"
+        iso_tmp.mkdir()
+        ro_tmp = Path(self._tmp.name) / "ro_tmp"
+        ro_tmp.mkdir()
+        ready_flag = Path(self._tmp.name) / "ro_fallback_ready.flag"
+        os.chmod(ro_cache, 0o500)
+        os.chmod(ro_tmp, 0o500)
+        holder = None
+        try:
+            env = dict(os.environ)
+            env["APPRENTICE_CACHE_DIR"] = str(ro_nested)
+            env["TMPDIR"] = str(iso_tmp)
+            env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1])
+            holder = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-c",
+                    (
+                        "import pathlib, time; from apprentice.sprint import SprintManager; "
+                        "m = SprintManager(); ok, _ = m.acquire_gpu_batch(timeout_s=2.0); "
+                        f"assert ok and m._proc_lock_fd is not None; pathlib.Path({str(ready_flag)!r}).write_text('1'); time.sleep(5.0)"
+                    ),
+                ],
+                env=env,
+            )
+            t_wait = time.monotonic() + 3.0
+            while not ready_flag.is_file() and time.monotonic() < t_wait:
+                time.sleep(0.02)
+            self.assertTrue(ready_flag.is_file(), "Fallback holder failed to acquire temp lock")
+
+            with mock.patch.dict(os.environ, {"APPRENTICE_CACHE_DIR": str(ro_nested)}), \
+                 mock.patch("apprentice.sprint.tempfile.gettempdir", return_value=str(iso_tmp)):
+                mgr2 = SprintManager()
+                ok2, owner2 = mgr2.acquire_gpu_batch(priority=0, timeout_s=0.15)
+                self.assertFalse(ok2)
+                self.assertEqual(owner2, "external_process")
+                holder.kill()
+                holder.wait(timeout=3.0)
+                ok3, owner3 = mgr2.acquire_gpu_batch(priority=0, timeout_s=1.0)
+                self.assertTrue(ok3, f"Expected fallback recovery after SIGKILL, got owner={owner3}")
+                mgr2.release_gpu_batch()
+
+            fb_lock = iso_tmp / f"apprentice_gpu_gate_{os.getuid()}.lock"
+            self.assertTrue(fb_lock.is_file())
+            self.assertEqual(stat.S_IMODE(fb_lock.stat().st_mode), 0o600)
+            self.assertEqual(fb_lock.stat().st_size, 0)
+
+            # 3) Symlink at cache lock path is refused (O_NOFOLLOW) and falls back cleanly
+            sym_cache = Path(self._tmp.name) / "sym_cache"
+            sym_cache.mkdir()
+            decoy = Path(self._tmp.name) / "decoy.txt"
+            decoy.write_text("untouched", encoding="utf-8")
+            (sym_cache / "gpu_gate.lock").symlink_to(decoy)
+            with mock.patch.dict(os.environ, {"APPRENTICE_CACHE_DIR": str(sym_cache)}), \
+                 mock.patch("apprentice.sprint.tempfile.gettempdir", return_value=str(iso_tmp)):
+                fh = SprintManager._open_proc_lock_file()
+                self.assertIsNotNone(fh)
+                assert fh is not None
+                try:
+                    self.assertNotEqual(os.fstat(fh.fileno()).st_ino, decoy.stat().st_ino)
+                finally:
+                    fh.close()
+            self.assertEqual(decoy.read_text(encoding="utf-8"), "untouched")
+
+            # 4) Both cache dir and temp dir unwritable -> graceful soft fallback to in-process Condition
+            with mock.patch.dict(os.environ, {"APPRENTICE_CACHE_DIR": str(ro_cache / "nested")}), \
+                 mock.patch("apprentice.sprint.tempfile.gettempdir", return_value=str(ro_tmp)):
+                mgr3 = SprintManager()
+                ok4, owner4 = mgr3.acquire_gpu_batch(priority=0, timeout_s=0.5)
+                self.assertTrue(ok4)
+                self.assertIsNone(owner4)
+                self.assertIsNone(mgr3._proc_lock_fd)
+                mgr3.release_gpu_batch()
+        finally:
+            if holder is not None and holder.poll() is None:
+                holder.kill()
+                holder.wait(timeout=3.0)
+            os.chmod(ro_cache, 0o700)
+            os.chmod(ro_tmp, 0o700)
+
+    def test_sprint3_vector1_margin_cap_and_cli_smoke_cmd_flags(self) -> None:
+        from apprentice.__main__ import _normalize_argv, build_parser
+        from apprentice.core import _turn_budget_margin
+
+        # 1) Margin is floored at 12s and capped at 22s (34s task with 31s left won't abort remaining work)
+        self.assertEqual(_turn_budget_margin([10.0]), 12.0)
+        self.assertEqual(_turn_budget_margin([24.0]), 18.0)
+        self.assertEqual(_turn_budget_margin([34.0]), 22.0)
+        self.assertEqual(_turn_budget_margin([60.0]), 22.0)
+
+        # 2) CLI `--smoke-cmd --self-test` and `--smoke-cmd "-m unittest"` parse cleanly without argparse collision
+        parser = build_parser()
+        a1 = parser.parse_args(_normalize_argv(["draft", "--target-file", "x.py", "--prompt", "p", "--smoke-cmd", "--self-test"]))
+        self.assertEqual(a1.smoke_cmd, "--self-test")
+        a2 = parser.parse_args(_normalize_argv(["draft", "--target-file", "x.py", "--prompt", "p", "--smoke-cmd", "-m unittest"]))
+        self.assertEqual(a2.smoke_cmd, "-m unittest")
+        a3 = parser.parse_args(_normalize_argv(["draft", "--target-file", "x.py", "--prompt", "p", "--smoke-cmd=--self-test"]))
+        self.assertEqual(a3.smoke_cmd, "--self-test")
+        # Genuinely missing value followed by another known flag must still fail argparse
+        with self.assertRaises(SystemExit) as cm:
+            parser.parse_args(_normalize_argv(["draft", "--target-file", "x.py", "--prompt", "p", "--smoke-cmd", "--repo", "/tmp"]))
+        self.assertEqual(cm.exception.code, 2)
+
+    def test_sprint3_option_e2_portable_offload_savings_and_legacy_honesty(self) -> None:
+        from apprentice.sprint import format_ledger_status_line, record_telemetry_event
+
+        # 1) Legacy telemetry rows without cloud_baseline_tokens_est must NOT fabricate a percentage
+        record_telemetry_event({"tool": "read", "status": "ok", "deep": False, "cloud_tokens_saved_est": 5000})
+        gm_leg = summarize_goal_metrics()
+        self.assertEqual(gm_leg["cloud_tokens_saved_est"], 5000)
+        self.assertEqual(gm_leg["cloud_baseline_tokens_est"], 0)
+        self.assertIsNone(gm_leg["offload_savings_pct"])
+        line_leg = format_ledger_status_line({"state": "ONLINE_READY", "model_id": "m", "context_length": 32768, "tier": "M"}, gm_leg)
+        self.assertNotIn("% offload", line_leg)
+
+        # 2) New baseline-bearing rows compute honest offload_savings_pct strictly over baseline-bearing rows
+        record_telemetry_event({"tool": "read", "status": "ok", "deep": False, "cloud_tokens_saved_est": 9000, "cloud_baseline_tokens_est": 10000})
+        gm_new = summarize_goal_metrics()
+        self.assertEqual(gm_new["cloud_tokens_saved_est"], 14000)
+        self.assertEqual(gm_new["cloud_baseline_tokens_est"], 10000)
+        self.assertEqual(gm_new["offload_savings_pct"], 90.0)
+        line_new = format_ledger_status_line({"state": "ONLINE_READY", "model_id": "m", "context_length": 32768, "tier": "M"}, gm_new)
+        self.assertIn("90.0% offload", line_new)
+        line_sess_fallback = format_ledger_status_line({"state": "ONLINE_READY", "model_id": "m", "context_length": 32768, "tier": "M"}, gm_new, session_only=True)
+        self.assertIn("90.0% offload", line_sess_fallback)
+        line_sess_conv = format_ledger_status_line({"state": "ONLINE_READY", "model_id": "m", "context_length": 32768, "tier": "M"}, gm_new, session_only=True, conv_ctx_saved_pct=18.5)
+        self.assertIn("~18.5% conv ctx", line_sess_conv)
+        self.assertNotIn("offload", line_sess_conv)
+
+        # 3) Live read & review emit cloud_baseline_tokens_est + offload_savings_pct in metrics
+        rd = run_read(task="Map sample.py.", files=["sample.py"], repo=str(self.repo), async_job=False, api_url=self.mock.api_url)
+        self.assertGreater(rd["metrics"]["cloud_baseline_tokens_est"], 0)
+        self.assertIsNotNone(rd["metrics"]["offload_savings_pct"])
+
 
 if __name__ == "__main__":
     unittest.main()

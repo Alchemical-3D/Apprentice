@@ -55,8 +55,33 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+_DRAFT_KNOWN_FLAGS = frozenset(
+    {"--target-file", "--prompt", "--context-file", "--repo", "--staging-dir", "--api-url", "-h", "--help"}
+)
+
+
+def _normalize_argv(argv: list[str]) -> list[str]:
+    """Bind flag-like values after `--smoke-cmd` (e.g. `--smoke-cmd --self-test`) cleanly for argparse."""
+    out: list[str] = []
+    i = 0
+    while i < len(argv):
+        if (
+            argv[i] == "--smoke-cmd"
+            and (i + 1) < len(argv)
+            and argv[i + 1].startswith("-")
+            and argv[i + 1] not in _DRAFT_KNOWN_FLAGS
+        ):
+            out.append(f"--smoke-cmd={argv[i + 1]}")
+            i += 2
+            continue
+        out.append(argv[i])
+        i += 1
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    raw_argv = sys.argv[1:] if argv is None else list(argv)
+    args = build_parser().parse_args(_normalize_argv(raw_argv))
     if args.cmd == "mcp":
         return serve_stdio()
     if args.cmd == "hook":

@@ -7,6 +7,7 @@ import os
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from typing import Any
@@ -259,6 +260,45 @@ class TestBackendsAndPlanner(unittest.TestCase):
             self.assertEqual(len(secs), 1)
             self.assertEqual(secs[0][0], "calc.py")
             self.assertTrue(any(ln.startswith("2: +    return a - b") for ln in secs[0][1]))
+
+    def test_sprint3_bounded_recovery_900s_expiry_and_single_shot_draft(self) -> None:
+        now = 2000.0
+        # 1) Tier M recovers from timeout_ceiling cleanly over 25 fast calls without runaway compounding
+        pm = ModelProfile("lmstudio", "http://127.0.0.1:59991/v1", "ONLINE_READY", "qwen3.6-35b-a3b", 49152, "M", True, 600.0, 25.0, 2, True, effective_slots=2)
+        record_profile_timeout(pm, prompt_tokens=9000, elapsed_s=55.0, now=now)
+        self.assertGreater(pm.safe_chunk_tokens, 0)
+        for i in range(1, 26):
+            update_profile_ema(pm, prompt_tokens=2400, completion_tokens=400, elapsed_s=18.0, now=now + i * 20)
+        self.assertEqual(pm.timeout_ceiling, 0)
+        self.assertEqual(pm.safe_chunk_tokens, 0)
+
+        # 2) Slow Tier S (8k, pp=100) must NOT falsely advance fast_streak when prefill >= 15s
+        ps = ModelProfile("llamacpp", "http://127.0.0.1:59992/v1", "ONLINE_READY", "qwen3-4b", 8192, "S", False, 100.0, 12.0, 1, False, effective_slots=1)
+        record_profile_timeout(ps, prompt_tokens=4000, elapsed_s=55.0, now=now)
+        for i in range(1, 6):
+            update_profile_ema(ps, prompt_tokens=2048, completion_tokens=100, elapsed_s=28.0, now=now + i * 30)
+        self.assertEqual(ps.fast_streak, 0)
+        self.assertGreater(ps.timeout_ceiling, 0)
+
+        # 3) single_shot=True bypasses read safe_chunk_tokens on Tier M and caps Tier L at 24576
+        pm.safe_chunk_tokens = 2477
+        _, bm, _ = compute_context_budgets(pm, deep=False)
+        self.assertEqual(compute_effective_chunk_cap(pm, input_budget=bm, deep=False, single_shot=True, now=now), 24576)
+        pl = ModelProfile("lmstudio", "http://127.0.0.1:59993/v1", "ONLINE_READY", "qwen3-72b", 131072, "L", True, 800.0, 40.0, 3, True, effective_slots=3)
+        _, bl, _ = compute_context_budgets(pl, deep=False)
+        self.assertEqual(compute_effective_chunk_cap(pl, input_budget=bl, deep=False, single_shot=True, now=now), 24576)
+
+        # 4) discover_backend auto-expires >=900s stale timeout_ceiling + safe_chunk_tokens from disk
+        srv = _MockBackendServer("lmstudio", "qwen3.6-35b-a3b", 49152)
+        try:
+            cache_p = Path(os.environ["APPRENTICE_CACHE_DIR"]) / "profiles.json"
+            cache_p.parent.mkdir(parents=True, exist_ok=True)
+            cache_p.write_text(json.dumps({"lmstudio|qwen3.6-35b-a3b|49152": {"safe_chunk_tokens": 2477, "timeout_ceiling": 7580, "timeout_ceiling_at": time.time() - 1000.0}}), encoding="utf-8")
+            prof = discover_backend(api_url=srv.api_url, backend="lmstudio")
+            self.assertEqual(prof.safe_chunk_tokens, 0)
+            self.assertEqual(prof.timeout_ceiling, 0)
+        finally:
+            srv.close()
 
 
 if __name__ == "__main__":

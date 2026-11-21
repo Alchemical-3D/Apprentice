@@ -58,20 +58,23 @@ READ_SYSTEM_PROMPT = (
     '{"summary": "<1-2 crisp sentences>", '
     '"items": [{"file": "<exact file label from === FILE: header>", '
     '"start_line": <int>, "end_line": <int>, '
-    '"quote": "<one short contiguous verbatim line or substring from those lines, NO ... ellipses, NO line-number prefix>", '
-    '"finding": "<concise technical fact or answer>", '
+    '"quote": "<one short contiguous verbatim line or substring (<=120 chars), NO ... ellipses, NO line-number prefix>", '
+    '"finding": "<concise technical fact or answer (<=25 words)>", '
     '"severity": "info|warn|error"}], '
     '"open_questions": ["[TBD: <missing detail>]"]}\n'
     "Rules: Return at most 10 concise highest-signal items. Use ONLY line numbers shown (`N: ...`). "
-    "Never invent values, line numbers, or files."
+    "Never invent values, line numbers, or files. "
+    "When given CHUNK X/Y, extract only what appears in this chunk and leave `open_questions` empty unless a detail is genuinely missing from the visible slice (never emit `[TBD: not in this chunk]` filler)."
 )
 
 DRAFT_SYSTEM_PROMPT = (
     "You are Apprentice, a fast local engineering drafting sidecar. "
     "Return ONLY ONE complete fenced code block (```python ... ``` or matching target file type) "
     "with zero extra prose outside the fence. "
-    "Use ONLY imports, symbols, and signatures verified in the provided context or Python stdlib. "
-    "Follow stated framework, isolation constraints, and acceptance cases strictly; never add real wall-clock sleeps in self-tests."
+    "Use ONLY imports, symbols, and signatures verified in the provided context or Python stdlib; "
+    "never invent missing classes or keyword arguments. "
+    "Follow stated framework, isolation constraints, line/case targets, and acceptance cases strictly; "
+    "never add real wall-clock sleeps in self-tests."
 )
 
 REVIEW_SYSTEM_PROMPT = (
@@ -81,11 +84,12 @@ REVIEW_SYSTEM_PROMPT = (
     "Output ONLY a single valid JSON object matching:\n"
     '{"summary": "<1-2 crisp sentences>", '
     '"items": [{"file": "<exact file label>", "start_line": <int>, "end_line": <int>, '
-    '"quote": "<one short contiguous verbatim line or substring, NO ... ellipses, NO line-number prefix>", '
-    '"finding": "<concrete defect or risk>", '
+    '"quote": "<one short contiguous verbatim line or substring (<=120 chars), NO ... ellipses, NO line-number prefix>", '
+    '"finding": "<concrete defect or risk (<=25 words)>", '
     '"severity": "info|warn|error"}], '
     '"open_questions": ["[TBD: <item>]"]}\n'
-    "Rules: Return at most 10 concise items. Cite ONLY exact line numbers shown (`N: ...`). If no real issues exist, return an empty items list."
+    "Rules: Return at most 10 concise items. Cite ONLY exact line numbers shown (`N: ...`). "
+    "When given CHUNK X/Y, do not emit `[TBD: not in this chunk]` filler. If no real issues exist, return an empty items list."
 )
 
 RETRY_HINT = (
@@ -99,6 +103,12 @@ def _sync_budget_s() -> float:
         return max(15.0, float(os.environ.get("APPRENTICE_SYNC_BUDGET_S", str(SYNC_TURN_BUDGET_S)) or SYNC_TURN_BUDGET_S))
     except ValueError:
         return SYNC_TURN_BUDGET_S
+
+
+def _turn_budget_margin(latencies: list[float]) -> float:
+    """Remaining-budget margin before starting another sync chunk/subtask (capped at 22s)."""
+    avg_s = (sum(latencies) / len(latencies)) if latencies else 22.0
+    return max(12.0, min(22.0, avg_s * 0.75))
 
 
 def _with_sync_gpu_gate(deep: bool, fn: Callable[[], dict[str, Any]]) -> dict[str, Any]:
@@ -129,6 +139,7 @@ def _run_chunks_bounded(
     deep: bool,
     workers: int,
     turn_deadline: float | None = None,
+    ema_workers: int = 1,
 ) -> dict[str, Any]:
     """Execute planned chunks via FIRST_COMPLETED dispatch gate with partial-safe collection."""
     n = len(plan.chunks)
@@ -147,7 +158,7 @@ def _run_chunks_bounded(
             req_to = max(20.0, min(req_to, turn_deadline - time.perf_counter() + 10.0))
         return chat_completion(
             profile, system_prompt=system_prompt, user_prompt=build_user_msg(idx),
-            max_tokens=plan.max_output_tokens, deep=deep, timeout_s=req_to, workers=eff_w,
+            max_tokens=plan.max_output_tokens, deep=deep, timeout_s=req_to, workers=max(eff_w, ema_workers),
         )
 
     with ThreadPoolExecutor(max_workers=eff_w) as ex:
@@ -157,9 +168,7 @@ def _run_chunks_bounded(
             nonlocal next_idx, stop_reason
             while next_idx < n and len(in_flight) < eff_w:
                 if turn_deadline is not None and not deep and len(results) >= 1:
-                    avg_s = sum(completed_lat) / len(completed_lat) if completed_lat else 22.0
-                    margin = max(18.0, avg_s)
-                    if (turn_deadline - time.perf_counter()) < margin:
+                    if (turn_deadline - time.perf_counter()) < _turn_budget_margin(completed_lat):
                         stop_reason = "turn_budget"
                         return
                 idx = next_idx
@@ -181,7 +190,7 @@ def _run_chunks_bounded(
                     errors.append({"chunk": idx + 1, "status": "timeout" if is_to else "error", "error": err_s})
                     uncovered.extend(plan.chunks[idx].slices)
                     if is_to:
-                        record_profile_timeout(profile, prompt_tokens=plan.chunks[idx].est_tokens, elapsed_s=per_req_to, workers=eff_w)
+                        record_profile_timeout(profile, prompt_tokens=plan.chunks[idx].est_tokens, elapsed_s=per_req_to, workers=max(eff_w, ema_workers))
             _launch()
 
     for rem_i in range(next_idx, n):
@@ -218,6 +227,7 @@ def _execute_single_read(
     include_git_diff: bool = False,
     deep: bool = False,
     inner_workers: int | None = None,
+    ema_workers: int = 1,
     turn_deadline: float | None = None,
     emit_telemetry: bool = True,
 ) -> dict[str, Any]:
@@ -227,7 +237,7 @@ def _execute_single_read(
     eff_slots = inner_workers if inner_workers is not None else get_effective_slots(profile, deep=deep)
     plan = build_execution_plan(
         profile, prompt=task, context_items=context_items, repo_root=repo_root,
-        include_git_diff=include_git_diff, deep=deep, precomputed_diff=diff_txt, multi_slot=(eff_slots > 1),
+        include_git_diff=include_git_diff, deep=deep, precomputed_diff=diff_txt, multi_slot=(max(eff_slots, ema_workers) > 1),
     )
     if not plan.allowed:
         if emit_telemetry:
@@ -246,7 +256,7 @@ def _execute_single_read(
 
     run_out = _run_chunks_bounded(
         profile, plan, system_prompt=READ_SYSTEM_PROMPT, build_user_msg=_msg,
-        deep=deep, workers=eff_slots, turn_deadline=turn_deadline,
+        deep=deep, workers=eff_slots, turn_deadline=turn_deadline, ema_workers=ema_workers,
     )
     all_items: list[Any] = []
     summaries: list[str] = []
@@ -275,8 +285,10 @@ def _execute_single_read(
     elapsed_s = round(time.perf_counter() - t0, 3)
     done_cnt, tot_cnt = run_out["chunks_done"], run_out["chunks_total"]
     status = "ok" if (done_cnt == tot_cnt and not run_out["errors"]) else ("partial" if done_cnt > 0 else (run_out["stop_reason"] or "error"))
+    base_tok = int(plan.est_input_tokens * (done_cnt / max(1, tot_cnt))) if done_cnt > 0 else 0
     out_summary_tok = estimate_tokens(" ".join(summaries) + str(grounding["items"]))
-    saved_tok = max(0, int(plan.est_input_tokens * (done_cnt / max(1, tot_cnt))) - out_summary_tok) if done_cnt > 0 else 0
+    saved_tok = max(0, base_tok - out_summary_tok) if done_cnt > 0 else 0
+    offload_pct = round(100.0 * saved_tok / base_tok, 1) if base_tok > 0 else None
 
     if emit_telemetry:
         record_telemetry_event(
@@ -285,6 +297,7 @@ def _execute_single_read(
                 "model_id": profile.model_id, "chunks": tot_cnt, "completed_chunks": done_cnt,
                 "elapsed_s": elapsed_s, "prompt_tokens": total_prompt_tok,
                 "completion_tokens": total_comp_tok, "cloud_tokens_saved_est": saved_tok,
+                "cloud_baseline_tokens_est": base_tok,
                 "verified_count": grounding["verified_count"], "flagged_count": grounding["flagged_count"],
             }
         )
@@ -301,7 +314,8 @@ def _execute_single_read(
             "elapsed_s": elapsed_s, "chunks": tot_cnt, "chunks_done": done_cnt,
             "raw_input_bytes": plan.raw_input_bytes, "prompt_tokens": total_prompt_tok,
             "completion_tokens": total_comp_tok, "saw_thinking": any(cr.get("saw_thinking") for cr in run_out["results"]),
-            "cloud_tokens_saved_est": saved_tok, "model_id": profile.model_id, "tier": profile.tier, "deep": deep,
+            "cloud_tokens_saved_est": saved_tok, "cloud_baseline_tokens_est": base_tok,
+            "offload_savings_pct": offload_pct, "model_id": profile.model_id, "tier": profile.tier, "deep": deep,
         },
     }
     if status != "ok":
@@ -337,19 +351,19 @@ def run_read(
 
     if tasks:
         if async_job:
-            submitted = []
+            batch_items = []
             for idx, item in enumerate(tasks, start=1):
                 st, sf, sr = str(item.get("task") or task).strip(), (item.get("files") if item.get("files") is not None else files), (item.get("repo") or repo)
                 sd, sdp = bool(item.get("include_git_diff", include_git_diff)), bool(item.get("deep", deep))
-                submitted.append(
-                    mgr.submit(
-                        f"read[{idx}]",
-                        lambda st=st, sf=sf, sr=sr, sd=sd, sdp=sdp: _execute_single_read(
-                            profile, task=st, files=sf, repo=sr, include_git_diff=sd, deep=sdp
-                        ),
-                        max_slots=eff_slots, exclusive=sdp,
-                    )
-                )
+                batch_items.append((
+                    f"read[{idx}]",
+                    lambda ow, st=st, sf=sf, sr=sr, sd=sd, sdp=sdp: _execute_single_read(
+                        profile, task=st, files=sf, repo=sr, include_git_diff=sd, deep=sdp,
+                        inner_workers=(1 if ow > 1 else None), ema_workers=ow,
+                    ),
+                    sdp,
+                ))
+            submitted = mgr.submit_batch(batch_items, max_slots=eff_slots, get_slots=lambda d: get_effective_slots(profile, deep=d))
             return {"status": "sprint_submitted", "job_ids": [j["job_id"] for j in submitted], "jobs": submitted, "max_slots": eff_slots, "tier": profile.tier}
 
         def _sync_fanout() -> dict[str, Any]:
@@ -368,7 +382,7 @@ def run_read(
                     files=it.get("files") if it.get("files") is not None else files,
                     repo=it.get("repo") or repo, include_git_diff=bool(it.get("include_git_diff", include_git_diff)),
                     deep=bool(it.get("deep", deep)), inner_workers=(1 if workers > 1 else None),
-                    turn_deadline=deadline, emit_telemetry=False,
+                    ema_workers=workers, turn_deadline=deadline, emit_telemetry=False,
                 )
 
             with ThreadPoolExecutor(max_workers=workers) as ex:
@@ -378,8 +392,7 @@ def run_read(
                     nonlocal next_i, stop_reason
                     while next_i < len(tasks) and len(in_flight) < workers:
                         if not deep and len(results) >= 1:
-                            margin = max(18.0, sum(lat_list) / len(lat_list) if lat_list else 22.0)
-                            if (deadline - time.perf_counter()) < margin:
+                            if (deadline - time.perf_counter()) < _turn_budget_margin(lat_list):
                                 stop_reason = "turn_budget"
                                 return
                         idx = next_i
@@ -407,6 +420,7 @@ def run_read(
             status = "ok" if (ok_cnt == len(tasks) and not remaining) else ("partial" if (ok_cnt + part_cnt) > 0 else (ordered[0].get("status", "error") if ordered else "error"))
             elapsed_s = round(time.perf_counter() - t0, 3)
             saved_tok = sum(int((r.get("metrics") or {}).get("cloud_tokens_saved_est") or 0) for r in ordered)
+            base_tok = sum(int((r.get("metrics") or {}).get("cloud_baseline_tokens_est") or 0) for r in ordered)
             vc = sum(int((r.get("grounding") or {}).get("verified_count") or 0) for r in ordered)
             fc = sum(int((r.get("grounding") or {}).get("flagged_count") or 0) for r in ordered)
             record_telemetry_event(
@@ -414,6 +428,7 @@ def run_read(
                     "tool": "read", "status": status, "deep": deep, "tier": profile.tier,
                     "model_id": profile.model_id, "subtasks": len(tasks), "completed": ok_cnt,
                     "elapsed_s": elapsed_s, "cloud_tokens_saved_est": saved_tok,
+                    "cloud_baseline_tokens_est": base_tok,
                     "verified_count": vc, "flagged_count": fc,
                 }
             )
@@ -474,6 +489,7 @@ def _execute_draft(
         repo_root=repo_root,
         include_git_diff=False,
         deep=False,  # Drafting always stays on fast STANDARD
+        single_shot=True,
     )
     if not plan.allowed:
         return {"status": "handoff_to_cloud", "reason": plan.handoff_reason}
@@ -524,17 +540,25 @@ def _execute_draft(
 
     elapsed_s = round(time.perf_counter() - t0, 3)
     draft_ok = bool(validation["syntax_ok"] and (not validation["smoke"] or validation["smoke"]["ok"]))
-    saved_tok = max(0, estimate_tokens(code_text, code_heavy=True) + plan.est_input_tokens // 2)
+    code_tok = estimate_tokens(code_text, code_heavy=True)
+    base_tok = code_tok + plan.est_input_tokens
+    saved_tok = max(0, code_tok + plan.est_input_tokens // 2)
+    offload_pct = round(100.0 * min(saved_tok, base_tok) / base_tok, 1) if base_tok > 0 else None
     record_telemetry_event({
         "tool": "draft", "status": "ok" if draft_ok else "needs_review", "deep": False,
         "tier": profile.tier, "model_id": profile.model_id, "elapsed_s": elapsed_s,
-        "cloud_tokens_saved_est": saved_tok, "verified_count": 1 if draft_ok else 0, "flagged_count": 0 if draft_ok else 1,
+        "cloud_tokens_saved_est": saved_tok, "cloud_baseline_tokens_est": base_tok,
+        "verified_count": 1 if draft_ok else 0, "flagged_count": 0 if draft_ok else 1,
     })
     out: dict[str, Any] = {
         "status": "ok" if draft_ok else "needs_review", "staged_path": str(out_path),
         "bytes": len(code_text.encode("utf-8")), "lines": len(code_text.splitlines()),
         "healed": healed, "validation": validation,
-        "metrics": {"elapsed_s": elapsed_s, "cloud_tokens_saved_est": saved_tok, "model_id": profile.model_id, "tier": profile.tier},
+        "metrics": {
+            "elapsed_s": elapsed_s, "cloud_tokens_saved_est": saved_tok,
+            "cloud_baseline_tokens_est": base_tok, "offload_savings_pct": offload_pct,
+            "model_id": profile.model_id, "tier": profile.tier,
+        },
     }
     if heal_err:
         out["heal_error"] = heal_err
@@ -643,14 +667,18 @@ def _execute_review(
     elapsed_s = round(time.perf_counter() - t0, 3)
     done_cnt, tot_cnt = run_out["chunks_done"], run_out["chunks_total"]
     status = "ok" if (done_cnt == tot_cnt and not run_out["errors"]) else ("partial" if done_cnt > 0 else (run_out["stop_reason"] or "error"))
-    saved_tok = max(0, int(plan.est_input_tokens * (done_cnt / max(1, tot_cnt))) - estimate_tokens(" ".join(summaries))) if done_cnt > 0 else 0
+    base_tok = int(plan.est_input_tokens * (done_cnt / max(1, tot_cnt))) if done_cnt > 0 else 0
+    out_summary_tok = estimate_tokens(" ".join(summaries) + str(grounding["items"]))
+    saved_tok = max(0, base_tok - out_summary_tok) if done_cnt > 0 else 0
+    offload_pct = round(100.0 * saved_tok / base_tok, 1) if base_tok > 0 else None
 
     record_telemetry_event(
         {
             "tool": "review", "status": status, "deep": deep, "tier": profile.tier,
             "model_id": profile.model_id, "chunks": tot_cnt, "completed_chunks": done_cnt,
             "elapsed_s": elapsed_s, "prompt_tokens": total_p, "completion_tokens": total_c,
-            "cloud_tokens_saved_est": saved_tok, "verified_count": grounding["verified_count"],
+            "cloud_tokens_saved_est": saved_tok, "cloud_baseline_tokens_est": base_tok,
+            "verified_count": grounding["verified_count"],
             "flagged_count": grounding["flagged_count"],
         }
     )
@@ -666,7 +694,8 @@ def _execute_review(
             "elapsed_s": elapsed_s, "chunks": tot_cnt, "chunks_done": done_cnt,
             "prompt_tokens": total_p, "completion_tokens": total_c,
             "saw_thinking": any(cr.get("saw_thinking") for cr in run_out["results"]),
-            "cloud_tokens_saved_est": saved_tok, "model_id": profile.model_id, "tier": profile.tier, "deep": deep,
+            "cloud_tokens_saved_est": saved_tok, "cloud_baseline_tokens_est": base_tok,
+            "offload_savings_pct": offload_pct, "model_id": profile.model_id, "tier": profile.tier, "deep": deep,
         },
     }
     if status != "ok":

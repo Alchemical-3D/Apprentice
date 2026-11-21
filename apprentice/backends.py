@@ -371,6 +371,8 @@ def discover_backend(
         prof.safe_chunk_tokens = int(cached.get("safe_chunk_tokens") or 0)
         prof.timeout_ceiling = int(cached.get("timeout_ceiling") or 0)
         prof.timeout_ceiling_at = float(cached.get("timeout_ceiling_at") or 0.0)
+        if prof.timeout_ceiling_at > 0.0 and (time.time() - prof.timeout_ceiling_at) >= 900.0:
+            prof.timeout_ceiling, prof.timeout_ceiling_at, prof.safe_chunk_tokens = 0, 0.0, 0
         prof.fast_streak = int(cached.get("fast_streak") or 0)
         if cached.get("effective_slots"):
             prof.effective_slots = max(1, min(prof.max_slots, int(cached["effective_slots"])))
@@ -415,14 +417,6 @@ def update_profile_ema(
     ts = now if now is not None else time.time()
     if saw_thinking:
         profile.is_thinking_model = True
-    if not deep:
-        if elapsed_s < 15.0:
-            profile.fast_streak += 1
-            if profile.timeout_ceiling > 0 and profile.fast_streak >= 5:
-                profile.timeout_ceiling = 0
-                profile.timeout_ceiling_at = 0.0
-        else:
-            profile.fast_streak = 0
     if workers > 1:
         _persist_profile(profile)
         return profile
@@ -438,20 +432,37 @@ def update_profile_ema(
 
     # Prefill-isolated deadband servo (STANDARD only; Decode-Noise Gate holds cap when decode >= 60%)
     if not deep:
+        live_ctx = max(2048, profile.context_length)
+        max_out = min(2048, max(512 if live_ctx < 8192 else 1024, int(live_ctx * 0.18)))
+        in_budget = max(1024, live_ctx - max_out - max(512, int(live_ctx * 0.10)) - 320)
+        default_cap = in_budget if live_ctx <= 16384 else min(in_budget, max(2048, int(profile.pp_tok_s * 20)))
+
         est_dec_s = completion_tokens / max(5.0, profile.tg_tok_s)
+        obs_prefill_s = elapsed_s - est_dec_s
+        is_fast = (elapsed_s < 15.0) or (
+            prompt_tokens >= 1024 and elapsed_s < 25.0 and obs_prefill_s < 15.0
+        )
+        if is_fast:
+            profile.fast_streak += 1
+            if profile.fast_streak >= 5:
+                profile.timeout_ceiling = 0
+                profile.timeout_ceiling_at = 0.0
+                if profile.safe_chunk_tokens > 0:
+                    bumped = min(in_budget, int(profile.safe_chunk_tokens * 1.25))
+                    profile.safe_chunk_tokens = 0 if bumped >= default_cap else bumped
+                profile.fast_streak = 0
+        else:
+            profile.fast_streak = 0
+
         if est_dec_s < elapsed_s * 0.60:
-            obs_prefill_s = elapsed_s - est_dec_s
             if prompt_tokens >= 6000 and obs_prefill_s >= 4.0 and est_dec_s < elapsed_s * 0.50:
                 obs_pp = max(50.0, min(4000.0, prompt_tokens / obs_prefill_s))
                 profile.pp_tok_s = round(0.70 * profile.pp_tok_s + 0.30 * obs_pp, 1)
-            live_ctx = max(2048, profile.context_length)
-            max_out = min(2048, max(512 if live_ctx < 8192 else 1024, int(live_ctx * 0.18)))
-            in_budget = max(1024, live_ctx - max_out - max(512, int(live_ctx * 0.10)) - 320)
-            cur_cap = profile.safe_chunk_tokens or (in_budget if live_ctx <= 16384 else min(in_budget, max(2048, int(profile.pp_tok_s * 20))))
+            cur_cap = profile.safe_chunk_tokens or default_cap
             if obs_prefill_s > 22.0:
                 implied = int(prompt_tokens * (15.0 / obs_prefill_s))
                 profile.safe_chunk_tokens = max(2048, min(in_budget, int(0.70 * cur_cap + 0.30 * implied)))
-            elif obs_prefill_s < 10.0 and prompt_tokens >= int(0.75 * cur_cap) and profile.samples >= 1:
+            elif obs_prefill_s < 10.0 and prompt_tokens >= int(0.50 * cur_cap) and profile.samples >= 1:
                 factor = 1.60 if (obs_prefill_s < 8.0 and profile.samples <= 2) else 1.20
                 grown = int(cur_cap * factor)
                 if profile.timeout_ceiling > 0 and (ts - profile.timeout_ceiling_at) < 900.0:
@@ -572,6 +583,7 @@ def calibrate_profile(profile: ModelProfile) -> dict[str, Any]:
     """Run a tiny 1-shot micro-probe to measure real decode speed & reset stale backoff locks."""
     if profile.state != "ONLINE_READY":
         return {"ok": False, "error": f"Backend is {profile.state}", "profile": asdict(profile)}
+    profile.safe_chunk_tokens = 0
     profile.timeout_ceiling = 0
     profile.timeout_ceiling_at = 0.0
     profile.effective_slots = profile.max_slots

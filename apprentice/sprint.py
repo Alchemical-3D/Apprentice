@@ -13,10 +13,11 @@ import calendar
 import json
 import os
 import statistics
+import tempfile
 import threading
 import time
 import uuid
-from concurrent.futures import Future, ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -78,7 +79,7 @@ class SprintManager:
         self.session_id = f"SES-{uuid.uuid4().hex[:8]}"
         self._lock = threading.Lock()
         self._jobs: dict[str, SprintJob] = {}
-        self._pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="apprentice-sprint")
+        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="apprentice-sprint")
         self._gate_cond = threading.Condition()
         self._gate_owner: str | None = None  # "standard" | "deep" | None
         self._gate_waiters: list[tuple[int, int]] = []
@@ -95,26 +96,88 @@ class SprintManager:
             import fcntl
             fcntl.flock(fh.fileno(), fcntl.LOCK_UN if unlock else (fcntl.LOCK_EX | fcntl.LOCK_NB))
 
+    @staticmethod
+    def _open_proc_lock_file() -> Any | None:
+        """Open advisory GPU lock file (cache dir first, per-UID temp dir fallback; 0600, O_NOFOLLOW)."""
+        candidates: list[Path] = []
+        try:
+            candidates.append(resolve_cache_dir() / "gpu_gate.lock")
+        except OSError:
+            pass
+        tag = (
+            str(os.getuid())
+            if hasattr(os, "getuid")
+            else (
+                "".join(
+                    ch
+                    for ch in (os.environ.get("USERNAME") or os.environ.get("USER") or "user")
+                    if ch.isalnum() or ch in "._-"
+                )
+                or "user"
+            )
+        )
+        try:
+            candidates.append(Path(tempfile.gettempdir()) / f"apprentice_gpu_gate_{tag}.lock")
+        except OSError:
+            pass
+
+        flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+        for path in candidates:
+            fd: int | None = None
+            fh: Any = None
+            try:
+                fd = os.open(str(path), flags, 0o600)
+                st = os.fstat(fd)
+                if hasattr(os, "getuid") and st.st_uid != os.getuid():
+                    raise PermissionError("Lock file owned by another UID")
+                if os.name == "posix":
+                    try:
+                        os.fchmod(fd, 0o600)
+                    except OSError:
+                        pass
+                fh = os.fdopen(fd, "r+b")
+                fd = None
+                if os.name == "nt" and st.st_size == 0:
+                    fh.write(b"0")
+                    fh.flush()
+                return fh
+            except OSError:
+                if fh is not None:
+                    try:
+                        fh.close()
+                    except OSError:
+                        pass
+                elif fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+        return None
+
     def _acquire_proc_lock(self, deadline: float) -> bool:
         """Cross-OS advisory file lock serializing GPU batches across sibling MCP processes."""
-        try:
-            fh = (resolve_cache_dir() / "gpu_gate.lock").open("a+b")
-            if fh.tell() == 0:
-                fh.write(b"0")
-                fh.flush()
-        except OSError:
+        fh = self._open_proc_lock_file()
+        if fh is None:
             return True
-        while True:
-            try:
-                self._flock_op(fh, unlock=False)
-                self._proc_lock_fd = fh
-                return True
-            except OSError:
-                rem = deadline - time.monotonic()
-                if rem <= 0:
+        try:
+            while True:
+                try:
+                    self._flock_op(fh, unlock=False)
+                    self._proc_lock_fd = fh
+                    return True
+                except OSError:
+                    rem = deadline - time.monotonic()
+                    if rem <= 0:
+                        fh.close()
+                        return False
+                    time.sleep(min(0.05, max(0.005, rem)))
+        except BaseException:
+            if self._proc_lock_fd is not fh:
+                try:
                     fh.close()
-                    return False
-                time.sleep(min(0.05, max(0.005, rem)))
+                except OSError:
+                    pass
+            raise
 
     def _release_proc_lock(self) -> None:
         fh, self._proc_lock_fd = self._proc_lock_fd, None
@@ -181,6 +244,124 @@ class SprintManager:
         except OSError:
             pass
 
+    def has_priority_waiter(self, priority: int = 0) -> bool:
+        with self._gate_cond:
+            return any(p <= priority for p, _ in self._gate_waiters)
+
+    def submit_batch(
+        self,
+        items: list[tuple[str, Callable[[int], dict[str, Any]], bool]],
+        *,
+        max_slots: int = 2,
+        get_slots: Callable[[bool], int] | None = None,
+        gate_timeout_s: float = 300.0,
+    ) -> list[dict[str, Any]]:
+        """Submit 1..N tasks into FIFO pool; STANDARD batches fan out across <= eff_slots with prio=0 yield."""
+        jobs: list[SprintJob] = []
+        meta: list[dict[str, Any]] = []
+        with self._lock:
+            for kind, _fn, excl in items:
+                jid = f"SPR-{uuid.uuid4().hex[:8]}"
+                jb = SprintJob(
+                    job_id=jid,
+                    kind=kind,
+                    submitted_at=time.time(),
+                    future=Future(),
+                    status="queued",
+                )
+                self._jobs[jid] = jb
+                jobs.append(jb)
+                meta.append(
+                    {
+                        "status": "submitted",
+                        "job_id": jid,
+                        "kind": kind,
+                        "exclusive": excl,
+                        "max_slots": 1 if excl else max_slots,
+                    }
+                )
+        self._sync_active_jobs_file()
+
+        def _resolve(jb: SprintJob, res: dict[str, Any]) -> None:
+            if jb.future is not None and not jb.future.done():
+                jb.future.set_result(res)
+
+        def _driver() -> None:
+            pending = list(range(len(jobs)))
+            while pending:
+                is_deep = items[pending[0]][2]
+                ok, owner = self.acquire_gpu_batch(priority=1, is_deep=is_deep, timeout_s=gate_timeout_s)
+                if not ok:
+                    for idx in pending:
+                        jb = jobs[idx]
+                        jb.error = f"GPU gate busy ({owner})"
+                        jb.status = "error"
+                        jb.result = {
+                            "status": "busy",
+                            "job_id": jb.job_id,
+                            "error": jb.error,
+                            "retry_hint": "Retry when GPU is idle or collect active jobs.",
+                        }
+                        record_telemetry_event(
+                            {"tool": jb.kind.split("[", 1)[0], "status": "busy", "deep": items[idx][2]}
+                        )
+                        _resolve(jb, jb.result)
+                    self._sync_active_jobs_file()
+                    return
+
+                deferred: list[tuple[SprintJob, dict[str, Any]]] = []
+                try:
+                    if is_deep:
+                        idx = pending.pop(0)
+                        jobs[idx].status = "running"
+                        self._sync_active_jobs_file()
+                        res = self._run_body(jobs[idx], lambda f=items[idx][1]: f(1))
+                        if not pending:
+                            deferred.append((jobs[idx], res))
+                        else:
+                            _resolve(jobs[idx], res)
+                    else:
+                        with ThreadPoolExecutor(max_workers=max(1, max_slots)) as wx:
+                            in_flight: dict[Future[dict[str, Any]], int] = {}
+
+                            def _launch() -> None:
+                                if self.has_priority_waiter(0):
+                                    return
+                                cur_slots = max(1, get_slots(False)) if get_slots else max(1, max_slots)
+                                while pending and len(in_flight) < cur_slots and not items[pending[0]][2]:
+                                    i = pending.pop(0)
+                                    jobs[i].status = "running"
+                                    self._sync_active_jobs_file()
+                                    has_std_sibling = bool(in_flight) or bool(pending and not items[pending[0]][2])
+                                    outer_workers = cur_slots if (cur_slots > 1 and has_std_sibling) else 1
+                                    fut = wx.submit(
+                                        self._run_body,
+                                        jobs[i],
+                                        lambda f=items[i][1], w=outer_workers: f(w),
+                                    )
+                                    in_flight[fut] = i
+
+                            _launch()
+                            while in_flight:
+                                done, _ = wait(list(in_flight.keys()), return_when=FIRST_COMPLETED)
+                                for fut in done:
+                                    idx_done = in_flight.pop(fut)
+                                    res = fut.result()
+                                    if not pending and not in_flight:
+                                        deferred.append((jobs[idx_done], res))
+                                    else:
+                                        _resolve(jobs[idx_done], res)
+                                    self._sync_active_jobs_file()
+                                _launch()
+                finally:
+                    self.release_gpu_batch()
+                    self._sync_active_jobs_file()
+                    for jb_def, res_def in deferred:
+                        _resolve(jb_def, res_def)
+
+        self._pool.submit(_driver)
+        return meta
+
     def submit(
         self,
         kind: str,
@@ -189,37 +370,8 @@ class SprintManager:
         max_slots: int = 2,
         exclusive: bool = False,
     ) -> dict[str, Any]:
-        """Submit a task to the priority-gated background sprint pool."""
-        job_id = f"SPR-{uuid.uuid4().hex[:8]}"
-        job = SprintJob(job_id=job_id, kind=kind, submitted_at=time.time(), status="queued")
-
-        def _wrapped() -> dict[str, Any]:
-            ok, owner = self.acquire_gpu_batch(priority=1, is_deep=exclusive, timeout_s=300.0)
-            if not ok:
-                job.error = f"GPU gate busy ({owner})"
-                job.status = "error"
-                self._sync_active_jobs_file()
-                return {"status": "busy", "job_id": job.job_id, "error": job.error}
-            try:
-                job.status = "running"
-                self._sync_active_jobs_file()
-                return self._run_body(job, fn)
-            finally:
-                self.release_gpu_batch()
-                self._sync_active_jobs_file()
-
-        with self._lock:
-            self._jobs[job_id] = job
-            job.future = self._pool.submit(_wrapped)
-        self._sync_active_jobs_file()
-
-        return {
-            "status": "submitted",
-            "job_id": job_id,
-            "kind": kind,
-            "exclusive": exclusive,
-            "max_slots": 1 if exclusive else max_slots,
-        }
+        """Submit a single task to the priority-gated FIFO background sprint pool."""
+        return self.submit_batch([(kind, lambda _w: fn(), exclusive)], max_slots=max_slots)[0]
 
     def _run_body(self, job: SprintJob, fn: Callable[[], dict[str, Any]]) -> dict[str, Any]:
         try:
@@ -310,7 +462,8 @@ def summarize_goal_metrics(limit: int = 500, *, since_ts: float | None = None, s
     """Compute goal-aligned summary (lifetime or session-scoped) with honest outcome counts."""
     empty = {
         "calls": 0, "ok_calls": 0, "partial_calls": 0, "error_calls": 0, "standard_calls": 0, "deep_calls": 0,
-        "cloud_tokens_saved_est": 0, "median_standard_s": 0.0, "verified_pct": 100.0, "handoffs": 0,
+        "cloud_tokens_saved_est": 0, "cloud_baseline_tokens_est": 0, "offload_savings_pct": None,
+        "median_standard_s": 0.0, "verified_pct": 100.0, "handoffs": 0,
         "by_tool": {"read": 0, "draft": 0, "review": 0}, "recent_failure": False,
     }
     path = _telemetry_path()
@@ -323,7 +476,7 @@ def summarize_goal_metrics(limit: int = 500, *, since_ts: float | None = None, s
         return {**empty, "error": "telemetry_read_failed"}
 
     std_lat: list[float] = []
-    ok_cnt = part_cnt = err_cnt = deep_cnt = std_cnt = saved_tok = ver_total = ver_ok = handoffs = 0
+    ok_cnt = part_cnt = err_cnt = deep_cnt = std_cnt = saved_tok = base_tok = saved_with_base = ver_total = ver_ok = handoffs = 0
     by_tool = {"read": 0, "draft": 0, "review": 0}
     recent_fail = False
     for ln in lines:
@@ -357,23 +510,43 @@ def summarize_goal_metrics(limit: int = 500, *, since_ts: float | None = None, s
             std_cnt += 1
             if isinstance(r.get("elapsed_s"), (int, float)) and r["elapsed_s"] > 0:
                 std_lat.append(float(r["elapsed_s"]))
-        saved_tok += max(0, int(r.get("cloud_tokens_saved_est") or 0))
+        row_saved = max(0, int(r.get("cloud_tokens_saved_est") or 0))
+        row_base = max(0, int(r.get("cloud_baseline_tokens_est") or 0))
+        saved_tok += row_saved
+        if row_base > 0:
+            base_tok += row_base
+            saved_with_base += min(row_saved, row_base)
         vc, fc = int(r.get("verified_count") or 0), int(r.get("flagged_count") or 0)
         ver_ok, ver_total = ver_ok + vc, ver_total + vc + fc
+    offload_pct = round(100.0 * saved_with_base / base_tok, 1) if base_tok > 0 else None
     return {
         "calls": ok_cnt + part_cnt + err_cnt, "ok_calls": ok_cnt, "partial_calls": part_cnt, "error_calls": err_cnt,
         "standard_calls": std_cnt, "deep_calls": deep_cnt, "cloud_tokens_saved_est": saved_tok,
+        "cloud_baseline_tokens_est": base_tok, "offload_savings_pct": offload_pct,
         "median_standard_s": round(statistics.median(std_lat), 2) if std_lat else 0.0,
         "verified_pct": round(100.0 * ver_ok / ver_total, 1) if ver_total > 0 else 100.0,
         "handoffs": handoffs, "by_tool": by_tool, "recent_failure": recent_fail,
     }
 
 
-def format_ledger_status_line(profile_dict: dict[str, Any], metrics: dict[str, Any], *, session_only: bool = False) -> str:
+def format_ledger_status_line(
+    profile_dict: dict[str, Any],
+    metrics: dict[str, Any],
+    *,
+    session_only: bool = False,
+    conv_ctx_saved_pct: float | None = None,
+) -> str:
     """One-line human-readable status for Project State Ledger (Session-only in hooks)."""
     state, model, ctx, tier = profile_dict.get("state", "OFFLINE"), profile_dict.get("model_id", "none"), profile_dict.get("context_length", 0), profile_dict.get("tier", "S")
     saved, err_c = metrics.get("cloud_tokens_saved_est", 0), metrics.get("error_calls", 0)
+    offload_pct = metrics.get("offload_savings_pct")
     if session_only:
-        return f"{state} ({model}, Tier {tier}, ctx={ctx}) | Session: {metrics.get('ok_calls', 0)} ok, {metrics.get('partial_calls', 0)} partial, {err_c} err (~{saved:,} tok)"
+        pct_sfx = (
+            f", ~{conv_ctx_saved_pct:.1f}% conv ctx"
+            if conv_ctx_saved_pct is not None
+            else (f", {offload_pct:.1f}% offload" if (offload_pct is not None and saved > 0) else "")
+        )
+        return f"{state} ({model}, Tier {tier}, ctx={ctx}) | Session: {metrics.get('ok_calls', 0)} ok, {metrics.get('partial_calls', 0)} partial, {err_c} err (~{saved:,} tok{pct_sfx})"
     err_s = f" ({err_c} err)" if err_c else ""
-    return f"{state} ({model}, Tier {tier}, ctx={ctx}) | Calls={metrics.get('calls', 0)}{err_s} · Saved~{saved:,} tok · Med={metrics.get('median_standard_s', 0.0)}s · Verified={metrics.get('verified_pct', 100.0)}%"
+    pct_s = f" ({offload_pct:.1f}% offload)" if (offload_pct is not None and saved > 0) else ""
+    return f"{state} ({model}, Tier {tier}, ctx={ctx}) | Calls={metrics.get('calls', 0)}{err_s} · Saved~{saved:,} tok{pct_s} · Med={metrics.get('median_standard_s', 0.0)}s · Verified={metrics.get('verified_pct', 100.0)}%"

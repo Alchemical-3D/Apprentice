@@ -87,18 +87,34 @@ def compute_effective_chunk_cap(
     input_budget: int,
     deep: bool,
     multi_slot: bool = False,
+    single_shot: bool = False,
     now: float | None = None,
 ) -> int:
-    """Compute adaptive per-chunk token ceiling (deep stays Single-Shot; ctx<=16k runs full single-shot)."""
+    """Compute adaptive per-chunk token ceiling (deep/single_shot stay unthrottled by read chunking)."""
     if deep:
         return input_budget
+
     ts = now if now is not None else time.time()
+    tc_at = float(profile.timeout_ceiling_at or 0.0)
+    active_ceil = (
+        profile.timeout_ceiling
+        if (profile.timeout_ceiling > 0 and (ts - tc_at) < 900.0)
+        else 0
+    )
+
+    if single_shot:
+        cap = min(input_budget, 24576)
+        if active_ceil:
+            cap = min(cap, active_ceil)
+        return max(2048, cap)
+
     if profile.context_length <= 16384 and profile.safe_chunk_tokens <= 0:
         cap = input_budget
     else:
         cap = profile.safe_chunk_tokens or min(input_budget, max(2048, int(profile.pp_tok_s * 20)))
-    if profile.timeout_ceiling > 0 and (ts - profile.timeout_ceiling_at) < 900.0:
-        cap = min(cap, profile.timeout_ceiling)
+
+    if active_ceil:
+        cap = min(cap, active_ceil)
     if multi_slot:
         cap = int(cap * 0.75)
     return max(2048, min(input_budget, cap))
@@ -249,6 +265,7 @@ def build_execution_plan(
     system_prompt_tokens: int = 320,
     precomputed_diff: str | None = None,
     multi_slot: bool = False,
+    single_shot: bool = False,
 ) -> ExecutionPlan:
     """Build a dynamically sized, Tier-governed execution plan with prefill-aware chunking."""
     if deep and not profile.allow_deep:
@@ -292,11 +309,12 @@ def build_execution_plan(
 
     full_text = "\n\n".join("\n".join(lines) for _, lines, _, _ in sections)
     est_in_tok = prompt_tok + estimate_tokens(full_text, code_heavy=True)
-    base_cap = compute_effective_chunk_cap(profile, input_budget=payload_budget, deep=deep, multi_slot=False)
+    base_cap = compute_effective_chunk_cap(profile, input_budget=payload_budget, deep=deep, multi_slot=False, single_shot=single_shot)
     will_split = est_in_tok > base_cap and bool(sections)
     eff_cap = compute_effective_chunk_cap(
         profile, input_budget=payload_budget, deep=deep,
-        multi_slot=(multi_slot or (will_split and get_effective_slots(profile, deep=deep) > 1)),
+        multi_slot=(not single_shot and (multi_slot or (will_split and get_effective_slots(profile, deep=deep) > 1))),
+        single_shot=single_shot,
     )
 
     chunks: list[ContextChunk] = []
