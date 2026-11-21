@@ -25,6 +25,15 @@ class TestGroundingAndOracles(unittest.TestCase):
         self.assertFalse(bad["parsed_json"])
         self.assertIn("plain text", bad["raw_fallback"])
 
+        # Stray Windows-path backslashes (e.g. .\install.ps1) recover without corrupting valid escapes (C:\install)
+        win_raw = r'{"summary":"ok","items":[{"file":"README.md","start_line":1,"end_line":1,"quote":"bash install.sh\n.\install.ps1 C:\\install"}]}'
+        win_parsed = parse_structured_response(win_raw)
+        self.assertTrue(win_parsed["parsed_json"])
+        self.assertIn(r".\install.ps1 C:\install", win_parsed["items"][0]["quote"])
+
+        trunc = parse_structured_response('{"summary":"cut off')
+        self.assertFalse(trunc["parsed_json"])
+
     def test_posix_suffix_disambiguation_and_quote_snap(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             repo = Path(td)

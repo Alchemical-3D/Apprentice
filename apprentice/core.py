@@ -182,7 +182,7 @@ def _run_chunks_bounded(
                 idx = in_flight.pop(fut)
                 try:
                     cr = fut.result()
-                    results[idx] = cr
+                    results[idx] = {**cr, "chunk_idx": idx}
                     completed_lat.append(float(cr.get("elapsed_s") or 20.0))
                 except Exception as exc:
                     err_s = str(exc)
@@ -216,6 +216,85 @@ def _resolve_repo(repo: str | None) -> Path | None:
     if not p.is_dir():
         raise SafetyFirewallError(f"[MISSING_REPO] Repository directory not found: {p}")
     return p
+
+
+def _collect_structured_chunks(
+    plan: ExecutionPlan,
+    run_out: dict[str, Any],
+    *,
+    source_paths: list[Path],
+    repo_root: Path | None,
+    diff_txt: str,
+) -> dict[str, Any]:
+    """Parse, verify, and score chunk outputs without masking invalid JSON as `ok`."""
+    all_items: list[Any] = []
+    summaries: list[str] = []
+    open_qs: list[str] = []
+    raw_fallbacks: list[str] = []
+    errors = list(run_out["errors"])
+    uncovered = list(run_out["uncovered_slices"])
+    total_prompt_tok = total_comp_tok = parsed_chunks = 0
+    parse_ok = True
+
+    for pos, cr in enumerate(run_out["results"]):
+        cidx = int(cr.get("chunk_idx", pos))
+        total_prompt_tok += cr["prompt_tokens"]
+        total_comp_tok += cr["completion_tokens"]
+        parsed = parse_structured_response(cr["content"])
+        if parsed["parsed_json"]:
+            parsed_chunks += 1
+            if parsed["summary"]:
+                summaries.append(parsed["summary"])
+            all_items.extend(parsed["items"])
+            open_qs.extend(str(q) for q in parsed["open_questions"] if q)
+        else:
+            parse_ok = False
+            fr = str(cr.get("finish_reason") or "unknown")
+            err_msg = "Output truncated before valid JSON completion." if fr == "length" else "Model response was not valid structured JSON."
+            errors.append({"chunk": cidx + 1, "status": "invalid_json", "finish_reason": fr, "error": err_msg})
+            if 0 <= cidx < len(plan.chunks):
+                uncovered.extend(plan.chunks[cidx].slices)
+            if parsed.get("raw_fallback"):
+                raw_fallbacks.append(parsed["raw_fallback"])
+
+    virtual_sources = {"working_tree.patch": diff_txt.splitlines()} if diff_txt.strip() else {}
+    grounding = verify_grounded_items(
+        all_items, source_paths=source_paths, repo_root=repo_root, virtual_sources=virtual_sources
+    )
+    done_cnt, tot_cnt = run_out["chunks_done"], run_out["chunks_total"]
+    if done_cnt == tot_cnt and not run_out["errors"] and parse_ok:
+        status, stop_reason = "ok", None
+    elif parsed_chunks > 0:
+        status = "partial"
+        stop_reason = run_out["stop_reason"] or ("invalid_json" if not parse_ok else "partial")
+    else:
+        stop_reason = run_out["stop_reason"] or ("invalid_json" if not parse_ok else "error")
+        status = stop_reason if (done_cnt == 0 and run_out["errors"]) else "error"
+
+    base_tok = int(plan.est_input_tokens * (parsed_chunks / max(1, tot_cnt))) if parsed_chunks > 0 else 0
+    summary_txt = " ".join(summaries).strip() or ("Model output was not valid structured JSON." if not parse_ok else "")
+    out_summary_tok = estimate_tokens(summary_txt + str(grounding["items"]))
+    saved_tok = max(0, base_tok - out_summary_tok) if parsed_chunks > 0 else 0
+    offload_pct = round(100.0 * saved_tok / base_tok, 1) if base_tok > 0 else None
+
+    return {
+        "status": status,
+        "stop_reason": stop_reason,
+        "summary": summary_txt,
+        "grounding": grounding,
+        "parse_ok": parse_ok,
+        "open_questions": list(dict.fromkeys(open_qs)),
+        "raw_fallback": "\n---\n".join(raw_fallbacks)[:2400] if raw_fallbacks else None,
+        "errors": errors,
+        "uncovered_slices": list(dict.fromkeys(uncovered)),
+        "done_cnt": done_cnt,
+        "tot_cnt": tot_cnt,
+        "prompt_tokens": total_prompt_tok,
+        "completion_tokens": total_comp_tok,
+        "saved_tok": saved_tok,
+        "base_tok": base_tok,
+        "offload_pct": offload_pct,
+    }
 
 
 def _execute_single_read(
@@ -258,75 +337,49 @@ def _execute_single_read(
         profile, plan, system_prompt=READ_SYSTEM_PROMPT, build_user_msg=_msg,
         deep=deep, workers=eff_slots, turn_deadline=turn_deadline, ema_workers=ema_workers,
     )
-    all_items: list[Any] = []
-    summaries: list[str] = []
-    open_qs: list[str] = []
-    raw_fallbacks: list[str] = []
-    total_prompt_tok = total_comp_tok = 0
-    parse_ok = True
-
-    for cr in run_out["results"]:
-        total_prompt_tok += cr["prompt_tokens"]
-        total_comp_tok += cr["completion_tokens"]
-        parsed = parse_structured_response(cr["content"])
-        if not parsed["parsed_json"]:
-            parse_ok = False
-            if parsed.get("raw_fallback"):
-                raw_fallbacks.append(parsed["raw_fallback"])
-        if parsed["summary"]:
-            summaries.append(parsed["summary"])
-        all_items.extend(parsed["items"])
-        open_qs.extend(str(q) for q in parsed["open_questions"] if q)
-
-    virtual_sources = {"working_tree.patch": diff_txt.splitlines()} if diff_txt.strip() else {}
-    grounding = verify_grounded_items(
-        all_items, source_paths=[p for p, _ in context_items], repo_root=repo_root, virtual_sources=virtual_sources
+    col = _collect_structured_chunks(
+        plan, run_out, source_paths=[p for p, _ in context_items], repo_root=repo_root, diff_txt=diff_txt
     )
     elapsed_s = round(time.perf_counter() - t0, 3)
-    done_cnt, tot_cnt = run_out["chunks_done"], run_out["chunks_total"]
-    status = "ok" if (done_cnt == tot_cnt and not run_out["errors"]) else ("partial" if done_cnt > 0 else (run_out["stop_reason"] or "error"))
-    base_tok = int(plan.est_input_tokens * (done_cnt / max(1, tot_cnt))) if done_cnt > 0 else 0
-    out_summary_tok = estimate_tokens(" ".join(summaries) + str(grounding["items"]))
-    saved_tok = max(0, base_tok - out_summary_tok) if done_cnt > 0 else 0
-    offload_pct = round(100.0 * saved_tok / base_tok, 1) if base_tok > 0 else None
+    grounding = col["grounding"]
 
     if emit_telemetry:
         record_telemetry_event(
             {
-                "tool": "read", "status": status, "deep": deep, "tier": profile.tier,
-                "model_id": profile.model_id, "chunks": tot_cnt, "completed_chunks": done_cnt,
-                "elapsed_s": elapsed_s, "prompt_tokens": total_prompt_tok,
-                "completion_tokens": total_comp_tok, "cloud_tokens_saved_est": saved_tok,
-                "cloud_baseline_tokens_est": base_tok,
+                "tool": "read", "status": col["status"], "deep": deep, "tier": profile.tier,
+                "model_id": profile.model_id, "chunks": col["tot_cnt"], "completed_chunks": col["done_cnt"],
+                "elapsed_s": elapsed_s, "prompt_tokens": col["prompt_tokens"],
+                "completion_tokens": col["completion_tokens"], "cloud_tokens_saved_est": col["saved_tok"],
+                "cloud_baseline_tokens_est": col["base_tok"],
                 "verified_count": grounding["verified_count"], "flagged_count": grounding["flagged_count"],
             }
         )
 
     resp: dict[str, Any] = {
-        "status": status, "summary": " ".join(summaries).strip(), "items": grounding["items"],
-        "open_questions": list(dict.fromkeys(open_qs)),
+        "status": col["status"], "summary": col["summary"], "items": grounding["items"],
+        "open_questions": col["open_questions"],
         "grounding": {
-            "parsed_json": parse_ok, "verified_count": grounding["verified_count"],
+            "parsed_json": col["parse_ok"], "verified_count": grounding["verified_count"],
             "flagged_count": grounding["flagged_count"], "verified_pct": grounding["verified_pct"],
             "verify_ms": grounding["elapsed_ms"],
         },
         "metrics": {
-            "elapsed_s": elapsed_s, "chunks": tot_cnt, "chunks_done": done_cnt,
-            "raw_input_bytes": plan.raw_input_bytes, "prompt_tokens": total_prompt_tok,
-            "completion_tokens": total_comp_tok, "saw_thinking": any(cr.get("saw_thinking") for cr in run_out["results"]),
-            "cloud_tokens_saved_est": saved_tok, "cloud_baseline_tokens_est": base_tok,
-            "offload_savings_pct": offload_pct, "model_id": profile.model_id, "tier": profile.tier, "deep": deep,
+            "elapsed_s": elapsed_s, "chunks": col["tot_cnt"], "chunks_done": col["done_cnt"],
+            "raw_input_bytes": plan.raw_input_bytes, "prompt_tokens": col["prompt_tokens"],
+            "completion_tokens": col["completion_tokens"], "saw_thinking": any(cr.get("saw_thinking") for cr in run_out["results"]),
+            "cloud_tokens_saved_est": col["saved_tok"], "cloud_baseline_tokens_est": col["base_tok"],
+            "offload_savings_pct": col["offload_pct"], "model_id": profile.model_id, "tier": profile.tier, "deep": deep,
         },
     }
-    if status != "ok":
-        resp["stop_reason"] = run_out["stop_reason"]
-        if run_out["uncovered_slices"]:
-            resp["uncovered_slices"] = run_out["uncovered_slices"]
-        if run_out["errors"]:
-            resp["errors"] = run_out["errors"]
+    if col["status"] != "ok":
+        resp["stop_reason"] = col["stop_reason"]
+        if col["uncovered_slices"]:
+            resp["uncovered_slices"] = col["uncovered_slices"]
+        if col["errors"]:
+            resp["errors"] = col["errors"]
         resp["retry_hint"] = RETRY_HINT
-    if raw_fallbacks and not grounding["items"]:
-        resp["raw_fallback"] = "\n---\n".join(raw_fallbacks)[:2400]
+    if col["raw_fallback"]:
+        resp["raw_fallback"] = col["raw_fallback"]
     return resp
 
 
@@ -646,65 +699,46 @@ def _execute_review(
         profile, plan, system_prompt=REVIEW_SYSTEM_PROMPT, build_user_msg=_msg,
         deep=deep, workers=eff_slots, turn_deadline=turn_deadline,
     )
-    all_items: list[Any] = []
-    summaries: list[str] = []
-    open_qs: list[str] = []
-    total_p = total_c = 0
-    parse_ok = True
-    for cr in run_out["results"]:
-        total_p += cr["prompt_tokens"]
-        total_c += cr["completion_tokens"]
-        parsed = parse_structured_response(cr["content"])
-        if not parsed["parsed_json"]:
-            parse_ok = False
-        if parsed["summary"]:
-            summaries.append(parsed["summary"])
-        all_items.extend(parsed["items"])
-        open_qs.extend(str(q) for q in parsed["open_questions"] if q)
-
-    virtual_sources = {"working_tree.patch": diff_txt.splitlines()} if diff_txt.strip() else {}
-    grounding = verify_grounded_items(all_items, source_paths=target_paths, repo_root=repo_root, virtual_sources=virtual_sources)
+    col = _collect_structured_chunks(
+        plan, run_out, source_paths=target_paths, repo_root=repo_root, diff_txt=diff_txt
+    )
     elapsed_s = round(time.perf_counter() - t0, 3)
-    done_cnt, tot_cnt = run_out["chunks_done"], run_out["chunks_total"]
-    status = "ok" if (done_cnt == tot_cnt and not run_out["errors"]) else ("partial" if done_cnt > 0 else (run_out["stop_reason"] or "error"))
-    base_tok = int(plan.est_input_tokens * (done_cnt / max(1, tot_cnt))) if done_cnt > 0 else 0
-    out_summary_tok = estimate_tokens(" ".join(summaries) + str(grounding["items"]))
-    saved_tok = max(0, base_tok - out_summary_tok) if done_cnt > 0 else 0
-    offload_pct = round(100.0 * saved_tok / base_tok, 1) if base_tok > 0 else None
+    grounding = col["grounding"]
 
     record_telemetry_event(
         {
-            "tool": "review", "status": status, "deep": deep, "tier": profile.tier,
-            "model_id": profile.model_id, "chunks": tot_cnt, "completed_chunks": done_cnt,
-            "elapsed_s": elapsed_s, "prompt_tokens": total_p, "completion_tokens": total_c,
-            "cloud_tokens_saved_est": saved_tok, "cloud_baseline_tokens_est": base_tok,
-            "verified_count": grounding["verified_count"],
-            "flagged_count": grounding["flagged_count"],
+            "tool": "review", "status": col["status"], "deep": deep, "tier": profile.tier,
+            "model_id": profile.model_id, "chunks": col["tot_cnt"], "completed_chunks": col["done_cnt"],
+            "elapsed_s": elapsed_s, "prompt_tokens": col["prompt_tokens"], "completion_tokens": col["completion_tokens"],
+            "cloud_tokens_saved_est": col["saved_tok"], "cloud_baseline_tokens_est": col["base_tok"],
+            "verified_count": grounding["verified_count"], "flagged_count": grounding["flagged_count"],
         }
     )
     out: dict[str, Any] = {
-        "status": status, "cpu_checks": cpu_checks, "summary": " ".join(summaries).strip(),
-        "findings": grounding["items"], "open_questions": list(dict.fromkeys(open_qs)),
+        "status": col["status"], "cpu_checks": cpu_checks, "summary": col["summary"],
+        "findings": grounding["items"], "open_questions": col["open_questions"],
         "grounding": {
-            "parsed_json": parse_ok, "verified_count": grounding["verified_count"],
+            "parsed_json": col["parse_ok"], "verified_count": grounding["verified_count"],
             "flagged_count": grounding["flagged_count"], "verified_pct": grounding["verified_pct"],
             "verify_ms": grounding["elapsed_ms"],
         },
         "metrics": {
-            "elapsed_s": elapsed_s, "chunks": tot_cnt, "chunks_done": done_cnt,
-            "prompt_tokens": total_p, "completion_tokens": total_c,
+            "elapsed_s": elapsed_s, "chunks": col["tot_cnt"], "chunks_done": col["done_cnt"],
+            "prompt_tokens": col["prompt_tokens"], "completion_tokens": col["completion_tokens"],
             "saw_thinking": any(cr.get("saw_thinking") for cr in run_out["results"]),
-            "cloud_tokens_saved_est": saved_tok, "cloud_baseline_tokens_est": base_tok,
-            "offload_savings_pct": offload_pct, "model_id": profile.model_id, "tier": profile.tier, "deep": deep,
+            "cloud_tokens_saved_est": col["saved_tok"], "cloud_baseline_tokens_est": col["base_tok"],
+            "offload_savings_pct": col["offload_pct"], "model_id": profile.model_id, "tier": profile.tier, "deep": deep,
         },
     }
-    if status != "ok":
-        out["stop_reason"] = run_out["stop_reason"]
-        if run_out["uncovered_slices"]:
-            out["uncovered_slices"] = run_out["uncovered_slices"]
-        if run_out["errors"]:
-            out["errors"] = run_out["errors"]
+    if col["status"] != "ok":
+        out["stop_reason"] = col["stop_reason"]
+        if col["uncovered_slices"]:
+            out["uncovered_slices"] = col["uncovered_slices"]
+        if col["errors"]:
+            out["errors"] = col["errors"]
         out["retry_hint"] = RETRY_HINT
+    if col["raw_fallback"]:
+        out["raw_fallback"] = col["raw_fallback"]
     return out
 
 

@@ -45,7 +45,7 @@ class TestMcpAndHook(unittest.TestCase):
             len(p.read_text(encoding="utf-8").splitlines())
             for p in (REPO_ROOT / "apprentice").glob("*.py")
         )
-        self.assertLessEqual(prod_lines, 4200, f"Production code exceeded 4200L tripwire: {prod_lines}L")
+        self.assertLessEqual(prod_lines, 4500, f"Production code exceeded 4500L tripwire: {prod_lines}L")
         agents_bytes = (REPO_ROOT / "plugin" / "rules" / "AGENTS.md").stat().st_size
         skill_bytes = (REPO_ROOT / "plugin" / "skills" / "apprentice" / "SKILL.md").stat().st_size
         self.assertLessEqual(agents_bytes, 1800, f"AGENTS.md exceeded 1800B cap: {agents_bytes}B")

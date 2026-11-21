@@ -11,8 +11,10 @@ Zero hardcoded model names, zero hardcoded GPU driver paths, and zero silent
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import platform
 import re
 import shlex
 import subprocess
@@ -70,9 +72,14 @@ class ModelProfile:
     effective_slots: int = 0
     slot_stepdown_at: float = 0.0
     recent_conc_timeouts: list[float] | None = None
+    runtime_sig: str = ""
+
+    def base_cache_key(self) -> str:
+        return f"{self.backend}|{self.model_id}|{self.context_length}"
 
     def cache_key(self) -> str:
-        return f"{self.backend}|{self.model_id}|{self.context_length}"
+        base = self.base_cache_key()
+        return f"{base}|{self.runtime_sig}" if self.runtime_sig else base
 
 
 def get_effective_slots(profile: ModelProfile, *, deep: bool = False, now: float | None = None) -> int:
@@ -216,18 +223,53 @@ def _infer_backend_name(backend: str, api_url: str) -> str:
     return "openai_compat"
 
 
+def _detect_hw_fingerprint() -> str:
+    """Return compact pure-stdlib hardware fingerprint (node, arch, GPUs/VRAM on Linux)."""
+    parts = [platform.node() or "host", platform.machine() or "arch", str(os.cpu_count() or 1)]
+    drm = Path("/sys/class/drm")
+    if drm.is_dir():
+        gpus: list[str] = []
+        for dev in sorted(drm.glob("card[0-9]*/device")):
+            try:
+                ven = (dev / "vendor").read_text(encoding="utf-8").strip()
+                did = (dev / "device").read_text(encoding="utf-8").strip()
+                vram_p = dev / "mem_info_vram_total"
+                vram_mib = int(vram_p.read_text(encoding="utf-8").strip()) // (1024**2) if vram_p.is_file() else 0
+                gpus.append(f"{ven}:{did}:{vram_mib}")
+            except (OSError, ValueError):
+                continue
+        if gpus:
+            parts.extend(sorted(set(gpus)))
+    return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:8]
+
+
+def _build_runtime_sig(max_slots: int, meta: dict[str, Any] | None = None, hw_sig: str | None = None) -> str:
+    """Build hardware + server-config discriminator for cache isolation."""
+    segs = [f"hw={hw_sig or _detect_hw_fingerprint()}", f"slots={max_slots}"]
+    if meta:
+        q = str(meta.get("quantization") or "").strip()
+        if q:
+            segs.append(f"q={q}")
+        if isinstance(meta.get("vram_pct"), int):
+            segs.append(f"vram={meta['vram_pct']}")
+        if isinstance(meta.get("server_slots"), int) and meta["server_slots"] > 0:
+            segs.append(f"sslots={meta['server_slots']}")
+    return "|".join(segs)
+
+
 def _probe_single_endpoint(
     backend: str,
     api_url: str,
     preferred_model: str | None,
     timeout_s: float,
 ) -> dict[str, Any]:
-    """Probe one loopback backend for loaded models and live context_length."""
+    """Probe one loopback backend for loaded models, context_length, and runtime facets."""
     v1_url = validate_loopback_url(api_url)
     if not v1_url.endswith("/v1"):
         v1_url = f"{v1_url}/v1"
     root = _root_url(v1_url)
     loaded: list[tuple[str, int | None]] = []
+    meta_by_id: dict[str, dict[str, Any]] = {}
 
     if backend in {"lmstudio", "openai_compat"}:
         try:
@@ -238,10 +280,12 @@ def _probe_single_endpoint(
                     ctx = row.get("loaded_context_length") or row.get("max_context_length")
                     if mid:
                         loaded.append((mid, int(ctx) if ctx else None))
-            return {"reachable": True, "loaded": loaded, "api_url": v1_url, "error": None}
+                        if row.get("quantization"):
+                            meta_by_id[mid] = {"quantization": str(row["quantization"])}
+            return {"reachable": True, "loaded": loaded, "meta": meta_by_id, "api_url": v1_url, "error": None}
         except RuntimeError as exc:
             if "HTTP 404" not in str(exc) and backend == "lmstudio":
-                return {"reachable": False, "loaded": [], "api_url": v1_url, "error": str(exc)}
+                return {"reachable": False, "loaded": [], "meta": {}, "api_url": v1_url, "error": str(exc)}
             # Fall through to /v1/models on generic OpenAI servers or older endpoints
 
     if backend == "ollama":
@@ -253,18 +297,30 @@ def _probe_single_endpoint(
                     ctx = row.get("context_length")
                     if mid:
                         loaded.append((mid, int(ctx) if ctx else None))
-            return {"reachable": True, "loaded": loaded, "api_url": v1_url, "error": None}
+                        m_info: dict[str, Any] = {}
+                        sz, sv = row.get("size"), row.get("size_vram")
+                        if isinstance(sz, (int, float)) and sz > 0 and isinstance(sv, (int, float)) and sv >= 0:
+                            m_info["vram_pct"] = int(round((100.0 * float(sv) / float(sz)) / 10.0) * 10)
+                        det = row.get("details")
+                        if isinstance(det, dict) and det.get("quantization_level"):
+                            m_info["quantization"] = str(det["quantization_level"])
+                        if m_info:
+                            meta_by_id[mid] = m_info
+            return {"reachable": True, "loaded": loaded, "meta": meta_by_id, "api_url": v1_url, "error": None}
         except RuntimeError as exc:
-            return {"reachable": False, "loaded": [], "api_url": v1_url, "error": str(exc)}
+            return {"reachable": False, "loaded": [], "meta": {}, "api_url": v1_url, "error": str(exc)}
 
-    # llama.cpp (/props optional ctx) + generic /v1/models
+    # llama.cpp (/props optional ctx + total_slots) + generic /v1/models
     default_ctx: int | None = None
+    srv_slots: int | None = None
     if backend == "llamacpp":
         try:
             props = http_json(f"{root}/props", timeout_s=timeout_s)
             dgs = props.get("default_generation_settings") or {}
             if isinstance(dgs, dict) and dgs.get("n_ctx"):
                 default_ctx = int(dgs["n_ctx"])
+            if isinstance(props.get("total_slots"), int) and props["total_slots"] > 0:
+                srv_slots = int(props["total_slots"])
         except RuntimeError:
             pass
 
@@ -275,9 +331,11 @@ def _probe_single_endpoint(
                 mid = str(row["id"])
                 ctx = row.get("loaded_context_length") or row.get("context_length") or default_ctx
                 loaded.append((mid, int(ctx) if ctx else None))
-        return {"reachable": True, "loaded": loaded, "api_url": v1_url, "error": None}
+                if srv_slots:
+                    meta_by_id[mid] = {"server_slots": srv_slots}
+        return {"reachable": True, "loaded": loaded, "meta": meta_by_id, "api_url": v1_url, "error": None}
     except RuntimeError as exc:
-        return {"reachable": False, "loaded": [], "api_url": v1_url, "error": str(exc)}
+        return {"reachable": False, "loaded": [], "meta": {}, "api_url": v1_url, "error": str(exc)}
 
 
 def discover_backend(
@@ -352,16 +410,22 @@ def discover_backend(
     env_slots = int(os.environ.get("APPRENTICE_SLOTS", "0") or "0")
     max_slots = max(1, min(4, env_slots)) if env_slots > 0 else int(seeds["max_slots"])
 
+    runtime_sig = _build_runtime_sig(max_slots, (probe_res.get("meta") or {}).get(selected_id))
     prof = ModelProfile(
         backend=chosen_backend, api_url=chosen_url, state="ONLINE_READY",
         model_id=selected_id, context_length=live_ctx, tier=tier,
         is_thinking_model=is_think, pp_tok_s=float(seeds["pp_tok_s"]),
         tg_tok_s=float(seeds["tg_tok_s"]), max_slots=max_slots,
         allow_deep=bool(seeds["allow_deep"]), loaded_models=loaded_ids,
-        effective_slots=max_slots,
+        effective_slots=max_slots, runtime_sig=runtime_sig,
     )
 
-    cached = _load_cached_profiles().get(prof.cache_key())
+    all_cached = _load_cached_profiles()
+    cached = all_cached.get(prof.cache_key())
+    if cached is None:
+        legacy = all_cached.get(prof.base_cache_key())
+        if isinstance(legacy, dict) and "runtime_sig" not in legacy:
+            cached = legacy
     if isinstance(cached, dict):
         prof.pp_tok_s = float(cached.get("pp_tok_s") or prof.pp_tok_s)
         prof.tg_tok_s = float(cached.get("tg_tok_s") or prof.tg_tok_s)
@@ -389,6 +453,7 @@ def _persist_profile(profile: ModelProfile) -> None:
         all_cached[profile.cache_key()] = {
             "backend": profile.backend, "model_id": profile.model_id,
             "context_length": profile.context_length, "tier": profile.tier,
+            "runtime_sig": profile.runtime_sig,
             "pp_tok_s": profile.pp_tok_s, "tg_tok_s": profile.tg_tok_s,
             "is_thinking_model": profile.is_thinking_model, "samples": profile.samples,
             "safe_chunk_tokens": profile.safe_chunk_tokens, "timeout_ceiling": profile.timeout_ceiling,
@@ -409,6 +474,8 @@ def update_profile_ema(
     saw_thinking: bool = False,
     workers: int = 1,
     deep: bool = False,
+    obs_pp_direct: float | None = None,
+    obs_tg_direct: float | None = None,
     now: float | None = None,
 ) -> ModelProfile:
     """Self-calibrate tg/pp speed and prefill-isolated deadband chunk cap without ping-pong."""
@@ -421,12 +488,21 @@ def update_profile_ema(
         _persist_profile(profile)
         return profile
 
-    if completion_tokens >= 16:
+    if obs_tg_direct and obs_tg_direct > 0:
+        obs_tg = max(2.0, min(500.0, float(obs_tg_direct)))
+        alpha = 0.35 if profile.samples > 0 else 0.70
+        profile.tg_tok_s = round((1.0 - alpha) * profile.tg_tok_s + alpha * obs_tg, 2)
+        profile.samples += 1
+    elif completion_tokens >= 16:
         pp_frac = 0.35 if completion_tokens >= 300 else 0.60
         est_prefill = min(prompt_tokens / max(50.0, profile.pp_tok_s), elapsed_s * pp_frac)
         decode_s = max(0.15, elapsed_s - est_prefill)
         obs_tg = max(2.0, min(500.0, completion_tokens / decode_s))
-        alpha = 0.35 if profile.samples > 0 else 0.70
+        prefill_uncertain = prompt_tokens > 3000 and est_prefill >= elapsed_s * pp_frac * 0.98
+        regime_shift = profile.samples > 0 and not prefill_uncertain and (
+            obs_tg >= profile.tg_tok_s * 2.0 or obs_tg <= profile.tg_tok_s * 0.5
+        )
+        alpha = 0.70 if (profile.samples == 0 or regime_shift) else (0.25 if prefill_uncertain else 0.35)
         profile.tg_tok_s = round((1.0 - alpha) * profile.tg_tok_s + alpha * obs_tg, 2)
         profile.samples += 1
 
@@ -454,10 +530,13 @@ def update_profile_ema(
         else:
             profile.fast_streak = 0
 
+        if obs_pp_direct and obs_pp_direct > 0:
+            profile.pp_tok_s = round(0.70 * profile.pp_tok_s + 0.30 * max(50.0, min(4000.0, float(obs_pp_direct))), 1)
+        elif prompt_tokens >= 6000 and obs_prefill_s >= 4.0 and est_dec_s < elapsed_s * 0.78:
+            obs_pp = max(50.0, min(4000.0, prompt_tokens / obs_prefill_s))
+            profile.pp_tok_s = round(0.70 * profile.pp_tok_s + 0.30 * obs_pp, 1)
+
         if est_dec_s < elapsed_s * 0.60:
-            if prompt_tokens >= 6000 and obs_prefill_s >= 4.0 and est_dec_s < elapsed_s * 0.50:
-                obs_pp = max(50.0, min(4000.0, prompt_tokens / obs_prefill_s))
-                profile.pp_tok_s = round(0.70 * profile.pp_tok_s + 0.30 * obs_pp, 1)
             cur_cap = profile.safe_chunk_tokens or default_cap
             if obs_prefill_s > 22.0:
                 implied = int(prompt_tokens * (15.0 / obs_prefill_s))
@@ -561,12 +640,17 @@ def chat_completion(
     if "<think>" in content and "</think>" in content:
         content = re.sub(r"<think>.*?</think>", "", content, flags=re.DOTALL).strip()
 
+    timings = raw.get("timings") if isinstance(raw.get("timings"), dict) else {}
+    obs_pp_direct = float(timings["prompt_per_second"]) if isinstance(timings.get("prompt_per_second"), (int, float)) and timings["prompt_per_second"] > 0 else None
+    obs_tg_direct = float(timings["predicted_per_second"]) if isinstance(timings.get("predicted_per_second"), (int, float)) and timings["predicted_per_second"] > 0 else None
+
     p_tok = int(usage.get("prompt_tokens") or 0)
     c_tok = int(usage.get("completion_tokens") or 0)
     if p_tok > 0 and c_tok > 0:
         update_profile_ema(
             profile, prompt_tokens=p_tok, completion_tokens=c_tok,
             elapsed_s=elapsed_s, saw_thinking=saw_think, workers=workers, deep=deep,
+            obs_pp_direct=obs_pp_direct, obs_tg_direct=obs_tg_direct,
         )
 
     return {
@@ -583,6 +667,10 @@ def calibrate_profile(profile: ModelProfile) -> dict[str, Any]:
     """Run a tiny 1-shot micro-probe to measure real decode speed & reset stale backoff locks."""
     if profile.state != "ONLINE_READY":
         return {"ok": False, "error": f"Backend is {profile.state}", "profile": asdict(profile)}
+    seeds = TIER_SEED_DEFAULTS.get(profile.tier, TIER_SEED_DEFAULTS["M"])
+    profile.pp_tok_s = float(seeds["pp_tok_s"])
+    profile.tg_tok_s = float(seeds["tg_tok_s"])
+    profile.samples = 0
     profile.safe_chunk_tokens = 0
     profile.timeout_ceiling = 0
     profile.timeout_ceiling_at = 0.0
@@ -590,9 +678,9 @@ def calibrate_profile(profile: ModelProfile) -> dict[str, Any]:
     profile.slot_stepdown_at = 0.0
     res = chat_completion(
         profile,
-        system_prompt="Reply concisely with a JSON list of 20 integers.",
-        user_prompt="Output [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20].",
-        max_tokens=96,
+        system_prompt="Reply concisely with a JSON list of integers and nothing else.",
+        user_prompt="Output integers 1 through 50 as a compact JSON array [1,2,...,50].",
+        max_tokens=192,
         deep=False,
         timeout_s=30.0,
     )

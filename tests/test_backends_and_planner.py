@@ -14,6 +14,7 @@ from typing import Any
 
 from apprentice.backends import (
     ModelProfile,
+    calibrate_profile,
     chat_completion,
     classify_capability_tier,
     discover_backend,
@@ -299,6 +300,96 @@ class TestBackendsAndPlanner(unittest.TestCase):
             self.assertEqual(prof.timeout_ceiling, 0)
         finally:
             srv.close()
+
+    def test_cache_key_isolation_pp_unfreeze_and_calibrate_reset(self) -> None:
+        # 1) Observable config facets (quantization, APPRENTICE_SLOTS, Ollama size_vram, hardware fingerprint) isolate cache keys
+        import http.server
+        from unittest import mock
+
+        state = {"quant": "Q4_K_M", "size_vram": 0, "size": 10_000}
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, fmt: str, *args: Any) -> None:
+                return
+
+            def _send(self, obj: dict[str, Any]) -> None:
+                raw = json.dumps(obj).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self) -> None:
+                if self.path == "/api/v0/models":
+                    self._send({"data": [{"id": "qwen3.6-35b-a3b", "state": "loaded", "loaded_context_length": 49152, "quantization": state["quant"]}]})
+                elif self.path == "/api/ps":
+                    self._send({"models": [{"name": "qwen3.6-35b-a3b", "context_length": 49152, "size": state["size"], "size_vram": state["size_vram"]}]})
+                else:
+                    self._send({"data": [{"id": "qwen3.6-35b-a3b"}]})
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length") or 0)
+                self.rfile.read(length)
+                time.sleep(0.15)
+                self._send({"choices": [{"message": {"content": "[1,2]"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 30, "completion_tokens": 25}})
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{srv.server_address[1]}/v1"
+        old_slots = os.environ.get("APPRENTICE_SLOTS")
+        try:
+            p_q4 = discover_backend(api_url=url, backend="lmstudio")
+            state["quant"] = "Q8_0"
+            p_q8 = discover_backend(api_url=url, backend="lmstudio")
+            self.assertNotEqual(p_q4.cache_key(), p_q8.cache_key())
+
+            os.environ["APPRENTICE_SLOTS"] = "1"
+            p_s1 = discover_backend(api_url=url, backend="lmstudio")
+            os.environ["APPRENTICE_SLOTS"] = "2"
+            p_s2 = discover_backend(api_url=url, backend="lmstudio")
+            self.assertNotEqual(p_s1.cache_key(), p_s2.cache_key())
+            os.environ.pop("APPRENTICE_SLOTS", None)
+
+            p_cpu = discover_backend(api_url=url, backend="ollama")
+            state["size_vram"] = 10_000
+            p_gpu = discover_backend(api_url=url, backend="ollama")
+            self.assertNotEqual(p_cpu.cache_key(), p_gpu.cache_key())
+
+            with mock.patch("apprentice.backends._detect_hw_fingerprint", return_value="deadbeef"):
+                p_hw_a = discover_backend(api_url=url, backend="lmstudio")
+            with mock.patch("apprentice.backends._detect_hw_fingerprint", return_value="cafebabe"):
+                p_hw_b = discover_backend(api_url=url, backend="lmstudio")
+            self.assertNotEqual(p_hw_a.cache_key(), p_hw_b.cache_key())
+
+            # 2) calibrate_profile resets stale pp_tok_s / tg_tok_s / samples / locks before micro-probe
+            p_cal = discover_backend(api_url=url, backend="lmstudio")
+            p_cal.pp_tok_s, p_cal.tg_tok_s, p_cal.samples = 110.0, 9.0, 12
+            p_cal.safe_chunk_tokens, p_cal.timeout_ceiling = 2048, 3000
+            cal_res = calibrate_profile(p_cal)
+            self.assertTrue(cal_res["ok"])
+            self.assertEqual(p_cal.pp_tok_s, 600.0)
+            self.assertEqual(p_cal.samples, 1)
+            self.assertGreater(p_cal.tg_tok_s, 35.0)
+            self.assertEqual(p_cal.safe_chunk_tokens, 0)
+        finally:
+            if old_slots is None:
+                os.environ.pop("APPRENTICE_SLOTS", None)
+            else:
+                os.environ["APPRENTICE_SLOTS"] = old_slots
+            srv.shutdown()
+            srv.server_close()
+
+        # 3) pp_tok_s unfreezes on large (>=6000 tok) reads even when decode is 60-77% of elapsed, without inflating tg_tok_s
+        pm = ModelProfile("lmstudio", "http://127.0.0.1:1234/v1", "ONLINE_READY", "qwen3.6-35b-a3b", 49152, "M", True, 600.0, 47.0, 2, True, samples=1, effective_slots=2)
+        update_profile_ema(pm, prompt_tokens=9000, completion_tokens=1000, elapsed_s=30.7, workers=1, deep=False, now=3000.0)
+        self.assertGreater(pm.pp_tok_s, 650.0)
+        self.assertLess(abs(pm.tg_tok_s - 47.0), 3.0)
+
+        # 4) Exact server timings (when present) calibrate both speeds immediately
+        update_profile_ema(pm, prompt_tokens=200, completion_tokens=40, elapsed_s=1.0, obs_pp_direct=1200.0, obs_tg_direct=55.0, workers=1, now=3010.0)
+        self.assertGreater(pm.pp_tok_s, 800.0)
+        self.assertGreater(pm.tg_tok_s, 47.0)
 
 
 if __name__ == "__main__":

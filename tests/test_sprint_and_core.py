@@ -554,6 +554,81 @@ class TestSprintAndCore(unittest.TestCase):
         self.assertGreater(rd["metrics"]["cloud_baseline_tokens_est"], 0)
         self.assertIsNotNone(rd["metrics"]["offload_savings_pct"])
 
+    def test_invalid_json_never_masked_as_ok_for_read_and_review(self) -> None:
+        import http.server
+        import threading as th
+
+        class BadJsonHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, fmt: str, *args: Any) -> None:
+                return
+
+            def _send(self, obj: dict[str, Any]) -> None:
+                raw = json.dumps(obj).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self) -> None:
+                if self.path == "/api/v0/models":
+                    self._send({"data": [{"id": "qwen3.6-35b-a3b", "state": "loaded", "loaded_context_length": 49152}]})
+                else:
+                    self._send({})
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                usr = body["messages"][1]["content"]
+                if "CHUNK: 1/" in usr:
+                    txt = json.dumps({"summary": "Chunk 1 ok.", "items": [{"file": "big_read.py", "start_line": 1, "end_line": 1, "quote": "X0 = 0", "finding": "ok", "severity": "info"}], "open_questions": []})
+                elif "CHUNK: " in usr:
+                    txt = '{"summary": "truncated'
+                else:
+                    txt = "Unstructured prose instead of valid JSON."
+                self._send({"choices": [{"message": {"content": txt}, "finish_reason": "length" if "truncated" in txt else "stop"}], "usage": {"prompt_tokens": 300, "completion_tokens": 50}})
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), BadJsonHandler)
+        th.Thread(target=srv.serve_forever, daemon=True).start()
+        bad_url = f"http://127.0.0.1:{srv.server_address[1]}/v1"
+        try:
+            # 1) Single-chunk non-JSON on read & review -> status="error" (never "ok"), 0 saved tokens, preserves raw_fallback & cpu_checks
+            rd_err = run_read(task="Read app.py", files=["app.py"], repo=str(self.repo), async_job=False, api_url=bad_url)
+            self.assertEqual(rd_err["status"], "error")
+            self.assertEqual(rd_err["stop_reason"], "invalid_json")
+            self.assertFalse(rd_err["grounding"]["parsed_json"])
+            self.assertIn("Unstructured prose", rd_err["raw_fallback"])
+            self.assertEqual(rd_err["metrics"]["cloud_tokens_saved_est"], 0)
+            self.assertIn("app.py#L1-L2", rd_err["uncovered_slices"])
+
+            rv_err = run_review(repo=str(self.repo), files=["app.py"], include_git_diff=False, async_job=False, api_url=bad_url)
+            self.assertEqual(rv_err["status"], "error")
+            self.assertEqual(rv_err["stop_reason"], "invalid_json")
+            self.assertFalse(rv_err["grounding"]["parsed_json"])
+            self.assertTrue(rv_err["cpu_checks"]["ok"])
+            self.assertIn("Unstructured prose", rv_err["raw_fallback"])
+
+            # 2) Multi-chunk read with 1 valid + 1 invalid JSON -> status="partial", preserves valid items AND surfaces uncovered slice + raw_fallback
+            big = self.repo / "big_read.py"
+            big.write_text("\n".join(f"X{i} = {i}  # payload data" for i in range(900)) + "\n", encoding="utf-8")
+            from apprentice.backends import discover_backend
+            pr = discover_backend(api_url=bad_url)
+            prof_p = Path(os.environ["APPRENTICE_CACHE_DIR"]) / "profiles.json"
+            all_p = json.loads(prof_p.read_text(encoding="utf-8")) if prof_p.is_file() else {}
+            all_p[pr.cache_key()] = {"safe_chunk_tokens": 7500, "timeout_ceiling": 0, "timeout_ceiling_at": 0.0, "runtime_sig": pr.runtime_sig}
+            prof_p.write_text(json.dumps(all_p), encoding="utf-8")
+
+            rd_part = run_read(task="Read big_read.py", files=["big_read.py"], repo=str(self.repo), async_job=False, api_url=bad_url)
+            self.assertEqual(rd_part["status"], "partial")
+            self.assertFalse(rd_part["grounding"]["parsed_json"])
+            self.assertEqual(rd_part["grounding"]["verified_count"], 1)
+            self.assertEqual(len(rd_part["items"]), 1)
+            self.assertIn("truncated", rd_part["raw_fallback"])
+            self.assertTrue(any("big_read.py" in s for s in rd_part["uncovered_slices"]))
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

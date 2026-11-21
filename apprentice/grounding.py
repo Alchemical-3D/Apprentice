@@ -27,9 +27,17 @@ from typing import Any
 from .safety import is_path_within, safe_subprocess_cwd
 
 FENCED_BLOCK_RE = re.compile(r"```(?:[a-zA-Z0-9_+-]*)\r?\n(.*?)```", re.DOTALL)
+_JSON_ESCAPE_FIX_RE = re.compile(r'\\(["\\/bfnrt]|u[0-9a-fA-F]{4}|.)')
 SECRET_PATTERN_RE = re.compile(
     r"(?:AKIA[0-9A-Z]{16}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|ghp_[A-Za-z0-9]{36}|sk-[A-Za-z0-9]{20,})"
 )
+
+
+def _fix_invalid_json_escapes(text: str) -> str:
+    return _JSON_ESCAPE_FIX_RE.sub(
+        lambda m: m.group(0) if (m.group(1)[0] in '"\\/bfnrt' or len(m.group(1)) == 5) else ("\\\\" + m.group(1)),
+        text,
+    )
 
 
 def parse_structured_response(raw_text: str) -> dict[str, Any]:
@@ -49,8 +57,11 @@ def parse_structured_response(raw_text: str) -> dict[str, Any]:
     for cand in candidates:
         if not cand.startswith("{"):
             continue
-        try:
-            obj = json.loads(cand)
+        for attempt_str, strict_flag in ((cand, True), (_fix_invalid_json_escapes(cand), False)):
+            try:
+                obj = json.loads(attempt_str, strict=strict_flag)
+            except json.JSONDecodeError:
+                continue
             if isinstance(obj, dict):
                 return {
                     "parsed_json": True,
@@ -58,8 +69,6 @@ def parse_structured_response(raw_text: str) -> dict[str, Any]:
                     "items": obj.get("items") if isinstance(obj.get("items"), list) else [],
                     "open_questions": obj.get("open_questions") if isinstance(obj.get("open_questions"), list) else [],
                 }
-        except json.JSONDecodeError:
-            continue
 
     return {
         "parsed_json": False,
