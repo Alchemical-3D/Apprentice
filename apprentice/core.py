@@ -26,6 +26,7 @@ from .backends import (
 from .grounding import (
     extract_fenced_code,
     parse_structured_response,
+    redact_secrets,
     run_deterministic_review_checks,
     validate_staged_file,
     verify_grounded_items,
@@ -35,11 +36,13 @@ from .planner import (
     build_execution_plan,
     capture_git_diff,
     discover_changed_files,
+    discover_untracked_files,
     estimate_tokens,
 )
 from .safety import (
     SafetyFirewallError,
     inspect_path_security,
+    is_path_within,
     resolve_context_items,
     resolve_staging_dir,
 )
@@ -235,11 +238,22 @@ def _collect_structured_chunks(
     uncovered = list(run_out["uncovered_slices"])
     total_prompt_tok = total_comp_tok = parsed_chunks = 0
     parse_ok = True
+    ctx_truncated = False
 
     for pos, cr in enumerate(run_out["results"]):
         cidx = int(cr.get("chunk_idx", pos))
         total_prompt_tok += cr["prompt_tokens"]
         total_comp_tok += cr["completion_tokens"]
+        if cr.get("context_truncated_by_server"):
+            ctx_truncated = True
+            parse_ok = False
+            errors.append({
+                "chunk": cidx + 1, "status": "context_truncated_by_server",
+                "error": f"Server truncated prompt to {cr['prompt_tokens']} tokens; refusing hallucinated anchors.",
+            })
+            if 0 <= cidx < len(plan.chunks):
+                uncovered.extend(plan.chunks[cidx].slices)
+            continue
         parsed = parse_structured_response(cr["content"])
         if parsed["parsed_json"]:
             parsed_chunks += 1
@@ -262,17 +276,21 @@ def _collect_structured_chunks(
         all_items, source_paths=source_paths, repo_root=repo_root, virtual_sources=virtual_sources
     )
     done_cnt, tot_cnt = run_out["chunks_done"], run_out["chunks_total"]
+    fail_reason = "context_truncated_by_server" if ctx_truncated else "invalid_json"
     if done_cnt == tot_cnt and not run_out["errors"] and parse_ok:
         status, stop_reason = "ok", None
     elif parsed_chunks > 0:
         status = "partial"
-        stop_reason = run_out["stop_reason"] or ("invalid_json" if not parse_ok else "partial")
+        stop_reason = run_out["stop_reason"] or (fail_reason if not parse_ok else "partial")
     else:
-        stop_reason = run_out["stop_reason"] or ("invalid_json" if not parse_ok else "error")
+        stop_reason = run_out["stop_reason"] or (fail_reason if not parse_ok else "error")
         status = stop_reason if (done_cnt == 0 and run_out["errors"]) else "error"
 
     base_tok = int(plan.est_input_tokens * (parsed_chunks / max(1, tot_cnt))) if parsed_chunks > 0 else 0
-    summary_txt = " ".join(summaries).strip() or ("Model output was not valid structured JSON." if not parse_ok else "")
+    summary_txt = redact_secrets(" ".join(summaries).strip() or (
+        "Server silently truncated prompt context." if ctx_truncated
+        else ("Model output was not valid structured JSON." if not parse_ok else "")
+    ))
     out_summary_tok = estimate_tokens(summary_txt + str(grounding["items"]))
     saved_tok = max(0, base_tok - out_summary_tok) if parsed_chunks > 0 else 0
     offload_pct = round(100.0 * saved_tok / base_tok, 1) if base_tok > 0 else None
@@ -283,8 +301,9 @@ def _collect_structured_chunks(
         "summary": summary_txt,
         "grounding": grounding,
         "parse_ok": parse_ok,
-        "open_questions": list(dict.fromkeys(open_qs)),
-        "raw_fallback": "\n---\n".join(raw_fallbacks)[:2400] if raw_fallbacks else None,
+        "context_truncated_by_server": ctx_truncated,
+        "open_questions": list(dict.fromkeys(redact_secrets(q) for q in open_qs)),
+        "raw_fallback": redact_secrets("\n---\n".join(raw_fallbacks)[:2400]) if raw_fallbacks else None,
         "errors": errors,
         "uncovered_slices": list(dict.fromkeys(uncovered)),
         "done_cnt": done_cnt,
@@ -530,6 +549,8 @@ def _execute_draft(
     if not safe_name or safe_name in {".", ".."}:
         raise SafetyFirewallError(f"[STAGING_UNSAFE] Invalid target_file: {target_file!r}")
     out_path = (stage_root / safe_name).resolve(strict=False)
+    if not is_path_within(out_path, stage_root):
+        raise SafetyFirewallError(f"[STAGING_UNSAFE] Staged output escapes staging_dir: {target_file!r}")
     sec = inspect_path_security(out_path)
     if sec:
         raise SafetyFirewallError(f"[SAFETY_FIREWALL] {sec}")
@@ -667,16 +688,21 @@ def _execute_review(
     turn_deadline: float | None = None,
 ) -> dict[str, Any]:
     repo_root = _resolve_repo(repo)
-    assert repo_root is not None
+    if repo_root is None:
+        raise SafetyFirewallError("[MISSING_REPO] `repo` is required for apprentice_review.")
     context_items = resolve_context_items(files or [], repo_root=repo_root, require_exists=True)
     target_paths = [p for p, _ in context_items]
+    unreviewed_files: list[str] = []
     if not target_paths and include_git_diff:
         target_paths = discover_changed_files(repo_root)
+        untracked_inc, unreviewed_files = discover_untracked_files(repo_root)
+        context_items = [(p, None) for p in untracked_inc]
 
     # Step 1: Sub-second deterministic CPU truth checks ALWAYS run first
     cpu_checks = run_deterministic_review_checks(repo_root, target_paths)
     review_prompt = focus.strip() or "Review the working-tree diff and target files for logic defects, contract mismatches, safety hazards, or unhandled edge cases."
     diff_txt = capture_git_diff(repo_root) if include_git_diff else ""
+    diff_truncated = "\n... [diff truncated at " in diff_txt
     eff_slots = get_effective_slots(profile, deep=deep)
     plan = build_execution_plan(
         profile, prompt=review_prompt, context_items=context_items, repo_root=repo_root,
@@ -739,6 +765,10 @@ def _execute_review(
         out["retry_hint"] = RETRY_HINT
     if col["raw_fallback"]:
         out["raw_fallback"] = col["raw_fallback"]
+    if unreviewed_files:
+        out["unreviewed_files"] = unreviewed_files
+    if diff_truncated:
+        out["diff_truncated"] = True
     return out
 
 
@@ -756,7 +786,8 @@ def run_review(
     profile = discover_backend(api_url=api_url)
     if profile.state != "ONLINE_READY":
         repo_root = _resolve_repo(repo)
-        assert repo_root is not None
+        if repo_root is None:
+            raise SafetyFirewallError("[MISSING_REPO] `repo` is required for apprentice_review.")
         ctx = resolve_context_items(files or [], repo_root=repo_root, require_exists=True)
         targets = [p for p, _ in ctx] or (discover_changed_files(repo_root) if include_git_diff else [])
         return {

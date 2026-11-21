@@ -24,13 +24,31 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .safety import is_path_within, safe_subprocess_cwd
+from .safety import is_path_within, safe_subprocess_cwd, strip_dot_slash
 
 FENCED_BLOCK_RE = re.compile(r"```(?:[a-zA-Z0-9_+-]*)\r?\n(.*?)```", re.DOTALL)
 _JSON_ESCAPE_FIX_RE = re.compile(r'\\(["\\/bfnrt]|u[0-9a-fA-F]{4}|.)')
 SECRET_PATTERN_RE = re.compile(
-    r"(?:AKIA[0-9A-Z]{16}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|ghp_[A-Za-z0-9]{36}|sk-[A-Za-z0-9]{20,})"
+    r"(?:"
+    r"AKIA[0-9A-Z]{16}"
+    r"|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"
+    r"|gh[pousr]_[A-Za-z0-9]{36,}"
+    r"|github_pat_[A-Za-z0-9_]{50,}"
+    r"|sk-(?:ant-[A-Za-z0-9_-]{20,}|proj-[A-Za-z0-9_-]{20,}|[A-Za-z0-9_-]{20,})"
+    r"|AIza[0-9A-Za-z_-]{35}"
+    r"|xox[abprs]-[0-9A-Za-z-]{10,}"
+    r"|(?i:(?:api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret)\s*[:=]\s*['\"][A-Za-z0-9_./+=-]{16,}['\"])"
+    r")"
 )
+ALLOWED_SMOKE_MODULES = frozenset({"unittest", "pytest"})
+ALLOWED_PYTHON_BINS = frozenset({"python", "python3", Path(sys.executable).name.lower()})
+
+
+def redact_secrets(text: str) -> str:
+    """Replace any detected secret literals before returning text to the cloud."""
+    if not text:
+        return text
+    return SECRET_PATTERN_RE.sub("[REDACTED:SECRET]", text)
 
 
 def _fix_invalid_json_escapes(text: str) -> str:
@@ -83,17 +101,23 @@ def _build_source_index(
     source_paths: list[Path],
     repo_root: Path | None = None,
     virtual_sources: dict[str, list[str]] | None = None,
-) -> tuple[dict[str, tuple[str, list[str]]], dict[str, list[tuple[str, list[str]]]]]:
-    """Index files by POSIX path suffixes (longest match first) and basename fallback."""
-    by_suffix: dict[str, tuple[str, list[str]]] = {}
+) -> tuple[dict[str, tuple[str, list[str]] | None], dict[str, list[tuple[str, list[str]]]]]:
+    """Index files by POSIX path suffixes (longest match first, None on collision) and basename fallback."""
+    by_suffix: dict[str, tuple[str, list[str]] | None] = {}
     by_basename: dict[str, list[tuple[str, list[str]]]] = {}
 
+    def _put_suffix(key: str, val: tuple[str, list[str]]) -> None:
+        if key not in by_suffix:
+            by_suffix[key] = val
+        elif by_suffix[key] is not None and by_suffix[key][0] != val[0]:
+            by_suffix[key] = None
+
     def _register(rel_posix: str, lines: list[str]) -> None:
-        norm = rel_posix.replace("\\", "/").lstrip("./")
+        norm = strip_dot_slash(rel_posix)
         low = norm.lower()
         parts = [p for p in low.split("/") if p]
         for k in range(2, min(len(parts), 5) + 1):
-            by_suffix["/".join(parts[-k:])] = (norm, lines)
+            _put_suffix("/".join(parts[-k:]), (norm, lines))
         by_suffix[low] = (norm, lines)
         bn = parts[-1] if parts else low
         by_basename.setdefault(bn, []).append((norm, lines))
@@ -122,9 +146,10 @@ def _build_source_index(
 
 
 def _normalize_ws(text: str) -> str:
-    # Collapse Python adjacent string joins (`" "` / `' '`), Markdown backticks,
+    # Collapse literal \n/\t escapes, Python adjacent string joins (`" "` / `' '`), Markdown backticks,
     # and multi-line bracket padding (`(\n  arg,\n)` -> `(arg)`) without touching identifiers/numbers/operators.
-    cleaned = re.sub(r'"\s+"|\'\s+\'', "", text or "")
+    cleaned = (text or "").replace("\\n", " ").replace("\\t", " ")
+    cleaned = re.sub(r'"\s+"|\'\s+\'', "", cleaned)
     cleaned = cleaned.replace("`", "")
     cleaned = " ".join(cleaned.split()).lower()
     cleaned = re.sub(r"([(\[{])\s+", r"\1", cleaned)
@@ -132,13 +157,22 @@ def _normalize_ws(text: str) -> str:
     return cleaned
 
 
-def _quote_matches_in_order(quote: str, window_norm: str, *, strip_md_bold: bool = False) -> tuple[bool, bool]:
+def _quote_matches_in_order(
+    quote: str,
+    window_norm: str,
+    *,
+    strip_md_bold: bool = False,
+    normalize_quotes: bool = False,
+) -> tuple[bool, bool]:
     """Check exact contiguous match, or ordered verbatim match across `...` elided fragments."""
     cleaned = re.sub(r"^\s*(?:\d+:\s*)?(?:[+-](?![+-])\s*)?", "", quote or "").strip()
     q_norm = _normalize_ws(cleaned)
     if strip_md_bold:
         q_norm = q_norm.replace("**", "")
         window_norm = window_norm.replace("**", "")
+    if normalize_quotes:
+        q_norm = q_norm.replace("'", '"')
+        window_norm = window_norm.replace("'", '"')
     if not q_norm:
         return False, False
     if q_norm in window_norm:
@@ -168,7 +202,7 @@ def verify_grounded_items(
     repo_root: Path | None = None,
     virtual_sources: dict[str, list[str]] | None = None,
 ) -> dict[str, Any]:
-    """Deterministically verify line anchors and quotes in <1 ms pure Python."""
+    """Deterministically verify line anchors and quotes in <1 ms pure Python (location only)."""
     t0 = time.perf_counter()
     by_suffix, by_basename = _build_source_index(source_paths, repo_root, virtual_sources)
     verified_items: list[dict[str, Any]] = []
@@ -178,7 +212,7 @@ def verify_grounded_items(
     for raw in items:
         if not isinstance(raw, dict):
             continue
-        f_raw = str(raw.get("file") or "").strip().replace("\\", "/").lstrip("./")
+        f_raw = strip_dot_slash(str(raw.get("file") or ""))
         f_low = f_raw.lower()
         try:
             s_ln = int(raw.get("start_line") or 0)
@@ -193,8 +227,8 @@ def verify_grounded_items(
             "file": f_raw,
             "start_line": s_ln,
             "end_line": e_ln,
-            "quote": quote,
-            "finding": finding,
+            "quote": redact_secrets(quote),
+            "finding": redact_secrets(finding),
             "severity": severity,
             "verified": False,
             "verify_note": "",
@@ -203,6 +237,8 @@ def verify_grounded_items(
         matched: tuple[str, list[str]] | None = None
         if f_low in by_suffix:
             matched = by_suffix[f_low]
+            if matched is None:
+                entry["verify_note"] = f"AMBIGUOUS_SUFFIX:{f_raw}"
         else:
             bn = Path(f_low).name if f_low else ""
             cands = by_basename.get(bn) or []
@@ -228,38 +264,58 @@ def verify_grounded_items(
             verified_items.append(entry)
             continue
 
-        if quote:
-            window_text = _normalize_ws("\n".join(lines[s_ln - 1 : e_ln]))
-            ok_win, was_elided = _quote_matches_in_order(quote, window_text)
-            if ok_win:
-                entry["verified"] = True
-                entry["verify_note"] = "EXACT_ELIDED_SEGMENTS" if was_elided else "EXACT_ANCHOR_AND_QUOTE"
-            elif canonical_rel.lower().endswith(".md") and _quote_matches_in_order(quote, window_text, strip_md_bold=True)[0]:
-                entry["verified"] = True
-                entry["verify_note"] = "EXACT_MD_EMPHASIS_NORMALIZED"
-            else:
-                # Auto-snap within ±3 lines if the exact quote shifted slightly
-                lo = max(1, s_ln - 3)
-                hi = min(total, e_ln + 3)
-                wide_text = _normalize_ws("\n".join(lines[lo - 1 : hi]))
-                ok_wide, _ = _quote_matches_in_order(quote, wide_text)
-                if ok_wide:
-                    anchor_frag = _normalize_ws(re.split(r"\.{3,}|…", re.sub(r"^\s*\d+:\s*", "", quote))[0])[:24]
-                    snapped_s, snapped_e = s_ln, e_ln
-                    for idx in range(lo, hi + 1):
-                        if anchor_frag and anchor_frag in _normalize_ws(lines[idx - 1]):
-                            snapped_s = idx
-                            snapped_e = min(total, idx + (e_ln - s_ln))
-                            break
-                    entry["start_line"] = snapped_s
-                    entry["end_line"] = snapped_e
-                    entry["verified"] = True
-                    entry["verify_note"] = f"SNAPPED_QUOTE:{snapped_s}-{snapped_e}"
-                else:
-                    entry["verify_note"] = "QUOTE_MISMATCH"
-        else:
+        span = e_ln - s_ln + 1
+        if span > 160 or (s_ln == 1 and e_ln == total and total > 40):
+            entry["verify_note"] = f"SPAN_TOO_WIDE:{s_ln}-{e_ln} ({span}L)"
+            flagged_cnt += 1
+            verified_items.append(entry)
+            continue
+
+        if not quote:
+            entry["verify_note"] = "NO_QUOTE"
+            flagged_cnt += 1
+            verified_items.append(entry)
+            continue
+
+        q_clean = re.sub(r"^\s*(?:\d+:\s*)?(?:[+-](?![+-])\s*)?", "", quote).strip()
+        q_norm = _normalize_ws(q_clean)
+        if len(q_norm) < 6 or (len(q_norm) < 8 and len(q_norm.split()) < 2):
+            entry["verify_note"] = "QUOTE_TOO_SHORT"
+            flagged_cnt += 1
+            verified_items.append(entry)
+            continue
+
+        window_text = _normalize_ws("\n".join(lines[s_ln - 1 : e_ln]))
+        ok_win, was_elided = _quote_matches_in_order(quote, window_text)
+        if ok_win:
             entry["verified"] = True
-            entry["verify_note"] = "BOUNDS_OK"
+            entry["verify_note"] = "EXACT_ELIDED_SEGMENTS" if was_elided else "EXACT_ANCHOR_AND_QUOTE"
+        elif _quote_matches_in_order(quote, window_text, normalize_quotes=True)[0]:
+            entry["verified"] = True
+            entry["verify_note"] = "EXACT_QUOTE_STYLE_NORMALIZED"
+        elif canonical_rel.lower().endswith(".md") and _quote_matches_in_order(quote, window_text, strip_md_bold=True)[0]:
+            entry["verified"] = True
+            entry["verify_note"] = "EXACT_MD_EMPHASIS_NORMALIZED"
+        else:
+            # Auto-snap within ±3 lines if the exact quote shifted slightly
+            lo = max(1, s_ln - 3)
+            hi = min(total, e_ln + 3)
+            wide_text = _normalize_ws("\n".join(lines[lo - 1 : hi]))
+            ok_wide = _quote_matches_in_order(quote, wide_text)[0] or _quote_matches_in_order(quote, wide_text, normalize_quotes=True)[0]
+            if ok_wide:
+                anchor_frag = _normalize_ws(re.split(r"\.{3,}|…", q_clean)[0]).replace("'", '"')[:24]
+                snapped_s, snapped_e = s_ln, e_ln
+                for idx in range(lo, hi + 1):
+                    if anchor_frag and anchor_frag in _normalize_ws(lines[idx - 1]).replace("'", '"'):
+                        snapped_s = idx
+                        snapped_e = min(total, idx + (e_ln - s_ln))
+                        break
+                entry["start_line"] = snapped_s
+                entry["end_line"] = snapped_e
+                entry["verified"] = True
+                entry["verify_note"] = f"SNAPPED_QUOTE:{snapped_s}-{snapped_e}"
+            else:
+                entry["verify_note"] = "QUOTE_MISMATCH"
 
         if entry["verified"]:
             verified_cnt += 1
@@ -268,7 +324,7 @@ def verify_grounded_items(
         verified_items.append(entry)
 
     total_checked = verified_cnt + flagged_cnt
-    pct = round(100.0 * verified_cnt / total_checked, 1) if total_checked > 0 else 100.0
+    pct: float | None = round(100.0 * verified_cnt / total_checked, 1) if total_checked > 0 else None
     return {
         "items": verified_items,
         "verified_count": verified_cnt,
@@ -290,6 +346,77 @@ def extract_fenced_code(raw_text: str) -> str:
     return text.strip() + "\n"
 
 
+def _build_allowlisted_smoke_cmd(staged_path: Path, smoke_cmd: list[str] | str) -> tuple[list[str] | None, str | None]:
+    """Allowlist smoke execution strictly to Python running staged_path or -m unittest/pytest."""
+    if staged_path.suffix.lower() != ".py":
+        return None, "[SMOKE_REJECTED] Only Python (.py) staged artifacts may run smoke_cmd."
+    try:
+        args = shlex.split(smoke_cmd, posix=(os.name != "nt")) if isinstance(smoke_cmd, str) else [str(a) for a in smoke_cmd]
+    except ValueError as exc:
+        return None, f"[SMOKE_REJECTED] Invalid smoke_cmd syntax: {exc}"
+    if not args:
+        return [sys.executable, "-B", str(staged_path)], None
+
+    # Strip an explicit python/python3/sys.executable prefix and validate the remainder
+    if Path(args[0]).name.lower() in ALLOWED_PYTHON_BINS or args[0] == sys.executable:
+        args = args[1:]
+        while args and args[0] in {"-B", "-u", "-I"}:
+            args = args[1:]
+    if not args:
+        return [sys.executable, "-B", str(staged_path)], None
+
+    if args[0] == "-m":
+        if len(args) < 2 or args[1] not in ALLOWED_SMOKE_MODULES:
+            mod = args[1] if len(args) >= 2 else ""
+            return None, f"[SMOKE_REJECTED] Disallowed python -m module {mod!r} (allowed: unittest, pytest)."
+        extra = [a.replace("{file}", staged_path.name) for a in args[2:]]
+        if staged_path.name not in extra and str(staged_path) not in extra:
+            extra.append(staged_path.name)
+        return [sys.executable, "-B", "-m", args[1], *extra], None
+
+    if args[0] in {"-c", "-e"}:
+        return None, "[SMOKE_REJECTED] Inline code flags (-c/-e) are forbidden in smoke_cmd."
+    if args[0] in {"{file}", str(staged_path), staged_path.name}:
+        return [sys.executable, "-B", str(staged_path), *[a.replace("{file}", str(staged_path)) for a in args[1:]]], None
+    if args[0].startswith("-"):
+        return [sys.executable, "-B", str(staged_path), *args], None
+    return None, f"[SMOKE_REJECTED] Arbitrary executable {args[0]!r} is forbidden in smoke_cmd."
+
+
+def _scrubbed_smoke_env(stage_dir: Path, repo_root: Path | None) -> dict[str, str]:
+    """Build a secret-free minimal environment for executing LLM-drafted smoke checks."""
+    env: dict[str, str] = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(stage_dir),
+        "TMPDIR": str(stage_dir),
+        "TEMP": str(stage_dir),
+        "TMP": str(stage_dir),
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    for k in ("LANG", "LC_ALL", "SYSTEMROOT", "COMSPEC"):
+        if os.environ.get(k):
+            env[k] = os.environ[k]
+    if repo_root is not None and repo_root.is_dir():
+        env["PYTHONPATH"] = str(repo_root)
+    return env
+
+
+def _smoke_rlimits(timeout_s: float) -> Any:
+    """Return a POSIX preexec_fn applying CPU/file bounds, or None on Windows."""
+    if os.name != "posix":
+        return None
+    cpu_lim = max(5, int(timeout_s) + 5)
+
+    def _apply() -> None:
+        try:
+            import resource
+            resource.setrlimit(resource.RLIMIT_CPU, (cpu_lim, cpu_lim))
+        except (ImportError, OSError, ValueError):
+            pass
+
+    return _apply
+
+
 def validate_staged_file(
     staged_path: Path,
     *,
@@ -297,7 +424,7 @@ def validate_staged_file(
     repo_root: Path | None = None,
     timeout_s: float = 20.0,
 ) -> dict[str, Any]:
-    """Run deterministic syntax validation + optional smoke command on a staged artifact."""
+    """Run deterministic syntax validation + allowlisted, env-scrubbed smoke check on a staged artifact."""
     result: dict[str, Any] = {"syntax_ok": True, "syntax_error": None, "smoke": None}
     suffix = staged_path.suffix.lower()
 
@@ -317,23 +444,14 @@ def validate_staged_file(
             return result
 
     if smoke_cmd:
-        args = shlex.split(smoke_cmd) if isinstance(smoke_cmd, str) else list(smoke_cmd)
-        # Replace {file} placeholder or pass staged_path directly if args start with flags
-        if any("{file}" in a for a in args):
-            cmd = [a.replace("{file}", str(staged_path)) for a in args]
-        elif suffix == ".py" and args[:1] == ["-m"]:
-            cmd = [sys.executable, "-B", *args, staged_path.name]
-        elif suffix == ".py" and (not args or args[0].startswith("-")):
-            cmd = [sys.executable, "-B", str(staged_path), *args]
-        else:
-            cmd = args
-
-        env = dict(os.environ)
-        env["PYTHONDONTWRITEBYTECODE"] = "1"
-        if repo_root is not None and repo_root.is_dir():
-            existing_pp = env.get("PYTHONPATH", "")
-            env["PYTHONPATH"] = f"{repo_root}{os.pathsep}{existing_pp}" if existing_pp else str(repo_root)
-
+        cmd, reject_reason = _build_allowlisted_smoke_cmd(staged_path, smoke_cmd)
+        if reject_reason or not cmd:
+            result["smoke"] = {
+                "ran": False, "ok": False, "returncode": -1, "elapsed_s": 0.0,
+                "stdout": "", "stderr": reject_reason or "[SMOKE_REJECTED] Disallowed smoke_cmd.",
+            }
+            return result
+        env = _scrubbed_smoke_env(staged_path.parent, repo_root)
         t0 = time.perf_counter()
         try:
             proc = subprocess.run(
@@ -344,6 +462,7 @@ def validate_staged_file(
                 text=True,
                 timeout=timeout_s,
                 check=False,
+                preexec_fn=_smoke_rlimits(timeout_s),
             )
             result["smoke"] = {
                 "ran": True,
@@ -353,13 +472,14 @@ def validate_staged_file(
                 "stdout": proc.stdout.strip()[-1200:],
                 "stderr": proc.stderr.strip()[-1200:],
             }
-        except subprocess.TimeoutExpired:
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            is_to = isinstance(exc, subprocess.TimeoutExpired)
             result["smoke"] = {
                 "ran": True,
                 "ok": False,
                 "returncode": -1,
-                "elapsed_s": timeout_s,
-                "stderr": f"Smoke command timed out after {timeout_s}s.",
+                "elapsed_s": timeout_s if is_to else round(time.perf_counter() - t0, 3),
+                "stderr": f"Smoke command timed out after {timeout_s}s." if is_to else f"Smoke command failed: {exc}",
             }
     return result
 
@@ -390,7 +510,11 @@ def run_deterministic_review_checks(
     for fp in target_files:
         if not fp.is_file():
             continue
-        rel = fp.relative_to(repo_root).as_posix() if is_path_within(fp, repo_root) else fp.name
+        rel = (
+            fp.resolve(strict=False).relative_to(repo_root.resolve(strict=False)).as_posix()
+            if is_path_within(fp, repo_root)
+            else fp.name
+        )
         try:
             text = fp.read_text(encoding="utf-8", errors="replace")
         except OSError:
@@ -412,36 +536,42 @@ def run_deterministic_review_checks(
     if hom_root is not None:
         boundary_script = hom_root / "scripts" / "audit_data_boundary.py"
         if boundary_script.is_file():
-            bp = subprocess.run(
-                [sys.executable, "-B", str(boundary_script), "--repo", str(repo_root), "--worktree"],
-                cwd=safe_subprocess_cwd(repo_root),
-                capture_output=True,
-                text=True,
-                timeout=20,
-                check=False,
-            )
-            hom_oracles["data_boundary"] = {
-                "ok": bp.returncode == 0,
-                "returncode": bp.returncode,
-                "tail": (bp.stdout + "\n" + bp.stderr).strip()[-600:],
-            }
+            try:
+                bp = subprocess.run(
+                    [sys.executable, "-B", str(boundary_script), "--repo", str(repo_root), "--worktree"],
+                    cwd=safe_subprocess_cwd(repo_root),
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                    check=False,
+                )
+                hom_oracles["data_boundary"] = {
+                    "ok": bp.returncode == 0,
+                    "returncode": bp.returncode,
+                    "tail": (bp.stdout + "\n" + bp.stderr).strip()[-600:],
+                }
+            except (subprocess.TimeoutExpired, OSError) as exc:
+                hom_oracles["data_boundary"] = {"ok": False, "error": str(exc)}
 
         docs_script = hom_root / "skills" / "doc-and-card-studio" / "scripts" / "audit_repo_docs.py"
         has_md = any(fp.suffix.lower() == ".md" for fp in target_files)
         if docs_script.is_file() and has_md:
-            dp = subprocess.run(
-                [sys.executable, "-B", str(docs_script), str(repo_root), "--skip-image-check"],
-                cwd=safe_subprocess_cwd(repo_root),
-                capture_output=True,
-                text=True,
-                timeout=20,
-                check=False,
-            )
-            hom_oracles["repo_docs"] = {
-                "ok": dp.returncode == 0,
-                "returncode": dp.returncode,
-                "tail": (dp.stdout + "\n" + dp.stderr).strip()[-600:],
-            }
+            try:
+                dp = subprocess.run(
+                    [sys.executable, "-B", str(docs_script), str(repo_root), "--skip-image-check"],
+                    cwd=safe_subprocess_cwd(repo_root),
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                    check=False,
+                )
+                hom_oracles["repo_docs"] = {
+                    "ok": dp.returncode == 0,
+                    "returncode": dp.returncode,
+                    "tail": (dp.stdout + "\n" + dp.stderr).strip()[-600:],
+                }
+            except (subprocess.TimeoutExpired, OSError) as exc:
+                hom_oracles["repo_docs"] = {"ok": False, "error": str(exc)}
 
     cpu_ok = (
         not py_errors

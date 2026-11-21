@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from .backends import discover_backend, resolve_cache_dir
+from .safety import strip_dot_slash
 from .sprint import format_ledger_status_line, read_live_active_jobs, summarize_goal_metrics
 
 IDLE_RENOTIFY_S = 900.0
@@ -31,7 +32,7 @@ WRITE_TOOLS = frozenset({"write_file", "Write"})
 EDIT_TOOLS = frozenset({"edit_file", "Edit", "write_file", "Write"})
 APPRENTICE_TOOLS = frozenset({"apprentice_read", "apprentice_draft", "apprentice_review"})
 RAW_LOOPBACK_INFERENCE_RE = re.compile(
-    r"\b(?:curl|wget|http|xh)\s+[^\n]*(?:127\.0\.0\.1|localhost|\[::1\]):(?:1234|11434|8080)",
+    r"\b(?:curl|wget|http|xh)\s+[^\n]*(?:127\.0\.0\.1|localhost|\[::1\]):(?:(?:1234|11434)\b|8080/(?:v1/|api/|completion\b|props\b|slots\b|tokenize\b|embedding\b|infill\b))",
     re.IGNORECASE,
 )
 
@@ -119,7 +120,7 @@ def _extract_mapped_files(args: dict[str, Any]) -> list[str]:
     for r, s in specs:
         base = s.split("#", 1)[0].strip().replace("\\", "/")
         if base:
-            out.append(base if (base.startswith("/") or not r) else f"{r}/{base.lstrip('./')}")
+            out.append(base if (base.startswith("/") or not r) else f"{r}/{strip_dot_slash(base)}")
     return out
 
 

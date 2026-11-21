@@ -94,6 +94,46 @@ class TestSafetyFirewalls(unittest.TestCase):
             safe = resolve_staging_dir(Path(td) / "isolated_stage", repo_root=repo)
             self.assertTrue(safe.is_dir())
 
+    def test_sprint4a_tokenizer_exemption_cwd_containment_and_private_staging(self) -> None:
+        # C-7: ML tokenizer configs must NOT be false-blocked; secret tokens (incl. tokenizer_secret) remain blocked
+        self.assertIsNone(inspect_path_security("models/tokenizer.json"))
+        self.assertIsNone(inspect_path_security("models/tokenizer_config.json"))
+        self.assertIsNotNone(inspect_path_security("models/tokenizer_secret.json"))
+        self.assertIsNotNone(inspect_path_security("config/api_token.json"))
+        self.assertIsNotNone(inspect_path_security("config/oauth_tokens.yaml"))
+
+        # C-7: Outside-cwd paths blocked when repo is omitted
+        with tempfile.TemporaryDirectory() as td:
+            outside = Path(td) / "outside_no_repo.py"
+            outside.write_text("x = 1\n", encoding="utf-8")
+            old_out = os.environ.pop("APPRENTICE_ALLOW_OUTSIDE_REPO", None)
+            try:
+                with self.assertRaises(SafetyFirewallError):
+                    resolve_context_items([str(outside)], repo_root=None)
+            finally:
+                if old_out is not None:
+                    os.environ["APPRENTICE_ALLOW_OUTSIDE_REPO"] = old_out
+
+        # C-8: Default staging uses private cache_dir/staging and rejects symlinks
+        with tempfile.TemporaryDirectory() as td:
+            old_cache = os.environ.get("APPRENTICE_CACHE_DIR")
+            os.environ["APPRENTICE_CACHE_DIR"] = td
+            try:
+                st_dir = resolve_staging_dir(None)
+                self.assertEqual(st_dir, (Path(td) / "staging").resolve())
+                link_stage = Path(td) / "link_stage"
+                os.symlink(st_dir, link_stage)
+                with self.assertRaises(SafetyFirewallError):
+                    resolve_staging_dir(link_stage)
+                # C-8: Symlinked parent directory under staging path must also be rejected
+                with self.assertRaises(SafetyFirewallError):
+                    resolve_staging_dir(link_stage / "nested")
+            finally:
+                if old_cache is None:
+                    os.environ.pop("APPRENTICE_CACHE_DIR", None)
+                else:
+                    os.environ["APPRENTICE_CACHE_DIR"] = old_cache
+
 
 if __name__ == "__main__":
     unittest.main()

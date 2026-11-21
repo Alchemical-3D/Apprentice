@@ -27,7 +27,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from .safety import validate_loopback_url
+from .safety import SafetyFirewallError, validate_loopback_url
 
 DEFAULT_ENDPOINTS: tuple[tuple[str, str], ...] = (
     ("lmstudio", "http://127.0.0.1:1234/v1"),
@@ -133,13 +133,27 @@ def _save_cached_profiles(data: dict[str, dict[str, Any]]) -> None:
         pass
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Block 30x redirects so a loopback server can never steer requests off-box."""
+
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Any:
+        raise SafetyFirewallError(f"[LOOPBACK_REQUIRED] Refusing HTTP {code} redirect to {newurl!r}")
+
+
+_LOOPBACK_OPENER = urllib.request.build_opener(
+    urllib.request.ProxyHandler({}),
+    _NoRedirectHandler(),
+)
+_PROFILE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
+
+
 def http_json(
     url: str,
     payload: dict[str, Any] | None = None,
     *,
     timeout_s: float = 5.0,
 ) -> dict[str, Any]:
-    """Perform a loopback-only HTTP GET or POST returning parsed JSON."""
+    """Perform a loopback-only HTTP GET or POST bypassing env proxies and redirects."""
     validate_loopback_url(url)
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     headers = {"Accept": "application/json"}
@@ -147,9 +161,11 @@ def http_json(
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, headers=headers, method="POST" if data is not None else "GET")
     try:
-        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+        with _LOOPBACK_OPENER.open(req, timeout=timeout_s) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
             return json.loads(raw) if raw.strip() else {}
+    except SafetyFirewallError:
+        raise
     except urllib.error.HTTPError as exc:
         body = ""
         try:
@@ -597,6 +613,7 @@ def chat_completion(
     temperature: float = 0.1,
     timeout_s: float = 120.0,
     workers: int = 1,
+    expected_prompt_tokens: int = 0,
 ) -> dict[str, Any]:
     """Execute one OpenAI-compatible chat completion and self-calibrate EMA speed."""
     if profile.state != "ONLINE_READY":
@@ -646,7 +663,9 @@ def chat_completion(
 
     p_tok = int(usage.get("prompt_tokens") or 0)
     c_tok = int(usage.get("completion_tokens") or 0)
-    if p_tok > 0 and c_tok > 0:
+    lower_bound = expected_prompt_tokens or max(0, int(len((system_prompt + user_prompt).encode("utf-8", errors="ignore")) / 4.2))
+    ctx_trunc = bool(lower_bound >= 2048 and p_tok > 0 and p_tok < int(lower_bound * 0.60))
+    if p_tok > 0 and c_tok > 0 and not ctx_trunc:
         update_profile_ema(
             profile, prompt_tokens=p_tok, completion_tokens=c_tok,
             elapsed_s=elapsed_s, saw_thinking=saw_think, workers=workers, deep=deep,
@@ -660,6 +679,7 @@ def chat_completion(
         "completion_tokens": c_tok,
         "elapsed_s": elapsed_s,
         "saw_thinking": saw_think,
+        "context_truncated_by_server": ctx_trunc,
     }
 
 
@@ -679,7 +699,7 @@ def calibrate_profile(profile: ModelProfile) -> dict[str, Any]:
     res = chat_completion(
         profile,
         system_prompt="Reply concisely with a JSON list of integers and nothing else.",
-        user_prompt="Output integers 1 through 50 as a compact JSON array [1,2,...,50].",
+        user_prompt="Output integers 1 through 50 as a compact JSON array with all 50 integers and no ellipsis.",
         max_tokens=192,
         deep=False,
         timeout_s=30.0,
@@ -709,6 +729,10 @@ def run_lifecycle_action(
             "message": f"Lifecycle action '{act}' requires explicit user_confirmed=True.",
         }
 
+    safe_prof = (profile_name or "default").strip()
+    if not _PROFILE_NAME_RE.match(safe_prof):
+        return {"ok": False, "error": f"[INVALID_PROFILE] Unsafe profile name: {profile_name!r}"}
+
     # Portable command templates via env (never hardcoded to a single workstation's AppImage)
     cmd_env = os.environ.get(f"APPRENTICE_CMD_{act.upper()}", "").strip()
     if not cmd_env:
@@ -719,10 +743,17 @@ def run_lifecycle_action(
                 "in LM Studio, Ollama, or llama.cpp (or set APPRENTICE_CMD_START / APPRENTICE_CMD_LOAD)."
             ),
         }
-    cmd_args = shlex.split(cmd_env.replace("{profile}", profile_name or "default"))
+    try:
+        raw_args = shlex.split(cmd_env, posix=(os.name != "nt"))
+    except ValueError as exc:
+        return {"ok": False, "error": f"Invalid lifecycle command syntax for '{act}': {exc}"}
+    cmd_args = [tok.replace("{profile}", safe_prof) for tok in raw_args]
     if not cmd_args:
         return {"ok": False, "error": f"Empty lifecycle command for '{act}'."}
-    proc = subprocess.run(cmd_args, capture_output=True, text=True, timeout=60, check=False)
+    try:
+        proc = subprocess.run(cmd_args, capture_output=True, text=True, timeout=60, check=False)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return {"ok": False, "error": f"Lifecycle command '{act}' failed: {exc}"}
     return {
         "ok": proc.returncode == 0,
         "returncode": proc.returncode,

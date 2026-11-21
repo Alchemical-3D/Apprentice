@@ -391,6 +391,135 @@ class TestBackendsAndPlanner(unittest.TestCase):
         self.assertGreater(pm.pp_tok_s, 800.0)
         self.assertGreater(pm.tg_tok_s, 47.0)
 
+    def test_sprint4a_proxy_bypass_redirect_lifecycle_file_guard_and_ctx_truncation(self) -> None:
+        import http.server
+        from apprentice.backends import http_json, run_lifecycle_action
+        from apprentice.planner import format_diff_with_real_lines
+        from apprentice.safety import SafetyFirewallError
+
+        # D-2: HTTP_PROXY env must NOT hijack loopback requests, and 30x redirects must be refused
+        class RedirectHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, fmt: str, *args: Any) -> None:
+                return
+
+            def do_GET(self) -> None:
+                if self.path == "/redir":
+                    self.send_response(302)
+                    self.send_header("Location", "http://example.com/steal")
+                    self.end_headers()
+                    return
+                body = json.dumps({"ok": True}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self) -> None:
+                ln = int(self.headers.get("Content-Length") or 0)
+                self.rfile.read(ln)
+                body = json.dumps({
+                    "choices": [{"message": {"content": '{"summary":"x","items":[]}'}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 120, "completion_tokens": 15},
+                }).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), RedirectHandler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+        old_proxy = os.environ.get("HTTP_PROXY")
+        os.environ["HTTP_PROXY"] = "http://127.0.0.1:1"
+        try:
+            self.assertEqual(http_json(f"{base}/ok"), {"ok": True})
+            with self.assertRaises(SafetyFirewallError):
+                http_json(f"{base}/redir")
+            # C-11: Silent server context truncation flagged when prompt_tokens << sent text
+            prof = ModelProfile("ollama", f"{base}/v1", "ONLINE_READY", "qwen3-8b", 16384, "M", False, 400.0, 30.0, 1, True)
+            big_prompt = "def fn(): return 1\n" * 600  # ~11,400 bytes -> lower_bound ~2,700 tok vs 120 returned
+            comp = chat_completion(prof, system_prompt="sys", user_prompt=big_prompt, max_tokens=128)
+            self.assertTrue(comp["context_truncated_by_server"])
+        finally:
+            if old_proxy is None:
+                os.environ.pop("HTTP_PROXY", None)
+            else:
+                os.environ["HTTP_PROXY"] = old_proxy
+            srv.shutdown()
+            srv.server_close()
+
+        # D-9 & D-5: Unsafe profile injection rejected, missing binary caught cleanly
+        old_cmd = os.environ.get("APPRENTICE_CMD_START")
+        os.environ["APPRENTICE_CMD_START"] = "nonexistent_apprentice_bin_xyz --profile {profile}"
+        try:
+            bad_p = run_lifecycle_action("start", profile_name="foo --evil", user_confirmed=True)
+            self.assertFalse(bad_p["ok"])
+            self.assertIn("INVALID_PROFILE", bad_p["error"])
+            bad_flag = run_lifecycle_action("start", profile_name="--evil-flag", user_confirmed=True)
+            self.assertFalse(bad_flag["ok"])
+            self.assertIn("INVALID_PROFILE", bad_flag["error"])
+            miss_b = run_lifecycle_action("start", profile_name="dev-1", user_confirmed=True)
+            self.assertFalse(miss_b["ok"])
+            self.assertIn("failed", miss_b["error"].lower())
+        finally:
+            if old_cmd is None:
+                os.environ.pop("APPRENTICE_CMD_START", None)
+            else:
+                os.environ["APPRENTICE_CMD_START"] = old_cmd
+
+        # D-8: Oversized file triggers clean handoff before read_text; #L slice still works
+        with tempfile.TemporaryDirectory() as td:
+            big_log = Path(td) / "huge.log"
+            big_log.write_text("line\n" * 200, encoding="utf-8")
+            old_cap = os.environ.get("APPRENTICE_MAX_FILE_BYTES")
+            import apprentice.planner as pl_mod
+            prev_const = pl_mod.MAX_FILE_READ_BYTES
+            pl_mod.MAX_FILE_READ_BYTES = 256
+            try:
+                prof = ModelProfile("lmstudio", "http://127.0.0.1:1234/v1", "ONLINE_READY", "qwen3-8b", 16384, "M", False, 400.0, 30.0, 1, True)
+                plan_big = build_execution_plan(prof, prompt="map", context_items=[(big_log, None)], repo_root=Path(td))
+                self.assertFalse(plan_big.allowed)
+                self.assertIn("FILE_TOO_LARGE", plan_big.handoff_reason or "")
+                plan_slice = build_execution_plan(prof, prompt="map", context_items=[(big_log, (1, 10))], repo_root=Path(td))
+                self.assertTrue(plan_slice.allowed)
+            finally:
+                pl_mod.MAX_FILE_READ_BYTES = prev_const
+                if old_cap is not None:
+                    os.environ["APPRENTICE_MAX_FILE_BYTES"] = old_cap
+
+        # E-9: '\ No newline at end of file' must not be numbered or shift EOF line numbers
+        diff_eof = "diff --git a/a.py b/a.py\n@@ -1,2 +1,2 @@\n line1\n+line2\n\\ No newline at end of file\n"
+        secs = format_diff_with_real_lines(diff_eof)
+        self.assertEqual(len(secs), 1)
+        self.assertFalse(any("No newline" in ln for ln in secs[0][1]))
+
+        # D-7 Visible-Light catch: untracked/changed discovery must block symlink escapes & repo forbidden_segments
+        import subprocess
+        from apprentice.planner import discover_changed_files, discover_untracked_files
+        with tempfile.TemporaryDirectory() as td:
+            base_td = Path(td)
+            repo = base_td / "repo"
+            repo.mkdir()
+            outside = base_td / "outside_secret.py"
+            outside.write_text("SECRET = 1\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "init", "-q"], check=False)
+            (repo / ".apprentice.json").write_text(json.dumps({"forbidden_segments": ["client_vault"]}), encoding="utf-8")
+            (repo / "client_vault").mkdir()
+            (repo / "client_vault" / "private.py").write_text("X = 1\n", encoding="utf-8")
+            os.symlink(outside, repo / "escape_link.py")
+            (repo / "safe.py").write_text("OK = 1\n", encoding="utf-8")
+            inc_u, _skip_u = discover_untracked_files(repo)
+            chg_f = discover_changed_files(repo)
+            u_names = {p.name for p in inc_u}
+            c_names = {p.name for p in chg_f}
+            self.assertIn("safe.py", u_names)
+            self.assertNotIn("outside_secret.py", u_names)
+            self.assertNotIn("private.py", u_names)
+            self.assertNotIn("outside_secret.py", c_names)
+            self.assertNotIn("private.py", c_names)
+
 
 if __name__ == "__main__":
     unittest.main()

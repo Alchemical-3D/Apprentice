@@ -167,6 +167,112 @@ class TestGroundingAndOracles(unittest.TestCase):
             self.assertTrue(res["items"][0]["verified"])
             self.assertFalse(res["items"][1]["verified"])
 
+    def test_sprint4a_security_truth_and_quote_normalization(self) -> None:
+        from unittest import mock
+        import os
+        import subprocess
+        from apprentice.grounding import redact_secrets
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # D-1: smoke_cmd rejects arbitrary executables and scrubs sensitive env vars
+            py_f = root / "env_check.py"
+            py_f.write_text("import os\nassert 'ANTHROPIC_API_KEY' not in os.environ\nprint('CLEAN_ENV')\n", encoding="utf-8")
+            old_k = os.environ.get("ANTHROPIC_API_KEY")
+            os.environ["ANTHROPIC_API_KEY"] = "sk-" + "ant-api03-" + "TEST_SECRET_VALUE_1234567890"
+            try:
+                bad_smoke = validate_staged_file(py_f, smoke_cmd=["curl", "http://example.com"])
+                self.assertFalse(bad_smoke["smoke"]["ran"])
+                self.assertIn("SMOKE_REJECTED", bad_smoke["smoke"]["stderr"])
+                bad_mod = validate_staged_file(py_f, smoke_cmd=["-m", "http.server"])
+                self.assertFalse(bad_mod["smoke"]["ran"])
+                bad_c = validate_staged_file(py_f, smoke_cmd=["python3", "-c", "print(1)"])
+                self.assertFalse(bad_c["smoke"]["ran"])
+                ok_smoke = validate_staged_file(py_f, smoke_cmd=["--check"])
+                self.assertTrue(ok_smoke["smoke"]["ok"])
+                self.assertIn("CLEAN_ENV", ok_smoke["smoke"]["stdout"])
+            finally:
+                if old_k is None:
+                    os.environ.pop("ANTHROPIC_API_KEY", None)
+                else:
+                    os.environ["ANTHROPIC_API_KEY"] = old_k
+
+            # D-3, D-6, D-10, C-6, and quote-style/\n normalization
+            dot_f = root / ".github" / "workflows" / "ci.yml"
+            dot_f.parent.mkdir(parents=True)
+            dot_f.write_text("name: CI\non: [push]\n", encoding="utf-8")
+            u1 = root / "a" / "shared" / "utils.py"
+            u2 = root / "b" / "shared" / "utils.py"
+            u1.parent.mkdir(parents=True)
+            u2.parent.mkdir(parents=True)
+            long_body = "\n".join(f'LINE_{i} = "val_{i}"' for i in range(1, 55)) + "\n"
+            u1.write_text(long_body, encoding="utf-8")
+            u2.write_text('KEY = "sk-ant-api03-' + 'A' * 24 + '"\n', encoding="utf-8")
+
+            res = verify_grounded_items(
+                [
+                    # D-6: dot-dir path preserved intact (not stripped to github/workflows/ci.yml)
+                    {"file": "./.github/workflows/ci.yml", "start_line": 1, "end_line": 2, "quote": "name: CI", "finding": "ci"},
+                    # D-3: empty & 1-char quotes & full-file span rejected
+                    {"file": "a/shared/utils.py", "start_line": 1, "end_line": 1, "quote": "", "finding": "empty"},
+                    {"file": "a/shared/utils.py", "start_line": 1, "end_line": 1, "quote": "x", "finding": "tiny"},
+                    {"file": "a/shared/utils.py", "start_line": 1, "end_line": 54, "quote": 'LINE_1 = "val_1"', "finding": "wide"},
+                    # D-10: ambiguous 2-segment suffix flagged instead of silently picking last file
+                    {"file": "shared/utils.py", "start_line": 1, "end_line": 1, "quote": 'LINE_1 = "val_1"', "finding": "ambig"},
+                    # Live fix: single-quote swap and literal \n normalize cleanly
+                    {"file": "a/shared/utils.py", "start_line": 1, "end_line": 2, "quote": "LINE_1 = 'val_1'\\nLINE_2 = 'val_2'", "finding": "qswap"},
+                    # C-6: secret literal inside quote/finding is redacted before returning to cloud
+                    {"file": "b/shared/utils.py", "start_line": 1, "end_line": 1, "quote": 'KEY = "sk-ant-api03-' + 'A' * 24 + '"', "finding": "Found sk-proj-" + "B" * 24},
+                ],
+                source_paths=[dot_f, u1, u2],
+                repo_root=root,
+            )
+            self.assertTrue(res["items"][0]["verified"])
+            self.assertEqual(res["items"][0]["file"], ".github/workflows/ci.yml")
+            self.assertEqual(res["items"][1]["verify_note"], "NO_QUOTE")
+            self.assertEqual(res["items"][2]["verify_note"], "QUOTE_TOO_SHORT")
+            self.assertIn("SPAN_TOO_WIDE", res["items"][3]["verify_note"])
+            self.assertIn("AMBIGUOUS_SUFFIX", res["items"][4]["verify_note"])
+            self.assertTrue(res["items"][5]["verified"])
+            self.assertEqual(res["items"][5]["verify_note"], "EXACT_QUOTE_STYLE_NORMALIZED")
+            self.assertIn("[REDACTED:SECRET]", res["items"][6]["quote"])
+            self.assertIn("[REDACTED:SECRET]", res["items"][6]["finding"])
+            self.assertNotIn("sk-ant-", res["items"][6]["quote"])
+
+            # D-3: zero items reports verified_pct=None (not 100.0)
+            empty_v = verify_grounded_items([], source_paths=[dot_f], repo_root=root)
+            self.assertIsNone(empty_v["verified_pct"])
+
+            # D-4: broadened secret regex catches modern Anthropic, OpenAI proj, Google, Slack, GitHub PATs
+            for sample in (
+                "sk-ant-api03-" + "X" * 24,
+                "sk-proj-" + "Y" * 24,
+                "AIza" + "Z" * 35,
+                "xoxb-" + "1234567890-abc",
+                "github_pat_" + "W" * 52,
+            ):
+                self.assertEqual(redact_secrets(sample), "[REDACTED:SECRET]")
+
+            # D-5: Homunculus oracle timeout does not crash or discard AST/secret checks
+            fake_hom = root / "Homunculus"
+            (fake_hom / "scripts").mkdir(parents=True)
+            (fake_hom / "scripts" / "audit_data_boundary.py").write_text("pass\n", encoding="utf-8")
+            with mock.patch("apprentice.grounding._resolve_optional_homunculus_root", return_value=fake_hom), \
+                 mock.patch("subprocess.run", side_effect=subprocess.TimeoutExpired("audit", 20)):
+                chk = run_deterministic_review_checks(root, [u2])
+                self.assertFalse(chk["ok"])
+                self.assertEqual(len(chk["secret_hits"]), 1)
+                self.assertFalse(chk["homunculus_oracles"]["data_boundary"]["ok"])
+
+            # D-5: Relative fp + resolved repo_root must not crash with ValueError
+            old_cwd = os.getcwd()
+            os.chdir(root)
+            try:
+                chk_rel = run_deterministic_review_checks(root.resolve(), [Path("a/shared/utils.py")])
+                self.assertTrue(chk_rel["ok"])
+            finally:
+                os.chdir(old_cwd)
+
 
 if __name__ == "__main__":
     unittest.main()

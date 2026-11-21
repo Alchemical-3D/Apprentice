@@ -63,7 +63,7 @@ flowchart TD
 
 > [!NOTE]
 > **Why `v3.0.0` Replaced Pre-3.0 Sidecar Designs**
-> Earlier `v2.x` monolithic sidecars carried `67` overlapping tool parameters, forced `HIGH`-reasoning reviews, and restrictive `< 25 KB` host-tier byte walls. `Apprentice v3.0` compacts that surface down to `4` orthogonal tools (`<= 26` parameters total) and `[CALC: 6 + 132 + 235 + 731 + 410 + 457 + 552 + 819 + 287 + 443 = 4072]` lines of pure Python `3.10+` stdlib across `10` modules (`<= 4,500` hard cap), letting lightweight local calls run frequently while keeping accuracy locked behind deterministic verification.
+> Earlier `v2.x` monolithic sidecars carried `67` overlapping tool parameters, forced `HIGH`-reasoning reviews, and restrictive `< 25 KB` host-tier byte walls. `Apprentice v3.0` compacts that surface down to `4` orthogonal tools (`<= 26` parameters total) and `[CALC: 6 + 132 + 294 + 762 + 501 + 587 + 554 + 850 + 287 + 444 = 4417]` lines of pure Python `3.10+` stdlib across `10` modules (`<= 5,000` temporary pre-cleanup cap), letting lightweight local calls run frequently while keeping accuracy locked behind deterministic verification.
 
 ---
 
@@ -76,7 +76,7 @@ Every quota and runtime figure below comes directly from verified repository cei
 | Surface / Metric | Pre-3.0 (`v2.6`) | Apprentice `v3.0.0` | Verified Delta / Ceiling |
 | :--- | :--- | :--- | :--- |
 | **MCP Tool Surface** | Overlapping monolithic tools (`67` params) | `4` orthogonal tools (`<= 26` params) | `[CALC: (67 - 26) / 67 * 100 = 61.2%]` schema parameter reduction |
-| **Production Code Footprint** | External multi-script sprawl | `[CALC: 6 + 132 + 235 + 731 + 410 + 457 + 552 + 819 + 287 + 443 = 4072]` lines (`10` stdlib modules) | Hard-capped at `<= 4,500` lines (`0` `pip` deps) |
+| **Production Code Footprint** | External multi-script sprawl | `[CALC: 6 + 132 + 294 + 762 + 501 + 587 + 554 + 850 + 287 + 444 = 4417]` lines (`10` stdlib modules) | Hard-capped at `<= 5,000` lines (`0` `pip` deps) |
 | **Cloud Always-On Rule Tax** | Multi-tier posture banners | `plugin/rules/AGENTS.md` | Hard-capped at `<= 1,800` bytes |
 | **On-Demand Skill Runbook** | Extended posture guide | `plugin/skills/apprentice/SKILL.md` | Hard-capped at `<= 3,500` bytes |
 | **Deterministic Grounding** | Regex/LLM prose repair loops | Pure-Python quote & `#L` verifier (`verify_grounded_items`) | `< 1 ms` verification target |
@@ -87,7 +87,7 @@ Every quota and runtime figure below comes directly from verified repository cei
 
 | Workload / Benchmark | Scope / Chunks | Cloud Baseline vs. Saved Tokens | Proven Token Savings | Wall-Clock & Grounding |
 | :--- | :--- | :--- | :--- | :--- |
-| **Pure-Stdlib Test Suite** | `5` test files (`[CALC: 8 + 5 + 7 + 5 + 10 = 35]` tests) | Local deterministic verification | `0` cloud tokens, `0` external deps | Covers backends, grounding, MCP/hooks, safety, sprint locks |
+| **Pure-Stdlib Test Suite** | `5` test files (`[CALC: 9 + 6 + 7 + 6 + 11 = 39]` tests) | Local deterministic verification | `0` cloud tokens, `0` external deps | Covers backends, grounding, MCP/hooks, safety, sprint locks |
 | **Log / Telemetry Extraction** | `telemetry.jsonl` (`1` chunk) | `3,513` baseline -> `2,620` saved | **`[CALC: 2620 / 3513 * 100 = 74.6%]` saved** | `elapsed_s` `25.624` (`10` verified / `0` flagged) |
 | **Docs Pair Mapping** | `README.md` + `ARCHITECTURE.md` (`1` chunk) | `4,240` baseline -> `3,232` saved | **`[CALC: 3232 / 4240 * 100 = 76.2%]` saved** | `elapsed_s` `50.954` (`7` verified / `3` flagged) |
 | **Multi-Module Code Map** | `3` core modules (`3` chunks) | `24,100` baseline -> `21,398` saved | **`[CALC: 21398 / 24100 * 100 = 88.8%]` saved** | `elapsed_s` `179.131` (`14` verified / `4` flagged) |
@@ -154,7 +154,7 @@ bash install.sh
 # Windows PowerShell
 .\install.ps1
 
-# Run all 35 pure-stdlib unit tests & verify live backend auto-discovery
+# Run all 39 pure-stdlib unit tests & verify live backend auto-discovery
 python3 -B -m unittest discover -s tests -v
 python3 -B -m apprentice status
 ```
@@ -215,10 +215,10 @@ python3 -B -m apprentice review --repo .
 
 | Path | Purpose |
 | :--- | :--- |
-| [`ARCHITECTURE.md`](ARCHITECTURE.md) | Pillar treaties, 10-module layout, and anti-bloat ceilings (`<= 4,500` lines hard cap) |
+| [`ARCHITECTURE.md`](ARCHITECTURE.md) | Pillar treaties, 10-module layout, and anti-bloat ceilings (`<= 5,000` lines hard cap) |
 | [`apprentice/`](apprentice/) | Pure-stdlib engine (`core.py`, `backends.py`, `planner.py`, `grounding.py`, `sprint.py`, `safety.py`, `mcp_stdio.py`, `hook.py`, `__main__.py`) |
 | [`plugin/`](plugin/) | Portable `plugin.json`, `rules/AGENTS.md` (`<= 1,800` B), `skills/apprentice/SKILL.md` (`<= 3,500` B), and MCP/hook templates |
-| [`tests/`](tests/) | `5` test suites (`[CALC: 8 + 5 + 7 + 5 + 10 = 35]` deterministic unit tests covering backends, grounding, MCP/hooks, safety, and sprint concurrency) |
+| [`tests/`](tests/) | `5` test suites (`[CALC: 9 + 6 + 7 + 6 + 11 = 39]` deterministic unit tests covering backends, grounding, MCP/hooks, safety, and sprint concurrency) |
 | [`install.sh`](install.sh) / [`install.ps1`](install.ps1) | Zero-churn POSIX and Windows installers |
 
 ---

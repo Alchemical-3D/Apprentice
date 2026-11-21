@@ -19,20 +19,20 @@ Apprentice v3.0 balances **Apprentice's 4 Core Goals** directly against **Alchem
 
 ## 2. Anti-Bloat Ceilings & Code-Clarity Guidelines
 
-To prevent band-aid monolith accretion without sacrificing readability or portability, cloud-facing instruction budgets stay hard-capped while Python per-module targets act as soft clarity guidelines under a `<= 4,500`-line production tripwire (`tests/` isolated separately across `5` files / `[CALC: 8 + 5 + 7 + 5 + 10 = 35]` unit tests):
+To prevent band-aid monolith accretion without sacrificing readability or portability, cloud-facing instruction budgets stay hard-capped while Python per-module targets act as soft clarity guidelines under a `<= 5,000`-line temporary pre-cleanup tripwire (`tests/` isolated separately across `5` files / `[CALC: 9 + 6 + 7 + 6 + 11 = 39]` unit tests):
 
 | Module / Surface | Responsibility | Current Lines / Bytes | Guideline / Hard Cap |
 | :--- | :--- | :---: | :---: |
 | `apprentice/__init__.py` | Package version (`3.0.0`) and metadata export | `6` lines | `~20` lines (soft) |
 | `apprentice/__main__.py` | CLI entrypoint (`mcp`, `hook`, `status`, `calibrate`, `read`, `draft`, `review`) | `132` lines | `~150` lines (soft) |
-| `apprentice/safety.py` | Loopback lock, `ZERO_ADHOC_CAD_PARSING`, secret/repo/staging firewalls | `235` lines | `~300` lines (soft) |
-| `apprentice/backends.py` | Multi-backend auto-discovery, EMA & prefill servo, `900s` backoff, Tier S/M/L classifier | `731` lines | `~750` lines (soft) |
-| `apprentice/planner.py` | Dynamic `%`-of-ctx budgeting, line-preserving chunking (`<= 32` cap), real-line diffs | `410` lines | `~420` lines (soft) |
-| `apprentice/grounding.py` | Structured JSON parser, `< 1 ms` line/quote verifier, AST/smoke, optional Homunculus adapter | `457` lines | `~480` lines (soft) |
-| `apprentice/sprint.py` | Cross-OS `gpu_gate.lock`, FIFO `submit_batch`, `active_jobs`, Option E2 telemetry | `552` lines | `~560` lines (soft) |
-| `apprentice/core.py` | 4-tool orchestration (`read`, `draft`, `review`, `runtime`), Mini-Contract self-heal, partial-safe fan-out | `819` lines | `~850` lines (soft) |
+| `apprentice/safety.py` | Loopback lock, `ZERO_ADHOC_CAD_PARSING`, secret/repo/staging firewalls | `294` lines | `~320` lines (soft) |
+| `apprentice/backends.py` | Multi-backend auto-discovery, EMA & prefill servo, `900s` backoff, Tier S/M/L classifier | `762` lines | `~780` lines (soft) |
+| `apprentice/planner.py` | Dynamic `%`-of-ctx budgeting, line-preserving chunking (`<= 32` cap), real-line diffs | `501` lines | `~520` lines (soft) |
+| `apprentice/grounding.py` | Structured JSON parser, `< 1 ms` line/quote verifier, AST/smoke, optional Homunculus adapter | `587` lines | `~600` lines (soft) |
+| `apprentice/sprint.py` | Cross-OS `gpu_gate.lock`, FIFO `submit_batch`, `active_jobs`, Option E2 telemetry | `554` lines | `~580` lines (soft) |
+| `apprentice/core.py` | 4-tool orchestration (`read`, `draft`, `review`, `runtime`), Mini-Contract self-heal, partial-safe fan-out | `850` lines | `~880` lines (soft) |
 | `apprentice/mcp_stdio.py` | Concurrent pure-stdlib JSON-RPC 2.0 MCP stdio server (`max_workers=4`) | `287` lines | `~320` lines (soft) |
-| `apprentice/hook.py` | Spoof-proof JSONL compaction re-sync, read-exemption nudges, raw loopback HTTP block | `443` lines | `~450` lines (soft) |
-| **Total Production Python (`apprentice/` modules)** | Full standalone engine + MCP server + hook across `10` modules (Sprint 4 tripwire; dedicated cleanup audit queued) | **`[CALC: 6 + 132 + 235 + 731 + 410 + 457 + 552 + 819 + 287 + 443 = 4072]` lines** | **`<= 4,500` lines (hard)** |
+| `apprentice/hook.py` | Spoof-proof JSONL compaction re-sync, read-exemption nudges, raw loopback HTTP block | `444` lines | `~460` lines (soft) |
+| **Total Production Python (`apprentice/` modules)** | Full standalone engine + MCP server + hook across `10` modules (Sprint 4 pre-cleanup tripwire; dedicated cleanup audit queued) | **`[CALC: 6 + 132 + 294 + 762 + 501 + 587 + 554 + 850 + 287 + 444 = 4417]` lines** | **`<= 5,000` lines (hard)** |
 | `plugin/rules/AGENTS.md` | Universal always-on routing rule (cloud prompt tax every turn) | Hard ceiling | **`<= 1,800` bytes (hard)** |
 | `plugin/skills/apprentice/SKILL.md` | On-demand tool & Agile-Sprint runbook (cloud prompt tax on load) | Hard ceiling | **`<= 3,500` bytes (hard)** |

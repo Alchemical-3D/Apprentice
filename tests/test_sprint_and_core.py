@@ -49,6 +49,7 @@ class _EndToEndMockLLM:
                 time.sleep(parent.delay_s)
                 with parent._lock:
                     parent.total_calls += 1
+                    parent.last_usr = body["messages"][1]["content"]
                 sys_txt = body["messages"][0]["content"]
                 usr_txt = body["messages"][1]["content"]
 
@@ -106,7 +107,7 @@ class _EndToEndMockLLM:
                     200,
                     {
                         "choices": [{"message": {"content": content}, "finish_reason": "stop"}],
-                        "usage": {"prompt_tokens": 350, "completion_tokens": 90},
+                        "usage": {"prompt_tokens": max(350, len(sys_txt + usr_txt) // 3), "completion_tokens": 90},
                     },
                 )
 
@@ -586,7 +587,7 @@ class TestSprintAndCore(unittest.TestCase):
                     txt = '{"summary": "truncated'
                 else:
                     txt = "Unstructured prose instead of valid JSON."
-                self._send({"choices": [{"message": {"content": txt}, "finish_reason": "length" if "truncated" in txt else "stop"}], "usage": {"prompt_tokens": 300, "completion_tokens": 50}})
+                self._send({"choices": [{"message": {"content": txt}, "finish_reason": "length" if "truncated" in txt else "stop"}], "usage": {"prompt_tokens": max(300, len(usr) // 3), "completion_tokens": 50}})
 
         srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), BadJsonHandler)
         th.Thread(target=srv.serve_forever, daemon=True).start()
@@ -628,6 +629,24 @@ class TestSprintAndCore(unittest.TestCase):
         finally:
             srv.shutdown()
             srv.server_close()
+
+    def test_sprint4a_review_missing_repo_untracked_and_ctx_truncation(self) -> None:
+        from apprentice.safety import SafetyFirewallError
+        import subprocess
+
+        # D-5: Empty repo raises SafetyFirewallError (not bare AssertionError)
+        with self.assertRaises(SafetyFirewallError):
+            run_review(repo="", async_job=False, api_url=self.mock.api_url)
+
+        # D-7: Untracked new module is included in critic context when files=[] and include_git_diff=True
+        subprocess.run(["git", "-C", str(self.repo), "init", "-q"], check=False)
+        new_mod = self.repo / "brand_new.py"
+        new_mod.write_text("VAL = 123\ndef fresh_helper():\n    return VAL\n", encoding="utf-8")
+        rv = run_review(repo=str(self.repo), include_git_diff=True, async_job=False, api_url=self.mock.api_url)
+        self.assertEqual(rv["status"], "ok")
+        self.assertTrue(rv["cpu_checks"]["ok"])
+        self.assertIn("brand_new.py", getattr(self.mock, "last_usr", ""))
+        self.assertIn("def fresh_helper", getattr(self.mock, "last_usr", ""))
 
 
 if __name__ == "__main__":

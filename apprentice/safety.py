@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import tempfile
 import urllib.parse
 from pathlib import Path
@@ -40,6 +41,10 @@ SECRET_NAME_MARKERS = (
     "local-identity",
     "cloud-account",
 )
+SECRET_NAME_MARKER_RE = re.compile(
+    r"(?:^|[^a-z0-9])(?:secrets?|oauth|tokens?|credentials?|private[_-]?key|local-identity|cloud-account)(?:$|[^a-z0-9])",
+    re.IGNORECASE,
+)
 SECRET_TEXT_EXTENSIONS = frozenset(
     {".json", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".txt"}
 )
@@ -47,6 +52,14 @@ SECRET_TEXT_EXTENSIONS = frozenset(
 CONTEXT_SLICE_RE = re.compile(
     r"^(?P<path>.+?)#L(?P<start>\d+)(?:-L?(?P<end>\d+))?$", re.IGNORECASE
 )
+
+
+def strip_dot_slash(path_str: str) -> str:
+    """Normalize separators and strip only leading './' prefixes (never corrupting '.github' or '.env')."""
+    s = (path_str or "").strip().replace("\\", "/")
+    while s.startswith("./"):
+        s = s[2:]
+    return s
 
 
 class SafetyFirewallError(ValueError):
@@ -132,7 +145,7 @@ def inspect_path_security(
     if any(name_low.startswith(pref) for pref in PRIVATE_KEY_PREFIXES) and suffix_low != ".pub":
         return f"Private SSH key blocked: {res.name}"
 
-    if suffix_low in SECRET_TEXT_EXTENSIONS and any(m in name_low for m in SECRET_NAME_MARKERS):
+    if suffix_low in SECRET_TEXT_EXTENSIONS and SECRET_NAME_MARKER_RE.search(res.stem):
         return f"Potential credential config blocked: {res.name}"
 
     for candidate in (p, res):
@@ -165,6 +178,13 @@ def resolve_context_items(
 ) -> list[tuple[Path, tuple[int, int] | None]]:
     """Validate and resolve file/slice specs, enforcing security and repo containment."""
     repo_res = repo_root.resolve(strict=False) if repo_root is not None else None
+    allow_outside = os.environ.get("APPRENTICE_ALLOW_OUTSIDE_REPO", "").strip().lower() in {"1", "true", "yes"}
+    extra_roots = [
+        Path(os.path.expanduser(p.strip())).resolve(strict=False)
+        for p in os.environ.get("APPRENTICE_ALLOW_PATHS", "").split(os.pathsep)
+        if p.strip()
+    ]
+    cwd_res = Path.cwd().resolve(strict=False)
     forbid = load_forbidden_segments(repo_res)
     items: list[tuple[Path, tuple[int, int] | None]] = []
 
@@ -173,17 +193,22 @@ def resolve_context_items(
         if not path_part:
             continue
         p = Path(os.path.expanduser(path_part))
-        if not p.is_absolute() and repo_res is not None:
-            p = repo_res / p
+        if not p.is_absolute():
+            p = (repo_res if repo_res is not None else cwd_res) / p
         res = p.resolve(strict=False)
 
         reason = inspect_path_security(res, forbidden_segments=forbid)
         if reason:
             raise SafetyFirewallError(f"[SAFETY_FIREWALL] {reason}")
 
-        if repo_res is not None and not is_path_within(res, repo_res):
+        if repo_res is not None:
+            if not is_path_within(res, repo_res):
+                raise SafetyFirewallError(
+                    f"[REPO_BOUNDARY] Path escapes target repo {repo_res}: {raw}"
+                )
+        elif not allow_outside and not is_path_within(res, cwd_res) and not any(is_path_within(res, r) for r in extra_roots):
             raise SafetyFirewallError(
-                f"[REPO_BOUNDARY] Path escapes target repo {repo_res}: {raw}"
+                f"[REPO_BOUNDARY] Path outside cwd {cwd_res} without `repo` or APPRENTICE_ALLOW_PATHS: {raw}"
             )
         if require_exists and not res.is_file():
             raise SafetyFirewallError(f"[MISSING_FILE] File not found: {res}")
@@ -192,14 +217,32 @@ def resolve_context_items(
     return items
 
 
+def _has_unsafe_symlink_component(path: Path) -> bool:
+    """Reject symlinks on path or its non-system ancestors (preserving OS /var -> /private/var)."""
+    cur = path if path.is_absolute() else (Path.cwd() / path)
+    os_roots = {Path("/"), Path("/var"), Path("/tmp"), Path("/etc")}
+    for cand in (cur, *cur.parents):
+        if cand in os_roots:
+            break
+        if cand.is_symlink():
+            return True
+    return False
+
+
 def resolve_staging_dir(
     staging_dir: str | Path | None = None,
     *,
     repo_root: Path | None = None,
 ) -> Path:
-    """Validate and create a safe isolated staging directory outside Git repos and bare TMPDIR."""
-    default_dir = Path(tempfile.gettempdir()) / "apprentice_staging"
-    raw_dir = Path(os.path.expanduser(str(staging_dir))) if staging_dir else default_dir
+    """Validate and create a private isolated staging directory outside Git repos and bare TMPDIR."""
+    if staging_dir:
+        raw_dir = Path(os.path.expanduser(str(staging_dir)))
+    else:
+        cache_env = os.environ.get("APPRENTICE_CACHE_DIR", "").strip()
+        cache_base = Path(os.path.expanduser(cache_env)) if cache_env else (Path.home() / ".cache" / "apprentice")
+        raw_dir = cache_base / "staging"
+    if _has_unsafe_symlink_component(raw_dir):
+        raise SafetyFirewallError(f"[STAGING_UNSAFE] Refusing symlink staging_dir or ancestor: {raw_dir}")
     res = raw_dir.resolve(strict=False)
     tmp_root = Path(tempfile.gettempdir()).resolve(strict=False)
 
@@ -215,7 +258,23 @@ def resolve_staging_dir(
     if reason:
         raise SafetyFirewallError(f"[SAFETY_FIREWALL] {reason}")
 
-    res.mkdir(parents=True, exist_ok=True)
+    try:
+        res.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        if staging_dir:
+            raise
+        uid_sfx = str(os.getuid()) if hasattr(os, "getuid") else "user"
+        fb_raw = tmp_root / f"apprentice_staging_{uid_sfx}"
+        if fb_raw.is_symlink():
+            raise SafetyFirewallError(f"[STAGING_UNSAFE] Refusing symlink fallback staging_dir: {fb_raw}")
+        res = fb_raw.resolve(strict=False)
+        res.mkdir(parents=True, exist_ok=True)
+
+    st = os.lstat(res)
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        raise SafetyFirewallError(f"[STAGING_UNSAFE] Staging target is not a real directory: {res}")
+    if hasattr(os, "getuid") and st.st_uid != os.getuid():
+        raise SafetyFirewallError(f"[STAGING_UNSAFE] Staging dir owned by uid {st.st_uid} != {os.getuid()}: {res}")
     try:
         os.chmod(res, 0o700)
     except OSError:

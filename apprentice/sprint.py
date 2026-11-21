@@ -463,7 +463,7 @@ def summarize_goal_metrics(limit: int = 500, *, since_ts: float | None = None, s
     empty = {
         "calls": 0, "ok_calls": 0, "partial_calls": 0, "error_calls": 0, "standard_calls": 0, "deep_calls": 0,
         "cloud_tokens_saved_est": 0, "cloud_baseline_tokens_est": 0, "offload_savings_pct": None,
-        "median_standard_s": 0.0, "verified_pct": 100.0, "handoffs": 0,
+        "median_standard_s": 0.0, "verified_pct": None, "handoffs": 0,
         "by_tool": {"read": 0, "draft": 0, "review": 0}, "recent_failure": False,
     }
     path = _telemetry_path()
@@ -524,7 +524,7 @@ def summarize_goal_metrics(limit: int = 500, *, since_ts: float | None = None, s
         "standard_calls": std_cnt, "deep_calls": deep_cnt, "cloud_tokens_saved_est": saved_tok,
         "cloud_baseline_tokens_est": base_tok, "offload_savings_pct": offload_pct,
         "median_standard_s": round(statistics.median(std_lat), 2) if std_lat else 0.0,
-        "verified_pct": round(100.0 * ver_ok / ver_total, 1) if ver_total > 0 else 100.0,
+        "verified_pct": round(100.0 * ver_ok / ver_total, 1) if ver_total > 0 else None,
         "handoffs": handoffs, "by_tool": by_tool, "recent_failure": recent_fail,
     }
 
@@ -549,4 +549,6 @@ def format_ledger_status_line(
         return f"{state} ({model}, Tier {tier}, ctx={ctx}) | Session: {metrics.get('ok_calls', 0)} ok, {metrics.get('partial_calls', 0)} partial, {err_c} err (~{saved:,} tok{pct_sfx})"
     err_s = f" ({err_c} err)" if err_c else ""
     pct_s = f" ({offload_pct:.1f}% offload)" if (offload_pct is not None and saved > 0) else ""
-    return f"{state} ({model}, Tier {tier}, ctx={ctx}) | Calls={metrics.get('calls', 0)}{err_s} · Saved~{saved:,} tok{pct_s} · Med={metrics.get('median_standard_s', 0.0)}s · Verified={metrics.get('verified_pct', 100.0)}%"
+    vp = metrics.get("verified_pct")
+    vp_s = f"{vp}%" if vp is not None else "n/a"
+    return f"{state} ({model}, Tier {tier}, ctx={ctx}) | Calls={metrics.get('calls', 0)}{err_s} · Saved~{saved:,} tok{pct_s} · Med={metrics.get('median_standard_s', 0.0)}s · Verified={vp_s}"

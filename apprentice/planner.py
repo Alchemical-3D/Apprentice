@@ -7,6 +7,7 @@ rolling EMA speed — zero hardcoded single-model constants.
 from __future__ import annotations
 
 import math
+import os
 import re
 import subprocess
 import time
@@ -15,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from .backends import ModelProfile, get_effective_slots
-from .safety import inspect_path_security, is_path_within, safe_subprocess_cwd
+from .safety import inspect_path_security, is_path_within, load_forbidden_segments, safe_subprocess_cwd
 
 CODE_EXTENSIONS = frozenset(
     {".py", ".js", ".ts", ".tsx", ".c", ".cpp", ".h", ".rs", ".go", ".sh", ".json", ".yaml", ".yml", ".toml", ".cfg"}
@@ -120,13 +121,50 @@ def compute_effective_chunk_cap(
     return max(2048, min(input_budget, cap))
 
 
+MAX_FILE_READ_BYTES = int(os.environ.get("APPRENTICE_MAX_FILE_BYTES", str(4 * 1024 * 1024)) or (4 * 1024 * 1024))
+
+
 def format_line_numbered_block(
     path: Path,
     *,
     repo_root: Path | None = None,
     line_slice: tuple[int, int] | None = None,
+    max_file_bytes: int | None = None,
 ) -> tuple[str, list[str], int, bool]:
-    """Read a file (or #L slice) with explicit `N: <line>` prefixes for exact grounding."""
+    """Read a file (or #L slice) with explicit `N: <line>` prefixes after stat() size guard."""
+    cap_bytes = max_file_bytes if max_file_bytes is not None else MAX_FILE_READ_BYTES
+    rel_label = (
+        path.relative_to(repo_root.resolve(strict=False)).as_posix()
+        if (repo_root is not None and is_path_within(path, repo_root))
+        else path.name
+    )
+    st_size = path.stat().st_size
+    if line_slice is None and st_size > cap_bytes:
+        raise ValueError(f"[FILE_TOO_LARGE] {rel_label} is {st_size:,} bytes (limit {cap_bytes:,} bytes); pass #L slices.")
+
+    if line_slice is not None and st_size > cap_bytes:
+        s_line, e_line = max(1, line_slice[0]), max(1, line_slice[1])
+        selected: list[str] = []
+        sel_bytes = 0
+        total = 0
+        with path.open("r", encoding="utf-8", errors="replace") as fh:
+            for idx, ln in enumerate(fh, start=1):
+                total = idx
+                if idx < s_line:
+                    continue
+                if idx > e_line:
+                    break
+                clean = ln.rstrip("\r\n")
+                sel_bytes += len(clean.encode("utf-8", errors="ignore")) + 1
+                if sel_bytes > cap_bytes:
+                    raise ValueError(f"[FILE_TOO_LARGE] Slice {rel_label}#L{s_line}-L{e_line} exceeds {cap_bytes:,} bytes.")
+                selected.append(clean)
+        e_eff = s_line + len(selected) - 1 if selected else s_line
+        numbered = [f"{idx}: {ln}" for idx, ln in enumerate(selected, start=s_line)]
+        header = f"=== FILE: {rel_label} (lines {s_line}-{max(s_line, e_eff)} of >={total}) ==="
+        raw_bytes = len("\n".join(selected).encode("utf-8", errors="ignore"))
+        return rel_label, [header, *numbered], raw_bytes, path.suffix.lower() in CODE_EXTENSIONS
+
     raw_text = path.read_text(encoding="utf-8", errors="replace")
     all_lines = raw_text.splitlines()
     total = len(all_lines)
@@ -137,18 +175,54 @@ def format_line_numbered_block(
         s_line = 1
         e_line = total
 
-    rel_label = (
-        path.relative_to(repo_root.resolve(strict=False)).as_posix()
-        if (repo_root is not None and is_path_within(path, repo_root))
-        else path.name
-    )
     selected = all_lines[s_line - 1 : e_line] if total > 0 else []
     numbered = [f"{idx}: {ln}" for idx, ln in enumerate(selected, start=s_line)]
     header = f"=== FILE: {rel_label} (lines {s_line}-{max(s_line, e_line)} of {total}) ==="
-    block = header + "\n" + "\n".join(numbered)
     raw_bytes = len("\n".join(selected).encode("utf-8", errors="ignore"))
     is_code = path.suffix.lower() in CODE_EXTENSIONS
     return rel_label, [header, *numbered], raw_bytes, is_code
+
+
+def discover_untracked_files(
+    repo_root: Path,
+    *,
+    max_files: int = 16,
+    max_file_bytes: int = 16_384,
+    max_total_bytes: int = 65_536,
+) -> tuple[list[Path], list[str]]:
+    """Return size-capped untracked repo files for review critic plus any skipped relative paths."""
+    if not (repo_root / ".git").exists():
+        return [], []
+    try:
+        proc = subprocess.run(
+            ["git", "--no-optional-locks", "-C", str(repo_root), "status", "--porcelain", "-uall"],
+            cwd=safe_subprocess_cwd(repo_root), capture_output=True, text=True, timeout=10, check=False,
+        )
+    except Exception:
+        return [], []
+    if proc.returncode != 0:
+        return [], []
+    forbid = load_forbidden_segments(repo_root)
+    included: list[Path] = []
+    skipped: list[str] = []
+    tot_b = 0
+    for ln in proc.stdout.splitlines():
+        if not ln.startswith("?? "):
+            continue
+        rel = ln[3:].strip().strip('"')
+        p = (repo_root / rel).resolve(strict=False)
+        if not p.is_file() or not is_path_within(p, repo_root) or inspect_path_security(p, forbidden_segments=forbid) is not None:
+            continue
+        try:
+            sz = p.stat().st_size
+        except OSError:
+            continue
+        if len(included) < max_files and sz <= max_file_bytes and (tot_b + sz) <= max_total_bytes:
+            included.append(p)
+            tot_b += sz
+        else:
+            skipped.append(rel)
+    return included, skipped
 
 
 def discover_changed_files(repo_root: Path, *, max_files: int = 64) -> list[Path]:
@@ -164,6 +238,7 @@ def discover_changed_files(repo_root: Path, *, max_files: int = 64) -> list[Path
         return []
     if proc.returncode != 0:
         return []
+    forbid = load_forbidden_segments(repo_root)
     out: list[Path] = []
     for ln in proc.stdout.splitlines():
         if len(ln) < 4 or "D" in ln[:2]:
@@ -172,7 +247,7 @@ def discover_changed_files(repo_root: Path, *, max_files: int = 64) -> list[Path
         if " -> " in rel:
             rel = rel.split(" -> ", 1)[1].strip()
         p = (repo_root / rel.strip('"')).resolve(strict=False)
-        if p.is_file() and inspect_path_security(p) is None:
+        if p.is_file() and is_path_within(p, repo_root) and inspect_path_security(p, forbidden_segments=forbid) is None:
             out.append(p)
             if len(out) >= max_files:
                 break
@@ -198,6 +273,7 @@ def capture_git_diff(repo_root: Path, *, max_bytes: int = 120_000) -> str:
     if not diff:
         return ""
 
+    forbid = load_forbidden_segments(repo_root)
     kept: list[str] = []
     cur: list[str] = []
     allowed = True
@@ -207,7 +283,11 @@ def capture_git_diff(repo_root: Path, *, max_bytes: int = 120_000) -> str:
                 kept.append("\n".join(cur))
             cur = [ln]
             m = re.match(r"^diff --git a/(.+?) b/(.+)$", ln)
-            allowed = (inspect_path_security(repo_root / m.group(2).strip('"')) is None) if m else True
+            if m:
+                cand = (repo_root / m.group(2).strip('"')).resolve(strict=False)
+                allowed = is_path_within(cand, repo_root) and inspect_path_security(cand, forbidden_segments=forbid) is None
+            else:
+                allowed = True
         else:
             cur.append(ln)
     if cur and allowed:
@@ -242,7 +322,7 @@ def format_diff_with_real_lines(diff_txt: str) -> list[tuple[str, list[str], int
             m = re.search(r"\+(\d+)", ln)
             new_ln = int(m.group(1)) if m else 1
             cur_lines.append(f"# {ln}")
-        elif ln.startswith(("+++ ", "--- ", "index ", "new file ", "deleted file ", "old mode ", "new mode ")):
+        elif ln.startswith(("+++ ", "--- ", "index ", "new file ", "deleted file ", "old mode ", "new mode ", "\\ ")):
             continue
         elif cur_file is not None and new_ln > 0:
             if ln.startswith("-"):
@@ -289,7 +369,18 @@ def build_execution_plan(
     sections: list[tuple[str, list[str], int, bool]] = []
     total_raw_bytes = 0
     for fpath, lslice in context_items:
-        label, lines, rbytes, is_code = format_line_numbered_block(fpath, repo_root=repo_root, line_slice=lslice)
+        try:
+            label, lines, rbytes, is_code = format_line_numbered_block(fpath, repo_root=repo_root, line_slice=lslice)
+        except ValueError as exc:
+            if "[FILE_TOO_LARGE]" in str(exc):
+                return ExecutionPlan(
+                    allowed=False, handoff_reason=str(exc), deep=deep, tier=profile.tier,
+                    max_output_tokens=max_out, single_shot_input_budget=input_budget,
+                    est_input_tokens=0, predicted_eta_s=0.0,
+                    soft_eta_s=SOFT_ETA_DEEP_S if deep else SOFT_ETA_STANDARD_S,
+                    chunks=[], raw_input_bytes=0,
+                )
+            raise
         sections.append((label, lines, rbytes, is_code))
         total_raw_bytes += rbytes
 
