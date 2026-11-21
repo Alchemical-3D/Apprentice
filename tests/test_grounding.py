@@ -317,10 +317,27 @@ class TestGroundingAndOracles(unittest.TestCase):
             self.assertEqual(cmd_p2[-2:], ["test_helper.py::T::test_ok", "-q"])
 
             # Vector 4: Disallowed modules/flags remain strictly rejected
-            for bad in (["-m", "os"], ["-c", "print(1)"], ["bash", "-c", "id"]):
+            for bad in (["-m", "os"], ["-c", "print(1)"], ["bash", "-c", "id"], ["scratch/other_evil.py", "--self-test"]):
                 cmd_b, err_b = _build_allowlisted_smoke_cmd(st, bad)
                 self.assertIsNone(cmd_b)
                 self.assertIn("SMOKE_REJECTED", err_b or "")
+
+            # Vector 5 (Option A): Direct repo-relative script smoke runs with cwd=repo_root & APPRENTICE_REPO_ROOT
+            (repo / "config").mkdir()
+            (repo / "config" / "data.txt").write_text("READY\n", encoding="utf-8")
+            cli_st = stage / "reconcile.py"
+            cli_st.write_text(
+                "import os, sys\nfrom pathlib import Path\n"
+                "assert Path('config/data.txt').read_text(encoding='utf-8').strip() == 'READY'\n"
+                "assert Path(os.environ['APPRENTICE_REPO_ROOT']).resolve() == Path.cwd().resolve()\n"
+                "assert '--self-test' in sys.argv\nprint('OK')\n",
+                encoding="utf-8",
+            )
+            for sc_cli in (["scratch/reconcile.py", "--self-test"], ["scratch\\reconcile.py", "--self-test"]):
+                v_cli = validate_staged_file(cli_st, smoke_cmd=sc_cli, repo_root=repo)
+                self.assertTrue(v_cli["smoke"]["ran"])
+                self.assertTrue(v_cli["smoke"]["ok"], f"Option A smoke failed: {v_cli['smoke']}")
+                self.assertEqual(v_cli["smoke"]["stdout"], "OK")
 
 
 if __name__ == "__main__":

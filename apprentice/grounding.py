@@ -398,7 +398,7 @@ def _build_allowlisted_smoke_cmd(staged_path: Path, smoke_cmd: list[str] | str) 
 
     if args[0] in {"-c", "-e"}:
         return None, "[SMOKE_REJECTED] Inline code flags (-c/-e) are forbidden in smoke_cmd."
-    if args[0] in {"{file}", str(staged_path), staged_path.name}:
+    if args[0] in {"{file}", str(staged_path), staged_path.name} or Path(args[0].replace("\\", "/")).name == staged_path.name:
         return [sys.executable, "-B", str(staged_path), *[a.replace("{file}", str(staged_path)) for a in args[1:]]], None
     if args[0].startswith("-"):
         return [sys.executable, "-B", str(staged_path), *args], None
@@ -414,6 +414,7 @@ def _scrubbed_smoke_env(stage_dir: Path, repo_root: Path | None) -> dict[str, st
             env[k] = os.environ[k]
     if repo_root is not None and repo_root.is_dir():
         env["PYTHONPATH"] = str(repo_root)
+        env["APPRENTICE_REPO_ROOT"] = str(repo_root)
     return env
 
 
@@ -465,10 +466,12 @@ def validate_staged_file(
             result["smoke"] = {"ran": False, "ok": False, "returncode": -1, "elapsed_s": 0.0, "stdout": "", "stderr": reject_reason or "[SMOKE_REJECTED] Disallowed smoke_cmd."}
             return result
         env = _scrubbed_smoke_env(staged_path.parent, repo_root)
+        is_mod_cmd = len(cmd) >= 3 and cmd[2] == "-m"
+        run_cwd = staged_path.parent if (is_mod_cmd or repo_root is None or not repo_root.is_dir()) else repo_root
         t0 = time.perf_counter()
         try:
             proc = subprocess.run(
-                cmd, cwd=safe_subprocess_cwd(staged_path.parent), env=env, capture_output=True, text=True,
+                cmd, cwd=safe_subprocess_cwd(run_cwd), env=env, capture_output=True, text=True,
                 timeout=timeout_s, check=False, preexec_fn=_smoke_rlimits(timeout_s),
             )
             result["smoke"] = {

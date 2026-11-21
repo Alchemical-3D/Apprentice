@@ -806,6 +806,34 @@ class TestSprintAndCore(unittest.TestCase):
         self.assertEqual(len(rv_many["findings"]), 6)
         self.assertEqual(rv_many["more_findings"], 2)
 
+        # 9) Fix #1 + Fix #2: truncation-aware silent-truncation heal, multi-file outline doc omission & slice overlap
+        trunc_prompts: list[str] = []
+        def _silent_trunc(profile, *, system_prompt, user_prompt, max_tokens, deep, timeout_s, workers=1):
+            trunc_prompts.append(user_prompt)
+            if len(trunc_prompts) == 1:
+                return {"content": "```python\ndef part1():\n    return 1\n```", "finish_reason": "length", "prompt_tokens": 50, "completion_tokens": max_tokens, "elapsed_s": 0.1, "saw_thinking": False}
+            return {"content": "```python\ndef part1():\n    return 1\ndef part2():\n    return 2\n```", "finish_reason": "stop", "prompt_tokens": 55, "completion_tokens": 40, "elapsed_s": 0.1, "saw_thinking": False}
+        with mock.patch.object(core_mod, "chat_completion", side_effect=_silent_trunc):
+            dr_tr = run_draft(target_file="trunc_silent.py", prompt="Write part1 and part2", repo=str(self.repo), staging_dir=str(stage_dir), smoke_cmd=[], async_job=False, api_url=self.mock.api_url)
+        self.assertEqual(dr_tr["status"], "ok")
+        self.assertTrue(dr_tr["healed"])
+        self.assertEqual(len(trunc_prompts), 2)
+        self.assertIn("was TRUNCATED at", trunc_prompts[1])
+        self.assertNotIn("PREVIOUS CODE:", trunc_prompts[1])
+
+        for idx_f in (1, 2, 3):
+            (self.repo / f"m{idx_f}.py").write_text(
+                f'def main_{idx_f}():\n    """Docstring {idx_f}."""\n    return {idx_f}\n'
+                + "".join(f"def helper_item_{i}():\n    return {i}\n" for i in range(1, 7)),
+                encoding="utf-8",
+            )
+        ol_3 = run_read(mode="outline", files=["m1.py", "m2.py", "m3.py"], repo=str(self.repo), async_job=False, api_url="http://127.0.0.1:1")
+        self.assertEqual(ol_3["status"], "ok")
+        self.assertTrue(any("helper_item_1..6 (6 similar)" in x for x in ol_3["items"]))
+        self.assertFalse(any("Docstring 1." in x for x in ol_3["items"]))
+        ol_sl = run_read(mode="outline", files=["m1.py#L8-L12"], repo=str(self.repo), async_job=False, api_url="http://127.0.0.1:1")
+        self.assertTrue(any("helper_item_1..6 (6 similar)" in x for x in ol_sl["items"]))
+
 
 if __name__ == "__main__":
     unittest.main()

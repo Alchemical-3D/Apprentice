@@ -608,6 +608,25 @@ class TestBackendsAndPlanner(unittest.TestCase):
             finally:
                 pl_mod.MAX_FILE_READ_BYTES = old_lim
 
+            # Fix #2: Indexed-family outline collapsing (zero false collapses + include_doc toggle + tail symbol recall)
+            rep_py = Path(td) / "rep.py"
+            rep_py.write_text(
+                "def phase1_init():\n    return 1\n"
+                "def phase2_run():\n    return 2\n"
+                "def phase3_clean():\n    return 3\n"
+                "def phase4_done():\n    return 4\n"
+                + "".join(f'def handle_v{i}(x):\n    """Helper {i}."""\n    return x + {i}\n' for i in range(1, 56))
+                + 'def tail_sentinel(flag):\n    """Must stay visible."""\n    return bool(flag)\n',
+                encoding="utf-8",
+            )
+            ol_full = build_code_outline(rep_py, repo_root=Path(td), include_doc=True)
+            self.assertTrue(any("handle_v1..55 (55 similar)" in x for x in ol_full["items"]))
+            self.assertTrue(any("tail_sentinel" in x and "Must stay visible." in x for x in ol_full["items"]))
+            for ph in ("phase1_init", "phase2_run", "phase3_clean", "phase4_done"):
+                self.assertTrue(any(ph in x for x in ol_full["items"]), f"False collapse on {ph}")
+            ol_nodoc = build_code_outline(rep_py, repo_root=Path(td), include_doc=False)
+            self.assertTrue(any("tail_sentinel(flag)" in x and "Must stay visible." not in x for x in ol_nodoc["items"]))
+
 
 if __name__ == "__main__":
     unittest.main()

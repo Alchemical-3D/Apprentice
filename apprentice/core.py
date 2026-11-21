@@ -91,7 +91,8 @@ DRAFT_SYSTEM_PROMPT = (
     "with zero extra prose outside the fence. "
     "Use ONLY imports, symbols, and signatures verified in the provided context or Python stdlib; "
     "never invent missing classes or keyword arguments. "
-    "Keep code concise and focused (~80-160 lines unless more is explicitly requested; omit docstrings on trivial test methods). "
+    "Keep code compact and dense (~90-140 lines unless more is explicitly required; omit test method docstrings and verbose filler). "
+    "When reading repo data files (e.g. config/*.yaml), resolve via Path.cwd() first (falling back to Path(__file__).resolve().parent) so staged smoke tests work cleanly. "
     "Follow stated framework, isolation constraints, and acceptance cases strictly; never add real wall-clock sleeps."
 )
 
@@ -299,7 +300,7 @@ def _execute_cpu_fast_read(
     seen_files: list[str] = []
     for p, lslice in context_items:
         try:
-            res = build_code_outline(p, repo_root=repo_root) if eff_mode == "outline" else sieve_log_text(p, repo_root=repo_root)
+            res = build_code_outline(p, repo_root=repo_root, include_doc=(len(context_items) < 3)) if eff_mode == "outline" else sieve_log_text(p, repo_root=repo_root)
         except ValueError as exc:
             if "[FILE_TOO_LARGE]" in str(exc):
                 if emit_telemetry:
@@ -313,7 +314,7 @@ def _execute_cpu_fast_read(
         raw_items = [redact_secrets(x) for x in res["items"]]
         if eff_mode == "outline" and lslice is not None:
             sl, el = lslice
-            raw_items = [x for x in raw_items if (m := re.match(r"^L(\d+)", x)) and sl <= int(m.group(1)) <= el]
+            raw_items = [x for x in raw_items if (m := re.match(r"^L(\d+)(?:-(\d+))?", x)) and int(m.group(2) or m.group(1)) >= sl and int(m.group(1)) <= el]
         if len(context_items) == 1:
             items_out.extend(raw_items)
         else:
@@ -901,13 +902,17 @@ def _execute_draft(
     out_path.write_text(code_text, encoding="utf-8")
     validation = validate_staged_file(out_path, smoke_cmd=smoke_cmd, repo_root=repo_root)
 
-    # Single fast self-heal pass ONLY if syntax or an executed smoke check failed (skip on allowlist rejections)
+    # Single fast self-heal pass on truncation, syntax failure, or executed smoke failure (skip on allowlist rejections)
     healed, heal_err = False, ""
-    if not validation["syntax_ok"] or (validation["smoke"] and validation["smoke"].get("ran") and not validation["smoke"]["ok"]):
+    was_trunc = last_finish == "length" or last_comp_tok >= max(64, draft_max_out - 8)
+    if was_trunc or not validation["syntax_ok"] or (validation["smoke"] and validation["smoke"].get("ran") and not validation["smoke"]["ok"]):
         err_detail = validation["syntax_error"] or (validation["smoke"] or {}).get("stderr") or "smoke failed"
-        fit_ctx = bool(plan.chunks and plan.chunks[0].text and (plan.chunks[0].est_tokens + estimate_tokens(code_text, code_heavy=True) + draft_max_out + 512) <= profile.context_length)
+        fit_ctx = bool(plan.chunks and plan.chunks[0].text and (plan.chunks[0].est_tokens + (0 if was_trunc else estimate_tokens(code_text, code_heavy=True)) + draft_max_out + 512) <= profile.context_length)
         ctx_ref = f"\nREFERENCE CONTEXT:\n{plan.chunks[0].text}\n" if fit_ctx else "\n"
-        fix_prompt = f"Fix the error in `{safe_name}` and return ONLY ONE complete fenced code block.\nORIGINAL TASK: {prompt}\nERROR:\n{err_detail}{ctx_ref}PREVIOUS CODE:\n```\n{code_text}\n```"
+        if was_trunc:
+            fix_prompt = f"Previous draft of `{safe_name}` was TRUNCATED at {len(code_text.splitlines())} lines (max_tokens limit). Rewrite the COMPLETE file concisely in <=140 lines (no test docstrings, compact assertions, keep all required cases).\nORIGINAL TASK: {prompt}{ctx_ref}"
+        else:
+            fix_prompt = f"Fix the error in `{safe_name}` and return ONLY ONE complete fenced code block.\nORIGINAL TASK: {prompt}\nERROR:\n{err_detail}{ctx_ref}PREVIOUS CODE:\n```\n{code_text}\n```"
         try:
             comp2 = chat_completion(
                 profile, system_prompt=DRAFT_SYSTEM_PROMPT, user_prompt=fix_prompt,

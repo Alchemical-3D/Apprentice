@@ -74,6 +74,41 @@ _GENERIC_SYM_RE = re.compile(
 _MD_HDR_RE = re.compile(r"^(#{1,3})\s+(.+?)\s*$")
 _INI_SEC_RE = re.compile(r"^\[([^\]]+)\]\s*$")
 _LOG_FLAG_RE = re.compile(r'(?i)(?:"(?:error|partial|timeout|needs_review)"|\b(?:error|exception|traceback|failed|fatal|critical|panic|warn(?:ing)?)\b)')
+_INDEXED_OUTLINE_RE = re.compile(
+    r"^L(\d+)(?:-(\d+))?:\s*((?:(?:def|class|function|fn|func|struct|impl|interface|type)\s+)|\[|)"
+    r"([A-Za-z_][A-Za-z0-9_]{2,}[A-Za-z_])(\d+)(?:\(|:(?:\s|$)|\]$|\s*—|\s*$)"
+)
+
+
+def _collapse_indexed_runs(items: list[str], min_run: int = 4) -> list[str]:
+    """Collapse >=min_run consecutive indexed symbol families into one exact line-range anchor."""
+    out: list[str] = []
+    run: list[tuple[str, int, int, str, str, str]] = []
+
+    def _flush() -> None:
+        if len(run) >= min_run:
+            first, last = run[0], run[-1]
+            rng = f"L{first[1]}-{last[2]}" if last[2] > first[1] else f"L{first[1]}"
+            sfx = "]" if first[3] == "[" else ""
+            out.append(f"{rng}: {first[3]}{first[4]}{first[5]}..{last[5]}{sfx} ({len(run)} similar)")
+        else:
+            out.extend(r[0] for r in run)
+        run.clear()
+
+    for ln in items:
+        m = _INDEXED_OUTLINE_RE.match(ln)
+        if m and ((m.group(3) == "[") == ln.endswith("]")):
+            entry = (ln, int(m.group(1)), int(m.group(2) or m.group(1)), m.group(3), m.group(4), m.group(5))
+            if run and (run[0][3], run[0][4]) == (entry[3], entry[4]):
+                run.append(entry)
+                continue
+            _flush()
+            run.append(entry)
+            continue
+        _flush()
+        out.append(ln)
+    _flush()
+    return out
 
 
 def _rel_label(path: Path, repo_root: Path | None) -> str:
@@ -82,7 +117,7 @@ def _rel_label(path: Path, repo_root: Path | None) -> str:
     return path.name
 
 
-def build_code_outline(path: Path, repo_root: Path | None = None) -> dict[str, Any]:
+def build_code_outline(path: Path, repo_root: Path | None = None, *, include_doc: bool = True) -> dict[str, Any]:
     """Pure-Python (<2ms, 0 GPU) structural symbol/heading map with exact line ranges."""
     rel = _rel_label(path, repo_root)
     st_size = path.stat().st_size
@@ -100,7 +135,7 @@ def build_code_outline(path: Path, repo_root: Path | None = None) -> dict[str, A
             for node in tree.body:
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     args = [a.arg for a in node.args.args[:5]]
-                    doc = (ast.get_docstring(node) or "").splitlines()
+                    doc = (ast.get_docstring(node) or "").splitlines() if include_doc else []
                     d_sfx = f" — {doc[0][:60]}" if doc and doc[0].strip() else ""
                     out.append(f"L{node.lineno}-{node.end_lineno}: def {node.name}({', '.join(args)}){d_sfx}")
                 elif isinstance(node, ast.ClassDef):
@@ -128,10 +163,13 @@ def build_code_outline(path: Path, repo_root: Path | None = None) -> dict[str, A
                 if m_s:
                     out.append(f"L{idx}: {ln.strip()[:80]}")
 
+    raw_cnt = len(out)
+    out = _collapse_indexed_runs(out)
+    cnt_lbl = f"{raw_cnt} symbols ({len(out)} groups)" if len(out) < raw_cnt else f"{len(out)} symbol/section anchors"
     return {
         "file": rel, "lines": len(lines), "raw_bytes": raw_bytes,
         "items": out[:48], "more": max(0, len(out) - 48),
-        "summary": f"CPU outline of {rel} ({len(lines)}L, {raw_bytes:,}B): {len(out)} symbol/section anchors.",
+        "summary": f"CPU outline of {rel} ({len(lines)}L, {raw_bytes:,}B): {cnt_lbl}.",
     }
 
 
