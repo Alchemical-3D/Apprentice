@@ -369,10 +369,32 @@ def _build_allowlisted_smoke_cmd(staged_path: Path, smoke_cmd: list[str] | str) 
         if len(args) < 2 or args[1] not in ALLOWED_SMOKE_MODULES:
             mod = args[1] if len(args) >= 2 else ""
             return None, f"[SMOKE_REJECTED] Disallowed python -m module {mod!r} (allowed: unittest, pytest)."
-        extra = [a.replace("{file}", staged_path.name) for a in args[2:]]
-        if staged_path.name not in extra and str(staged_path) not in extra:
+        mod_name = args[1]
+        is_disc = mod_name == "unittest" and "discover" in args[2:]
+        extra: list[str] = []
+        take_val = False
+        for a in args[2:]:
+            if take_val:
+                extra.append(a)
+                take_val = False
+                continue
+            if is_disc:
+                if a in {"-k"}:
+                    extra.append(a)
+                    take_val = True
+                elif a in {"-v", "--verbose", "-f", "--failfast", "-c", "--catch", "-b", "--buffer", "-q", "--quiet", "--locals"} or a.startswith("-k="):
+                    extra.append(a)
+                continue
+            tok = a.replace("{file}", staged_path.name)
+            if mod_name == "pytest" and "::" in tok and Path(tok.split("::", 1)[0].replace("\\", "/")).name == staged_path.name:
+                tok = f"{staged_path.name}::{tok.split('::', 1)[1]}"
+            elif Path(tok.replace("\\", "/")).name == staged_path.name or (mod_name == "unittest" and tok.endswith(f".{staged_path.stem}")):
+                tok = staged_path.name
+            extra.append(tok)
+        has_target = any(x in {staged_path.name, str(staged_path)} or x.startswith((f"{staged_path.stem}.", f"{staged_path.name}::")) for x in extra)
+        if not has_target:
             extra.append(staged_path.name)
-        return [sys.executable, "-B", "-m", args[1], *extra], None
+        return [sys.executable, "-B", "-m", mod_name, *extra], None
 
     if args[0] in {"-c", "-e"}:
         return None, "[SMOKE_REJECTED] Inline code flags (-c/-e) are forbidden in smoke_cmd."
@@ -385,14 +407,8 @@ def _build_allowlisted_smoke_cmd(staged_path: Path, smoke_cmd: list[str] | str) 
 
 def _scrubbed_smoke_env(stage_dir: Path, repo_root: Path | None) -> dict[str, str]:
     """Build a secret-free minimal environment for executing LLM-drafted smoke checks."""
-    env: dict[str, str] = {
-        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-        "HOME": str(stage_dir),
-        "TMPDIR": str(stage_dir),
-        "TEMP": str(stage_dir),
-        "TMP": str(stage_dir),
-        "PYTHONDONTWRITEBYTECODE": "1",
-    }
+    sd = str(stage_dir)
+    env: dict[str, str] = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": sd, "TMPDIR": sd, "TEMP": sd, "TMP": sd, "PYTHONDONTWRITEBYTECODE": "1"}
     for k in ("LANG", "LC_ALL", "SYSTEMROOT", "COMSPEC"):
         if os.environ.get(k):
             env[k] = os.environ[k]
@@ -446,38 +462,24 @@ def validate_staged_file(
     if smoke_cmd:
         cmd, reject_reason = _build_allowlisted_smoke_cmd(staged_path, smoke_cmd)
         if reject_reason or not cmd:
-            result["smoke"] = {
-                "ran": False, "ok": False, "returncode": -1, "elapsed_s": 0.0,
-                "stdout": "", "stderr": reject_reason or "[SMOKE_REJECTED] Disallowed smoke_cmd.",
-            }
+            result["smoke"] = {"ran": False, "ok": False, "returncode": -1, "elapsed_s": 0.0, "stdout": "", "stderr": reject_reason or "[SMOKE_REJECTED] Disallowed smoke_cmd."}
             return result
         env = _scrubbed_smoke_env(staged_path.parent, repo_root)
         t0 = time.perf_counter()
         try:
             proc = subprocess.run(
-                cmd,
-                cwd=safe_subprocess_cwd(staged_path.parent),
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=timeout_s,
-                check=False,
-                preexec_fn=_smoke_rlimits(timeout_s),
+                cmd, cwd=safe_subprocess_cwd(staged_path.parent), env=env, capture_output=True, text=True,
+                timeout=timeout_s, check=False, preexec_fn=_smoke_rlimits(timeout_s),
             )
             result["smoke"] = {
-                "ran": True,
-                "ok": proc.returncode == 0,
-                "returncode": proc.returncode,
+                "ran": True, "ok": proc.returncode == 0, "returncode": proc.returncode,
                 "elapsed_s": round(time.perf_counter() - t0, 3),
-                "stdout": proc.stdout.strip()[-1200:],
-                "stderr": proc.stderr.strip()[-1200:],
+                "stdout": proc.stdout.strip()[-1200:], "stderr": proc.stderr.strip()[-1200:],
             }
         except (subprocess.TimeoutExpired, OSError) as exc:
             is_to = isinstance(exc, subprocess.TimeoutExpired)
             result["smoke"] = {
-                "ran": True,
-                "ok": False,
-                "returncode": -1,
+                "ran": True, "ok": False, "returncode": -1,
                 "elapsed_s": timeout_s if is_to else round(time.perf_counter() - t0, 3),
                 "stderr": f"Smoke command timed out after {timeout_s}s." if is_to else f"Smoke command failed: {exc}",
             }

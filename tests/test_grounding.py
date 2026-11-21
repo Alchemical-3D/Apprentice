@@ -273,6 +273,55 @@ class TestGroundingAndOracles(unittest.TestCase):
             finally:
                 os.chdir(old_cwd)
 
+    def test_sprint4b_smoke_cmd_discover_and_staged_path_normalization(self) -> None:
+        from apprentice.grounding import _build_allowlisted_smoke_cmd
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td) / "repo"
+            stage = Path(td) / "stage"
+            repo.mkdir()
+            stage.mkdir()
+            (repo / "helper.py").write_text("def double(x): return x * 2\n", encoding="utf-8")
+            st = stage / "test_helper.py"
+            st.write_text(
+                "import unittest\nfrom helper import double\n"
+                "class T(unittest.TestCase):\n"
+                "    def test_ok(self): self.assertEqual(double(3), 6)\n"
+                "    def test_zero(self): self.assertEqual(double(0), 0)\n",
+                encoding="utf-8",
+            )
+
+            # Vector 1: unittest discover -s tests -v (flag form & positional form & -k filter)
+            for sc in (
+                ["-m", "unittest", "discover", "-s", "tests", "-v"],
+                "python3 -m unittest discover tests -p test_*.py -v -f",
+                ["-m", "unittest", "discover", "--start-directory=tests", "-k", "test_ok", "-v"],
+                ["-m", "unittest", "tests/test_helper.py", "-v"],
+                ["-m", "unittest", "tests.test_helper", "-v"],
+                ["-m", "unittest", "test_helper.T.test_ok", "-v"],
+            ):
+                val = validate_staged_file(st, smoke_cmd=sc, repo_root=repo)
+                self.assertTrue(val["syntax_ok"], f"Syntax failed for {sc}")
+                self.assertTrue(val["smoke"]["ok"], f"Smoke failed for {sc}: {val['smoke']}")
+
+            # Vector 2: -k filter preserves selective test execution (only 1 test runs, not 2)
+            v_k = validate_staged_file(st, smoke_cmd=["-m", "unittest", "discover", "-s", "tests", "-k", "test_zero", "-v"], repo_root=repo)
+            self.assertIn("Ran 1 test", v_k["smoke"]["stderr"])
+
+            # Vector 3: pytest staged path & nodeid rewriting preserves flags without altering test filter
+            cmd_p1, err_p1 = _build_allowlisted_smoke_cmd(st, ["-m", "pytest", "tests/test_helper.py", "-q", "-k", "ok"])
+            self.assertIsNone(err_p1)
+            self.assertEqual(cmd_p1[-4:], ["test_helper.py", "-q", "-k", "ok"])
+            cmd_p2, err_p2 = _build_allowlisted_smoke_cmd(st, ["-m", "pytest", "tests/test_helper.py::T::test_ok", "-q"])
+            self.assertIsNone(err_p2)
+            self.assertEqual(cmd_p2[-2:], ["test_helper.py::T::test_ok", "-q"])
+
+            # Vector 4: Disallowed modules/flags remain strictly rejected
+            for bad in (["-m", "os"], ["-c", "print(1)"], ["bash", "-c", "id"]):
+                cmd_b, err_b = _build_allowlisted_smoke_cmd(st, bad)
+                self.assertIsNone(cmd_b)
+                self.assertIn("SMOKE_REJECTED", err_b or "")
+
 
 if __name__ == "__main__":
     unittest.main()

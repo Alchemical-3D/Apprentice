@@ -72,8 +72,8 @@ class _EndToEndMockLLM:
                                     "start_line": 2,
                                     "end_line": 2,
                                     "quote": "TIMEOUT = 30",
-                                    "finding": "Timeout constant confirmed at 30s.",
-                                    "severity": "info",
+                                    "finding": "Timeout constant hardcoded at 30s without env override.",
+                                    "severity": "warn",
                                 }
                             ],
                             "open_questions": [],
@@ -525,7 +525,7 @@ class TestSprintAndCore(unittest.TestCase):
         self.assertEqual(cm.exception.code, 2)
 
     def test_sprint3_option_e2_portable_offload_savings_and_legacy_honesty(self) -> None:
-        from apprentice.sprint import format_ledger_status_line, record_telemetry_event
+        from apprentice.sprint import format_conversation_ledger, format_ledger_status_line, record_telemetry_event
 
         # 1) Legacy telemetry rows without cloud_baseline_tokens_est must NOT fabricate a percentage
         record_telemetry_event({"tool": "read", "status": "ok", "deep": False, "cloud_tokens_saved_est": 5000})
@@ -534,26 +534,34 @@ class TestSprintAndCore(unittest.TestCase):
         self.assertEqual(gm_leg["cloud_baseline_tokens_est"], 0)
         self.assertIsNone(gm_leg["offload_savings_pct"])
         line_leg = format_ledger_status_line({"state": "ONLINE_READY", "model_id": "m", "context_length": 32768, "tier": "M"}, gm_leg)
-        self.assertNotIn("% offload", line_leg)
+        self.assertNotIn("% net", line_leg)
 
-        # 2) New baseline-bearing rows compute honest offload_savings_pct strictly over baseline-bearing rows
-        record_telemetry_event({"tool": "read", "status": "ok", "deep": False, "cloud_tokens_saved_est": 9000, "cloud_baseline_tokens_est": 10000})
+        # 2) New baseline-bearing rows compute honest net_savings_pct & 2-line Conv + Since Last Report ledger
+        record_telemetry_event({
+            "tool": "read", "status": "ok", "deep": False, "elapsed_s": 4.2, "gpu_elapsed_s": 4.2,
+            "net_tokens_saved": 9000, "weighted_tokens_saved": 9000, "native_baseline_tokens": 10000,
+            "cloud_tokens_saved_est": 9000, "cloud_baseline_tokens_est": 10000,
+        })
         gm_new = summarize_goal_metrics()
         self.assertEqual(gm_new["cloud_tokens_saved_est"], 14000)
         self.assertEqual(gm_new["cloud_baseline_tokens_est"], 10000)
         self.assertEqual(gm_new["offload_savings_pct"], 90.0)
-        line_new = format_ledger_status_line({"state": "ONLINE_READY", "model_id": "m", "context_length": 32768, "tier": "M"}, gm_new)
-        self.assertIn("90.0% offload", line_new)
-        line_sess_fallback = format_ledger_status_line({"state": "ONLINE_READY", "model_id": "m", "context_length": 32768, "tier": "M"}, gm_new, session_only=True)
-        self.assertIn("90.0% offload", line_sess_fallback)
-        line_sess_conv = format_ledger_status_line({"state": "ONLINE_READY", "model_id": "m", "context_length": 32768, "tier": "M"}, gm_new, session_only=True, conv_ctx_saved_pct=18.5)
-        self.assertIn("~18.5% conv ctx", line_sess_conv)
-        self.assertNotIn("offload", line_sess_conv)
+        self.assertEqual(gm_new["net_savings_pct"], 90.0)
+        prof_d = {"state": "ONLINE_READY", "model_id": "m", "context_length": 32768, "tier": "M"}
+        line_new = format_ledger_status_line(prof_d, gm_new)
+        self.assertIn("Net +14,000 tok (90.0% net)", line_new)
+        line_sess = format_ledger_status_line(prof_d, gm_new, session_only=True)
+        self.assertIn("Net +14,000 tok, 90.0% net", line_sess)
+        conv_2l = format_conversation_ledger(prof_d, gm_new, delta_metrics={"calls": 1, "by_tool": {"read": 1}, "net_tokens_saved": 9000, "weighted_tokens_saved": 9000, "gpu_elapsed_s": 4.2})
+        self.assertIn("Conv: 2 ok, 0 partial, 0 err", conv_2l)
+        self.assertIn("Since Last Report: +1 read · Net +9,000 tok · 4.2s GPU", conv_2l)
 
-        # 3) Live read & review emit cloud_baseline_tokens_est + offload_savings_pct in metrics
+        # 3) Live read emits honest net_tokens_saved, native_baseline_tokens, and wire_bytes
         rd = run_read(task="Map sample.py.", files=["sample.py"], repo=str(self.repo), async_job=False, api_url=self.mock.api_url)
         self.assertGreater(rd["metrics"]["cloud_baseline_tokens_est"], 0)
         self.assertIsNotNone(rd["metrics"]["offload_savings_pct"])
+        self.assertIn("net_tokens_saved", rd["metrics"])
+        self.assertIn("wire_bytes", rd["metrics"])
 
     def test_invalid_json_never_masked_as_ok_for_read_and_review(self) -> None:
         import http.server
@@ -647,6 +655,156 @@ class TestSprintAndCore(unittest.TestCase):
         self.assertTrue(rv["cpu_checks"]["ok"])
         self.assertIn("brand_new.py", getattr(self.mock, "last_usr", ""))
         self.assertIn("def fresh_helper", getattr(self.mock, "last_usr", ""))
+
+    def test_sprint4b_hybrid_h2_modes_cache_hunk_draft_and_review_filter(self) -> None:
+        from unittest import mock
+        import apprentice.core as core_mod
+
+        core_mod.clear_read_cache()
+        # 1) V1 adaptive budget tiers (prompt item caps + truncation-safe JSON ceilings)
+        self.assertEqual(core_mod._adaptive_read_budget(4500, "map", False, 2048), (3, 896))
+        self.assertEqual(core_mod._adaptive_read_budget(10000, "map", False, 2048), (5, 1152))
+        self.assertEqual(core_mod._adaptive_read_budget(30000, "map", False, 2048), (7, 1536))
+        self.assertEqual(core_mod._adaptive_read_budget(30000, "answer", False, 2048), (2, 768))
+        self.assertEqual(core_mod._adaptive_read_budget(30000, "map", True, 4096), (10, 4096))
+
+        # 2) V2 0-GPU CPU outline works even when local LLM is OFFLINE, and auto-triggers on 4-10KB structural prompt
+        mid_py = self.repo / "mid_mod.py"
+        mid_py.write_text("DEFAULT_PORT = 1234\n\ndef parse_items(raw):\n    \"\"\"Parse items.\"\"\"\n    return raw\n\n" + "# filler comment line for 5KB size\n" * 160, encoding="utf-8")
+        out_off = run_read(task="Outline mid_mod.py", mode="outline", files=["mid_mod.py"], repo=str(self.repo), async_job=False, api_url="http://127.0.0.1:1")
+        self.assertEqual(out_off["status"], "ok")
+        self.assertEqual(out_off["mode"], "outline")
+        self.assertEqual(out_off["metrics"]["gpu_elapsed_s"], 0.0)
+        self.assertEqual(out_off["metrics"]["prompt_tokens"], 0)
+        self.assertEqual(out_off["file"], "mid_mod.py")
+        self.assertTrue(any("def parse_items" in it for it in out_off["items"]))
+        self.assertGreater(out_off["metrics"]["net_tokens_saved"], 0)
+
+        calls_before = self.mock.total_calls
+        out_auto = run_read(task="List functions and classes in mid_mod.py", mode="auto", files=["mid_mod.py"], repo=str(self.repo), async_job=False, api_url=self.mock.api_url)
+        self.assertEqual(out_auto["mode"], "outline")
+        self.assertEqual(self.mock.total_calls, calls_before)  # 0 LLM calls!
+
+        # 3) V2 0-GPU CPU log sieve auto-triggers on .jsonl/.log
+        log_f = self.repo / "run.jsonl"
+        log_f.write_text(
+            "".join(f'{{"ts":"2026-11-21T12:00:{i%60:02d}Z","status":"ok","ms":{i}}}\n' for i in range(180))
+            + '{"ts":"2026-11-21T12:05:00Z","status":"error","msg":"disk full"}\n',
+            encoding="utf-8",
+        )
+        sv = run_read(task="Inspect run.jsonl failures", mode="auto", files=["run.jsonl"], repo=str(self.repo), async_job=False, api_url=self.mock.api_url)
+        self.assertEqual(sv["mode"], "sieve")
+        self.assertEqual(sv["metrics"]["gpu_elapsed_s"], 0.0)
+        self.assertTrue(any("disk full" in it for it in sv["items"]))
+        self.assertGreater(sv["metrics"]["net_tokens_saved"], 0)
+
+        # 4) V1+V3+E-2+E-4: Single-file hoisting, compact string items, surgical snippet, context-before-task order, <3KB hint, & LRU cache hit/invalidation
+        c0 = self.mock.total_calls
+        rd1 = run_read(task="What is VAL in sample.py?", mode="auto", files=["sample.py"], repo=str(self.repo), async_job=False, api_url=self.mock.api_url)
+        self.assertEqual(rd1["mode"], "answer")
+        self.assertEqual(rd1["file"], "sample.py")
+        self.assertEqual(rd1["hint"], "native_cheaper")
+        self.assertIsInstance(rd1["items"][0], str)
+        self.assertIn("L1:", rd1["items"][0])
+        self.assertIn("snippet", rd1)
+        self.assertIn("VAL = 123", rd1["snippet"]["text"])
+        # E-2: SOURCE CONTEXT appears before TASK
+        usr_seen = getattr(self.mock, "last_usr", "")
+        self.assertLess(usr_seen.index("SOURCE CONTEXT:"), usr_seen.index("TASK:"))
+        self.assertEqual(self.mock.total_calls, c0 + 1)
+
+        # E-4 cache hit -> 0 extra LLM call, cached=True, gpu_elapsed_s=0.0
+        rd2 = run_read(task="What is VAL in sample.py?", mode="auto", files=["sample.py"], repo=str(self.repo), async_job=False, api_url=self.mock.api_url)
+        self.assertTrue(rd2.get("cached"))
+        self.assertEqual(rd2["metrics"]["gpu_elapsed_s"], 0.0)
+        self.assertEqual(self.mock.total_calls, c0 + 1)
+
+        # Mutate file -> cache invalidates cleanly
+        (self.repo / "sample.py").write_text("VAL = 123\nEXTRA = 456\n" + "# pad\n" * 200, encoding="utf-8")
+        rd3 = run_read(task="What is VAL in sample.py?", mode="auto", files=["sample.py"], repo=str(self.repo), async_job=False, api_url=self.mock.api_url)
+        self.assertFalse(rd3.get("cached", False))
+        self.assertEqual(self.mock.total_calls, c0 + 2)
+
+        # 5) V5 draft returns AST outline + 5x weighted_tokens_saved on ok, and 0/0 on needs_review
+        stage_dir = Path(self._tmp.name) / "stage_4b"
+        ok_code = "```python\n" + "".join(f"def fn_{i}(x):\n    return x + {i}\n" for i in range(30)) + "```"
+        bad_code = "```python\ndef broken(:\n```"
+        with mock.patch.object(core_mod, "chat_completion", return_value={"content": ok_code, "finish_reason": "stop", "prompt_tokens": 200, "completion_tokens": 300, "elapsed_s": 0.2, "saw_thinking": False}):
+            dr_ok = run_draft(target_file="big_ok.py", prompt="Write 30 functions", repo=str(self.repo), staging_dir=str(stage_dir), smoke_cmd=[], async_job=False, api_url=self.mock.api_url)
+        self.assertEqual(dr_ok["status"], "ok")
+        self.assertTrue(dr_ok.get("outline"))
+        self.assertGreater(dr_ok["metrics"]["weighted_tokens_saved"], dr_ok["metrics"]["net_tokens_saved"])
+
+        with mock.patch.object(core_mod, "chat_completion", return_value={"content": bad_code, "finish_reason": "stop", "prompt_tokens": 200, "completion_tokens": 20, "elapsed_s": 0.1, "saw_thinking": False}):
+            dr_bad = run_draft(target_file="broken.py", prompt="Write broken", repo=str(self.repo), staging_dir=str(stage_dir), smoke_cmd=[], async_job=False, api_url=self.mock.api_url)
+        self.assertEqual(dr_bad["status"], "needs_review")
+        self.assertEqual(dr_bad["metrics"]["net_tokens_saved"], 0)
+        self.assertEqual(dr_bad["metrics"]["weighted_tokens_saved"], 0)
+
+        # Rejected smoke_cmd (ran=False) must NOT waste a second LLM self-heal pass!
+        heal_calls = 0
+        def _count_draft(*a, **kw):
+            nonlocal heal_calls
+            heal_calls += 1
+            return {"content": ok_code, "finish_reason": "stop", "prompt_tokens": 200, "completion_tokens": 120, "elapsed_s": 0.1, "saw_thinking": False}
+        with mock.patch.object(core_mod, "chat_completion", side_effect=_count_draft):
+            dr_rej = run_draft(target_file="rej_smoke.py", prompt="Write ok", repo=str(self.repo), staging_dir=str(stage_dir), smoke_cmd=["-m", "os"], async_job=False, api_url=self.mock.api_url)
+        self.assertEqual(dr_rej["status"], "needs_review")
+        self.assertEqual(heal_calls, 1)
+
+        # 6) Q-9 review suppresses info, sorts error before warn, caps at 6, and places CONTEXT & DIFF before REVIEW FOCUS
+        mix_payload = json.dumps({
+            "summary": "Mixed severities.",
+            "items": [
+                {"file": "app.py", "start_line": 1, "end_line": 1, "quote": "NAME = 'demo'", "finding": "Style praise info item.", "severity": "info"},
+                {"file": "app.py", "start_line": 2, "end_line": 2, "quote": "TIMEOUT = 30", "finding": "Hardcoded timeout warning.", "severity": "warn"},
+                {"file": "app.py", "start_line": 1, "end_line": 1, "quote": "NAME = 'demo'", "finding": "Critical contract error.", "severity": "error"},
+            ],
+            "open_questions": [],
+        })
+        seen_rev_usr: list[str] = []
+        def _fake_rev(profile, *, system_prompt, user_prompt, max_tokens, deep, timeout_s, workers=1):
+            seen_rev_usr.append(user_prompt)
+            return {"content": mix_payload, "finish_reason": "stop", "prompt_tokens": 350, "completion_tokens": 80, "elapsed_s": 0.1, "saw_thinking": False}
+        with mock.patch.object(core_mod, "chat_completion", side_effect=_fake_rev):
+            rv_f = run_review(repo=str(self.repo), files=["app.py"], include_git_diff=False, async_job=False, api_url=self.mock.api_url)
+        self.assertEqual(rv_f["suppressed_info_count"], 1)
+        self.assertEqual(len(rv_f["findings"]), 2)
+        self.assertIn("[error]", rv_f["findings"][0])
+        self.assertIn("[warn]", rv_f["findings"][1])
+        self.assertLess(seen_rev_usr[0].index("CONTEXT & DIFF:"), seen_rev_usr[0].index("REVIEW FOCUS:"))
+
+        # 7) runtime status exposes conversation_ledger
+        st = run_runtime(action="status", api_url=self.mock.api_url)
+        self.assertIn("Conv:", st["conversation_ledger"])
+
+        # 8) Visible-Light 4B catches: same-file sliced+unsliced cache key, offline auto->sieve w/ omitted task,
+        # non-outline .json falls through to LLM, verify_note preserved, cache hit logs 0 net inflation, >6 review more_findings
+        rd_mix = run_read(task="Check sliced+unsliced", files=["sample.py", "sample.py#L1-L5"], repo=str(self.repo), async_job=False, api_url=self.mock.api_url)
+        self.assertEqual(rd_mix["status"], "ok")
+
+        sv_off = run_read(task="", mode="auto", files=["run.jsonl"], repo=str(self.repo), async_job=False, api_url="http://127.0.0.1:1")
+        self.assertEqual(sv_off["status"], "ok")
+        self.assertEqual(sv_off["mode"], "sieve")
+
+        big_json = self.repo / "cfg.json"
+        big_json.write_text(json.dumps({f"k{i}": i for i in range(450)}, indent=2), encoding="utf-8")
+        self.assertNotEqual(core_mod._resolve_read_mode("auto", "Show structure of cfg.json", [(big_json, None)], False, False), "outline")
+        self.assertEqual(core_mod._resolve_read_mode("auto", "What are all 10 routes?", [(mid_py, None)], False, False), "map")
+
+        comp = core_mod._compact_items([{"file": "a.py", "start_line": 99, "end_line": 100, "quote": "q", "finding": "f", "severity": "critical", "verified": False, "verify_note": "OUT_OF_BOUNDS:99-100"}], single_file="a.py")
+        self.assertEqual(comp[0]["flag"], "OUT_OF_BOUNDS:99-100")
+        self.assertEqual(comp[0]["severity"], "error")
+
+        many_warns = json.dumps({
+            "summary": "Eight warnings.",
+            "items": [{"file": "app.py", "start_line": 1, "end_line": 1, "quote": "NAME = 'demo'", "finding": f"Warn #{i}", "severity": "warn"} for i in range(8)],
+            "open_questions": [],
+        })
+        with mock.patch.object(core_mod, "chat_completion", return_value={"content": many_warns, "finish_reason": "stop", "prompt_tokens": 350, "completion_tokens": 90, "elapsed_s": 0.1, "saw_thinking": False}):
+            rv_many = run_review(repo=str(self.repo), files=["app.py"], include_git_diff=False, async_job=False, api_url=self.mock.api_url)
+        self.assertEqual(len(rv_many["findings"]), 6)
+        self.assertEqual(rv_many["more_findings"], 2)
 
 
 if __name__ == "__main__":

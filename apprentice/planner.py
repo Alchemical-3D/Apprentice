@@ -6,11 +6,13 @@ rolling EMA speed — zero hardcoded single-model constants.
 """
 from __future__ import annotations
 
+import ast
 import math
 import os
 import re
 import subprocess
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -56,12 +58,153 @@ class ExecutionPlan:
     raw_input_bytes: int
 
 
-def estimate_tokens(text: str, *, code_heavy: bool = False) -> int:
-    """Calibrated token estimate (~2.5 B/tok numbered code/tables/logs, ~3.0 B/tok prose)."""
+def estimate_tokens(text: str, *, code_heavy: bool = False, bytes_per_token: float | None = None) -> int:
+    """Calibrated token estimate (optional EMA bytes_per_token; default ~2.8 B/tok fit, ~3.4 B/tok prose)."""
     if not text:
         return 0
-    b_per_tok = 2.5 if code_heavy else 3.0
+    b_per_tok = float(bytes_per_token) if (bytes_per_token and bytes_per_token > 0) else (2.75 if code_heavy else 3.4)
     return max(1, math.ceil(len(text.encode("utf-8", errors="ignore")) / b_per_tok))
+
+
+LOG_EXTENSIONS = frozenset({".log", ".jsonl", ".out", ".trace", ".err"})
+OUTLINE_EXTENSIONS = frozenset({".py", ".md", ".cfg", ".ini", ".toml", ".js", ".ts", ".tsx", ".rs", ".go", ".sh"})
+_GENERIC_SYM_RE = re.compile(
+    r"^\s*(?:export\s+)?(?:async\s+)?(?:def|class|function|fn|func|struct|impl|interface|type)\s+([A-Za-z_][A-Za-z0-9_]*)"
+)
+_MD_HDR_RE = re.compile(r"^(#{1,3})\s+(.+?)\s*$")
+_INI_SEC_RE = re.compile(r"^\[([^\]]+)\]\s*$")
+_LOG_FLAG_RE = re.compile(r'(?i)(?:"(?:error|partial|timeout|needs_review)"|\b(?:error|exception|traceback|failed|fatal|critical|panic|warn(?:ing)?)\b)')
+
+
+def _rel_label(path: Path, repo_root: Path | None) -> str:
+    if repo_root is not None and is_path_within(path, repo_root):
+        return path.resolve(strict=False).relative_to(repo_root.resolve(strict=False)).as_posix()
+    return path.name
+
+
+def build_code_outline(path: Path, repo_root: Path | None = None) -> dict[str, Any]:
+    """Pure-Python (<2ms, 0 GPU) structural symbol/heading map with exact line ranges."""
+    rel = _rel_label(path, repo_root)
+    st_size = path.stat().st_size
+    if st_size > MAX_FILE_READ_BYTES:
+        raise ValueError(f"[FILE_TOO_LARGE] {rel} ({st_size:,} bytes > {MAX_FILE_READ_BYTES:,} limit).")
+    raw = path.read_text(encoding="utf-8", errors="replace")
+    lines = raw.splitlines()
+    raw_bytes = len(raw.encode("utf-8", errors="ignore"))
+    out: list[str] = []
+    suf = path.suffix.lower()
+
+    if suf == ".py":
+        try:
+            tree = ast.parse(raw, filename=rel)
+            for node in tree.body:
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    args = [a.arg for a in node.args.args[:5]]
+                    doc = (ast.get_docstring(node) or "").splitlines()
+                    d_sfx = f" — {doc[0][:60]}" if doc and doc[0].strip() else ""
+                    out.append(f"L{node.lineno}-{node.end_lineno}: def {node.name}({', '.join(args)}){d_sfx}")
+                elif isinstance(node, ast.ClassDef):
+                    ms = [f"{m.name}(L{m.lineno}-{m.end_lineno})" for m in node.body if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))]
+                    m_sfx = f": {', '.join(ms[:10])}" + (f" (+{len(ms)-10})" if len(ms) > 10 else "") if ms else ""
+                    out.append(f"L{node.lineno}-{node.end_lineno}: class {node.name}{m_sfx}")
+                elif isinstance(node, ast.Assign):
+                    for t in node.targets:
+                        if isinstance(t, ast.Name) and t.id.isupper() and len(t.id) >= 3:
+                            out.append(f"L{node.lineno}: {t.id}")
+        except SyntaxError as exc:
+            out.append(f"L{exc.lineno or 1}: [SyntaxError] {exc.msg}")
+    else:
+        for idx, ln in enumerate(lines, start=1):
+            if suf == ".md":
+                m_h = _MD_HDR_RE.match(ln)
+                if m_h:
+                    out.append(f"L{idx}: {m_h.group(1)} {m_h.group(2)[:70]}")
+            elif suf in {".cfg", ".ini", ".toml"}:
+                m_i = _INI_SEC_RE.match(ln.strip())
+                if m_i:
+                    out.append(f"L{idx}: [{m_i.group(1)}]")
+            else:
+                m_s = _GENERIC_SYM_RE.match(ln)
+                if m_s:
+                    out.append(f"L{idx}: {ln.strip()[:80]}")
+
+    return {
+        "file": rel, "lines": len(lines), "raw_bytes": raw_bytes,
+        "items": out[:48], "more": max(0, len(out) - 48),
+        "summary": f"CPU outline of {rel} ({len(lines)}L, {raw_bytes:,}B): {len(out)} symbol/section anchors.",
+    }
+
+
+def sieve_log_text(path: Path, repo_root: Path | None = None, *, max_lines: int = 36) -> dict[str, Any]:
+    """Pure-Python (<5ms, 0 GPU) streaming log/JSONL deduplicator & error extractor."""
+    rel = _rel_label(path, repo_root)
+    st_size = path.stat().st_size
+    tail_cap = 256 * 1024
+    truncated = st_size > tail_cap
+    line_offset, loc_pfx = 0, "L"
+    with path.open("rb") as fh:
+        if truncated:
+            fh.seek(st_size - tail_cap)
+            fh.readline()
+            tail_start = fh.tell()
+            if st_size <= 32 * 1024 * 1024:
+                fh.seek(0)
+                rem = tail_start
+                while rem > 0:
+                    chunk = fh.read(min(65536, rem))
+                    if not chunk:
+                        break
+                    line_offset += chunk.count(b"\n")
+                    rem -= len(chunk)
+            else:
+                loc_pfx = "tail+L"
+            fh.seek(tail_start)
+        raw_bytes_read = fh.read()
+    text = raw_bytes_read.decode("utf-8", errors="replace")
+    lines = text.splitlines()
+    flagged: list[str] = []
+    shapes: Counter[str] = Counter()
+    samples: dict[str, str] = {}
+    for idx, ln in enumerate(lines, start=1):
+        s = ln.strip()
+        if not s:
+            continue
+        lbl_l = f"{loc_pfx}{line_offset + idx}"
+        if _LOG_FLAG_RE.search(s) and len(flagged) < max_lines:
+            flagged.append(f"{lbl_l}: {s[:220]}")
+        sig = re.sub(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}[^\s\"']*", "<TS>", s)
+        sig = re.sub(r"[0-9a-f]{8,}", "<HEX>", sig, flags=re.IGNORECASE)
+        sig = re.sub(r"\b\d+(?:\.\d+)?\b", "<N>", sig)
+        shapes[sig] += 1
+        if sig not in samples:
+            samples[sig] = f"{lbl_l}: {s[:120]}"
+    top_shapes = [f"[x{cnt}] {samples[sig]}" for sig, cnt in shapes.most_common(6)]
+    items = flagged[: max(12, max_lines - 6)] + top_shapes
+    return {
+        "file": rel, "lines": len(lines), "raw_bytes": st_size, "tail_only": truncated,
+        "flagged_lines": len(flagged), "unique_shapes": len(shapes), "items": items[:max_lines],
+        "summary": (
+            f"CPU log sieve of {rel} ({st_size:,}B, {len(lines)}L{' tail' if truncated else ''}): "
+            f"{len(flagged)} error/warn lines, {len(shapes)} unique shapes."
+        ),
+    }
+
+
+def extract_surgical_hunk(path: Path, start_line: int, end_line: int, *, max_lines: int = 30) -> str:
+    """Deterministically stream verbatim `N: <line>` snippet (<=max_lines) for zero-zoom return."""
+    if start_line < 1 or end_line < start_line or (end_line - start_line + 1) > max_lines:
+        return ""
+    out: list[str] = []
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as fh:
+            for idx, ln in enumerate(fh, start=1):
+                if idx > end_line:
+                    break
+                if idx >= start_line:
+                    out.append(f"{idx}: {ln.rstrip(chr(10)).rstrip(chr(13))}")
+    except OSError:
+        return ""
+    return "\n".join(out) if len(out) == (end_line - start_line + 1) else ""
 
 
 def compute_context_budgets(
@@ -133,11 +276,7 @@ def format_line_numbered_block(
 ) -> tuple[str, list[str], int, bool]:
     """Read a file (or #L slice) with explicit `N: <line>` prefixes after stat() size guard."""
     cap_bytes = max_file_bytes if max_file_bytes is not None else MAX_FILE_READ_BYTES
-    rel_label = (
-        path.relative_to(repo_root.resolve(strict=False)).as_posix()
-        if (repo_root is not None and is_path_within(path, repo_root))
-        else path.name
-    )
+    rel_label = _rel_label(path, repo_root)
     st_size = path.stat().st_size
     if line_slice is None and st_size > cap_bytes:
         raise ValueError(f"[FILE_TOO_LARGE] {rel_label} is {st_size:,} bytes (limit {cap_bytes:,} bytes); pass #L slices.")
@@ -399,7 +538,8 @@ def build_execution_plan(
                 total_raw_bytes += d_bytes
 
     full_text = "\n\n".join("\n".join(lines) for _, lines, _, _ in sections)
-    est_in_tok = prompt_tok + estimate_tokens(full_text, code_heavy=True)
+    fit_bpt = max(2.4, min(3.4, float(getattr(profile, "bytes_per_token", 3.1) or 3.1) * 0.90))
+    est_in_tok = prompt_tok + estimate_tokens(full_text, code_heavy=True, bytes_per_token=fit_bpt)
     base_cap = compute_effective_chunk_cap(profile, input_budget=payload_budget, deep=deep, multi_slot=False, single_shot=single_shot)
     will_split = est_in_tok > base_cap and bool(sections)
     eff_cap = compute_effective_chunk_cap(

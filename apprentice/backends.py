@@ -73,6 +73,7 @@ class ModelProfile:
     slot_stepdown_at: float = 0.0
     recent_conc_timeouts: list[float] | None = None
     runtime_sig: str = ""
+    bytes_per_token: float = 3.1
 
     def base_cache_key(self) -> str:
         return f"{self.backend}|{self.model_id}|{self.context_length}"
@@ -239,8 +240,14 @@ def _infer_backend_name(backend: str, api_url: str) -> str:
     return "openai_compat"
 
 
+_HW_FINGERPRINT_CACHE: str | None = None
+
+
 def _detect_hw_fingerprint() -> str:
-    """Return compact pure-stdlib hardware fingerprint (node, arch, GPUs/VRAM on Linux)."""
+    """Return memoized pure-stdlib hardware fingerprint (node, arch, GPUs/VRAM on Linux)."""
+    global _HW_FINGERPRINT_CACHE
+    if _HW_FINGERPRINT_CACHE is not None:
+        return _HW_FINGERPRINT_CACHE
     parts = [platform.node() or "host", platform.machine() or "arch", str(os.cpu_count() or 1)]
     drm = Path("/sys/class/drm")
     if drm.is_dir():
@@ -256,7 +263,8 @@ def _detect_hw_fingerprint() -> str:
                 continue
         if gpus:
             parts.extend(sorted(set(gpus)))
-    return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:8]
+    _HW_FINGERPRINT_CACHE = hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:8]
+    return _HW_FINGERPRINT_CACHE
 
 
 def _build_runtime_sig(max_slots: int, meta: dict[str, Any] | None = None, hw_sig: str | None = None) -> str:
@@ -329,7 +337,7 @@ def _probe_single_endpoint(
     # llama.cpp (/props optional ctx + total_slots) + generic /v1/models
     default_ctx: int | None = None
     srv_slots: int | None = None
-    if backend == "llamacpp":
+    if backend in {"llamacpp", "openai_compat"}:
         try:
             props = http_json(f"{root}/props", timeout_s=timeout_s)
             dgs = props.get("default_generation_settings") or {}
@@ -425,8 +433,11 @@ def discover_backend(
     is_think = bool(THINKING_HINT_RE.search(selected_id))
     env_slots = int(os.environ.get("APPRENTICE_SLOTS", "0") or "0")
     max_slots = max(1, min(4, env_slots)) if env_slots > 0 else int(seeds["max_slots"])
+    sel_meta = (probe_res.get("meta") or {}).get(selected_id)
+    if sel_meta and isinstance(sel_meta.get("server_slots"), int) and sel_meta["server_slots"] > 0:
+        max_slots = min(max_slots, int(sel_meta["server_slots"]))
 
-    runtime_sig = _build_runtime_sig(max_slots, (probe_res.get("meta") or {}).get(selected_id))
+    runtime_sig = _build_runtime_sig(max_slots, sel_meta)
     prof = ModelProfile(
         backend=chosen_backend, api_url=chosen_url, state="ONLINE_READY",
         model_id=selected_id, context_length=live_ctx, tier=tier,
@@ -445,6 +456,8 @@ def discover_backend(
     if isinstance(cached, dict):
         prof.pp_tok_s = float(cached.get("pp_tok_s") or prof.pp_tok_s)
         prof.tg_tok_s = float(cached.get("tg_tok_s") or prof.tg_tok_s)
+        if isinstance(cached.get("bytes_per_token"), (int, float)) and 2.0 <= float(cached["bytes_per_token"]) <= 5.0:
+            prof.bytes_per_token = round(float(cached["bytes_per_token"]), 2)
         prof.samples = int(cached.get("samples") or 0)
         if "is_thinking_model" in cached:
             prof.is_thinking_model = bool(cached["is_thinking_model"])
@@ -470,6 +483,7 @@ def _persist_profile(profile: ModelProfile) -> None:
             "backend": profile.backend, "model_id": profile.model_id,
             "context_length": profile.context_length, "tier": profile.tier,
             "runtime_sig": profile.runtime_sig,
+            "bytes_per_token": profile.bytes_per_token,
             "pp_tok_s": profile.pp_tok_s, "tg_tok_s": profile.tg_tok_s,
             "is_thinking_model": profile.is_thinking_model, "samples": profile.samples,
             "safe_chunk_tokens": profile.safe_chunk_tokens, "timeout_ceiling": profile.timeout_ceiling,
@@ -663,8 +677,12 @@ def chat_completion(
 
     p_tok = int(usage.get("prompt_tokens") or 0)
     c_tok = int(usage.get("completion_tokens") or 0)
-    lower_bound = expected_prompt_tokens or max(0, int(len((system_prompt + user_prompt).encode("utf-8", errors="ignore")) / 4.2))
+    sent_bytes = len((system_prompt + user_prompt).encode("utf-8", errors="ignore"))
+    lower_bound = expected_prompt_tokens or max(0, int(sent_bytes / 4.2))
     ctx_trunc = bool(lower_bound >= 2048 and p_tok > 0 and p_tok < int(lower_bound * 0.60))
+    if p_tok >= 500 and sent_bytes > 0 and not ctx_trunc:
+        obs_bpt = max(2.2, min(4.5, sent_bytes / p_tok))
+        profile.bytes_per_token = round(0.75 * profile.bytes_per_token + 0.25 * obs_bpt, 2)
     if p_tok > 0 and c_tok > 0 and not ctx_trunc:
         update_profile_ema(
             profile, prompt_tokens=p_tok, completion_tokens=c_tok,

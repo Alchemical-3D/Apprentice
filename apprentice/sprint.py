@@ -449,7 +449,13 @@ def parse_utc_iso(ts_str: str) -> float | None:
 def record_telemetry_event(event: dict[str, Any]) -> None:
     """Append one compact goal-aligned telemetry event (0600, pure JSONL)."""
     path = _telemetry_path()
-    row = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "session_id": _GLOBAL_SPRINT_MANAGER.session_id, **event}
+    now_ep = time.time()
+    row = {
+        "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_ep)),
+        "ts_epoch": round(now_ep, 3),
+        "session_id": _GLOBAL_SPRINT_MANAGER.session_id,
+        **event,
+    }
     try:
         with path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(row, separators=(",", ":")) + "\n")
@@ -458,26 +464,50 @@ def record_telemetry_event(event: dict[str, Any]) -> None:
         pass
 
 
-def summarize_goal_metrics(limit: int = 500, *, since_ts: float | None = None, session_id: str | None = None, now: float | None = None) -> dict[str, Any]:
-    """Compute goal-aligned summary (lifetime or session-scoped) with honest outcome counts."""
+def _read_telemetry_tail_lines(path: Path, limit: int = 500, max_bytes: int = 512 * 1024) -> list[str]:
+    """Read tail lines in O(tail_bytes) without loading an unbounded telemetry.jsonl into RAM."""
+    size = path.stat().st_size
+    with path.open("rb") as fh:
+        if size > max_bytes:
+            fh.seek(size - max_bytes)
+            fh.readline()
+        data = fh.read()
+    return data.decode("utf-8", errors="replace").splitlines()[-limit:]
+
+
+def summarize_goal_metrics(
+    limit: int = 500,
+    *,
+    since_ts: float | None = None,
+    after_ts: float | None = None,
+    until_ts: float | None = None,
+    session_id: str | None = None,
+    now: float | None = None,
+) -> dict[str, Any]:
+    """Compute honest net/weighted goal summary (lifetime, conversation, or delta window)."""
     empty = {
         "calls": 0, "ok_calls": 0, "partial_calls": 0, "error_calls": 0, "standard_calls": 0, "deep_calls": 0,
         "cloud_tokens_saved_est": 0, "cloud_baseline_tokens_est": 0, "offload_savings_pct": None,
-        "median_standard_s": 0.0, "verified_pct": None, "handoffs": 0,
-        "by_tool": {"read": 0, "draft": 0, "review": 0}, "recent_failure": False,
+        "net_tokens_saved": 0, "weighted_tokens_saved": 0, "native_baseline_tokens": 0, "net_savings_pct": None,
+        "gpu_elapsed_s": 0.0, "median_standard_s": 0.0, "verified_pct": None, "handoffs": 0,
+        "by_tool": {"read": 0, "draft": 0, "review": 0}, "by_mode": {}, "recent_failure": False,
     }
     path = _telemetry_path()
     if not path.is_file():
         return empty
     cur_ts = now if now is not None else time.time()
     try:
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()[-limit:]
+        lines = _read_telemetry_tail_lines(path, limit=limit)
     except OSError:
         return {**empty, "error": "telemetry_read_failed"}
 
     std_lat: list[float] = []
-    ok_cnt = part_cnt = err_cnt = deep_cnt = std_cnt = saved_tok = base_tok = saved_with_base = ver_total = ver_ok = handoffs = 0
+    ok_cnt = part_cnt = err_cnt = deep_cnt = std_cnt = 0
+    saved_tok = base_tok = saved_with_base = net_tok = w_tok = nat_base = net_with_base = 0
+    ver_total = ver_ok = handoffs = 0
+    gpu_s = 0.0
     by_tool = {"read": 0, "draft": 0, "review": 0}
+    by_mode: dict[str, int] = {}
     recent_fail = False
     for ln in lines:
         if not ln.strip():
@@ -486,16 +516,25 @@ def summarize_goal_metrics(limit: int = 500, *, since_ts: float | None = None, s
             r = json.loads(ln)
         except json.JSONDecodeError:
             continue
-        row_ts = parse_utc_iso(str(r.get("ts") or ""))
-        if (since_ts is not None and (row_ts is None or row_ts < since_ts)) or (session_id is not None and r.get("session_id") != session_id):
+        row_ts = float(r["ts_epoch"]) if isinstance(r.get("ts_epoch"), (int, float)) else parse_utc_iso(str(r.get("ts") or ""))
+        if since_ts is not None and (row_ts is None or row_ts < since_ts):
+            continue
+        if after_ts is not None and (row_ts is None or row_ts <= after_ts):
+            continue
+        if until_ts is not None and (row_ts is None or row_ts > until_ts):
+            continue
+        if session_id is not None and r.get("session_id") != session_id:
             continue
         st = str(r.get("status") or "ok")
-        if st in {"handoff", "handoff_to_cloud"}:
+        if st in {"handoff", "handoff_to_cloud", "native_cheaper"}:
             handoffs += 1
             continue
         tool = str(r.get("tool") or "")
         if tool in by_tool:
             by_tool[tool] += 1
+        m_tag = str(r.get("mode") or "")
+        if m_tag:
+            by_mode[m_tag] = by_mode.get(m_tag, 0) + 1
         if st in {"timeout", "error", "busy"}:
             err_cnt += 1
             recent_fail = recent_fail or (row_ts is not None and (cur_ts - row_ts) <= 300.0)
@@ -510,23 +549,79 @@ def summarize_goal_metrics(limit: int = 500, *, since_ts: float | None = None, s
             std_cnt += 1
             if isinstance(r.get("elapsed_s"), (int, float)) and r["elapsed_s"] > 0:
                 std_lat.append(float(r["elapsed_s"]))
+        if isinstance(r.get("gpu_elapsed_s"), (int, float)):
+            gpu_s += float(r["gpu_elapsed_s"])
+        elif m_tag not in {"outline", "sieve"} and isinstance(r.get("elapsed_s"), (int, float)):
+            gpu_s += float(r["elapsed_s"])
         row_saved = max(0, int(r.get("cloud_tokens_saved_est") or 0))
         row_base = max(0, int(r.get("cloud_baseline_tokens_est") or 0))
         saved_tok += row_saved
         if row_base > 0:
             base_tok += row_base
             saved_with_base += min(row_saved, row_base)
+        # Honest net & weighted accounting (falls back to row_saved/row_base for pre-4B legacy rows)
+        r_net = int(r["net_tokens_saved"]) if "net_tokens_saved" in r else row_saved
+        r_wtok = int(r["weighted_tokens_saved"]) if "weighted_tokens_saved" in r else r_net
+        r_nbase = int(r["native_baseline_tokens"]) if "native_baseline_tokens" in r else row_base
+        net_tok += r_net
+        w_tok += r_wtok
+        if r_nbase > 0:
+            nat_base += r_nbase
+            net_with_base += r_net
         vc, fc = int(r.get("verified_count") or 0), int(r.get("flagged_count") or 0)
         ver_ok, ver_total = ver_ok + vc, ver_total + vc + fc
     offload_pct = round(100.0 * saved_with_base / base_tok, 1) if base_tok > 0 else None
+    net_pct = round(100.0 * net_with_base / nat_base, 1) if nat_base > 0 else None
     return {
         "calls": ok_cnt + part_cnt + err_cnt, "ok_calls": ok_cnt, "partial_calls": part_cnt, "error_calls": err_cnt,
         "standard_calls": std_cnt, "deep_calls": deep_cnt, "cloud_tokens_saved_est": saved_tok,
         "cloud_baseline_tokens_est": base_tok, "offload_savings_pct": offload_pct,
+        "net_tokens_saved": net_tok, "weighted_tokens_saved": w_tok, "native_baseline_tokens": nat_base,
+        "net_savings_pct": net_pct, "gpu_elapsed_s": round(gpu_s, 1),
         "median_standard_s": round(statistics.median(std_lat), 2) if std_lat else 0.0,
         "verified_pct": round(100.0 * ver_ok / ver_total, 1) if ver_total > 0 else None,
-        "handoffs": handoffs, "by_tool": by_tool, "recent_failure": recent_fail,
+        "handoffs": handoffs, "by_tool": by_tool, "by_mode": by_mode, "recent_failure": recent_fail,
     }
+
+
+def _fmt_tool_counts(by_tool: dict[str, int], *, plus: bool = False) -> str:
+    pfx = "+" if plus else ""
+    parts = [f"{pfx}{by_tool.get(k, 0)} {k}" for k in ("read", "draft", "review") if by_tool.get(k, 0) > 0]
+    return ", ".join(parts) if parts else ("0 calls" if not plus else "no new calls")
+
+
+def format_conversation_ledger(
+    profile_dict: dict[str, Any],
+    conv_metrics: dict[str, Any],
+    delta_metrics: dict[str, Any] | None = None,
+) -> str:
+    """Honest 2-line conversation-wide + since-last-report Ledger summary."""
+    state = profile_dict.get("state", "OFFLINE")
+    model = profile_dict.get("model_id", "none")
+    ctx = profile_dict.get("context_length", 0)
+    tier = profile_dict.get("tier", "S")
+    bt = conv_metrics.get("by_tool") or {}
+    net = int(conv_metrics.get("net_tokens_saved", conv_metrics.get("cloud_tokens_saved_est", 0)) or 0)
+    wtok = int(conv_metrics.get("weighted_tokens_saved", net) or 0)
+    vp = conv_metrics.get("verified_pct")
+    anc = f" · Anchored {vp}%" if vp is not None else ""
+    wt_sfx = f" ({wtok:+,} wtok)" if wtok != net else ""
+    tools_s = f" ({_fmt_tool_counts(bt)})" if conv_metrics.get("calls", 0) > 0 else ""
+    line1 = (
+        f"{state} ({model}, Tier {tier}, ctx={ctx}) | "
+        f"Conv: {conv_metrics.get('ok_calls', 0)} ok, {conv_metrics.get('partial_calls', 0)} partial, "
+        f"{conv_metrics.get('error_calls', 0)} err{tools_s} · Net {net:+,} tok{wt_sfx}{anc}"
+    )
+    if delta_metrics is None:
+        return line1
+    if delta_metrics.get("calls", 0) == 0:
+        return f"{line1}\nSince Last Report: no new Apprentice calls"
+    dbt = delta_metrics.get("by_tool") or {}
+    dnet = int(delta_metrics.get("net_tokens_saved", 0) or 0)
+    dwt = int(delta_metrics.get("weighted_tokens_saved", dnet) or 0)
+    dwt_sfx = f" ({dwt:+,} wtok)" if dwt != dnet else ""
+    dgpu = float(delta_metrics.get("gpu_elapsed_s", 0.0) or 0.0)
+    return f"{line1}\nSince Last Report: {_fmt_tool_counts(dbt, plus=True)} · Net {dnet:+,} tok{dwt_sfx} · {dgpu:.1f}s GPU"
 
 
 def format_ledger_status_line(
@@ -536,19 +631,17 @@ def format_ledger_status_line(
     session_only: bool = False,
     conv_ctx_saved_pct: float | None = None,
 ) -> str:
-    """One-line human-readable status for Project State Ledger (Session-only in hooks)."""
+    """One-line human-readable status (honest net savings; session_only emits Session form)."""
     state, model, ctx, tier = profile_dict.get("state", "OFFLINE"), profile_dict.get("model_id", "none"), profile_dict.get("context_length", 0), profile_dict.get("tier", "S")
-    saved, err_c = metrics.get("cloud_tokens_saved_est", 0), metrics.get("error_calls", 0)
-    offload_pct = metrics.get("offload_savings_pct")
+    net = int(metrics.get("net_tokens_saved", metrics.get("cloud_tokens_saved_est", 0)) or 0)
+    wtok = int(metrics.get("weighted_tokens_saved", net) or 0)
+    err_c = metrics.get("error_calls", 0)
+    net_pct = metrics.get("net_savings_pct") if metrics.get("net_savings_pct") is not None else metrics.get("offload_savings_pct")
+    pct_val = f"{net_pct:.1f}% net" if (net_pct is not None and metrics.get("calls", 0) > 0) else ""
     if session_only:
-        pct_sfx = (
-            f", ~{conv_ctx_saved_pct:.1f}% conv ctx"
-            if conv_ctx_saved_pct is not None
-            else (f", {offload_pct:.1f}% offload" if (offload_pct is not None and saved > 0) else "")
-        )
-        return f"{state} ({model}, Tier {tier}, ctx={ctx}) | Session: {metrics.get('ok_calls', 0)} ok, {metrics.get('partial_calls', 0)} partial, {err_c} err (~{saved:,} tok{pct_sfx})"
-    err_s = f" ({err_c} err)" if err_c else ""
-    pct_s = f" ({offload_pct:.1f}% offload)" if (offload_pct is not None and saved > 0) else ""
+        wt_sfx = f", {wtok:+,} wtok" if wtok != net else ""
+        pct_sfx = f", {pct_val}" if pct_val else ""
+        return f"{state} ({model}, Tier {tier}, ctx={ctx}) | Session: {metrics.get('ok_calls', 0)} ok, {metrics.get('partial_calls', 0)} partial, {err_c} err (Net {net:+,} tok{wt_sfx}{pct_sfx})"
+    err_s, pct_s = (f" ({err_c} err)" if err_c else ""), (f" ({pct_val})" if pct_val else "")
     vp = metrics.get("verified_pct")
-    vp_s = f"{vp}%" if vp is not None else "n/a"
-    return f"{state} ({model}, Tier {tier}, ctx={ctx}) | Calls={metrics.get('calls', 0)}{err_s} · Saved~{saved:,} tok{pct_s} · Med={metrics.get('median_standard_s', 0.0)}s · Verified={vp_s}"
+    return f"{state} ({model}, Tier {tier}, ctx={ctx}) | Calls={metrics.get('calls', 0)}{err_s} · Net {net:+,} tok{pct_s} · Med={metrics.get('median_standard_s', 0.0)}s · Anchored={f'{vp}%' if vp is not None else 'n/a'}"

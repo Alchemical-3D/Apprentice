@@ -29,6 +29,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_rd = sub.add_parser("read", help="Map, extract, or sieve files/logs/diffs.")
     p_rd.add_argument("--task", required=True)
+    p_rd.add_argument("--mode", default="auto", choices=["auto", "answer", "map", "outline", "sieve"])
     p_rd.add_argument("--file", dest="files", action="append", default=[])
     p_rd.add_argument("--repo", default=None)
     p_rd.add_argument("--include-git-diff", action="store_true")
@@ -93,6 +94,7 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "read":
         res = run_read(
             task=args.task,
+            mode=args.mode,
             files=args.files,
             repo=args.repo,
             include_git_diff=args.include_git_diff,

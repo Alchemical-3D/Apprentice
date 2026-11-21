@@ -195,7 +195,7 @@ class TestMcpAndHook(unittest.TestCase):
                 {"hookEventName": "PreInvocation", "conversationId": "c_r1", "initialNumSteps": 1, "transcriptPath": str(tr)},
                 api_url=srv.api_url, now_override=1001.0,
             )
-            self.assertIn("Session: 0 ok, 0 partial, 0 err", r1["injectSteps"][0]["systemMessage"]["systemMessage"])
+            self.assertIn("Conv: 0 ok, 0 partial, 0 err", r1["injectSteps"][0]["systemMessage"]["systemMessage"])
 
             # Spoofed GENERIC tool output mentioning CHECKPOINT must NOT trigger compaction!
             with tr.open("a", encoding="utf-8") as fh:
@@ -375,7 +375,7 @@ class TestMcpAndHook(unittest.TestCase):
             self.assertEqual(st_r2_after["ignored_nudges"], prev_ign)
             self.assertEqual(st_r2_after["missed_reads"], 3)
 
-            # Sprint 3 Option E2: active-session conv_ctx_saved_pct compounds per step and resets active window on CHECKPOINT
+            # Sprint 4B Decision #5: Honest 2-line Conv + Since Last Report ledger persists across compaction & resets delta watermark
             tr_e2 = Path(self._tmp.name) / "tr_e2.jsonl"
             tr_e2.write_text(json.dumps({"step_index": 0, "type": "USER_INPUT"}) + "\n", encoding="utf-8")
             t_start = time.time() - 60.0
@@ -384,30 +384,120 @@ class TestMcpAndHook(unittest.TestCase):
                 {"hookEventName": "PreInvocation", "conversationId": "c_e2", "initialNumSteps": 1, "transcriptPath": str(tr_e2)},
                 api_url=srv.api_url, now_override=t_start + 1.0,
             )
-            # Log one Apprentice offload saving 10,000 tokens inside this session window
             from apprentice.sprint import record_telemetry_event
-            record_telemetry_event({"tool": "read", "status": "ok", "deep": False, "cloud_tokens_saved_est": 10000, "cloud_baseline_tokens_est": 11000})
-            # Append 2 PLANNER_RESPONSE steps (30k actual prompt tokens each -> 60k actual vs 20k avoided => 25.0% conv ctx)
-            with tr_e2.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps({"step_index": 2, "type": "PLANNER_RESPONSE", "input_tokens": 5000, "cache_read_tokens": 25000}) + "\n")
-                fh.write(json.dumps({"step_index": 3, "type": "PLANNER_RESPONSE", "usage": {"input_tokens": 4000, "cache_read_input_tokens": 26000}}) + "\n")
+            record_telemetry_event({
+                "tool": "read", "mode": "answer", "status": "ok", "deep": False, "elapsed_s": 6.5, "gpu_elapsed_s": 6.5,
+                "net_tokens_saved": 4000, "weighted_tokens_saved": 4000, "native_baseline_tokens": 5000,
+                "cloud_tokens_saved_est": 4000, "cloud_baseline_tokens_est": 5000, "verified_count": 2, "flagged_count": 0,
+            })
+            t_rep1 = time.time() + 1.0
             r_e2 = evaluate_hook_event(
                 {"hookEventName": "PreInvocation", "conversationId": "c_e2", "initialNumSteps": 90, "transcriptPath": str(tr_e2)},
-                api_url=srv.api_url, now_override=time.time() + 10.0,
+                api_url=srv.api_url, now_override=t_rep1,
             )
             msg_e2 = r_e2["injectSteps"][0]["systemMessage"]["systemMessage"]
-            self.assertIn("~25.0% conv ctx", msg_e2)
+            self.assertIn("Conv: 1 ok, 0 partial, 0 err (1 read) · Net +4,000 tok · Anchored 100.0%", msg_e2)
+            self.assertIn("Since Last Report: +1 read · Net +4,000 tok · 6.5s GPU", msg_e2)
 
-            # Compaction resets active window (so pre-compaction 10k is banked, NOT re-counted on post-compaction steps!)
+            # Compaction preserves full Conv total while showing delta since previous report
             with tr_e2.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps({"step_index": 91, "type": "CHECKPOINT", "content": "# Compacted"}) + "\n")
-                fh.write(json.dumps({"step_index": 92, "type": "PLANNER_RESPONSE", "input_tokens": 20000, "cache_read_tokens": 0}) + "\n")
             r_e2_comp = evaluate_hook_event(
                 {"hookEventName": "PreInvocation", "conversationId": "c_e2", "initialNumSteps": 93, "transcriptPath": str(tr_e2)},
-                api_url=srv.api_url, now_override=time.time() + 20.0,
+                api_url=srv.api_url, now_override=t_rep1 + 5.0,
             )
-            # 20k banked avoided / (60k + 20k actual + 20k avoided) = 20k / 100k = 20.0% conv ctx!
-            self.assertIn("~20.0% conv ctx", r_e2_comp["injectSteps"][0]["systemMessage"]["systemMessage"])
+            msg_comp = r_e2_comp["injectSteps"][0]["systemMessage"]["systemMessage"]
+            self.assertIn("Conv: 1 ok, 0 partial, 0 err (1 read) · Net +4,000 tok", msg_comp)
+            self.assertIn("Since Last Report: no new Apprentice calls", msg_comp)
+        finally:
+            srv.close()
+
+    def test_sprint4b_mcp_compact_wire_framing_and_hook_portability(self) -> None:
+        from tests.test_backends_and_planner import _MockBackendServer
+
+        # 1) Schema exposes mode enum on apprentice_read (25/26 params) + typed tasks.items.properties + smoke_cmd array
+        rd_props = TOOL_DEFINITIONS[0]["inputSchema"]["properties"]
+        self.assertEqual(rd_props["mode"]["enum"], ["auto", "answer", "map", "outline", "sieve"])
+        self.assertIn("mode", rd_props["tasks"]["items"]["properties"])
+        dr_props = TOOL_DEFINITIONS[1]["inputSchema"]["properties"]
+        self.assertEqual(dr_props["smoke_cmd"]["items"]["type"], "string")
+
+        # 2) tools/call returns compact wire JSON (no indent whitespace) & missing required arg gives clean isError
+        bad_draft = handle_jsonrpc_message({"jsonrpc": "2.0", "id": 99, "method": "tools/call", "params": {"name": "apprentice_draft", "arguments": {}}})
+        assert bad_draft is not None
+        self.assertTrue(bad_draft["result"]["isError"])
+        self.assertIn("target_file", bad_draft["result"]["content"][0]["text"])
+
+        with mock.patch.object(mcp_stdio, "dispatch_tool_call", return_value={"status": "ok", "items": ["L1: x"]}):
+            ok_call = handle_jsonrpc_message({"jsonrpc": "2.0", "id": 100, "method": "tools/call", "params": {"name": "apprentice_read", "arguments": {"task": "t"}}})
+        assert ok_call is not None
+        wire_txt = ok_call["result"]["content"][0]["text"]
+        self.assertEqual(wire_txt, '{"status":"ok","items":["L1: x"]}')
+
+        # 3) C-15: Malformed Content-Length logs to stderr, skips bad frame, and keeps serving valid frames
+        ping_b = json.dumps({"jsonrpc": "2.0", "id": 77, "method": "ping"}).encode("utf-8")
+        bad_then_ok = b"Content-Length: nope\r\n\r\n" + f"Content-Length: {len(ping_b)}\r\n\r\n".encode("ascii") + ping_b
+        bad_in = BytesIO(bad_then_ok)
+        out_buf = BytesIO()
+        class _W:
+            def __init__(self, b: BytesIO) -> None:
+                self.buffer = b
+        with mock.patch.object(sys, "stdin", _W(bad_in)), mock.patch.object(sys, "stdout", _W(out_buf)):
+            rc = serve_stdio()
+        self.assertEqual(rc, 0)
+        self.assertIn(b'"id":77', out_buf.getvalue())
+
+        # 4) Q-7: APPRENTICE_LEDGER=off omits Homunculus Ledger wording; no-op idle timer stays silent; >=60L draft nudges
+        srv = _MockBackendServer("lmstudio", "qwen3.6-35b-a3b", 49152)
+        try:
+            tr = Path(self._tmp.name) / "tr_4b.jsonl"
+            tr.write_text(json.dumps({"step_index": 0, "type": "USER_INPUT"}) + "\n", encoding="utf-8")
+            with mock.patch.dict(os.environ, {"APPRENTICE_LEDGER": "off"}):
+                evaluate_hook_event({"hookEventName": "SessionStart", "conversationId": "c_off"}, now_override=5000.0)
+                r0 = evaluate_hook_event(
+                    {"hookEventName": "PreInvocation", "conversationId": "c_off", "initialNumSteps": 1, "transcriptPath": str(tr)},
+                    api_url=srv.api_url, now_override=5001.0,
+                )
+                msg0 = r0["injectSteps"][0]["systemMessage"]["systemMessage"]
+                self.assertIn("APPRENTICE=ONLINE_READY", msg0)
+                self.assertNotIn("Project State Ledger", msg0)
+
+                # Idle 1000s later with 0 new Apprentice calls -> quiet (no spam!)
+                r_idle = evaluate_hook_event(
+                    {"hookEventName": "PreInvocation", "conversationId": "c_off", "initialNumSteps": 2, "transcriptPath": str(tr)},
+                    api_url=srv.api_url, now_override=6100.0,
+                )
+                self.assertEqual(r_idle, {})
+
+            # Broadened >=60L fixture/test draft nudge & Visible-Light 4B Windows/relative fixes
+            from apprentice.hook import _extract_mapped_files, _is_substantial_draft
+            self.assertEqual(_extract_mapped_files({"repo": "C:\\repo", "files": ["C:\\repo\\foo.py"]}), ["C:/repo/foo.py"])
+            self.assertTrue(_is_substantial_draft("tests/helpers.py", {"Content": "x = 1\n" * 60}))
+            self.assertFalse(_is_substantial_draft("tests/helpers.py", {"Content": "x = 1\n" * 59}))
+
+            code_65 = "x = 1\n" * 65
+            with tr.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({
+                    "step_index": 3, "type": "PLANNER_RESPONSE",
+                    "tool_calls": [
+                        {"name": "write_file", "args": {"Path": "/repo/fixtures/sample.yaml", "Content": code_65}},
+                        {"name": "write_file", "args": {"Path": "/repo/templates/doc.md", "Content": code_65}},
+                    ],
+                }) + "\n")
+            r_n = evaluate_hook_event(
+                {"hookEventName": "PreInvocation", "conversationId": "c_off", "initialNumSteps": 4, "transcriptPath": str(tr)},
+                api_url=srv.api_url, now_override=6105.0,
+            )
+            self.assertIn("apprentice_draft", r_n["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            # OFFLINE transition must NOT wipe unreported Since Last Report watermark
+            from apprentice.sprint import record_telemetry_event
+            evaluate_hook_event({"hookEventName": "SessionStart", "conversationId": "c_wm"}, now_override=7000.0)
+            evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_wm", "initialNumSteps": 1}, api_url=srv.api_url, now_override=7001.0)
+            record_telemetry_event({"tool": "read", "status": "ok", "deep": False, "ts_epoch": 7002.0, "net_tokens_saved": 500, "weighted_tokens_saved": 500, "native_baseline_tokens": 1000, "cloud_tokens_saved_est": 500, "cloud_baseline_tokens_est": 1000})
+            evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_wm", "initialNumSteps": 2}, api_url="http://127.0.0.1:1", now_override=7005.0)
+            r_back = evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_wm", "initialNumSteps": 3}, api_url=srv.api_url, now_override=7010.0)
+            self.assertIn("Since Last Report: +1 read · Net +500 tok", r_back["injectSteps"][0]["systemMessage"]["systemMessage"])
         finally:
             srv.close()
 

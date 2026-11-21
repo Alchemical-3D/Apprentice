@@ -22,82 +22,84 @@ from . import __version__
 from .core import run_draft, run_read, run_review, run_runtime
 
 SERVER_INSTRUCTIONS = (
-    "Apprentice v3.0 — Portable Local Sidecar. "
-    "Use apprentice_read for fast file/log/diff maps (and 1-turn parallel `tasks=[...]` sprints), "
-    "apprentice_draft for isolated scratch code/tests with syntax+smoke verification, "
-    "apprentice_review for CPU truth checks + fast STANDARD Second-Eyes critique, and "
-    "apprentice_runtime for live status, Tier S/M/L calibration, sprint `collect`, and confirmed lifecycle."
+    "Apprentice local sidecar: offload >=4KB files/logs/diffs to apprentice_read(mode='auto') "
+    "(0-GPU outline/sieve, 1-turn answer+snippet, or tasks=[]); offload new >=60L tests/fixtures/scripts "
+    "to apprentice_draft(async_job=True, returns AST outline); run apprentice_review(async_job=True) "
+    "before git commit; collect via apprentice_runtime(action='collect')."
 )
 
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "apprentice_read",
-        "description": (
-            "Map, extract, or sieve files, #L slices, logs, or git diffs into compact line-anchored JSON. "
-            "Pass `tasks=[...]` for 1-turn Agile-Sprint parallel fan-out (<= max_slots sync; set `async_job=True` for larger batches)."
-        ),
+        "description": "Local file/log/diff reader with CPU outline/sieve and size-adaptive compact anchored output (`>=4KB`).",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "task": {"type": "string", "description": "Extraction/summary question (optional when `tasks` is set)."},
+                "task": {"type": "string", "description": "Question or extraction focus."},
+                "mode": {
+                    "type": "string",
+                    "default": "auto",
+                    "enum": ["auto", "answer", "map", "outline", "sieve"],
+                    "description": "auto (default), answer (1-turn+hunk), map, outline (0-GPU AST), sieve (0-GPU logs).",
+                },
                 "tasks": {
                     "type": "array",
-                    "description": "Optional list of sub-tasks `{task, files, repo, include_git_diff, deep}` for parallel fan-out (<= max_slots sync, else async_job=True).",
-                    "items": {"type": "object"},
+                    "description": "Parallel sub-tasks (`<=max_slots` sync, else `async_job=True`).",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "task": {"type": "string"},
+                            "mode": {"type": "string", "enum": ["auto", "answer", "map", "outline", "sieve"]},
+                            "files": {"type": "array", "items": {"type": "string"}},
+                            "repo": {"type": "string"},
+                            "include_git_diff": {"type": "boolean"},
+                            "deep": {"type": "boolean"},
+                        },
+                    },
                 },
-                "files": {"type": "array", "items": {"type": "string"}, "description": "File paths or `path#Lstart-Lend` slices."},
-                "repo": {"type": "string", "description": "Target repository root directory."},
+                "files": {"type": "array", "items": {"type": "string"}, "description": "Paths or `path#Lstart-Lend` slices."},
+                "repo": {"type": "string", "description": "Repository root."},
                 "include_git_diff": {"type": "boolean", "default": False},
-                "deep": {"type": "boolean", "default": False, "description": "Opt-in HIGH reasoning (Tier M/L only). Default False = fast STANDARD."},
-                "async_job": {"type": "boolean", "default": False, "description": "Run in background sprint pool; retrieve via apprentice_runtime(action='collect')."},
+                "deep": {"type": "boolean", "default": False},
+                "async_job": {"type": "boolean", "default": False},
             },
         },
     },
     {
         "name": "apprentice_draft",
-        "description": (
-            "Draft paired >=80-line standalone tests, fixtures, templates, or scratch scripts outside live repos "
-            "(`async_job=True` default) with syntax + optional smoke check. Use a 4-point Mini-Contract: "
-            "#L interface+style slices, hard constraints, numbered cases, and smoke_cmd."
-        ),
+        "description": "Stage isolated >=60L tests/fixtures/scripts/docs (`async_job=True`) with syntax+smoke check; returns AST `outline` on ok.",
         "inputSchema": {
             "type": "object",
             "required": ["target_file", "prompt"],
             "properties": {
-                "target_file": {"type": "string", "description": "Output filename (staged safely in isolated staging_dir)."},
-                "prompt": {"type": "string", "description": "Mini-Contract spec: hard constraints (framework/isolation) + numbered acceptance cases."},
-                "context_files": {"type": "array", "items": {"type": "string"}, "description": "Compact `#L` interface slices + short style header (fits 1 chunk)."},
-                "repo": {"type": "string", "description": "Optional repository root for relative context_files and PYTHONPATH."},
-                "smoke_cmd": {"description": "Deterministic smoke check args (e.g. `['-m', 'unittest']` or `['--self-test']`)."},
+                "target_file": {"type": "string"},
+                "prompt": {"type": "string", "description": "Constraints + numbered acceptance cases."},
+                "context_files": {"type": "array", "items": {"type": "string"}, "description": "`#L` interface slices."},
+                "repo": {"type": "string"},
+                "smoke_cmd": {"type": "array", "items": {"type": "string"}, "description": "Allowlisted python flags (e.g. `['-m','unittest']`)."},
                 "async_job": {"type": "boolean", "default": True},
             },
         },
     },
     {
         "name": "apprentice_review",
-        "description": (
-            "Second-Eyes verification: runs deterministic CPU checks (<250ms: AST, secrets, optional Homunculus oracles) "
-            "plus a fast STANDARD structured critic by default (`async_job=True`)."
-        ),
+        "description": "CPU truth checks (<250ms) + high-precision warn/error Second-Eyes critic (`async_job=True`).",
         "inputSchema": {
             "type": "object",
             "required": ["repo"],
             "properties": {
-                "repo": {"type": "string", "description": "Target repository root directory."},
-                "files": {"type": "array", "items": {"type": "string"}, "description": "Files or `#L` slices to verify alongside diff."},
+                "repo": {"type": "string"},
+                "files": {"type": "array", "items": {"type": "string"}},
                 "include_git_diff": {"type": "boolean", "default": True},
-                "focus": {"type": "string", "default": "", "description": "Optional specific risk or invariant focus."},
-                "deep": {"type": "boolean", "default": False, "description": "Opt-in HIGH reasoning critic (Tier M/L only)."},
+                "focus": {"type": "string", "default": ""},
+                "deep": {"type": "boolean", "default": False},
                 "async_job": {"type": "boolean", "default": True},
             },
         },
     },
     {
         "name": "apprentice_runtime",
-        "description": (
-            "Inspect live local model/Tier/goal metrics (`status`), barrier-wait async sprint jobs (`collect`), "
-            "micro-calibrate speed (`calibrate`), or run user-confirmed lifecycle (`start`/`load`/`unload`)."
-        ),
+        "description": "Live status/ledger, async `collect`, `jobs`, `calibrate`, or confirmed lifecycle.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -107,13 +109,20 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "enum": ["status", "collect", "jobs", "calibrate", "start", "load", "unload", "stop"],
                 },
                 "job_ids": {"type": "array", "items": {"type": "string"}},
-                "wait_seconds": {"type": "number", "default": 60.0},
+                "wait_seconds": {"type": "number", "default": 50.0},
                 "profile": {"type": "string", "default": ""},
                 "user_confirmed": {"type": "boolean", "default": False},
             },
         },
     },
 ]
+
+
+def _req_str(args: dict[str, Any], key: str, tool: str) -> str:
+    val = args.get(key)
+    if not isinstance(val, str) or not val.strip():
+        raise ValueError(f"{tool} missing required argument `{key}`.")
+    return val
 
 
 def dispatch_tool_call(name: str, arguments: dict[str, Any] | None) -> dict[str, Any]:
@@ -128,11 +137,12 @@ def dispatch_tool_call(name: str, arguments: dict[str, Any] | None) -> dict[str,
             include_git_diff=bool(args.get("include_git_diff", False)),
             deep=bool(args.get("deep", False)),
             async_job=bool(args.get("async_job", False)),
+            mode=str(args.get("mode") or "auto"),
         )
     if name == "apprentice_draft":
         return run_draft(
-            target_file=str(args["target_file"]),
-            prompt=str(args["prompt"]),
+            target_file=_req_str(args, "target_file", name),
+            prompt=_req_str(args, "prompt", name),
             context_files=args.get("context_files"),
             repo=args.get("repo"),
             staging_dir=args.get("staging_dir"),
@@ -141,7 +151,7 @@ def dispatch_tool_call(name: str, arguments: dict[str, Any] | None) -> dict[str,
         )
     if name == "apprentice_review":
         return run_review(
-            repo=str(args["repo"]),
+            repo=_req_str(args, "repo", name),
             files=args.get("files"),
             include_git_diff=bool(args.get("include_git_diff", True)),
             focus=str(args.get("focus") or ""),
@@ -152,7 +162,7 @@ def dispatch_tool_call(name: str, arguments: dict[str, Any] | None) -> dict[str,
         return run_runtime(
             action=str(args.get("action") or "status"),
             job_ids=args.get("job_ids"),
-            wait_seconds=float(args.get("wait_seconds", 60.0)),
+            wait_seconds=min(50.0, float(args.get("wait_seconds", 50.0))),
             profile_name=str(args.get("profile") or ""),
             user_confirmed=bool(args.get("user_confirmed", False)),
         )
@@ -199,14 +209,14 @@ def handle_jsonrpc_message(msg: dict[str, Any]) -> dict[str, Any] | None:
             payload = dispatch_tool_call(tool_name, tool_args)
             return _ok(
                 {
-                    "content": [{"type": "text", "text": json.dumps(payload, indent=2)}],
+                    "content": [{"type": "text", "text": json.dumps(payload, separators=(",", ":"), ensure_ascii=False)}],
                     "isError": False,
                 }
             )
         except Exception as exc:
             return _ok(
                 {
-                    "content": [{"type": "text", "text": json.dumps({"status": "error", "error": str(exc)})}],
+                    "content": [{"type": "text", "text": json.dumps({"status": "error", "error": str(exc)}, separators=(",", ":"))}],
                     "isError": True,
                 }
             )
@@ -257,13 +267,18 @@ def serve_stdio() -> int:
 
             if stripped.lower().startswith(b"content-length:"):
                 use_content_length = True
-                length = int(stripped.split(b":", 1)[1].strip())
+                try:
+                    length = int(stripped.split(b":", 1)[1].strip())
+                except ValueError:
+                    sys.stderr.write("[apprentice-mcp] invalid Content-Length header\n")
+                    sys.stderr.flush()
+                    continue
                 # Consume remaining headers until blank line
                 while True:
                     hdr = stdin.readline()
                     if not hdr or hdr in (b"\r\n", b"\n"):
                         break
-                raw_body = stdin.read(length)
+                raw_body = stdin.read(max(0, length))
             else:
                 raw_body = stripped
 

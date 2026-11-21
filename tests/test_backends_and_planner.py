@@ -520,6 +520,94 @@ class TestBackendsAndPlanner(unittest.TestCase):
             self.assertNotIn("outside_secret.py", c_names)
             self.assertNotIn("private.py", c_names)
 
+    def test_sprint4b_slots_cap_bpt_ema_outline_sieve_and_hunk(self) -> None:
+        from apprentice.planner import build_code_outline, extract_surgical_hunk, sieve_log_text
+
+        # C-10: llama.cpp /props total_slots=1 caps Tier M max_slots to 1
+        class _OneSlotLlama(http.server.BaseHTTPRequestHandler):
+            def log_message(self, fmt: str, *args: Any) -> None:
+                return
+            def do_GET(self) -> None:
+                if self.path == "/props":
+                    code, body = 200, json.dumps({"default_generation_settings": {"n_ctx": 32768}, "total_slots": 1}).encode()
+                elif self.path == "/v1/models":
+                    code, body = 200, json.dumps({"data": [{"id": "qwen3-32b"}]}).encode()
+                else:
+                    code, body = 404, b"{}"
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self) -> None:
+                ln = int(self.headers.get("Content-Length") or 0)
+                self.rfile.read(ln)
+                body = json.dumps({
+                    "choices": [{"message": {"content": '{"summary":"ok","items":[]}'}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 600, "completion_tokens": 40},
+                }).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _OneSlotLlama)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            prof = discover_backend(api_url=f"http://127.0.0.1:{srv.server_address[1]}/v1")
+            self.assertEqual(prof.tier, "M")
+            self.assertEqual(prof.max_slots, 1)
+            # E-8: bytes_per_token EMA updates on >=500 prompt tokens and persists
+            chat_completion(prof, system_prompt="sys", user_prompt="a" * 2400, max_tokens=64, timeout_s=5.0)
+            self.assertGreater(prof.bytes_per_token, 3.1)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+        # V2/V3: build_code_outline, sieve_log_text, extract_surgical_hunk
+        with tempfile.TemporaryDirectory() as td:
+            p_py = Path(td) / "mod.py"
+            p_py.write_text("LIMIT = 10\n\nclass Box:\n    def open(self):\n        return 1\n\ndef run(a, b):\n    \"\"\"Run job.\"\"\"\n    return a + b\n", encoding="utf-8")
+            ol = build_code_outline(p_py, repo_root=Path(td))
+            self.assertEqual(ol["file"], "mod.py")
+            self.assertTrue(any("LIMIT" in x for x in ol["items"]))
+            self.assertTrue(any("class Box" in x and "open(" in x for x in ol["items"]))
+            self.assertTrue(any("def run(a, b)" in x for x in ol["items"]))
+
+            p_md = Path(td) / "doc.md"
+            p_md.write_text("# Title\ntext\n## Section A\n", encoding="utf-8")
+            self.assertEqual(len(build_code_outline(p_md, repo_root=Path(td))["items"]), 2)
+
+            p_log = Path(td) / "app.log"
+            p_log.write_text("2026-11-21T01:00:00Z INFO ok id=1\n" * 50 + "2026-11-21T01:01:00Z ERROR boom\n", encoding="utf-8")
+            sv = sieve_log_text(p_log, repo_root=Path(td))
+            self.assertEqual(sv["flagged_lines"], 1)
+            self.assertTrue(any("ERROR boom" in x for x in sv["items"]))
+            self.assertTrue(any("[x50]" in x for x in sv["items"]))
+
+            hunk = extract_surgical_hunk(p_py, 7, 9, max_lines=10)
+            self.assertIn("7: def run(a, b):", hunk)
+            self.assertEqual(extract_surgical_hunk(p_py, 1, 50, max_lines=10), "")
+
+            # Visible-Light 4B catches: tail_only sieve emits TRUE file line numbers & outline enforces MAX_FILE_READ_BYTES
+            big_log = Path(td) / "tail_big.log"
+            big_log.write_text("".join(f"2026-11-21T01:00:00Z INFO row={i:06d} pad=abcdefghijklmnopqrstuvwxyz\n" for i in range(1, 6000)) + "2026-11-21T01:05:00Z ERROR final_boom\n", encoding="utf-8")
+            sv_tail = sieve_log_text(big_log, repo_root=Path(td))
+            self.assertTrue(sv_tail["tail_only"])
+            self.assertTrue(any(it.startswith("L6000:") and "final_boom" in it for it in sv_tail["items"]))
+
+            import apprentice.planner as pl_mod
+            old_lim = pl_mod.MAX_FILE_READ_BYTES
+            pl_mod.MAX_FILE_READ_BYTES = 100
+            try:
+                with self.assertRaises(ValueError) as cm:
+                    build_code_outline(p_py, repo_root=Path(td))
+                self.assertIn("FILE_TOO_LARGE", str(cm.exception))
+            finally:
+                pl_mod.MAX_FILE_READ_BYTES = old_lim
+
 
 if __name__ == "__main__":
     unittest.main()

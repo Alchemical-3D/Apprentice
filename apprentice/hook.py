@@ -21,7 +21,7 @@ from typing import Any
 
 from .backends import discover_backend, resolve_cache_dir
 from .safety import strip_dot_slash
-from .sprint import format_ledger_status_line, read_live_active_jobs, summarize_goal_metrics
+from .sprint import format_conversation_ledger, read_live_active_jobs, summarize_goal_metrics
 
 IDLE_RENOTIFY_S = 900.0
 STEP_CADENCE = 80
@@ -120,18 +120,34 @@ def _extract_mapped_files(args: dict[str, Any]) -> list[str]:
     for r, s in specs:
         base = s.split("#", 1)[0].strip().replace("\\", "/")
         if base:
-            out.append(base if (base.startswith("/") or not r) else f"{r}/{strip_dot_slash(base)}")
+            is_abs = base.startswith("/") or bool(re.match(r"^[A-Za-z]:/", base))
+            out.append(base if (is_abs or not r) else f"{r}/{strip_dot_slash(base)}")
     return out
 
 
 def _is_substantial_draft(fp: str, args: dict[str, Any]) -> bool:
     norm = fp.replace("\\", "/")
-    if not (("/scratch/" in norm and norm.endswith((".py", ".sh", ".json"))) or (("/tests/" in norm or "/test_" in norm) and norm.endswith(".py"))):
+    draft_path = (
+        (bool(re.search(r"(?:^|/)scratch/", norm)) and norm.endswith((".py", ".sh", ".json", ".yaml", ".yml")))
+        or (bool(re.search(r"(?:^|/)(?:tests/|test_)", norm)) and norm.endswith(".py"))
+        or (bool(re.search(r"(?:^|/)(?:fixtures|templates)/", norm)) and norm.endswith((".py", ".json", ".yaml", ".yml", ".md")))
+    )
+    if not draft_path:
         return False
     txt = args.get("Content") if "Content" in args else args.get("content")
     if isinstance(txt, str) and txt:
-        return len(txt) >= 2500 or (txt.count("\n") + 1) >= 80
-    return os.path.exists(fp) and (os.path.getsize(fp) >= 2500 or _file_line_count(fp) >= 80)
+        return len(txt) >= 2000 or len(txt.splitlines()) >= 60
+    return os.path.exists(fp) and (os.path.getsize(fp) >= 2000 or _file_line_count(fp) >= 60)
+
+
+def _ledger_enabled() -> bool:
+    """Respect APPRENTICE_LEDGER=homunculus|off|auto for non-Homunculus host portability."""
+    val = os.environ.get("APPRENTICE_LEDGER", "auto").strip().lower()
+    if val in {"0", "false", "off", "none"}:
+        return False
+    if val in {"1", "true", "on", "homunculus"}:
+        return True
+    return bool(os.environ.get("HOMUNCULUS_ROOT")) or (Path.cwd() / ".homunculus.json").is_file() or (Path.home() / ".homunculus.json").is_file()
 
 
 def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) -> dict[str, Any]:
@@ -139,8 +155,6 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
     out: dict[str, Any] = {
         "compacted": False, "new_offset": prev_offset, "wide_read_paths": [], "mapped_files": [], "scratch_drafts": 0,
         "code_edits": [], "precommit_seen": False, "committed": False, "apprentice_used": False, "review_used": False,
-        "prompt_tok_before_comp": 0, "prompt_steps_before_comp": 0,
-        "prompt_tok_after_comp": 0, "prompt_steps_after_comp": 0,
     }
     if not transcript_path:
         return out
@@ -186,18 +200,6 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
                     out["compacted"] = True
                 if tp != "PLANNER_RESPONSE":
                     continue
-                usage = obj.get("usage") if isinstance(obj.get("usage"), dict) else {}
-                inp = obj.get("input_tokens") if "input_tokens" in obj else usage.get("input_tokens")
-                cac = obj.get("cache_read_tokens") if "cache_read_tokens" in obj else usage.get("cache_read_input_tokens")
-                if isinstance(inp, (int, float)) or isinstance(cac, (int, float)):
-                    step_tok = max(0, int(inp or 0)) + max(0, int(cac or 0))
-                    if step_tok > 0:
-                        if out["compacted"]:
-                            out["prompt_tok_after_comp"] += step_tok
-                            out["prompt_steps_after_comp"] += 1
-                        else:
-                            out["prompt_tok_before_comp"] += step_tok
-                            out["prompt_steps_before_comp"] += 1
                 for tc in obj.get("tool_calls") or []:
                     name = str(tc.get("name") or "")
                     args = tc.get("args") or {}
@@ -225,9 +227,9 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
                             out["code_edits"].append(fp)
                     elif name == "run_command":
                         cmd = _clean_arg(args.get("CommandLine"))
-                        if "git " in cmd and " commit " in cmd:
+                        if re.search(r"\bgit\b.*\bcommit\b", cmd):
                             out["committed"] = True
-                        elif "git " in cmd and " add " in cmd:
+                        elif re.search(r"\bgit\b.*\badd\b", cmd):
                             out["precommit_seen"] = True
     except OSError:
         return out
@@ -238,14 +240,13 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
 def _build_routing_hint(tier: str, max_slots: int) -> str:
     if tier == "S":
         return (
-            "[APPRENTICE TIER S — COMPACT] Map locally (>=4KB files/logs/diffs) via fast STANDARD "
-            "`apprentice_read` (1 file) / `apprentice_draft` (1 slot); keep deep reasoning & core edits native."
+            "[APPRENTICE TIER S — COMPACT] Offload >=4KB files/logs/diffs via `apprentice_read(mode='auto')` "
+            "(0-GPU `outline`/`sieve`, 1-file STANDARD `answer`/`map`) & >=60L drafts (`apprentice_draft`); keep core edits native."
         )
     return (
         f"[APPRENTICE TIER {tier} — AGILE SPRINT ({max_slots} slots)] "
-        f"Map locally (>=4KB), zoom natively: `tasks=[<= {max_slots} sync]` only when blocked + single-chunk (<25KB), "
-        "else `async_job=True`; paired >=80L drafts (`apprentice_draft`), wrap-up Second-Eyes (`apprentice_review`, "
-        "fast STANDARD default). Keep core edits & architecture native."
+        f"Offload >=4KB via `apprentice_read(mode='auto')` (0-GPU `outline`/`sieve`, `answer`+snippet, or `tasks=[<= {max_slots} sync]` single-chunk <25KB, else `async_job=True`); "
+        ">=60L tests/fixtures/scripts (`apprentice_draft`), wrap-up warn/error `apprentice_review`. Keep core edits native."
     )
 
 
@@ -285,34 +286,16 @@ def evaluate_hook_event(
         return {}
 
     started_at = float(prev.get("session_started_at") or now)
-    window_started_at = float(prev.get("window_started_at") or started_at)
+    last_reported_ts = float(prev.get("last_reported_ts") or 0.0)
     tr_path = payload.get("transcriptPath") or payload.get("transcript_path")
     delta = scan_transcript_delta(tr_path, int(prev.get("transcript_offset") or 0))
     prof = discover_backend(api_url=api_url, timeout_s=0.25)
     sess = summarize_goal_metrics(since_ts=started_at, now=now)
+    delta_metrics = summarize_goal_metrics(after_ts=last_reported_ts, now=now) if last_reported_ts > 0.0 else None
     live_jobs = read_live_active_jobs(now=now)
     compacted = delta["compacted"] or bool(prev.get("pending_compaction"))
-
-    win_saved = (
-        sess["cloud_tokens_saved_est"]
-        if abs(window_started_at - started_at) < 1e-6
-        else summarize_goal_metrics(since_ts=window_started_at, now=now)["cloud_tokens_saved_est"]
-    )
-    cum_prompt_tok = int(prev.get("cum_prompt_tok") or 0) + int(delta["prompt_tok_before_comp"])
-    cum_avoided_prompt_tok = int(prev.get("cum_avoided_prompt_tok") or 0) + (
-        win_saved * int(delta["prompt_steps_before_comp"])
-    )
-    if compacted:
-        window_started_at = now
-        cum_prompt_tok += int(delta["prompt_tok_after_comp"])
-    conv_ctx_saved_pct = (
-        round(100.0 * cum_avoided_prompt_tok / (cum_prompt_tok + cum_avoided_prompt_tok), 1)
-        if (cum_prompt_tok > 0 and cum_avoided_prompt_tok > 0)
-        else None
-    )
-    ledger_line = format_ledger_status_line(
-        asdict(prof), sess, session_only=True, conv_ctx_saved_pct=conv_ctx_saved_pct
-    )
+    ledger_on = _ledger_enabled()
+    ledger_line = format_conversation_ledger(asdict(prof), sess, delta_metrics)
 
     mapped_files = set(prev.get("mapped_files") or []) | set(delta["mapped_files"])
     new_wide = sum(1 for fp in delta["wide_read_paths"] if not any(fp.replace("\\", "/") == m or fp.replace("\\", "/").endswith("/" + m.lstrip("/")) for m in mapped_files))
@@ -333,8 +316,9 @@ def evaluate_hook_event(
     inv_since = int(prev.get("invocations_since_notice") or 0) + 1
     inv_nudge = 999 if prev.get("invocations_since_nudge") is None else int(prev["invocations_since_nudge"]) + 1
     step_due = cur_step is not None and last_step is not None and (int(cur_step) - int(last_step)) >= STEP_CADENCE
-    time_due = (last_notified_at > 0.0) and ((now - last_notified_at) >= IDLE_RENOTIFY_S)
-    drift_due = (step_due or ((cur_step is None) and inv_since >= 25) or time_due) if prof.state == "ONLINE_READY" else time_due
+    has_new_activity = bool((delta_metrics or {}).get("calls", 0) > 0) or delta["apprentice_used"]
+    time_due = (last_notified_at > 0.0) and ((now - last_notified_at) >= IDLE_RENOTIFY_S) and has_new_activity
+    drift_due = (step_due or ((cur_step is None) and inv_since >= 25) or time_due) if prof.state == "ONLINE_READY" else False
 
     gpu_busy = any(j.get("status") in {"queued", "running"} for j in live_jobs) or bool(sess.get("recent_failure"))
     cooldown_inv = 20 * (2 ** min(ignored_nudges, 2))
@@ -349,32 +333,25 @@ def evaluate_hook_event(
             if live_jobs
             else ""
         )
-        emitted_ledger = False
+        led_sfx = " Copy `Conv:` + `Since Last Report:` verbatim into `### ▪ Project State Ledger` (`**Apprentice**`)." if ledger_on else ""
+        emitted_notice = emitted_conv_ledger = False
         if prof.state != "ONLINE_READY":
+            off_led = " Surface inside `### ▪ Project State Ledger` (`**Apprentice**`) —" if ledger_on else ""
             msg = (
-                f"APPRENTICE={prof.state} ({prof.backend} at {prof.api_url}). "
-                "Surface inside `### ▪ Project State Ledger` (`**Apprentice**` field) — "
-                "start/load your local model or ask user confirmation before `apprentice_runtime(user_confirmed=True)`."
+                f"APPRENTICE={prof.state} ({prof.backend} at {prof.api_url}).{off_led} "
+                "Start/load your local model or ask user confirmation before `apprentice_runtime(user_confirmed=True)`."
             )
-            emitted_ledger = True
+            emitted_notice = True
         elif compacted:
-            bt = sess.get("by_tool") or {}
-            msg = (
-                f"APPRENTICE={ledger_line} [read:{bt.get('read', 0)} draft:{bt.get('draft', 0)} review:{bt.get('review', 0)}]{job_sfx}. "
-                f"[COMPACTION RE-SYNC] {_build_routing_hint(prof.tier, prof.max_slots)} "
-                "Always report these exact Session counts in `### ▪ Project State Ledger` (`**Apprentice**`)."
-            )
-            emitted_ledger = True
+            msg = f"APPRENTICE={ledger_line}{job_sfx}\n[COMPACTION RE-SYNC] {_build_routing_hint(prof.tier, prof.max_slots)}{led_sfx}"
+            emitted_notice = emitted_conv_ledger = True
         elif first_or_pending or cap_changed:
-            msg = (
-                f"APPRENTICE={ledger_line}{job_sfx}. {_build_routing_hint(prof.tier, prof.max_slots)} "
-                "Always include `**Apprentice**` inside `### ▪ Project State Ledger` from this Session line."
-            )
-            emitted_ledger = True
+            msg = f"APPRENTICE={ledger_line}{job_sfx}\n{_build_routing_hint(prof.tier, prof.max_slots)}{led_sfx}"
+            emitted_notice = emitted_conv_ledger = True
         elif newly_done:
             done_txt = ", ".join(f"{j['job_id']} ({j['kind']}:{j['status']})" for j in newly_done[:4])
-            prefix = f"APPRENTICE={ledger_line}. " if drift_due else ""
-            emitted_ledger = drift_due
+            prefix = f"APPRENTICE={ledger_line}\n" if drift_due else ""
+            emitted_notice = emitted_conv_ledger = drift_due
             msg = f"{prefix}[APPRENTICE READY] Uncollected sprint job(s) finished: {done_txt}. Call `apprentice_runtime(action='collect')` to retrieve."
             if second_eyes_due and delta["precommit_seen"] and not gpu_busy:
                 msg += (
@@ -391,36 +368,37 @@ def evaluate_hook_event(
                 code_files.clear()
             else:
                 r_hint = (
-                    "offload 1 file via `apprentice_read`"
+                    "offload via `apprentice_read(mode='auto')`"
                     if prof.tier == "S"
-                    else f"batch <= {prof.max_slots} files via `apprentice_read` (`async_job=True` for more)"
+                    else f"batch <= {prof.max_slots} files via `apprentice_read(mode='auto')` (`async_job=True` for more)"
                 )
                 hints = ([r_hint] if missed_reads >= 3 else []) + (
-                    ["offload >=80L standalone scripts/tests via `apprentice_draft(async_job=True)`"]
+                    ["offload >=60L tests/fixtures/scripts via `apprentice_draft(async_job=True)`"]
                     if missed_drafts >= 2
                     else []
                 )
                 parts = ([f"{missed_reads} wide (>=4KB, >90L) native reads"] if missed_reads >= 3 else []) + (
-                    [f"{missed_drafts} native >=80L standalone drafts"] if missed_drafts >= 2 else []
+                    [f"{missed_drafts} native >=60L standalone drafts"] if missed_drafts >= 2 else []
                 )
                 msg = f"[APPRENTICE NUDGE] {' & '.join(parts)} while ONLINE_READY (Tier {prof.tier}): {' and '.join(hints)}."
                 missed_reads = missed_drafts = 0
             ignored_nudges += 1
             inv_nudge = 0
         else:
-            msg = f"APPRENTICE={ledger_line}{job_sfx}. Keep >=4KB reads/drafts offloaded & surface Session counts in Ledger."
-            emitted_ledger = True
+            msg = f"APPRENTICE={ledger_line}{job_sfx}\nKeep >=4KB reads & >=60L drafts offloaded.{led_sfx}"
+            emitted_notice = emitted_conv_ledger = True
         if prof.state == "ONLINE_READY" and newly_done:
             announced_done.update(j["job_id"] for j in newly_done if j.get("job_id"))
         steps.append({"systemMessage": {"systemMessage": msg}})
-        if emitted_ledger:
+        if emitted_notice:
             last_notified_at, inv_since = now, 0
             if cur_step is not None:
                 last_step = int(cur_step)
+        if emitted_conv_ledger:
+            last_reported_ts = now
 
     _save_state(conv_id, {
-        "session_started_at": started_at, "window_started_at": window_started_at,
-        "cum_prompt_tok": cum_prompt_tok, "cum_avoided_prompt_tok": cum_avoided_prompt_tok,
+        "session_started_at": started_at, "last_reported_ts": last_reported_ts,
         "state": prof.state, "model_id": prof.model_id,
         "tier": prof.tier, "ctx": prof.context_length, "pending_notice": False, "pending_compaction": False,
         "last_notified_at": last_notified_at, "last_notified_step": last_step,
