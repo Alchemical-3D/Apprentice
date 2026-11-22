@@ -10,10 +10,12 @@ Handles:
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
 import sys
+import threading
 import time
 from dataclasses import asdict
 from pathlib import Path
@@ -45,8 +47,8 @@ def _hook_state_path(conv_id: str) -> Path:
 
 
 def _load_state(conv_id: str) -> dict[str, Any]:
-    p = _hook_state_path(conv_id)
     try:
+        p = _hook_state_path(conv_id)
         obj = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
         return obj if isinstance(obj, dict) else {}
     except (OSError, json.JSONDecodeError):
@@ -54,12 +56,17 @@ def _load_state(conv_id: str) -> dict[str, Any]:
 
 
 def _save_state(conv_id: str, data: dict[str, Any]) -> None:
-    p = _hook_state_path(conv_id)
+    tmp: Path | None = None
     try:
-        p.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-        os.chmod(p, 0o600)
+        p = _hook_state_path(conv_id)
+        tmp = p.with_name(f".{p.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        tmp.replace(p)
     except OSError:
-        pass
+        if tmp is not None:
+            with contextlib.suppress(OSError):
+                tmp.unlink()
 
 
 def _clean_arg(val: Any) -> str:

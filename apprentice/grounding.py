@@ -28,6 +28,7 @@ from .safety import is_path_within, safe_subprocess_cwd, strip_dot_slash
 
 FENCED_BLOCK_RE = re.compile(r"```(?:[a-zA-Z0-9_+-]*)\r?\n(.*?)```", re.DOTALL)
 _JSON_ESCAPE_FIX_RE = re.compile(r'\\(["\\/bfnrt]|u[0-9a-fA-F]{4}|.)')
+_QUOTE_PREFIX_RE = re.compile(r"^\s*(?:\d+:\s*)?(?:[+-](?![+-])\s*)?")
 SECRET_PATTERN_RE = re.compile(
     r"(?:"
     r"AKIA[0-9A-Z]{16}"
@@ -59,42 +60,32 @@ def _fix_invalid_json_escapes(text: str) -> str:
 
 
 def parse_structured_response(raw_text: str) -> dict[str, Any]:
-    """Parse structured JSON response from local model with graceful fallback."""
+    """Parse structured JSON response from local model with raw_decode & escape recovery."""
     txt = (raw_text or "").strip()
-    candidates: list[str] = []
-    for m in FENCED_BLOCK_RE.finditer(txt):
-        candidates.append(m.group(1).strip())
+    candidates = [m.group(1).strip() for m in FENCED_BLOCK_RE.finditer(txt)]
     candidates.append(txt)
+    brace_start, brace_end = txt.find("{"), txt.rfind("}")
+    if brace_start != -1:
+        if brace_end > brace_start:
+            candidates.append(txt[brace_start : brace_end + 1])
+        candidates.append(txt[brace_start:])
 
-    # Also try extracting outermost {...} object
-    brace_start = txt.find("{")
-    brace_end = txt.rfind("}")
-    if brace_start != -1 and brace_end > brace_start:
-        candidates.append(txt[brace_start : brace_end + 1])
-
-    for cand in candidates:
+    for cand in dict.fromkeys(candidates):
         if not cand.startswith("{"):
             continue
         for attempt_str, strict_flag in ((cand, True), (_fix_invalid_json_escapes(cand), False)):
             try:
-                obj = json.loads(attempt_str, strict=strict_flag)
+                obj, _ = json.JSONDecoder(strict=strict_flag).raw_decode(attempt_str)
             except json.JSONDecodeError:
                 continue
-            if isinstance(obj, dict):
+            if isinstance(obj, dict) and ("items" in obj or "summary" in obj or "open_questions" in obj):
                 return {
                     "parsed_json": True,
                     "summary": str(obj.get("summary") or "").strip(),
                     "items": obj.get("items") if isinstance(obj.get("items"), list) else [],
                     "open_questions": obj.get("open_questions") if isinstance(obj.get("open_questions"), list) else [],
                 }
-
-    return {
-        "parsed_json": False,
-        "summary": txt[:400],
-        "items": [],
-        "open_questions": [],
-        "raw_fallback": txt,
-    }
+    return {"parsed_json": False, "summary": txt[:400], "items": [], "open_questions": [], "raw_fallback": txt}
 
 
 def _build_source_index(
@@ -158,31 +149,21 @@ def _normalize_ws(text: str) -> str:
 
 
 def _quote_matches_in_order(
-    quote: str,
-    window_norm: str,
-    *,
-    strip_md_bold: bool = False,
-    normalize_quotes: bool = False,
+    quote: str, window_norm: str, *, strip_md_bold: bool = False, normalize_quotes: bool = False,
 ) -> tuple[bool, bool]:
     """Check exact contiguous match, or ordered verbatim match across `...` elided fragments."""
-    cleaned = re.sub(r"^\s*(?:\d+:\s*)?(?:[+-](?![+-])\s*)?", "", quote or "").strip()
-    q_norm = _normalize_ws(cleaned)
+    q_norm = _normalize_ws(_QUOTE_PREFIX_RE.sub("", quote or "").strip())
     if strip_md_bold:
-        q_norm = q_norm.replace("**", "")
-        window_norm = window_norm.replace("**", "")
+        q_norm, window_norm = q_norm.replace("**", ""), window_norm.replace("**", "")
     if normalize_quotes:
-        q_norm = q_norm.replace("'", '"')
-        window_norm = window_norm.replace("'", '"')
+        q_norm, window_norm = q_norm.replace("'", '"'), window_norm.replace("'", '"')
     if not q_norm:
         return False, False
     if q_norm in window_norm:
         return True, False
     if "..." in q_norm or "…" in q_norm:
         # Handle `( ... )` elided parameter lists & multi-line `...` joins strictly in order
-        parts = [
-            re.sub(r"^[):,\s]+", "", seg).strip(" (")
-            for seg in re.split(r"\.{3,}|…", q_norm)
-        ]
+        parts = [re.sub(r"^[):,\s]+", "", seg).strip(" (") for seg in re.split(r"\.{3,}|…", q_norm)]
         meaningful = [p for p in parts if len(p) >= 4]
         if meaningful:
             pos = 0
@@ -196,18 +177,13 @@ def _quote_matches_in_order(
 
 
 def verify_grounded_items(
-    items: list[Any],
-    *,
-    source_paths: list[Path],
-    repo_root: Path | None = None,
-    virtual_sources: dict[str, list[str]] | None = None,
+    items: list[Any], *, source_paths: list[Path], repo_root: Path | None = None, virtual_sources: dict[str, list[str]] | None = None,
 ) -> dict[str, Any]:
     """Deterministically verify line anchors and quotes in <1 ms pure Python (location only)."""
     t0 = time.perf_counter()
     by_suffix, by_basename = _build_source_index(source_paths, repo_root, virtual_sources)
     verified_items: list[dict[str, Any]] = []
-    verified_cnt = 0
-    flagged_cnt = 0
+    verified_cnt = flagged_cnt = 0
 
     for raw in items:
         if not isinstance(raw, dict):
@@ -215,23 +191,15 @@ def verify_grounded_items(
         f_raw = strip_dot_slash(str(raw.get("file") or ""))
         f_low = f_raw.lower()
         try:
-            s_ln = int(raw.get("start_line") or 0)
-            e_ln = int(raw.get("end_line") or s_ln)
+            s_ln, e_ln = int(raw.get("start_line") or 0), int(raw.get("end_line") or raw.get("start_line") or 0)
         except (TypeError, ValueError):
             s_ln, e_ln = 0, 0
-        quote = str(raw.get("quote") or "").strip()
-        finding = str(raw.get("finding") or "").strip()
-        severity = str(raw.get("severity") or "info").strip().lower()
-
+        quote, finding = str(raw.get("quote") or "").strip(), str(raw.get("finding") or "").strip()
         entry: dict[str, Any] = {
-            "file": f_raw,
-            "start_line": s_ln,
-            "end_line": e_ln,
-            "quote": redact_secrets(quote),
-            "finding": redact_secrets(finding),
-            "severity": severity,
-            "verified": False,
-            "verify_note": "",
+            "file": f_raw, "start_line": s_ln, "end_line": e_ln,
+            "quote": redact_secrets(quote), "finding": redact_secrets(finding),
+            "severity": str(raw.get("severity") or "info").strip().lower(),
+            "verified": False, "verify_note": "",
         }
 
         matched: tuple[str, list[str]] | None = None
@@ -247,40 +215,25 @@ def verify_grounded_items(
             elif len(cands) > 1:
                 entry["verify_note"] = f"AMBIGUOUS_BASENAME:{bn}"
 
+        fail_note = ""
         if matched is None:
-            if not entry["verify_note"]:
-                entry["verify_note"] = f"UNKNOWN_FILE:{f_raw}"
-            flagged_cnt += 1
-            verified_items.append(entry)
-            continue
-
-        canonical_rel, lines = matched
-        entry["file"] = canonical_rel
-        total = len(lines)
-
-        if s_ln < 1 or e_ln < s_ln or e_ln > total:
-            entry["verify_note"] = f"OUT_OF_BOUNDS:{s_ln}-{e_ln} (max={total})"
-            flagged_cnt += 1
-            verified_items.append(entry)
-            continue
-
-        span = e_ln - s_ln + 1
-        if span > 160 or (s_ln == 1 and e_ln == total and total > 40):
-            entry["verify_note"] = f"SPAN_TOO_WIDE:{s_ln}-{e_ln} ({span}L)"
-            flagged_cnt += 1
-            verified_items.append(entry)
-            continue
-
-        if not quote:
-            entry["verify_note"] = "NO_QUOTE"
-            flagged_cnt += 1
-            verified_items.append(entry)
-            continue
-
-        q_clean = re.sub(r"^\s*(?:\d+:\s*)?(?:[+-](?![+-])\s*)?", "", quote).strip()
-        q_norm = _normalize_ws(q_clean)
-        if len(q_norm) < 6 or (len(q_norm) < 8 and len(q_norm.split()) < 2):
-            entry["verify_note"] = "QUOTE_TOO_SHORT"
+            fail_note = entry["verify_note"] or f"UNKNOWN_FILE:{f_raw}"
+        else:
+            canonical_rel, lines = matched
+            entry["file"], total = canonical_rel, len(lines)
+            span = e_ln - s_ln + 1
+            q_clean = _QUOTE_PREFIX_RE.sub("", quote).strip()
+            q_norm = _normalize_ws(q_clean)
+            if s_ln < 1 or e_ln < s_ln or e_ln > total:
+                fail_note = f"OUT_OF_BOUNDS:{s_ln}-{e_ln} (max={total})"
+            elif span > 160 or (s_ln == 1 and e_ln == total and total > 40):
+                fail_note = f"SPAN_TOO_WIDE:{s_ln}-{e_ln} ({span}L)"
+            elif not quote:
+                fail_note = "NO_QUOTE"
+            elif len(q_norm) < 6 or (len(q_norm) < 8 and len(q_norm.split()) < 2):
+                fail_note = "QUOTE_TOO_SHORT"
+        if fail_note:
+            entry["verify_note"] = fail_note
             flagged_cnt += 1
             verified_items.append(entry)
             continue
@@ -288,32 +241,24 @@ def verify_grounded_items(
         window_text = _normalize_ws("\n".join(lines[s_ln - 1 : e_ln]))
         ok_win, was_elided = _quote_matches_in_order(quote, window_text)
         if ok_win:
-            entry["verified"] = True
-            entry["verify_note"] = "EXACT_ELIDED_SEGMENTS" if was_elided else "EXACT_ANCHOR_AND_QUOTE"
+            entry["verified"], entry["verify_note"] = True, ("EXACT_ELIDED_SEGMENTS" if was_elided else "EXACT_ANCHOR_AND_QUOTE")
         elif _quote_matches_in_order(quote, window_text, normalize_quotes=True)[0]:
-            entry["verified"] = True
-            entry["verify_note"] = "EXACT_QUOTE_STYLE_NORMALIZED"
+            entry["verified"], entry["verify_note"] = True, "EXACT_QUOTE_STYLE_NORMALIZED"
         elif canonical_rel.lower().endswith(".md") and _quote_matches_in_order(quote, window_text, strip_md_bold=True)[0]:
-            entry["verified"] = True
-            entry["verify_note"] = "EXACT_MD_EMPHASIS_NORMALIZED"
+            entry["verified"], entry["verify_note"] = True, "EXACT_MD_EMPHASIS_NORMALIZED"
         else:
             # Auto-snap within ±3 lines if the exact quote shifted slightly
-            lo = max(1, s_ln - 3)
-            hi = min(total, e_ln + 3)
+            lo, hi = max(1, s_ln - 3), min(total, e_ln + 3)
             wide_text = _normalize_ws("\n".join(lines[lo - 1 : hi]))
-            ok_wide = _quote_matches_in_order(quote, wide_text)[0] or _quote_matches_in_order(quote, wide_text, normalize_quotes=True)[0]
-            if ok_wide:
+            if _quote_matches_in_order(quote, wide_text)[0] or _quote_matches_in_order(quote, wide_text, normalize_quotes=True)[0]:
                 anchor_frag = _normalize_ws(re.split(r"\.{3,}|…", q_clean)[0]).replace("'", '"')[:24]
                 snapped_s, snapped_e = s_ln, e_ln
                 for idx in range(lo, hi + 1):
                     if anchor_frag and anchor_frag in _normalize_ws(lines[idx - 1]).replace("'", '"'):
-                        snapped_s = idx
-                        snapped_e = min(total, idx + (e_ln - s_ln))
+                        snapped_s, snapped_e = idx, min(total, idx + (e_ln - s_ln))
                         break
-                entry["start_line"] = snapped_s
-                entry["end_line"] = snapped_e
-                entry["verified"] = True
-                entry["verify_note"] = f"SNAPPED_QUOTE:{snapped_s}-{snapped_e}"
+                entry["start_line"], entry["end_line"] = snapped_s, snapped_e
+                entry["verified"], entry["verify_note"] = True, f"SNAPPED_QUOTE:{snapped_s}-{snapped_e}"
             else:
                 entry["verify_note"] = "QUOTE_MISMATCH"
 
@@ -324,12 +269,9 @@ def verify_grounded_items(
         verified_items.append(entry)
 
     total_checked = verified_cnt + flagged_cnt
-    pct: float | None = round(100.0 * verified_cnt / total_checked, 1) if total_checked > 0 else None
     return {
-        "items": verified_items,
-        "verified_count": verified_cnt,
-        "flagged_count": flagged_cnt,
-        "verified_pct": pct,
+        "items": verified_items, "verified_count": verified_cnt, "flagged_count": flagged_cnt,
+        "verified_pct": round(100.0 * verified_cnt / total_checked, 1) if total_checked > 0 else None,
         "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
     }
 
@@ -538,55 +480,23 @@ def run_deterministic_review_checks(
     hom_root = _resolve_optional_homunculus_root(repo_root)
     hom_oracles: dict[str, Any] = {"available": hom_root is not None}
 
+    def _run_oracle(args: list[str]) -> dict[str, Any]:
+        try:
+            proc = subprocess.run(args, cwd=safe_subprocess_cwd(repo_root), capture_output=True, text=True, timeout=20, check=False)
+            return {"ok": proc.returncode == 0, "returncode": proc.returncode, "tail": (proc.stdout + "\n" + proc.stderr).strip()[-600:]}
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            return {"ok": False, "error": str(exc)}
+
     if hom_root is not None:
         boundary_script = hom_root / "scripts" / "audit_data_boundary.py"
         if boundary_script.is_file():
-            try:
-                bp = subprocess.run(
-                    [sys.executable, "-B", str(boundary_script), "--repo", str(repo_root), "--worktree"],
-                    cwd=safe_subprocess_cwd(repo_root),
-                    capture_output=True,
-                    text=True,
-                    timeout=20,
-                    check=False,
-                )
-                hom_oracles["data_boundary"] = {
-                    "ok": bp.returncode == 0,
-                    "returncode": bp.returncode,
-                    "tail": (bp.stdout + "\n" + bp.stderr).strip()[-600:],
-                }
-            except (subprocess.TimeoutExpired, OSError) as exc:
-                hom_oracles["data_boundary"] = {"ok": False, "error": str(exc)}
-
+            hom_oracles["data_boundary"] = _run_oracle([sys.executable, "-B", str(boundary_script), "--repo", str(repo_root), "--worktree"])
         docs_script = hom_root / "skills" / "doc-and-card-studio" / "scripts" / "audit_repo_docs.py"
-        has_md = any(fp.suffix.lower() == ".md" for fp in target_files)
-        if docs_script.is_file() and has_md:
-            try:
-                dp = subprocess.run(
-                    [sys.executable, "-B", str(docs_script), str(repo_root), "--skip-image-check"],
-                    cwd=safe_subprocess_cwd(repo_root),
-                    capture_output=True,
-                    text=True,
-                    timeout=20,
-                    check=False,
-                )
-                hom_oracles["repo_docs"] = {
-                    "ok": dp.returncode == 0,
-                    "returncode": dp.returncode,
-                    "tail": (dp.stdout + "\n" + dp.stderr).strip()[-600:],
-                }
-            except (subprocess.TimeoutExpired, OSError) as exc:
-                hom_oracles["repo_docs"] = {"ok": False, "error": str(exc)}
+        if docs_script.is_file() and any(fp.suffix.lower() == ".md" for fp in target_files):
+            hom_oracles["repo_docs"] = _run_oracle([sys.executable, "-B", str(docs_script), str(repo_root), "--skip-image-check"])
 
-    cpu_ok = (
-        not py_errors
-        and not secret_hits
-        and hom_oracles.get("data_boundary", {}).get("ok", True)
-    )
+    cpu_ok = not py_errors and not secret_hits and hom_oracles.get("data_boundary", {}).get("ok", True)
     return {
-        "ok": cpu_ok,
-        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
-        "py_syntax_errors": py_errors,
-        "secret_hits": secret_hits,
-        "homunculus_oracles": hom_oracles,
+        "ok": cpu_ok, "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        "py_syntax_errors": py_errors, "secret_hits": secret_hits, "homunculus_oracles": hom_oracles,
     }

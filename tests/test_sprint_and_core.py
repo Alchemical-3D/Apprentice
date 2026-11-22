@@ -763,8 +763,10 @@ class TestSprintAndCore(unittest.TestCase):
             "open_questions": [],
         })
         seen_rev_usr: list[str] = []
-        def _fake_rev(profile, *, system_prompt, user_prompt, max_tokens, deep, timeout_s, workers=1):
+        seen_rev_rf: list[object] = []
+        def _fake_rev(profile, *, system_prompt, user_prompt, max_tokens, deep, timeout_s, workers=1, response_format=None):
             seen_rev_usr.append(user_prompt)
+            seen_rev_rf.append(response_format)
             return {"content": mix_payload, "finish_reason": "stop", "prompt_tokens": 350, "completion_tokens": 80, "elapsed_s": 0.1, "saw_thinking": False}
         with mock.patch.object(core_mod, "chat_completion", side_effect=_fake_rev):
             rv_f = run_review(repo=str(self.repo), files=["app.py"], include_git_diff=False, async_job=False, api_url=self.mock.api_url)
@@ -773,6 +775,8 @@ class TestSprintAndCore(unittest.TestCase):
         self.assertIn("[error]", rv_f["findings"][0])
         self.assertIn("[warn]", rv_f["findings"][1])
         self.assertLess(seen_rev_usr[0].index("CONTEXT & DIFF:"), seen_rev_usr[0].index("REVIEW FOCUS:"))
+        self.assertIsInstance(seen_rev_rf[0], dict)
+        self.assertEqual(seen_rev_rf[0]["json_schema"]["schema"]["properties"]["items"]["items"]["properties"]["severity"]["enum"], ["warn", "error"])
 
         # 7) runtime status exposes conversation_ledger
         st = run_runtime(action="status", api_url=self.mock.api_url)

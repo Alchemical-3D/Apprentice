@@ -40,12 +40,12 @@ class TestMcpAndHook(unittest.TestCase):
         total_params = sum(len((t["inputSchema"].get("properties") or {})) for t in TOOL_DEFINITIONS)
         self.assertLessEqual(total_params, 26, f"Schema parameter bloat detected: {total_params}")
 
-        # Enforce hard production code & instruction anti-bloat ceilings (temporary 5100L pre-cleanup cap)
+        # Enforce hard production code & instruction anti-bloat ceilings (post-cleanup 4800L cap)
         prod_lines = sum(
             len(p.read_text(encoding="utf-8").splitlines())
             for p in (REPO_ROOT / "apprentice").glob("*.py")
         )
-        self.assertLessEqual(prod_lines, 5100, f"Production code exceeded 5100L tripwire: {prod_lines}L")
+        self.assertLessEqual(prod_lines, 4800, f"Production code exceeded 4800L tripwire: {prod_lines}L")
         agents_bytes = (REPO_ROOT / "plugin" / "rules" / "AGENTS.md").stat().st_size
         skill_bytes = (REPO_ROOT / "plugin" / "skills" / "apprentice" / "SKILL.md").stat().st_size
         self.assertLessEqual(agents_bytes, 1800, f"AGENTS.md exceeded 1800B cap: {agents_bytes}B")
@@ -498,6 +498,20 @@ class TestMcpAndHook(unittest.TestCase):
             evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_wm", "initialNumSteps": 2}, api_url="http://127.0.0.1:1", now_override=7005.0)
             r_back = evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_wm", "initialNumSteps": 3}, api_url=srv.api_url, now_override=7010.0)
             self.assertIn("Since Last Report: +1 read · Net +500 tok", r_back["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            # Half A-2: atomic hook state write tolerates read-only APPRENTICE_CACHE_DIR without crashing
+            if os.name == "posix":
+                ro_dir = Path(self._tmp.name) / "ro_cache"
+                ro_dir.mkdir()
+                os.chmod(ro_dir, 0o500)
+                old_c = os.environ.get("APPRENTICE_CACHE_DIR")
+                os.environ["APPRENTICE_CACHE_DIR"] = str(ro_dir)
+                try:
+                    self.assertEqual(evaluate_hook_event({"hookEventName": "SessionStart", "conversationId": "c_ro"}), {})
+                finally:
+                    os.chmod(ro_dir, 0o700)
+                    if old_c is not None:
+                        os.environ["APPRENTICE_CACHE_DIR"] = old_c
         finally:
             srv.close()
 

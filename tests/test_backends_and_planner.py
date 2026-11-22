@@ -587,6 +587,18 @@ class TestBackendsAndPlanner(unittest.TestCase):
             self.assertTrue(any("ERROR boom" in x for x in sv["items"]))
             self.assertTrue(any("[x50]" in x for x in sv["items"]))
 
+            # Half A-1 catch: unit-suffixed numbers (12.5ms / 99.1ms) collapse cleanly while sha256 stays intact
+            lat_log = Path(td) / "latency.log"
+            lat_log.write_text(
+                "2026-11-21T10:00:01Z INFO req=deadbeef01 sha256=ok latency=12.5ms\n"
+                "2026-11-21 10:00:02.123 INFO req=CAFEBABE99 sha256=ok latency=99.1ms\n"
+                "2026-11-21T10:00:03Z INFO req=0123456789abcdef sha256=ok latency=0.25ms\n",
+                encoding="utf-8",
+            )
+            sv_lat = sieve_log_text(lat_log, repo_root=Path(td))
+            self.assertEqual(sv_lat["unique_shapes"], 1)
+            self.assertTrue(any("[x3]" in x for x in sv_lat["items"]))
+
             hunk = extract_surgical_hunk(p_py, 7, 9, max_lines=10)
             self.assertIn("7: def run(a, b):", hunk)
             self.assertEqual(extract_surgical_hunk(p_py, 1, 50, max_lines=10), "")
@@ -626,6 +638,41 @@ class TestBackendsAndPlanner(unittest.TestCase):
                 self.assertTrue(any(ph in x for x in ol_full["items"]), f"False collapse on {ph}")
             ol_nodoc = build_code_outline(rep_py, repo_root=Path(td), include_doc=False)
             self.assertTrue(any("tail_sentinel(flag)" in x and "Must stay visible." not in x for x in ol_nodoc["items"]))
+
+    def test_chat_completion_response_format_and_400_fallback(self) -> None:
+        from unittest import mock
+
+        prof = ModelProfile(
+            backend="lmstudio", api_url="http://127.0.0.1:1234/v1", state="ONLINE_READY",
+            model_id="qwen3.6-35b-a3b", context_length=49152, tier="M",
+            is_thinking_model=True, pp_tok_s=600.0, tg_tok_s=45.0, max_slots=2, allow_deep=True,
+        )
+        rf = {"type": "json_schema", "json_schema": {"name": "t", "strict": True, "schema": {"type": "object"}}}
+        seen: list[dict] = []
+
+        def _fake_http(_url, payload=None, **_kw):
+            seen.append(dict(payload or {}))
+            if "response_format" in (payload or {}) and len(seen) == 1:
+                raise RuntimeError("HTTP 400 from http://127.0.0.1:1234/v1/chat/completions: unsupported response_format")
+            if "reasoning_effort" in (payload or {}) and len(seen) == 2:
+                raise RuntimeError("HTTP 400 from http://127.0.0.1:1234/v1/chat/completions: unsupported reasoning_effort")
+            return {"choices": [{"message": {"content": '{"summary":"ok","items":[],"open_questions":[]}'}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 50, "completion_tokens": 20}}
+
+        with mock.patch("apprentice.backends.http_json", side_effect=_fake_http):
+            res = chat_completion(prof, system_prompt="sys", user_prompt="hi", max_tokens=256, deep=False, response_format=rf)
+            self.assertEqual(res["finish_reason"], "stop")
+            self.assertEqual(len(seen), 3)
+            self.assertIn("response_format", seen[0])
+            self.assertIn("reasoning_effort", seen[0])
+            self.assertNotIn("response_format", seen[1])
+            self.assertIn("reasoning_effort", seen[1])
+            self.assertNotIn("response_format", seen[2])
+            self.assertNotIn("reasoning_effort", seen[2])
+
+            seen.clear()
+            chat_completion(prof, system_prompt="sys", user_prompt="hi", max_tokens=256, deep=True, response_format=rf)
+            self.assertNotIn("response_format", seen[0])
+            self.assertEqual(seen[0].get("reasoning_effort"), "high")
 
 
 if __name__ == "__main__":

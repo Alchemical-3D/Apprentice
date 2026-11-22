@@ -32,15 +32,6 @@ SECRET_EXTENSIONS = frozenset({".pem", ".key", ".p12", ".pfx", ".kdbx"})
 SECRET_FILENAMES = frozenset(
     {".netrc", "_netrc", ".git-credentials", ".npmrc", ".pypirc", "mcp_config.json"}
 )
-SECRET_NAME_MARKERS = (
-    "secret",
-    "oauth",
-    "token",
-    "credential",
-    "private_key",
-    "local-identity",
-    "cloud-account",
-)
 SECRET_NAME_MARKER_RE = re.compile(
     r"(?:^|[^a-z0-9])(?:secrets?|oauth|tokens?|credentials?|private[_-]?key|local-identity|cloud-account)(?:$|[^a-z0-9])",
     re.IGNORECASE,

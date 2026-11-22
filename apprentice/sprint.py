@@ -10,6 +10,7 @@ Apprentice's 4 Core Goals:
 from __future__ import annotations
 
 import calendar
+import contextlib
 import json
 import os
 import statistics
@@ -100,26 +101,15 @@ class SprintManager:
     def _open_proc_lock_file() -> Any | None:
         """Open advisory GPU lock file (cache dir first, per-UID temp dir fallback; 0600, O_NOFOLLOW)."""
         candidates: list[Path] = []
-        try:
+        with contextlib.suppress(OSError):
             candidates.append(resolve_cache_dir() / "gpu_gate.lock")
-        except OSError:
-            pass
         tag = (
             str(os.getuid())
             if hasattr(os, "getuid")
-            else (
-                "".join(
-                    ch
-                    for ch in (os.environ.get("USERNAME") or os.environ.get("USER") or "user")
-                    if ch.isalnum() or ch in "._-"
-                )
-                or "user"
-            )
+            else ("".join(ch for ch in (os.environ.get("USERNAME") or os.environ.get("USER") or "user") if ch.isalnum() or ch in "._-") or "user")
         )
-        try:
+        with contextlib.suppress(OSError):
             candidates.append(Path(tempfile.gettempdir()) / f"apprentice_gpu_gate_{tag}.lock")
-        except OSError:
-            pass
 
         flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
         for path in candidates:
@@ -131,27 +121,19 @@ class SprintManager:
                 if hasattr(os, "getuid") and st.st_uid != os.getuid():
                     raise PermissionError("Lock file owned by another UID")
                 if os.name == "posix":
-                    try:
+                    with contextlib.suppress(OSError):
                         os.fchmod(fd, 0o600)
-                    except OSError:
-                        pass
-                fh = os.fdopen(fd, "r+b")
-                fd = None
+                fh, fd = os.fdopen(fd, "r+b"), None
                 if os.name == "nt" and st.st_size == 0:
                     fh.write(b"0")
                     fh.flush()
                 return fh
             except OSError:
-                if fh is not None:
-                    try:
+                with contextlib.suppress(OSError):
+                    if fh is not None:
                         fh.close()
-                    except OSError:
-                        pass
-                elif fd is not None:
-                    try:
+                    elif fd is not None:
                         os.close(fd)
-                    except OSError:
-                        pass
         return None
 
     def _acquire_proc_lock(self, deadline: float) -> bool:
@@ -173,19 +155,16 @@ class SprintManager:
                     time.sleep(min(0.05, max(0.005, rem)))
         except BaseException:
             if self._proc_lock_fd is not fh:
-                try:
+                with contextlib.suppress(OSError):
                     fh.close()
-                except OSError:
-                    pass
             raise
 
     def _release_proc_lock(self) -> None:
         fh, self._proc_lock_fd = self._proc_lock_fd, None
         if fh is not None:
             try:
-                self._flock_op(fh, unlock=True)
-            except OSError:
-                pass
+                with contextlib.suppress(OSError):
+                    self._flock_op(fh, unlock=True)
             finally:
                 fh.close()
 
@@ -590,58 +569,49 @@ def _fmt_tool_counts(by_tool: dict[str, int], *, plus: bool = False) -> str:
     return ", ".join(parts) if parts else ("0 calls" if not plus else "no new calls")
 
 
+def _ledger_head_and_net(profile_dict: dict[str, Any], metrics: dict[str, Any]) -> tuple[str, int, int]:
+    head = f"{profile_dict.get('state', 'OFFLINE')} ({profile_dict.get('model_id', 'none')}, Tier {profile_dict.get('tier', 'S')}, ctx={profile_dict.get('context_length', 0)})"
+    net = int(metrics.get("net_tokens_saved", metrics.get("cloud_tokens_saved_est", 0)) or 0)
+    wtok = int(metrics.get("weighted_tokens_saved", net) or 0)
+    return head, net, wtok
+
+
 def format_conversation_ledger(
-    profile_dict: dict[str, Any],
-    conv_metrics: dict[str, Any],
-    delta_metrics: dict[str, Any] | None = None,
+    profile_dict: dict[str, Any], conv_metrics: dict[str, Any], delta_metrics: dict[str, Any] | None = None,
 ) -> str:
     """Honest 2-line conversation-wide + since-last-report Ledger summary."""
-    state = profile_dict.get("state", "OFFLINE")
-    model = profile_dict.get("model_id", "none")
-    ctx = profile_dict.get("context_length", 0)
-    tier = profile_dict.get("tier", "S")
-    bt = conv_metrics.get("by_tool") or {}
-    net = int(conv_metrics.get("net_tokens_saved", conv_metrics.get("cloud_tokens_saved_est", 0)) or 0)
-    wtok = int(conv_metrics.get("weighted_tokens_saved", net) or 0)
+    head, net, wtok = _ledger_head_and_net(profile_dict, conv_metrics)
     vp = conv_metrics.get("verified_pct")
     anc = f" · Anchored {vp}%" if vp is not None else ""
     wt_sfx = f" ({wtok:+,} wtok)" if wtok != net else ""
-    tools_s = f" ({_fmt_tool_counts(bt)})" if conv_metrics.get("calls", 0) > 0 else ""
+    tools_s = f" ({_fmt_tool_counts(conv_metrics.get('by_tool') or {})})" if conv_metrics.get("calls", 0) > 0 else ""
     line1 = (
-        f"{state} ({model}, Tier {tier}, ctx={ctx}) | "
-        f"Conv: {conv_metrics.get('ok_calls', 0)} ok, {conv_metrics.get('partial_calls', 0)} partial, "
+        f"{head} | Conv: {conv_metrics.get('ok_calls', 0)} ok, {conv_metrics.get('partial_calls', 0)} partial, "
         f"{conv_metrics.get('error_calls', 0)} err{tools_s} · Net {net:+,} tok{wt_sfx}{anc}"
     )
     if delta_metrics is None:
         return line1
     if delta_metrics.get("calls", 0) == 0:
         return f"{line1}\nSince Last Report: no new Apprentice calls"
-    dbt = delta_metrics.get("by_tool") or {}
     dnet = int(delta_metrics.get("net_tokens_saved", 0) or 0)
     dwt = int(delta_metrics.get("weighted_tokens_saved", dnet) or 0)
     dwt_sfx = f" ({dwt:+,} wtok)" if dwt != dnet else ""
     dgpu = float(delta_metrics.get("gpu_elapsed_s", 0.0) or 0.0)
-    return f"{line1}\nSince Last Report: {_fmt_tool_counts(dbt, plus=True)} · Net {dnet:+,} tok{dwt_sfx} · {dgpu:.1f}s GPU"
+    return f"{line1}\nSince Last Report: {_fmt_tool_counts(delta_metrics.get('by_tool') or {}, plus=True)} · Net {dnet:+,} tok{dwt_sfx} · {dgpu:.1f}s GPU"
 
 
 def format_ledger_status_line(
-    profile_dict: dict[str, Any],
-    metrics: dict[str, Any],
-    *,
-    session_only: bool = False,
-    conv_ctx_saved_pct: float | None = None,
+    profile_dict: dict[str, Any], metrics: dict[str, Any], *, session_only: bool = False,
 ) -> str:
     """One-line human-readable status (honest net savings; session_only emits Session form)."""
-    state, model, ctx, tier = profile_dict.get("state", "OFFLINE"), profile_dict.get("model_id", "none"), profile_dict.get("context_length", 0), profile_dict.get("tier", "S")
-    net = int(metrics.get("net_tokens_saved", metrics.get("cloud_tokens_saved_est", 0)) or 0)
-    wtok = int(metrics.get("weighted_tokens_saved", net) or 0)
+    head, net, wtok = _ledger_head_and_net(profile_dict, metrics)
     err_c = metrics.get("error_calls", 0)
     net_pct = metrics.get("net_savings_pct") if metrics.get("net_savings_pct") is not None else metrics.get("offload_savings_pct")
     pct_val = f"{net_pct:.1f}% net" if (net_pct is not None and metrics.get("calls", 0) > 0) else ""
     if session_only:
         wt_sfx = f", {wtok:+,} wtok" if wtok != net else ""
         pct_sfx = f", {pct_val}" if pct_val else ""
-        return f"{state} ({model}, Tier {tier}, ctx={ctx}) | Session: {metrics.get('ok_calls', 0)} ok, {metrics.get('partial_calls', 0)} partial, {err_c} err (Net {net:+,} tok{wt_sfx}{pct_sfx})"
+        return f"{head} | Session: {metrics.get('ok_calls', 0)} ok, {metrics.get('partial_calls', 0)} partial, {err_c} err (Net {net:+,} tok{wt_sfx}{pct_sfx})"
     err_s, pct_s = (f" ({err_c} err)" if err_c else ""), (f" ({pct_val})" if pct_val else "")
     vp = metrics.get("verified_pct")
-    return f"{state} ({model}, Tier {tier}, ctx={ctx}) | Calls={metrics.get('calls', 0)}{err_s} · Net {net:+,} tok{pct_s} · Med={metrics.get('median_standard_s', 0.0)}s · Anchored={f'{vp}%' if vp is not None else 'n/a'}"
+    return f"{head} | Calls={metrics.get('calls', 0)}{err_s} · Net {net:+,} tok{pct_s} · Med={metrics.get('median_standard_s', 0.0)}s · Anchored={f'{vp}%' if vp is not None else 'n/a'}"

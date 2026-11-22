@@ -34,6 +34,13 @@ class TestGroundingAndOracles(unittest.TestCase):
         trunc = parse_structured_response('{"summary":"cut off')
         self.assertFalse(trunc["parsed_json"])
 
+        # Option A raw_decode: recovers valid structured JSON even when trailing prose includes `{...}`
+        trailing = parse_structured_response('{"summary":"ok","items":[],"open_questions":[]} Note: {ignored trailing brace}')
+        self.assertTrue(trailing["parsed_json"])
+        self.assertEqual(trailing["summary"], "ok")
+        non_schema_prefix = parse_structured_response('{"noise":1} trailing junk')
+        self.assertFalse(non_schema_prefix["parsed_json"])
+
     def test_posix_suffix_disambiguation_and_quote_snap(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             repo = Path(td)

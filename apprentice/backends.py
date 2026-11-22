@@ -11,6 +11,7 @@ Zero hardcoded model names, zero hardcoded GPU driver paths, and zero silent
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -148,18 +149,11 @@ _LOOPBACK_OPENER = urllib.request.build_opener(
 _PROFILE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
 
 
-def http_json(
-    url: str,
-    payload: dict[str, Any] | None = None,
-    *,
-    timeout_s: float = 5.0,
-) -> dict[str, Any]:
+def http_json(url: str, payload: dict[str, Any] | None = None, *, timeout_s: float = 5.0) -> dict[str, Any]:
     """Perform a loopback-only HTTP GET or POST bypassing env proxies and redirects."""
     validate_loopback_url(url)
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
-    headers = {"Accept": "application/json"}
-    if data is not None:
-        headers["Content-Type"] = "application/json"
+    headers = {"Accept": "application/json", **({"Content-Type": "application/json"} if data is not None else {})}
     req = urllib.request.Request(url, data=data, headers=headers, method="POST" if data is not None else "GET")
     try:
         with _LOOPBACK_OPENER.open(req, timeout=timeout_s) as resp:
@@ -169,15 +163,8 @@ def http_json(
         raise
     except urllib.error.HTTPError as exc:
         body = ""
-        try:
+        with contextlib.closing(exc), contextlib.suppress(Exception):
             body = exc.read().decode("utf-8", errors="replace")[:400]
-        except Exception:
-            pass
-        finally:
-            try:
-                exc.close()
-            except Exception:
-                pass
         raise RuntimeError(f"HTTP {exc.code} from {url}: {body}") from exc
     except Exception as exc:
         raise RuntimeError(f"Connection failed to {url}: {exc}") from exc
@@ -224,20 +211,10 @@ def _root_url(api_url: str) -> str:
 
 
 def _infer_backend_name(backend: str, api_url: str) -> str:
-    b = (backend or "").strip().lower()
-    if b and b != "auto":
-        return b
-    env_b = os.environ.get("APPRENTICE_BACKEND", "").strip().lower()
-    if env_b and env_b != "auto":
-        return env_b
-    port = urllib.parse.urlparse(api_url).port
-    if port == 11434:
-        return "ollama"
-    if port == 8080:
-        return "llamacpp"
-    if port == 1234:
-        return "lmstudio"
-    return "openai_compat"
+    for cand in ((backend or "").strip().lower(), os.environ.get("APPRENTICE_BACKEND", "").strip().lower()):
+        if cand and cand != "auto":
+            return cand
+    return {11434: "ollama", 8080: "llamacpp", 1234: "lmstudio"}.get(urllib.parse.urlparse(api_url).port, "openai_compat")
 
 
 _HW_FINGERPRINT_CACHE: str | None = None
@@ -281,12 +258,7 @@ def _build_runtime_sig(max_slots: int, meta: dict[str, Any] | None = None, hw_si
     return "|".join(segs)
 
 
-def _probe_single_endpoint(
-    backend: str,
-    api_url: str,
-    preferred_model: str | None,
-    timeout_s: float,
-) -> dict[str, Any]:
+def _probe_single_endpoint(backend: str, api_url: str, timeout_s: float) -> dict[str, Any]:
     """Probe one loopback backend for loaded models, context_length, and runtime facets."""
     v1_url = validate_loopback_url(api_url)
     if not v1_url.endswith("/v1"):
@@ -390,7 +362,7 @@ def discover_backend(
     probe_res: dict[str, Any] | None = None
 
     for cand_b, cand_url in candidates:
-        res = _probe_single_endpoint(cand_b, cand_url, pref_model, timeout_s=timeout_s)
+        res = _probe_single_endpoint(cand_b, cand_url, timeout_s=timeout_s)
         if res["reachable"]:
             chosen_backend, chosen_url = cand_b, res["api_url"]
             probe_res = res
@@ -495,18 +467,19 @@ def _persist_profile(profile: ModelProfile) -> None:
         _save_cached_profiles(all_cached)
 
 
+def _std_chunk_bounds(profile: ModelProfile) -> tuple[int, int]:
+    """Compute standard-mode (input_budget, default_chunk_cap) from live context and prefill speed."""
+    live_ctx = max(2048, profile.context_length)
+    max_out = min(2048, max(512 if live_ctx < 8192 else 1024, int(live_ctx * 0.18)))
+    in_budget = max(1024, live_ctx - max_out - max(512, int(live_ctx * 0.10)) - 320)
+    default_cap = in_budget if live_ctx <= 16384 else min(in_budget, max(2048, int(profile.pp_tok_s * 20)))
+    return in_budget, default_cap
+
+
 def update_profile_ema(
-    profile: ModelProfile,
-    *,
-    prompt_tokens: int,
-    completion_tokens: int,
-    elapsed_s: float,
-    saw_thinking: bool = False,
-    workers: int = 1,
-    deep: bool = False,
-    obs_pp_direct: float | None = None,
-    obs_tg_direct: float | None = None,
-    now: float | None = None,
+    profile: ModelProfile, *, prompt_tokens: int, completion_tokens: int, elapsed_s: float,
+    saw_thinking: bool = False, workers: int = 1, deep: bool = False,
+    obs_pp_direct: float | None = None, obs_tg_direct: float | None = None, now: float | None = None,
 ) -> ModelProfile:
     """Self-calibrate tg/pp speed and prefill-isolated deadband chunk cap without ping-pong."""
     if elapsed_s <= 0.1:
@@ -538,25 +511,17 @@ def update_profile_ema(
 
     # Prefill-isolated deadband servo (STANDARD only; Decode-Noise Gate holds cap when decode >= 60%)
     if not deep:
-        live_ctx = max(2048, profile.context_length)
-        max_out = min(2048, max(512 if live_ctx < 8192 else 1024, int(live_ctx * 0.18)))
-        in_budget = max(1024, live_ctx - max_out - max(512, int(live_ctx * 0.10)) - 320)
-        default_cap = in_budget if live_ctx <= 16384 else min(in_budget, max(2048, int(profile.pp_tok_s * 20)))
-
+        in_budget, default_cap = _std_chunk_bounds(profile)
         est_dec_s = completion_tokens / max(5.0, profile.tg_tok_s)
         obs_prefill_s = elapsed_s - est_dec_s
-        is_fast = (elapsed_s < 15.0) or (
-            prompt_tokens >= 1024 and elapsed_s < 25.0 and obs_prefill_s < 15.0
-        )
+        is_fast = (elapsed_s < 15.0) or (prompt_tokens >= 1024 and elapsed_s < 25.0 and obs_prefill_s < 15.0)
         if is_fast:
             profile.fast_streak += 1
             if profile.fast_streak >= 5:
-                profile.timeout_ceiling = 0
-                profile.timeout_ceiling_at = 0.0
+                profile.timeout_ceiling, profile.timeout_ceiling_at, profile.fast_streak = 0, 0.0, 0
                 if profile.safe_chunk_tokens > 0:
                     bumped = min(in_budget, int(profile.safe_chunk_tokens * 1.25))
                     profile.safe_chunk_tokens = 0 if bumped >= default_cap else bumped
-                profile.fast_streak = 0
         else:
             profile.fast_streak = 0
 
@@ -582,28 +547,20 @@ def update_profile_ema(
 
 
 def record_profile_timeout(
-    profile: ModelProfile,
-    *,
-    prompt_tokens: int,
-    elapsed_s: float = 60.0,
-    workers: int = 1,
-    now: float | None = None,
+    profile: ModelProfile, *, prompt_tokens: int, elapsed_s: float = 60.0, workers: int = 1, now: float | None = None,
 ) -> ModelProfile:
     """Staged timeout backoff: preserves --parallel 2 on oversized timeouts; steps down on slot contention."""
     ts = now if now is not None else time.time()
     profile.fast_streak = 0
-    live_ctx = max(2048, profile.context_length)
-    max_out = min(2048, max(512 if live_ctx < 8192 else 1024, int(live_ctx * 0.18)))
-    in_budget = max(1024, live_ctx - max_out - max(512, int(live_ctx * 0.10)) - 320)
-    cur_cap = profile.safe_chunk_tokens or (in_budget if live_ctx <= 16384 else min(in_budget, max(2048, int(profile.pp_tok_s * 20))))
+    _in_budget, default_cap = _std_chunk_bounds(profile)
+    cur_cap = profile.safe_chunk_tokens or default_cap
 
     if workers > 1:
         recent = [t for t in (profile.recent_conc_timeouts or []) if (ts - t) <= 600.0]
         recent.append(ts)
         profile.recent_conc_timeouts = recent
         if prompt_tokens <= int(0.75 * cur_cap) or len(recent) >= 2:
-            profile.effective_slots = 1
-            profile.slot_stepdown_at = ts
+            profile.effective_slots, profile.slot_stepdown_at = 1, ts
             if prompt_tokens <= int(0.75 * cur_cap):
                 _persist_profile(profile)
                 return profile
@@ -618,16 +575,9 @@ def record_profile_timeout(
 
 
 def chat_completion(
-    profile: ModelProfile,
-    *,
-    system_prompt: str,
-    user_prompt: str,
-    max_tokens: int,
-    deep: bool = False,
-    temperature: float = 0.1,
-    timeout_s: float = 120.0,
-    workers: int = 1,
-    expected_prompt_tokens: int = 0,
+    profile: ModelProfile, *, system_prompt: str, user_prompt: str, max_tokens: int,
+    deep: bool = False, temperature: float = 0.1, timeout_s: float = 120.0,
+    workers: int = 1, response_format: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Execute one OpenAI-compatible chat completion and self-calibrate EMA speed."""
     if profile.state != "ONLINE_READY":
@@ -635,39 +585,40 @@ def chat_completion(
 
     body: dict[str, Any] = {
         "model": profile.model_id,
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
-        "max_tokens": int(max_tokens),
-        "temperature": float(temperature),
-        "stream": False,
+        "messages": [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
+        "max_tokens": int(max_tokens), "temperature": float(temperature), "stream": False,
     }
     if profile.is_thinking_model:
         body["reasoning_effort"] = "high" if deep else "none"
+    if response_format is not None and not deep:
+        body["response_format"] = response_format
 
     t0 = time.perf_counter()
-    try:
-        raw = http_json(f"{profile.api_url}/chat/completions", payload=body, timeout_s=timeout_s)
-    except RuntimeError as exc:
-        # Gracefully retry once without reasoning_effort if a backend rejects the field
-        if "HTTP 400" in str(exc) and "reasoning_effort" in body:
-            body.pop("reasoning_effort", None)
+    raw: dict[str, Any] = {}
+    for _ in range(3):
+        try:
             raw = http_json(f"{profile.api_url}/chat/completions", payload=body, timeout_s=timeout_s)
-        else:
-            raise
+            break
+        except RuntimeError as exc:
+            err_s = str(exc)
+            if "HTTP 400" not in err_s:
+                raise
+            # Gracefully strip unsupported OpenAI extension fields if a legacy server rejects them
+            if "response_format" in body and ("response_format" in err_s or "schema" in err_s or "reasoning_effort" not in body):
+                body.pop("response_format", None)
+            elif "reasoning_effort" in body:
+                body.pop("reasoning_effort", None)
+            else:
+                raise
     elapsed_s = round(time.perf_counter() - t0, 3)
 
     choices = raw.get("choices") or []
     msg = (choices[0].get("message") or {}) if choices else {}
-    content = str(msg.get("content") or "")
-    reasoning = str(msg.get("reasoning_content") or "")
+    content, reasoning = str(msg.get("content") or ""), str(msg.get("reasoning_content") or "")
     finish_reason = str((choices[0].get("finish_reason") if choices else None) or "unknown")
     usage = raw.get("usage") or {}
     r_tok = int(((usage.get("completion_tokens_details") or {}).get("reasoning_tokens")) or 0)
     saw_think = bool(reasoning) or ("<think>" in content) or r_tok > 0
-
-    # Strip <think>...</think> wrappers if a server leaks them into content
     if "<think>" in content and "</think>" in content:
         content = re.sub(r"<think>.*?</think>", "", content, flags=re.DOTALL).strip()
 
@@ -675,28 +626,22 @@ def chat_completion(
     obs_pp_direct = float(timings["prompt_per_second"]) if isinstance(timings.get("prompt_per_second"), (int, float)) and timings["prompt_per_second"] > 0 else None
     obs_tg_direct = float(timings["predicted_per_second"]) if isinstance(timings.get("predicted_per_second"), (int, float)) and timings["predicted_per_second"] > 0 else None
 
-    p_tok = int(usage.get("prompt_tokens") or 0)
-    c_tok = int(usage.get("completion_tokens") or 0)
+    p_tok, c_tok = int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0)
     sent_bytes = len((system_prompt + user_prompt).encode("utf-8", errors="ignore"))
-    lower_bound = expected_prompt_tokens or max(0, int(sent_bytes / 4.2))
+    lower_bound = max(0, int(sent_bytes / 4.2))
     ctx_trunc = bool(lower_bound >= 2048 and p_tok > 0 and p_tok < int(lower_bound * 0.60))
     if p_tok >= 500 and sent_bytes > 0 and not ctx_trunc:
         obs_bpt = max(2.2, min(4.5, sent_bytes / p_tok))
         profile.bytes_per_token = round(0.75 * profile.bytes_per_token + 0.25 * obs_bpt, 2)
     if p_tok > 0 and c_tok > 0 and not ctx_trunc:
         update_profile_ema(
-            profile, prompt_tokens=p_tok, completion_tokens=c_tok,
-            elapsed_s=elapsed_s, saw_thinking=saw_think, workers=workers, deep=deep,
-            obs_pp_direct=obs_pp_direct, obs_tg_direct=obs_tg_direct,
+            profile, prompt_tokens=p_tok, completion_tokens=c_tok, elapsed_s=elapsed_s,
+            saw_thinking=saw_think, workers=workers, deep=deep, obs_pp_direct=obs_pp_direct, obs_tg_direct=obs_tg_direct,
         )
 
     return {
-        "content": content.strip(),
-        "finish_reason": finish_reason,
-        "prompt_tokens": p_tok,
-        "completion_tokens": c_tok,
-        "elapsed_s": elapsed_s,
-        "saw_thinking": saw_think,
+        "content": content.strip(), "finish_reason": finish_reason, "prompt_tokens": p_tok,
+        "completion_tokens": c_tok, "elapsed_s": elapsed_s, "saw_thinking": saw_think,
         "context_truncated_by_server": ctx_trunc,
     }
 
@@ -706,28 +651,16 @@ def calibrate_profile(profile: ModelProfile) -> dict[str, Any]:
     if profile.state != "ONLINE_READY":
         return {"ok": False, "error": f"Backend is {profile.state}", "profile": asdict(profile)}
     seeds = TIER_SEED_DEFAULTS.get(profile.tier, TIER_SEED_DEFAULTS["M"])
-    profile.pp_tok_s = float(seeds["pp_tok_s"])
-    profile.tg_tok_s = float(seeds["tg_tok_s"])
-    profile.samples = 0
-    profile.safe_chunk_tokens = 0
-    profile.timeout_ceiling = 0
-    profile.timeout_ceiling_at = 0.0
-    profile.effective_slots = profile.max_slots
-    profile.slot_stepdown_at = 0.0
+    profile.pp_tok_s, profile.tg_tok_s, profile.samples = float(seeds["pp_tok_s"]), float(seeds["tg_tok_s"]), 0
+    profile.safe_chunk_tokens, profile.timeout_ceiling, profile.timeout_ceiling_at = 0, 0, 0.0
+    profile.effective_slots, profile.slot_stepdown_at = profile.max_slots, 0.0
     res = chat_completion(
         profile,
         system_prompt="Reply concisely with a JSON list of integers and nothing else.",
         user_prompt="Output integers 1 through 50 as a compact JSON array with all 50 integers and no ellipsis.",
-        max_tokens=192,
-        deep=False,
-        timeout_s=30.0,
+        max_tokens=192, deep=False, timeout_s=30.0,
     )
-    return {
-        "ok": True,
-        "elapsed_s": res["elapsed_s"],
-        "completion_tokens": res["completion_tokens"],
-        "profile": asdict(profile),
-    }
+    return {"ok": True, "elapsed_s": res["elapsed_s"], "completion_tokens": res["completion_tokens"], "profile": asdict(profile)}
 
 
 def run_lifecycle_action(
