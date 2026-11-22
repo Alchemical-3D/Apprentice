@@ -674,6 +674,152 @@ class TestBackendsAndPlanner(unittest.TestCase):
             self.assertNotIn("response_format", seen[0])
             self.assertEqual(seen[0].get("reasoning_effort"), "high")
 
+    def test_step2b_v1_capability_discovery_cache_merge_and_reasoning_tags(self) -> None:
+        """Step 2B: /api/v1/models capability + parallel slots, non-poisoning cache merge, and portable reasoning extraction."""
+        from unittest import mock
+        import apprentice.backends as bk
+
+        # 1) /api/v1/models exposes reasoning=True + parallel=2 on custom-named model (zero regex dependence)
+        #    and skips embedding models; also overrides false-positive qwen3 name when capabilities.reasoning is absent
+        v1_payload = {
+            "models": [
+                {
+                    "type": "embedding", "key": "nomic-embed",
+                    "loaded_instances": [{"id": "nomic-embed", "config": {"context_length": 2048}}],
+                },
+                {
+                    "type": "llm", "key": "custom-quant-26b", "quantization": {"name": "IQ4_NL"},
+                    "loaded_instances": [{"id": "custom-quant-26b", "config": {"context_length": 49152, "parallel": 1}}],
+                    "capabilities": {"reasoning": {"allowed_options": ["off", "on"], "default": "on"}},
+                },
+                {
+                    "type": "llm", "key": "qwen3-coder-30b-a3b-instruct", "quantization": {"name": "Q4_K_M"},
+                    "loaded_instances": [{"id": "qwen3-coder-30b-a3b-instruct", "config": {"context_length": 49152, "parallel": 2}}],
+                    "capabilities": {"vision": False, "trained_for_tool_use": True},
+                },
+            ]
+        }
+        with mock.patch("apprentice.backends.http_json", return_value=v1_payload):
+            p1 = discover_backend(api_url="http://127.0.0.1:1234/v1")
+            self.assertEqual(p1.state, "ONLINE_READY")
+            self.assertEqual(p1.model_id, "custom-quant-26b")
+            self.assertTrue(p1.is_thinking_model)
+            self.assertEqual(p1.max_slots, 1)  # Honored live config.parallel=1 over Tier M default 2
+            self.assertIn("sslots=1", p1.runtime_sig)
+
+            # Seed stale cache with is_thinking_model=False -> authoritative v1 capability MUST still win
+            bk._persist_profile(ModelProfile(**{**p1.__dict__, "is_thinking_model": False}))
+            p1_reload = discover_backend(api_url="http://127.0.0.1:1234/v1")
+            self.assertTrue(p1_reload.is_thinking_model)
+
+            # Non-thinking Qwen3-Coder-Instruct MUST get is_thinking_model=False via v1 capabilities (overrides regex & stale True cache!)
+            with mock.patch.dict(os.environ, {"APPRENTICE_MODEL": "qwen3-coder-30b-a3b-instruct"}):
+                p2 = discover_backend(api_url="http://127.0.0.1:1234/v1")
+                self.assertEqual(p2.model_id, "qwen3-coder-30b-a3b-instruct")
+                self.assertFalse(p2.is_thinking_model)
+                self.assertEqual(p2.max_slots, 2)
+                bk._persist_profile(ModelProfile(**{**p2.__dict__, "is_thinking_model": True}))
+                self.assertFalse(discover_backend(api_url="http://127.0.0.1:1234/v1").is_thinking_model)
+
+        # 2) Fallback backends (/api/ps on Ollama): expanded THINKING_HINT_RE matches gemma-4/glm-4.7/nemotron-3
+        #    AND stale cached False never erases an updated heuristic match
+        srv = _MockBackendServer("ollama", "gemma-4-26b-a4b-it", 49152)
+        try:
+            p_ol = discover_backend(api_url=srv.api_url)
+            self.assertTrue(p_ol.is_thinking_model)
+            bk._persist_profile(ModelProfile(**{**p_ol.__dict__, "is_thinking_model": False}))
+            p_ol2 = discover_backend(api_url=srv.api_url)
+            self.assertTrue(p_ol2.is_thinking_model)
+        finally:
+            srv.close()
+
+        # 3) Portable chat_completion extracts msg["reasoning"] AND strips Gemma 4 `<|thought|>...<|thought|>`
+        prof = ModelProfile(
+            backend="llamacpp", api_url="http://127.0.0.1:8080/v1", state="ONLINE_READY",
+            model_id="gemma-4-26b-a4b-it", context_length=49152, tier="M",
+            is_thinking_model=True, pp_tok_s=1000.0, tg_tok_s=65.0, max_slots=2, allow_deep=True,
+        )
+        with mock.patch(
+            "apprentice.backends.http_json",
+            return_value={
+                "choices": [{"message": {"content": "<|thought|>step by step<|thought|>400", "reasoning": ""}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 50, "completion_tokens": 20},
+            },
+        ):
+            r_tag = chat_completion(prof, system_prompt="sys", user_prompt="q", max_tokens=128, deep=True)
+            self.assertTrue(r_tag["saw_thinking"])
+            self.assertEqual(r_tag["content"], "400")
+
+        with mock.patch(
+            "apprentice.backends.http_json",
+            return_value={
+                "choices": [{"message": {"content": "400", "reasoning": "computed 391 + 9"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 50, "completion_tokens": 20},
+            },
+        ):
+            r_alt = chat_completion(prof, system_prompt="sys", user_prompt="q", max_tokens=128, deep=True)
+            self.assertTrue(r_alt["saw_thinking"])
+            self.assertEqual(r_alt["content"], "400")
+
+    def test_step2d1_unified_kv_multi_slot_slew_guard_and_fit_bpt_splitter(self) -> None:
+        now = 4000.0
+        # 1) Cross-scale unified-KV invariant (4K forced 2-slot -> 131K 3-slot): worst combined KV NEVER exceeds ctx
+        cases = [
+            ("qwen3-1.7b", 4096, "S", 2, 300.0, 45.0, 2.9),
+            ("qwen3-4b", 8192, "S", 1, 120.0, 14.0, 3.0),
+            ("gemma-4-12b-it", 16384, "M", 2, 1800.0, 65.0, 2.65),
+            ("qwen3-14b", 32768, "M", 2, 2400.0, 60.0, 2.85),
+            ("gemma-4-26b-a4b-it", 49152, "M", 2, 2500.0, 65.0, 2.68),
+            ("qwen3.6-35b-a3b", 49152, "M", 2, 200.0, 15.0, 2.96),
+            ("nemotron-3-nano-30b", 65536, "L", 3, 1800.0, 50.0, 2.80),
+            ("llama-3.3-70b", 131072, "L", 3, 1200.0, 30.0, 3.05),
+        ]
+        for mid, ctx, tier, slots, pp, tg, bpt in cases:
+            p = ModelProfile("lmstudio", "http://127.0.0.1:1234/v1", "ONLINE_READY", mid, ctx, tier, True, pp, tg, slots, tier != "S", effective_slots=slots, bytes_per_token=bpt)
+            max_out, in_b, _margin = compute_context_budgets(p, deep=False)
+            payload_b = max(768, in_b - 128)
+            cap_m = compute_effective_chunk_cap(p, input_budget=payload_b, deep=False, multi_slot=(slots > 1), now=now)
+            fit_bpt = max(2.4, min(3.4, bpt * 0.90))
+            worst_combined = (int(cap_m * (fit_bpt / bpt)) + max_out + 320 + 128) * slots
+            self.assertLessEqual(worst_combined, ctx, f"Unified-KV overflow for {mid} ctx={ctx} slots={slots}: {worst_combined}")
+            if slots == 1:
+                self.assertEqual(cap_m, compute_effective_chunk_cap(p, input_budget=payload_b, deep=False, multi_slot=False, now=now))
+
+        # 2) Outer parallel multi_slot=True splits 62KB payload under kv_slot_cap while single-task runs 1 shot; fit_bpt applied inside splitter
+        p49 = ModelProfile("lmstudio", "http://127.0.0.1:1234/v1", "ONLINE_READY", "gemma-4-26b-a4b-it", 49152, "M", True, 2500.0, 65.0, 2, True, effective_slots=2, bytes_per_token=2.68)
+        f_big = Path(self._tmp.name) / "large_mod.py"
+        f_big.write_text("\n".join(f"def fn_{i:04d}(alpha, beta): return alpha * {i} + beta  # payload line" for i in range(950)) + "\n", encoding="utf-8")
+        plan_single = build_execution_plan(p49, prompt="map", context_items=[(f_big, None)], deep=False, multi_slot=False)
+        plan_parallel = build_execution_plan(p49, prompt="map", context_items=[(f_big, None)], deep=False, multi_slot=True)
+        self.assertTrue(plan_single.allowed and len(plan_single.chunks) == 1)
+        self.assertTrue(plan_parallel.allowed and len(plan_parallel.chunks) >= 2)
+        for ch in plan_parallel.chunks:
+            self.assertLessEqual(ch.est_tokens, 20000)
+
+        # 3) D2 fast-GPU 1.5s prefill learning, 2.5x slow-CPU cache-spike slew guard, workers>1 upward-only lower bound,
+        #    and safe_chunk_tokens stays 0 (never shadows growing default_cap)
+        p_slow = ModelProfile("lmstudio", "http://127.0.0.1:1234/v1", "ONLINE_READY", "qwen3.6-35b-a3b", 49152, "M", True, 200.0, 15.0, 2, True, samples=5, effective_slots=2)
+        update_profile_ema(p_slow, prompt_tokens=10000, completion_tokens=150, elapsed_s=11.6, workers=1, deep=False, now=now)
+        self.assertLessEqual(p_slow.pp_tok_s, 300.0)  # 6250 tok/s KV-cache spike damped by 2.5x slew guard
+        # Contended workers=2 slower than current pp_tok_s must NEVER reduce pp_tok_s or touch tg_tok_s
+        prev_pp, prev_tg = p_slow.pp_tok_s, p_slow.tg_tok_s
+        update_profile_ema(p_slow, prompt_tokens=8000, completion_tokens=150, elapsed_s=60.0, workers=2, deep=False, now=now + 10)
+        self.assertEqual(p_slow.pp_tok_s, prev_pp)
+        self.assertEqual(p_slow.tg_tok_s, prev_tg)
+
+        # Fast cold GPU (seed=600): workers=2 fast chunk ratchets pp_tok_s UP without touching tg_tok_s,
+        # and workers=1 fast read learns pp_tok_s >= 1.5s prefill WITHOUT stamping safe_chunk_tokens
+        p_fast = ModelProfile("lmstudio", "http://127.0.0.1:1234/v1", "ONLINE_READY", "gemma-4-26b-a4b-it", 49152, "M", True, 600.0, 35.0, 2, True, samples=0, effective_slots=2)
+        update_profile_ema(p_fast, prompt_tokens=8000, completion_tokens=120, elapsed_s=6.0, workers=2, deep=False, now=now)
+        self.assertGreater(p_fast.pp_tok_s, 800.0)
+        self.assertEqual(p_fast.tg_tok_s, 35.0)
+        update_profile_ema(p_fast, prompt_tokens=10000, completion_tokens=180, elapsed_s=6.0, workers=1, deep=False, now=now + 5)
+        self.assertGreater(p_fast.pp_tok_s, 1100.0)
+        self.assertEqual(p_fast.safe_chunk_tokens, 0)  # Never shadows growing default_cap!
+        # Direct server timing above old 4000 ceiling works up to 12000
+        update_profile_ema(p_fast, prompt_tokens=500, completion_tokens=40, elapsed_s=1.0, obs_pp_direct=8000.0, workers=1, deep=False, now=now + 10)
+        self.assertGreater(p_fast.pp_tok_s, 3000.0)
+
 
 if __name__ == "__main__":
     unittest.main()

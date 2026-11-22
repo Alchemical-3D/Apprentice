@@ -45,7 +45,11 @@ TIER_SEED_DEFAULTS: dict[str, dict[str, Any]] = {
 
 PARAM_SIZE_RE = re.compile(r"(?:^|[-_/:@])(\d+(?:\.\d+)?)b(?=$|[-_/:@.]|[-_]a\d)", re.IGNORECASE)
 ACTIVE_MOE_RE = re.compile(r"-a(\d+(?:\.\d+)?)b(?=$|[-_/:@.])", re.IGNORECASE)
-THINKING_HINT_RE = re.compile(r"(?:qwen3|deepseek-r1|\bqwq\b|\br1\b|thinking|reasoner)", re.IGNORECASE)
+THINKING_HINT_RE = re.compile(
+    r"(?:qwen3|gemma-?4|glm-?4\.[567]|nemotron-?3|gpt-?oss|deepseek-r1|\bqwq\b|\br1\b|thinking|reasoner)",
+    re.IGNORECASE,
+)
+_THINK_BLOCK_RE = re.compile(r"<think>.*?</think>|<\|thought\|>.*?<\|thought\|>", re.DOTALL)
 
 
 @dataclass
@@ -268,6 +272,44 @@ def _probe_single_endpoint(backend: str, api_url: str, timeout_s: float) -> dict
     meta_by_id: dict[str, dict[str, Any]] = {}
 
     if backend in {"lmstudio", "openai_compat"}:
+        # Prefer LM Studio /api/v1/models (exposes exact capabilities.reasoning & loaded config.parallel)
+        try:
+            v1_data = http_json(f"{root}/api/v1/models", timeout_s=timeout_s)
+            if isinstance(v1_data, dict) and isinstance(v1_data.get("models"), list):
+                for row in v1_data["models"]:
+                    if not isinstance(row, dict) or str(row.get("type") or "llm").lower() != "llm":
+                        continue
+                    q_obj = row.get("quantization")
+                    q_name = str(q_obj.get("name") or "") if isinstance(q_obj, dict) else str(q_obj or "")
+                    caps = row.get("capabilities")
+                    has_r: bool | None = None
+                    if isinstance(caps, dict):
+                        rcap = caps.get("reasoning")
+                        opts = rcap.get("allowed_options") if isinstance(rcap, dict) else None
+                        has_r = any(str(o).lower() not in {"", "off", "none", "false"} for o in opts) if isinstance(opts, list) else bool(rcap)
+                    for inst in row.get("loaded_instances") or []:
+                        if not isinstance(inst, dict):
+                            continue
+                        mid = str(inst.get("id") or row.get("key") or "")
+                        if not mid:
+                            continue
+                        icfg = inst.get("config") if isinstance(inst.get("config"), dict) else {}
+                        ctx = icfg.get("context_length") or row.get("max_context_length")
+                        loaded.append((mid, int(ctx) if ctx else None))
+                        m_info: dict[str, Any] = {}
+                        if q_name:
+                            m_info["quantization"] = q_name
+                        if isinstance(icfg.get("parallel"), int) and icfg["parallel"] > 0:
+                            m_info["server_slots"] = int(icfg["parallel"])
+                        if has_r is not None:
+                            m_info["has_reasoning"] = has_r
+                        if m_info:
+                            meta_by_id[mid] = m_info
+                return {"reachable": True, "loaded": loaded, "meta": meta_by_id, "api_url": v1_url, "error": None}
+        except RuntimeError as exc:
+            if "HTTP 404" not in str(exc) and "HTTP 405" not in str(exc) and backend == "lmstudio":
+                return {"reachable": False, "loaded": [], "meta": {}, "api_url": v1_url, "error": str(exc)}
+
         try:
             data = http_json(f"{root}/api/v0/models", timeout_s=timeout_s)
             for row in data.get("data") or []:
@@ -402,12 +444,13 @@ def discover_backend(
     live_ctx = int(selected_ctx or env_ctx or 8192)
     tier = classify_capability_tier(selected_id, live_ctx)
     seeds = TIER_SEED_DEFAULTS[tier]
-    is_think = bool(THINKING_HINT_RE.search(selected_id))
     env_slots = int(os.environ.get("APPRENTICE_SLOTS", "0") or "0")
     max_slots = max(1, min(4, env_slots)) if env_slots > 0 else int(seeds["max_slots"])
     sel_meta = (probe_res.get("meta") or {}).get(selected_id)
     if sel_meta and isinstance(sel_meta.get("server_slots"), int) and sel_meta["server_slots"] > 0:
         max_slots = min(max_slots, int(sel_meta["server_slots"]))
+    has_explicit_reasoning = isinstance(sel_meta, dict) and isinstance(sel_meta.get("has_reasoning"), bool)
+    is_think = bool(sel_meta["has_reasoning"]) if has_explicit_reasoning else bool(THINKING_HINT_RE.search(selected_id))
 
     runtime_sig = _build_runtime_sig(max_slots, sel_meta)
     prof = ModelProfile(
@@ -431,8 +474,8 @@ def discover_backend(
         if isinstance(cached.get("bytes_per_token"), (int, float)) and 2.0 <= float(cached["bytes_per_token"]) <= 5.0:
             prof.bytes_per_token = round(float(cached["bytes_per_token"]), 2)
         prof.samples = int(cached.get("samples") or 0)
-        if "is_thinking_model" in cached:
-            prof.is_thinking_model = bool(cached["is_thinking_model"])
+        if "is_thinking_model" in cached and not has_explicit_reasoning:
+            prof.is_thinking_model = bool(prof.is_thinking_model or cached["is_thinking_model"])
         prof.safe_chunk_tokens = int(cached.get("safe_chunk_tokens") or 0)
         prof.timeout_ceiling = int(cached.get("timeout_ceiling") or 0)
         prof.timeout_ceiling_at = float(cached.get("timeout_ceiling_at") or 0.0)
@@ -488,6 +531,16 @@ def update_profile_ema(
     if saw_thinking:
         profile.is_thinking_model = True
     if workers > 1:
+        # Concurrent prefill is a strict lower bound on single-worker speed (upward-only; never touch tg/cap).
+        if not deep:
+            est_dec_s = completion_tokens / max(5.0, profile.tg_tok_s)
+            obs_prefill_s = elapsed_s - est_dec_s
+            raw_pp = float(obs_pp_direct) if (obs_pp_direct and obs_pp_direct > 0) else (
+                prompt_tokens / obs_prefill_s if (prompt_tokens >= 6000 and obs_prefill_s >= 1.5 and est_dec_s < elapsed_s * 0.78) else 0.0
+            )
+            if raw_pp > profile.pp_tok_s:
+                ceil = 12000.0 if (obs_pp_direct and obs_pp_direct > 0) else min(12000.0, max(250.0, profile.pp_tok_s * 2.5))
+                profile.pp_tok_s = round(0.70 * profile.pp_tok_s + 0.30 * min(ceil, raw_pp), 1)
         _persist_profile(profile)
         return profile
 
@@ -511,9 +564,15 @@ def update_profile_ema(
 
     # Prefill-isolated deadband servo (STANDARD only; Decode-Noise Gate holds cap when decode >= 60%)
     if not deep:
-        in_budget, default_cap = _std_chunk_bounds(profile)
         est_dec_s = completion_tokens / max(5.0, profile.tg_tok_s)
         obs_prefill_s = elapsed_s - est_dec_s
+        if obs_pp_direct and obs_pp_direct > 0:
+            profile.pp_tok_s = round(0.70 * profile.pp_tok_s + 0.30 * max(50.0, min(12000.0, float(obs_pp_direct))), 1)
+        elif prompt_tokens >= 6000 and obs_prefill_s >= 1.5 and est_dec_s < elapsed_s * 0.78:
+            obs_pp = max(50.0, min(12000.0, max(250.0, profile.pp_tok_s * 2.5), prompt_tokens / obs_prefill_s))
+            profile.pp_tok_s = round(0.70 * profile.pp_tok_s + 0.30 * obs_pp, 1)
+
+        in_budget, default_cap = _std_chunk_bounds(profile)
         is_fast = (elapsed_s < 15.0) or (prompt_tokens >= 1024 and elapsed_s < 25.0 and obs_prefill_s < 15.0)
         if is_fast:
             profile.fast_streak += 1
@@ -525,23 +584,17 @@ def update_profile_ema(
         else:
             profile.fast_streak = 0
 
-        if obs_pp_direct and obs_pp_direct > 0:
-            profile.pp_tok_s = round(0.70 * profile.pp_tok_s + 0.30 * max(50.0, min(4000.0, float(obs_pp_direct))), 1)
-        elif prompt_tokens >= 6000 and obs_prefill_s >= 4.0 and est_dec_s < elapsed_s * 0.78:
-            obs_pp = max(50.0, min(4000.0, prompt_tokens / obs_prefill_s))
-            profile.pp_tok_s = round(0.70 * profile.pp_tok_s + 0.30 * obs_pp, 1)
-
         if est_dec_s < elapsed_s * 0.60:
             cur_cap = profile.safe_chunk_tokens or default_cap
             if obs_prefill_s > 22.0:
                 implied = int(prompt_tokens * (15.0 / obs_prefill_s))
                 profile.safe_chunk_tokens = max(2048, min(in_budget, int(0.70 * cur_cap + 0.30 * implied)))
-            elif obs_prefill_s < 10.0 and prompt_tokens >= int(0.50 * cur_cap) and profile.samples >= 1:
+            elif profile.safe_chunk_tokens > 0 and obs_prefill_s < 10.0 and prompt_tokens >= int(0.50 * cur_cap) and profile.samples >= 1:
                 factor = 1.60 if (obs_prefill_s < 8.0 and profile.samples <= 2) else 1.20
                 grown = int(cur_cap * factor)
                 if profile.timeout_ceiling > 0 and (ts - profile.timeout_ceiling_at) < 900.0:
                     grown = min(grown, profile.timeout_ceiling)
-                profile.safe_chunk_tokens = max(2048, min(in_budget, grown))
+                profile.safe_chunk_tokens = 0 if grown >= default_cap else max(2048, min(in_budget, grown))
     _persist_profile(profile)
     return profile
 
@@ -614,13 +667,14 @@ def chat_completion(
 
     choices = raw.get("choices") or []
     msg = (choices[0].get("message") or {}) if choices else {}
-    content, reasoning = str(msg.get("content") or ""), str(msg.get("reasoning_content") or "")
+    content = str(msg.get("content") or "")
+    reasoning = str(msg.get("reasoning_content") or msg.get("reasoning") or "")
     finish_reason = str((choices[0].get("finish_reason") if choices else None) or "unknown")
     usage = raw.get("usage") or {}
     r_tok = int(((usage.get("completion_tokens_details") or {}).get("reasoning_tokens")) or 0)
-    saw_think = bool(reasoning) or ("<think>" in content) or r_tok > 0
-    if "<think>" in content and "</think>" in content:
-        content = re.sub(r"<think>.*?</think>", "", content, flags=re.DOTALL).strip()
+    saw_think = bool(reasoning) or ("<think>" in content) or ("<|thought|>" in content) or r_tok > 0
+    if "<think>" in content or "<|thought|>" in content:
+        content = _THINK_BLOCK_RE.sub("", content).strip()
 
     timings = raw.get("timings") if isinstance(raw.get("timings"), dict) else {}
     obs_pp_direct = float(timings["prompt_per_second"]) if isinstance(timings.get("prompt_per_second"), (int, float)) and timings["prompt_per_second"] > 0 else None

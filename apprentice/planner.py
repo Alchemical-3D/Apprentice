@@ -289,9 +289,17 @@ def compute_effective_chunk_cap(
 
     if active_ceil:
         cap = min(cap, active_ceil)
+    min_floor = 2048
     if multi_slot:
         cap = int(cap * 0.75)
-    return max(2048, min(input_budget, cap))
+        eff_slots = max(1, get_effective_slots(profile, deep=False, now=ts))
+        if eff_slots > 1:
+            max_out, std_in_b, safety_margin = compute_context_budgets(profile, deep=False)
+            usable_ctx = max(1024, max(2048, int(profile.context_length)) - safety_margin)
+            kv_slot_cap = max(768, int(usable_ctx / eff_slots) - (max_out + 320 + max(0, std_in_b - input_budget)))
+            cap = min(cap, kv_slot_cap)
+            min_floor = min(2048, kv_slot_cap)
+    return max(min_floor, min(input_budget, cap))
 
 
 MAX_FILE_READ_BYTES = int(os.environ.get("APPRENTICE_MAX_FILE_BYTES", str(4 * 1024 * 1024)) or (4 * 1024 * 1024))
@@ -528,7 +536,9 @@ def build_execution_plan(
     full_text = "\n\n".join("\n".join(lines) for _, lines, _ in sections)
     fit_bpt = max(2.4, min(3.4, float(getattr(profile, "bytes_per_token", 3.1) or 3.1) * 0.90))
     est_in_tok = prompt_tok + estimate_tokens(full_text, code_heavy=True, bytes_per_token=fit_bpt)
-    base_cap = compute_effective_chunk_cap(profile, input_budget=payload_budget, deep=deep, multi_slot=False, single_shot=single_shot)
+    base_cap = compute_effective_chunk_cap(
+        profile, input_budget=payload_budget, deep=deep, multi_slot=(multi_slot and not single_shot), single_shot=single_shot,
+    )
     will_split = est_in_tok > base_cap and bool(sections)
     eff_cap = compute_effective_chunk_cap(
         profile, input_budget=payload_budget, deep=deep,
@@ -554,7 +564,7 @@ def build_execution_plan(
         for label, lines, rbytes in sections:
             header, body_lines = lines[0], lines[1:]
             sec_text = "\n".join(lines)
-            sec_tok = estimate_tokens(sec_text, code_heavy=True)
+            sec_tok = estimate_tokens(sec_text, code_heavy=True, bytes_per_token=fit_bpt)
             if sec_tok <= chunk_tok_cap:
                 if cur_tok + sec_tok > chunk_tok_cap and cur_blocks:
                     _flush()
@@ -564,15 +574,16 @@ def build_execution_plan(
                 continue
 
             _flush()
-            part_lines, part_tok, part_bytes, part_start = [header], estimate_tokens(header, code_heavy=True), 0, 1
+            hdr_tok = estimate_tokens(header, code_heavy=True, bytes_per_token=fit_bpt)
+            part_lines, part_tok, part_bytes, part_start = [header], hdr_tok, 0, 1
             for idx_ln, ln in enumerate(body_lines, start=1):
-                ln_tok = estimate_tokens(ln + "\n", code_heavy=True)
+                ln_tok = estimate_tokens(ln + "\n", code_heavy=True, bytes_per_token=fit_bpt)
                 if part_tok + ln_tok > chunk_tok_cap and len(part_lines) > 1:
                     cur_blocks.append("\n".join(part_lines))
                     cur_slices.append(f"{label}#L{part_start}-L{idx_ln - 1}")
                     cur_tok, cur_bytes = cur_tok + part_tok, cur_bytes + part_bytes
                     _flush()
-                    part_lines, part_tok, part_bytes, part_start = [header], estimate_tokens(header, code_heavy=True), 0, idx_ln
+                    part_lines, part_tok, part_bytes, part_start = [header], hdr_tok, 0, idx_ln
                 part_lines.append(ln)
                 part_tok += ln_tok
                 part_bytes += len(ln.encode("utf-8", errors="ignore")) + 1

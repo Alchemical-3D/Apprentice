@@ -33,8 +33,8 @@ from .planner import (
     extract_surgical_hunk, sieve_log_text,
 )
 from .safety import (
-    SafetyFirewallError, inspect_path_security, is_path_within,
-    resolve_context_items, resolve_staging_dir,
+    CONTEXT_SLICE_RE, SafetyFirewallError, inspect_path_security, is_path_within,
+    resolve_context_items, resolve_staging_dir, strip_dot_slash,
 )
 from .sprint import (
     format_conversation_ledger, format_ledger_status_line, get_sprint_manager,
@@ -55,10 +55,10 @@ READ_SYSTEM_PROMPT = (
     "Output ONLY one compact minified single-line JSON object (no indentation/markdown fence) matching:\n"
     '{"summary":"<1-2 crisp sentences>","items":[{"file":"<exact label from === FILE:>",'
     '"start_line":<int>,"end_line":<int>,'
-    '"quote":"<short contiguous verbatim substring (<=80 chars), NO ellipses, NO line-number prefix>",'
+    '"quote":"<ONE single verbatim line (10-80 chars), NO newlines, NO ellipses, NO line-number prefix>",'
     '"finding":"<concise fact/answer (<=18 words)>","severity":"info|warn|error"}],'
     '"open_questions":["[TBD: <missing detail>]"]}\n'
-    "Rules: Honor the stated item LIMIT strictly. Cite ONLY visible `N: ...` line numbers. Never invent values. "
+    "Rules: Honor the stated item LIMIT strictly. Cite ONLY visible `N: ...` lines with tight start_line<=end_line around the quoted line (never 1..EOF). Never invent values. "
     "On CHUNK X/Y extract only visible lines and omit `[TBD: not in this chunk]` filler."
 )
 
@@ -79,10 +79,10 @@ REVIEW_SYSTEM_PROMPT = (
     "contract/schema mismatches, or broken edge cases. Omit style praise and 'info' commentary. "
     "Output ONLY one compact minified single-line JSON object (no indentation/markdown fence) matching:\n"
     '{"summary":"<1-2 crisp sentences>","items":[{"file":"<exact label>","start_line":<int>,"end_line":<int>,'
-    '"quote":"<short contiguous verbatim substring (<=80 chars), NO ellipses, NO line-number prefix>",'
+    '"quote":"<ONE single verbatim line (10-80 chars), NO newlines, NO ellipses, NO line-number prefix>",'
     '"finding":"<concrete defect or risk (<=18 words)>","severity":"warn|error"}],'
     '"open_questions":["[TBD: <item>]"]}\n'
-    "Rules: Return at most 6 concrete defects. Cite ONLY visible `N: ...` lines. "
+    "Rules: Return at most 6 concrete defects. Cite ONLY visible `N: ...` lines with tight start_line<=end_line around the quoted line. "
     "On CHUNK X/Y omit `[TBD: not in this chunk]` filler. If no real defects exist, return \"items\":[]."
 )
 
@@ -92,8 +92,62 @@ RETRY_HINT = (
 )
 
 
-def _structured_schema(severities: list[str]) -> dict[str, Any]:
+_READ_SYSTEM_PROMPT_SINGLE = READ_SYSTEM_PROMPT.replace('"file":"<exact label from === FILE:>",', "")
+_REVIEW_SYSTEM_PROMPT_SINGLE = REVIEW_SYSTEM_PROMPT.replace('"file":"<exact label>",', "")
+
+
+def _extract_chunk_files(slices: list[str]) -> list[str]:
+    """Extract ordered unique canonical file labels from chunk slices (safe for '#L' in dir names)."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for s in slices or []:
+        m = CONTEXT_SLICE_RE.match(s)
+        f = strip_dot_slash(m.group("path") if m else s)
+        if f and f not in seen:
+            seen.add(f)
+            out.append(f)
+    return out
+
+
+def _bind_chunk_file(raw_file: Any, chunk_files: list[str]) -> str:
+    """Closed-world chunk file binding strictly against known `chunk_files` (zero regexes, fail-closed)."""
+    raw = str(raw_file or "").strip()
+    if not raw:
+        return chunk_files[0] if len(chunk_files) == 1 else ""
+    if not chunk_files:
+        return raw
+    probe = raw.strip("`\"'")
+    if probe.upper().startswith("=== FILE:"):
+        probe = probe[9:].strip()
+        if probe.endswith("==="):
+            probe = probe[:-3].strip()
+    probe = strip_dot_slash(probe)
+    p_low = probe.lower()
+    for cf in chunk_files:
+        if p_low == cf.lower():
+            return cf
+    cands = [cf for cf in chunk_files if p_low.startswith(cf.lower() + " (") or p_low.startswith(cf.lower() + "#l")]
+    return cands[0] if len(cands) == 1 else raw
+
+
+def _structured_schema(
+    severities: list[str], *, allowed_files: list[str] | None = None, omit_file: bool = False,
+) -> dict[str, Any]:
     """OpenAI-standard strict json_schema for grammar-constrained read/review output (deep=False)."""
+    item_props: dict[str, Any] = {}
+    req: list[str] = []
+    if not omit_file:
+        f_schema: dict[str, Any] = {"type": "string"}
+        if allowed_files:
+            f_schema["enum"] = list(allowed_files)
+        item_props["file"] = f_schema
+        req.append("file")
+    item_props.update({
+        "start_line": {"type": "integer"}, "end_line": {"type": "integer"},
+        "quote": {"type": "string"}, "finding": {"type": "string"},
+        "severity": {"type": "string", "enum": severities},
+    })
+    req.extend(["start_line", "end_line", "quote", "finding", "severity"])
     return {
         "type": "json_schema",
         "json_schema": {
@@ -107,11 +161,8 @@ def _structured_schema(severities: list[str]) -> dict[str, Any]:
                         "type": "array",
                         "items": {
                             "type": "object",
-                            "properties": {
-                                "file": {"type": "string"}, "start_line": {"type": "integer"}, "end_line": {"type": "integer"},
-                                "quote": {"type": "string"}, "finding": {"type": "string"}, "severity": {"type": "string", "enum": severities},
-                            },
-                            "required": ["file", "start_line", "end_line", "quote", "finding", "severity"],
+                            "properties": item_props,
+                            "required": req,
                             "additionalProperties": False,
                         },
                     },
@@ -122,6 +173,21 @@ def _structured_schema(severities: list[str]) -> dict[str, Any]:
             },
         },
     }
+
+
+def _plan_structured_contract(
+    plan: ExecutionPlan, *, base_prompt: str, single_prompt: str, severities: list[str],
+) -> tuple[str, Callable[[int], dict[str, Any]]]:
+    """Build plan-level prompt and per-chunk strict schema (omits redundant `file` on 1-file plans)."""
+    plan_files = _extract_chunk_files([s for ch in plan.chunks for s in ch.slices])
+    single_plan = len(plan_files) == 1
+    sys_prompt = single_prompt if single_plan else base_prompt
+
+    def _schema_for(idx: int) -> dict[str, Any]:
+        cf = _extract_chunk_files(plan.chunks[idx].slices) if 0 <= idx < len(plan.chunks) else plan_files
+        return _structured_schema(severities, allowed_files=cf if cf else None, omit_file=single_plan)
+
+    return sys_prompt, _schema_for
 
 
 _READ_SCHEMA = _structured_schema(["info", "warn", "error"])
@@ -386,9 +452,9 @@ def _sync_budget_s() -> float:
 
 
 def _turn_budget_margin(latencies: list[float]) -> float:
-    """Remaining-budget margin before starting another sync chunk/subtask (capped at 22s)."""
+    """Remaining-budget margin before starting another sync chunk/subtask (6s..22s)."""
     avg_s = (sum(latencies) / len(latencies)) if latencies else 22.0
-    return max(12.0, min(22.0, avg_s * 0.75))
+    return max(6.0, min(22.0, avg_s * 0.75))
 
 
 def _with_sync_gpu_gate(deep: bool, fn: Callable[[], dict[str, Any]]) -> dict[str, Any]:
@@ -452,7 +518,7 @@ def _run_bounded_pool(
 def _run_chunks_bounded(
     profile: ModelProfile, plan: ExecutionPlan, *, system_prompt: str, build_user_msg: Callable[[int], str],
     deep: bool, workers: int, turn_deadline: float | None = None, ema_workers: int = 1,
-    response_format: dict[str, Any] | None = None,
+    response_format: dict[str, Any] | Callable[[int], dict[str, Any] | None] | None = None,
 ) -> dict[str, Any]:
     """Execute planned chunks via FIRST_COMPLETED dispatch gate with partial-safe collection."""
     n = len(plan.chunks)
@@ -462,7 +528,8 @@ def _run_chunks_bounded(
 
     def _one(idx: int) -> dict[str, Any]:
         req_to = max(20.0, min(per_req_to, turn_deadline - time.perf_counter() + 10.0)) if (turn_deadline is not None and not deep and idx > 0) else per_req_to
-        kw = {"response_format": response_format} if (response_format is not None and not deep) else {}
+        rf = response_format(idx) if callable(response_format) else response_format
+        kw = {"response_format": rf} if (rf is not None and not deep) else {}
         cr = chat_completion(
             profile, system_prompt=system_prompt, user_prompt=build_user_msg(idx),
             max_tokens=plan.max_output_tokens, deep=deep, timeout_s=req_to, workers=max(eff_w, ema_workers), **kw,
@@ -541,7 +608,13 @@ def _collect_structured_chunks(
             parsed_chunks += 1
             if parsed["summary"]:
                 summaries.append(parsed["summary"])
-            all_items.extend(parsed["items"])
+            chunk_files = _extract_chunk_files(plan.chunks[cidx].slices) if 0 <= cidx < len(plan.chunks) else []
+            for it in parsed["items"]:
+                if isinstance(it, dict):
+                    bound_f = _bind_chunk_file(it.get("file"), chunk_files)
+                    all_items.append({**it, "file": bound_f} if bound_f != it.get("file") else it)
+                else:
+                    all_items.append(it)
             open_qs.extend(str(q) for q in parsed["open_questions"] if q)
         else:
             parse_ok = False
@@ -634,7 +707,7 @@ def _execute_single_read(
     eff_slots = inner_workers if inner_workers is not None else get_effective_slots(profile, deep=deep)
     plan = build_execution_plan(
         profile, prompt=task, context_items=context_items, repo_root=repo_root,
-        include_git_diff=include_git_diff, deep=deep, precomputed_diff=diff_txt, multi_slot=(max(eff_slots, ema_workers) > 1),
+        include_git_diff=include_git_diff, deep=deep, precomputed_diff=diff_txt, multi_slot=(ema_workers > 1),
     )
     if not plan.allowed:
         if emit_telemetry:
@@ -650,9 +723,12 @@ def _execute_single_read(
         chk = f"CHUNK: {ch.chunk_index}/{ch.total_chunks}\n" if ch.total_chunks > 1 else ""
         return f"{src}{chk}LIMIT: Return at most {max_items} concise highest-signal items.\nTASK: {task}\n"
 
+    sys_prompt, rf_for_chunk = _plan_structured_contract(
+        plan, base_prompt=READ_SYSTEM_PROMPT, single_prompt=_READ_SYSTEM_PROMPT_SINGLE, severities=["info", "warn", "error"],
+    )
     run_out = _run_chunks_bounded(
-        profile, plan, system_prompt=READ_SYSTEM_PROMPT, build_user_msg=_msg,
-        deep=deep, workers=eff_slots, turn_deadline=turn_deadline, ema_workers=ema_workers, response_format=_READ_SCHEMA,
+        profile, plan, system_prompt=sys_prompt, build_user_msg=_msg,
+        deep=deep, workers=eff_slots, turn_deadline=turn_deadline, ema_workers=ema_workers, response_format=rf_for_chunk,
     )
     col = _collect_structured_chunks(plan, run_out, source_paths=[p for p, _ in context_items], repo_root=repo_root, diff_txt=diff_txt)
     elapsed_s = round(time.perf_counter() - t0, 3)
@@ -936,7 +1012,7 @@ def _execute_review(
     eff_slots = get_effective_slots(profile, deep=deep)
     plan = build_execution_plan(
         profile, prompt=review_prompt, context_items=context_items, repo_root=repo_root,
-        include_git_diff=include_git_diff, deep=deep, precomputed_diff=diff_txt, multi_slot=(eff_slots > 1),
+        include_git_diff=include_git_diff, deep=deep, precomputed_diff=diff_txt, multi_slot=False,
     )
     if not plan.allowed:
         record_telemetry_event({"tool": "review", "status": "handoff_to_cloud", "deep": deep, "tier": profile.tier})
@@ -951,9 +1027,12 @@ def _execute_review(
         al = f"CPU CHECK ALERTS: syntax_errors={len(cpu_checks['py_syntax_errors'])}, secrets={len(cpu_checks['secret_hits'])}\n" if not cpu_checks["ok"] else ""
         return f"{src}{chk}{al}REVIEW FOCUS: {review_prompt}\n"
 
+    sys_prompt, rf_for_chunk = _plan_structured_contract(
+        plan, base_prompt=REVIEW_SYSTEM_PROMPT, single_prompt=_REVIEW_SYSTEM_PROMPT_SINGLE, severities=["warn", "error"],
+    )
     run_out = _run_chunks_bounded(
-        profile, plan, system_prompt=REVIEW_SYSTEM_PROMPT, build_user_msg=_msg,
-        deep=deep, workers=eff_slots, turn_deadline=turn_deadline, response_format=_REVIEW_SCHEMA,
+        profile, plan, system_prompt=sys_prompt, build_user_msg=_msg,
+        deep=deep, workers=eff_slots, turn_deadline=turn_deadline, response_format=rf_for_chunk,
     )
     col = _collect_structured_chunks(plan, run_out, source_paths=target_paths, repo_root=repo_root, diff_txt=diff_txt)
     elapsed_s = round(time.perf_counter() - t0, 3)

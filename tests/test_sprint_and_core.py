@@ -505,8 +505,9 @@ class TestSprintAndCore(unittest.TestCase):
         from apprentice.__main__ import _normalize_argv, build_parser
         from apprentice.core import _turn_budget_margin
 
-        # 1) Margin is floored at 12s and capped at 22s (34s task with 31s left won't abort remaining work)
-        self.assertEqual(_turn_budget_margin([10.0]), 12.0)
+        # 1) Margin scales from 6s floor (fast 100%-VRAM GPUs) to 22s cap (slow/heavy models)
+        self.assertEqual(_turn_budget_margin([4.0]), 6.0)
+        self.assertEqual(_turn_budget_margin([10.0]), 7.5)
         self.assertEqual(_turn_budget_margin([24.0]), 18.0)
         self.assertEqual(_turn_budget_margin([34.0]), 22.0)
         self.assertEqual(_turn_budget_margin([60.0]), 22.0)
@@ -837,6 +838,104 @@ class TestSprintAndCore(unittest.TestCase):
         self.assertFalse(any("Docstring 1." in x for x in ol_3["items"]))
         ol_sl = run_read(mode="outline", files=["m1.py#L8-L12"], repo=str(self.repo), async_job=False, api_url="http://127.0.0.1:1")
         self.assertTrue(any("helper_item_1..6 (6 similar)" in x for x in ol_sl["items"]))
+
+    def test_foundational_chunk_file_contract_and_fail_closed_guards(self) -> None:
+        """Step 2A: 1-file plans omit redundant `file` & stamp deterministically; multi-file uses per-chunk enum; wrong/ambiguous fail closed."""
+        from unittest import mock
+        import apprentice.core as core_mod
+
+        (self.repo / "app.py").write_text("NAME = 'demo'\nTIMEOUT = 30\n", encoding="utf-8")
+
+        # 1) Helper invariants: '#L' in dir names, empty slices never emit invalid enum:[], fail-closed closed-world binding
+        self.assertEqual(core_mod._extract_chunk_files(["src#L1/app.py#L1-L20", "src#L1/app.py#L21-L40"]), ["src#L1/app.py"])
+        rf_empty = core_mod._structured_schema(["info", "warn", "error"], allowed_files=[], omit_file=False)
+        self.assertEqual(
+            rf_empty["json_schema"]["schema"]["properties"]["items"]["items"]["properties"]["file"],
+            {"type": "string"},
+        )
+        self.assertEqual(core_mod._bind_chunk_file("", ["app.py"]), "app.py")
+        self.assertEqual(core_mod._bind_chunk_file("evil_fake.py", ["app.py"]), "evil_fake.py")
+        self.assertEqual(core_mod._bind_chunk_file("app.py (lines 1-50 of 50)", ["app.py"]), "app.py")
+        mf = ["a/config.py", "b/config.py", "docs/spec (v2).md"]
+        self.assertEqual(core_mod._bind_chunk_file("docs/spec (v2).md", mf), "docs/spec (v2).md")
+        self.assertEqual(core_mod._bind_chunk_file("docs/spec (v2).md (lines 1-20 of 20)", mf), "docs/spec (v2).md")
+        self.assertEqual(core_mod._bind_chunk_file("a/config.py (git diff)", mf), "a/config.py")
+        self.assertEqual(core_mod._bind_chunk_file("=== FILE: b/config.py (lines 1-5 of 5) ===", mf), "b/config.py")
+        self.assertEqual(core_mod._bind_chunk_file("config.py (lines 1-5 of 5)", mf), "config.py (lines 1-5 of 5)")
+        self.assertEqual(core_mod._bind_chunk_file("c/other.py (lines 1-5 of 5)", mf), "c/other.py (lines 1-5 of 5)")
+
+        # 2) Single-file run_read omits `file` from schema & prompt, stamps canonical path deterministically
+        seen_single: list[tuple[str, dict]] = []
+        omitted_payload = json.dumps({
+            "summary": "Found NAME.",
+            "items": [{"start_line": 1, "end_line": 1, "quote": "NAME = 'demo'", "finding": "Defines NAME.", "severity": "info"}],
+            "open_questions": [],
+        })
+        def _fake_single(profile, *, system_prompt, user_prompt, max_tokens, deep, timeout_s, workers=1, response_format=None):
+            seen_single.append((system_prompt, response_format))
+            return {"content": omitted_payload, "finish_reason": "stop", "prompt_tokens": 120, "completion_tokens": 40, "elapsed_s": 0.1, "saw_thinking": False}
+        with mock.patch.object(core_mod, "chat_completion", side_effect=_fake_single):
+            rd_s = run_read(mode="answer", files=["app.py"], task="Find NAME", repo=str(self.repo), async_job=False, api_url=self.mock.api_url)
+        self.assertEqual(rd_s["status"], "ok")
+        self.assertEqual(rd_s["grounding"]["verified_count"], 1)
+        self.assertEqual(rd_s["grounding"]["flagged_count"], 0)
+        self.assertEqual(rd_s.get("file"), "app.py")
+        self.assertNotIn('"file":', seen_single[0][0])
+        self.assertNotIn("file", seen_single[0][1]["json_schema"]["schema"]["properties"]["items"]["items"]["properties"])
+
+        # 3) Explicit wrong file emitted on a 1-file chunk MUST STILL fail closed as UNKNOWN_FILE
+        wrong_payload = json.dumps({
+            "summary": "Wrong file.",
+            "items": [{"file": "evil_fake.py", "start_line": 1, "end_line": 1, "quote": "NAME = 'demo'", "finding": "Bad.", "severity": "info"}],
+            "open_questions": [],
+        })
+        with mock.patch.object(core_mod, "chat_completion", return_value={"content": wrong_payload, "finish_reason": "stop", "prompt_tokens": 120, "completion_tokens": 40, "elapsed_s": 0.1, "saw_thinking": False}):
+            rd_w = run_read(mode="answer", files=["app.py"], task="Wrong file guard", repo=str(self.repo), async_job=False, api_url=self.mock.api_url)
+        self.assertEqual(rd_w["grounding"]["verified_count"], 0)
+        self.assertEqual(rd_w["grounding"]["flagged_count"], 1)
+        self.assertIn("UNKNOWN_FILE:evil_fake.py", str(rd_w["items"][0]))
+
+        # 4) Multi-file plan emits strict per-chunk `enum` including spaces/parens & colliding basenames
+        (self.repo / "docs").mkdir(exist_ok=True)
+        (self.repo / "a").mkdir(exist_ok=True)
+        (self.repo / "b").mkdir(exist_ok=True)
+        (self.repo / "docs/spec (v2).md").write_text("# Spec\nMAX_RETRIES = 7\n", encoding="utf-8")
+        (self.repo / "a/config.py").write_text("PORT = 9101\n", encoding="utf-8")
+        (self.repo / "b/config.py").write_text("PORT = 9202\n", encoding="utf-8")
+        seen_multi_rf: list[dict] = []
+        multi_payload = json.dumps({
+            "summary": "Mapped multi.",
+            "items": [
+                {"file": "docs/spec (v2).md", "start_line": 2, "end_line": 2, "quote": "MAX_RETRIES = 7", "finding": "Max retries.", "severity": "info"},
+                {"file": "a/config.py", "start_line": 1, "end_line": 1, "quote": "PORT = 9101", "finding": "Port A.", "severity": "info"},
+            ],
+            "open_questions": [],
+        })
+        def _fake_multi(profile, *, system_prompt, user_prompt, max_tokens, deep, timeout_s, workers=1, response_format=None):
+            seen_multi_rf.append(response_format)
+            return {"content": multi_payload, "finish_reason": "stop", "prompt_tokens": 200, "completion_tokens": 60, "elapsed_s": 0.1, "saw_thinking": False}
+        with mock.patch.object(core_mod, "chat_completion", side_effect=_fake_multi):
+            rd_m = run_read(mode="map", files=["docs/spec (v2).md", "a/config.py", "b/config.py"], task="Map ports", repo=str(self.repo), async_job=False, api_url=self.mock.api_url)
+        self.assertEqual(rd_m["status"], "ok")
+        self.assertEqual(rd_m["grounding"]["verified_count"], 2)
+        f_schema_m = seen_multi_rf[0]["json_schema"]["schema"]["properties"]["items"]["items"]["properties"]["file"]
+        self.assertEqual(f_schema_m["enum"], ["docs/spec (v2).md", "a/config.py", "b/config.py"])
+
+    def test_step2c_singleline_quote_and_tight_span_prompt_contract(self) -> None:
+        """Step 2C: Both read & review prompts (multi- and single-file) enforce 1-line quotes and tight spans."""
+        import apprentice.core as core_mod
+
+        for p in (
+            core_mod.READ_SYSTEM_PROMPT,
+            core_mod._READ_SYSTEM_PROMPT_SINGLE,
+            core_mod.REVIEW_SYSTEM_PROMPT,
+            core_mod._REVIEW_SYSTEM_PROMPT_SINGLE,
+        ):
+            self.assertIn("ONE single verbatim line (10-80 chars)", p)
+            self.assertIn("NO newlines", p)
+            self.assertIn("tight start_line<=end_line", p)
+        self.assertIn("never 1..EOF", core_mod.READ_SYSTEM_PROMPT)
+        self.assertIn("never 1..EOF", core_mod._READ_SYSTEM_PROMPT_SINGLE)
 
 
 if __name__ == "__main__":
