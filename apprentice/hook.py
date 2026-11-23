@@ -155,10 +155,12 @@ def _extract_mapped_files(args: dict[str, Any]) -> list[str]:
 
 def _is_substantial_draft(fp: str, args: dict[str, Any]) -> bool:
     norm = fp.replace("\\", "/")
+    if "/memory/" in norm:
+        return False
     draft_path = (
-        (bool(re.search(r"(?:^|/)scratch/", norm)) and norm.endswith((".py", ".sh", ".json", ".yaml", ".yml")))
+        (bool(re.search(r"(?:^|/)(?:scratch|tools)/", norm)) and norm.endswith((".py", ".sh", ".json", ".yaml", ".yml")))
         or (bool(re.search(r"(?:^|/)(?:tests/|test_)", norm)) and norm.endswith(".py"))
-        or (bool(re.search(r"(?:^|/)(?:fixtures|templates)/", norm)) and norm.endswith((".py", ".json", ".yaml", ".yml", ".md")))
+        or (bool(re.search(r"(?:^|/)(?:fixtures|templates|reports)/", norm)) and norm.endswith((".py", ".json", ".yaml", ".yml", ".md")))
     )
     if not draft_path:
         return False
@@ -293,8 +295,8 @@ def _build_routing_hint(prof: ModelProfile) -> str:
         )
     return (
         f"[APPRENTICE TIER {prof.tier} — AGILE SPRINT ({eff_slots} slots)] "
-        f"Offload >=4KB via `apprentice_read(mode='auto')` (0-GPU `outline`/`sieve`, `answer`+snippet, or `tasks=[<= {eff_slots} sync]` single-chunk <~{kb}KB, else `async_job=True`); "
-        ">=60L tests/fixtures/scripts (`apprentice_draft`), wrap-up warn/error `apprentice_review`. Keep core edits native."
+        f"Offload >=4KB via `apprentice_read(mode='auto')` (0-GPU `outline`/`sieve`, `answer`/`map`+snippets, or `tasks=[<= {eff_slots} sync]` single-chunk <~{kb}KB, else `async_job=True`); "
+        ">=60L tests/fixtures/reports/tools/scripts (`apprentice_draft`), wrap-up warn/error `apprentice_review`. Keep core edits native."
     )
 
 

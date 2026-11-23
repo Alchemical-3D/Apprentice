@@ -26,11 +26,11 @@ Auto-discovers loopback backends (`LM Studio :1234`, `Ollama :11434`, `llama.cpp
    - Offloads `>= 4 KB` with size-adaptive item caps (`answer`: 2, `<=6KB`: 3, `<=15KB`: 5, `>15KB`: 7) and compact JSON:
      - `auto`: `sieve` for `.log`/`.jsonl`/`.out`/`.trace`/`.err`, `outline` for structural `>= 4 KB` code queries (single/multi-file), `answer` for direct questions, else `map`.
      - `outline` / `sieve`: `<5 ms`, `0 GPU` AST map or log deduplicator (bypasses GPU lock; works offline incl. `tasks=[...]`).
-     - `answer`: concise 1-turn answer + verbatim `<=24L` surgical `snippet` (zero-zoom ready).
-     - `map`: grounded map; pack `2–4` related files in `files=[...]` to amortize overhead.
+     - `answer`: Tier-scaled answer + verbatim `snippet`/`snippets` (zero-zoom; `0-GPU` prefilter on `>=3`-chunk reads).
+     - `map`: grounded map (+ multi-hunk `snippets` on fast VRAM); pack `2–4` files in `files=[...]`.
    - `"verified"` proves line/quote location only; verify load-bearing facts natively.
 2. **`apprentice_draft(target_file, prompt, context_files, repo, smoke_cmd, async_job=True)`**
-   - Stages new `>= 60L` tests, fixtures, templates, or scratch scripts outside live repos with syntax + `smoke_cmd` + 1 self-heal; returns AST `outline` on `ok`.
+   - Stages new `>= 60L` tests, fixtures, templates, reports/docs, or standalone tools/scripts outside live repos (`APPRENTICE_REPO_ROOT` + syntax + `smoke_cmd` + 1 self-heal); returns AST `outline` on `ok`.
    - **Mini-Contract**: `#L` slices + style header, hard constraints (stdlib/temp isolation/no sleep), `3–6` cases, deterministic `smoke_cmd`.
 3. **`apprentice_review(repo, files, include_git_diff=True, focus="", deep=False, async_job=True)`**
    - `<250 ms` CPU checks + `warn/error`-only critic (`<=6` findings, `info` suppressed). Run at wrap-up; collect before `git commit`.

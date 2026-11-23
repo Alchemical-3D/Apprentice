@@ -1568,6 +1568,72 @@ class TestSprintAndCore(unittest.TestCase):
             self.assertEqual(mgr.active_slots(), 0)
             self.assertIsNone(mgr._gate_owner)
 
+    def test_vram_off01_to_off04_prefilter_snippets_draft_and_routing(self) -> None:
+        """OFF-01..OFF-04: 0-GPU chunk prefilter, fast-VRAM budgets + multi-hunk snippets, draft REPO_ROOT hint, tools/reports routing."""
+        from apprentice import core as core_mod
+        from apprentice.hook import _is_substantial_draft
+        from apprentice.planner import ContextChunk, ExecutionPlan
+
+        # OFF-01: _prefilter_plan_chunks drops 0-hit chunks on >=3-chunk targeted reads & keeps fail-safe no-op on <=2 or even spread
+        mk = lambda idx, tot, txt: ContextChunk(idx, tot, txt, 100, len(txt), [f"f.py#L{idx}"])
+        mk_plan = lambda chs: ExecutionPlan(True, None, False, "M", 1024, 16000, 1000, 1.0, chs, sum(c.raw_bytes for c in chs))
+        plan5 = mk_plan([
+            mk(1, 5, "def helper_a(): return 1"),
+            mk(2, 5, "def quarantine_check(): return quarantine_zone"),
+            mk(3, 5, "def helper_c(): return 3"),
+            mk(4, 5, "def helper_d(): return 4"),
+            mk(5, 5, "def helper_e(): return 5"),
+        ])
+        pf = core_mod._prefilter_plan_chunks(plan5, "How does quarantine exclusion work?", "answer")
+        self.assertEqual(pf, "1/5")
+        self.assertEqual(len(plan5.chunks), 1)
+        self.assertEqual((plan5.chunks[0].chunk_index, plan5.chunks[0].total_chunks), (1, 1))
+
+        # CLI flag intent boosts add_argument/argparse in multi-chunk scripts
+        plan4 = mk_plan([
+            mk(1, 4, "def render_box(): pass"),
+            mk(2, 4, "def render_arrow(): pass"),
+            mk(3, 4, "def render_grid(): pass"),
+            mk(4, 4, "parser = argparse.ArgumentParser(); parser.add_argument('--strict'); sys.exit(0)"),
+        ])
+        self.assertEqual(core_mod._prefilter_plan_chunks(plan4, "Extract CLI flags and exit codes", "map"), "1/4")
+        self.assertIn("add_argument", plan4.chunks[0].text)
+
+        # Even spread across all chunks -> fail-safe no-op (returns None, preserves all chunks)
+        plan_even = mk_plan([mk(i, 3, "quarantine rule") for i in (1, 2, 3)])
+        self.assertIsNone(core_mod._prefilter_plan_chunks(plan_even, "quarantine rule", "map"))
+        self.assertEqual(len(plan_even.chunks), 3)
+
+        # OFF-02: fast_vram scales answer/map budgets without altering Tier-S/slow defaults, and _extract_multi_snippets deduplicates overlaps
+        self.assertEqual(core_mod._adaptive_read_budget(30000, "answer", False, 2048, fast_vram=False), (2, 768))
+        self.assertEqual(core_mod._adaptive_read_budget(30000, "answer", False, 2048, fast_vram=True), (4, 1280))
+        self.assertEqual(core_mod._adaptive_read_budget(10000, "map", False, 2048, fast_vram=True), (6, 1408))
+        self.assertEqual(core_mod._adaptive_read_budget(40000, "map", False, 2048, total_chunks=2, fast_vram=True), (7, 2048))
+
+        sample = self.repo / "multi_snip.py"
+        sample.write_text("\n".join(f"LINE_{i} = {i}" for i in range(1, 121)) + "\n", encoding="utf-8")
+        v_items = [
+            {"file": "multi_snip.py", "start_line": 10, "end_line": 12, "verified": True},
+            {"file": "multi_snip.py", "start_line": 11, "end_line": 13, "verified": True},  # overlaps #1 -> deduped
+            {"file": "multi_snip.py", "start_line": 50, "end_line": 52, "verified": True},
+            {"file": "multi_snip.py", "start_line": 95, "end_line": 97, "verified": True},
+            {"file": "multi_snip.py", "start_line": 115, "end_line": 117, "verified": True},  # 4th capped by max_hunks=3
+        ]
+        snips = core_mod._extract_multi_snippets(v_items, [(sample, None)], self.repo)
+        self.assertEqual(len(snips), 3)
+        self.assertIn("LINE_10 = 10", snips[0]["text"])
+        self.assertIn("LINE_50 = 50", snips[1]["text"])
+        self.assertIn("LINE_95 = 95", snips[2]["text"])
+
+        # OFF-03: DRAFT_SYSTEM_PROMPT instructs APPRENTICE_REPO_ROOT resolution
+        self.assertIn("APPRENTICE_REPO_ROOT", core_mod.DRAFT_SYSTEM_PROMPT)
+
+        # OFF-04: tools/ scripts & reports/ >=60L MD reports trigger draft routing, while /memory/ stays exempt
+        code_70 = "x = 1\n" * 70
+        self.assertTrue(_is_substantial_draft("tools/cli_inventory.py", {"Content": code_70}))
+        self.assertTrue(_is_substantial_draft("reports/v040_audit.md", {"Content": "# line\n" * 70}))
+        self.assertFalse(_is_substantial_draft("/repo/memory/Projects/Apprentice/reports/note.md", {"Content": "# line\n" * 70}))
+
 
 if __name__ == "__main__":
     unittest.main()
