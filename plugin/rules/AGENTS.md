@@ -1,6 +1,6 @@
 # Apprentice — Local Sidecar Routing
 
 - **Read (`>= 4 KB`)**: Offload unfamiliar `>= 4 KB` files/logs/diffs to `apprentice_read(mode="auto")` (0-GPU `outline`/`sieve`, 1-turn `answer`+snippet, or batch `<= max_slots` files in `files=[...]`); read `< 3 KB` files, rules, `SKILL.md`, active memory headers, and `30–80L` zooms natively.
-- **Sync vs. Async**: Sync only when blocked, GPU idle, and `<= max_slots` single-chunk (`< ~25 KB`) or 0-GPU `outline`/`sieve`; else `async_job=True`. Collect on `[APPRENTICE READY]` (or before use on hookless hosts).
+- **Sync vs. Async**: Sync only when blocked, a slot is free, and `<= max_slots` single-chunk (per live routing hint) or 0-GPU `outline`/`sieve`; else `async_job=True`. Collect on `[APPRENTICE READY]` (or before use on hookless hosts).
 - **Draft & Review**: Offload new `>= 60L` tests, fixtures, templates, or scratch scripts to `apprentice_draft(async_job=True)` (Mini-Contract + `smoke_cmd`). Run `apprentice_review(async_job=True)` (CPU checks + `warn/error` critic) before `git commit`.
 - **Truth, Precedence & Ledger**: `"verified"` proves line/quote location only—verify load-bearing claims natively. Route stateless single-pass read/draft/review to Apprentice first; reserve cloud subagents for multi-step loops, web, branched edits, or `OFFLINE`/`handoff_to_cloud`. Never HTTP `:1234`/`:11434`/`:8080`; require `user_confirmed=True` for lifecycle. Copy `**Apprentice**` `Conv:` + `Since Last Report:` lines verbatim into `### ▪ Project State Ledger`.

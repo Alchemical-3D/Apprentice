@@ -186,11 +186,11 @@ class TestSprintAndCore(unittest.TestCase):
         self.assertTrue(res["validation"]["syntax_ok"])
         self.assertTrue(Path(res["staged_path"]).is_file())
 
-        # Explicit async_job=False runs synchronously and surfaces context_truncated on multi-chunk overflow
+        # Explicit async_job=False runs synchronously and surfaces context_truncated on multi-chunk overflow (>49K ctx)
         big1 = self.repo / "big1.py"
         big2 = self.repo / "big2.py"
-        big1.write_text(("x = 1234567890 # " + "a" * 80 + "\n") * 500, encoding="utf-8")
-        big2.write_text(("y = 9876543210 # " + "b" * 80 + "\n") * 500, encoding="utf-8")
+        big1.write_text(("x = 1234567890 # " + "a" * 80 + "\n") * 900, encoding="utf-8")
+        big2.write_text(("y = 9876543210 # " + "b" * 80 + "\n") * 900, encoding="utf-8")
         res_sync = run_draft(
             target_file="calc2.py",
             prompt="Write add(a, b)",
@@ -936,6 +936,637 @@ class TestSprintAndCore(unittest.TestCase):
             self.assertIn("tight start_line<=end_line", p)
         self.assertIn("never 1..EOF", core_mod.READ_SYSTEM_PROMPT)
         self.assertIn("never 1..EOF", core_mod._READ_SYSTEM_PROMPT_SINGLE)
+
+    def test_sprint5_wave_a_slot_gate_duality_concurrency_and_queue_fairness(self) -> None:
+        """Wave A F-01: Slot-counting concurrency across independent submits, FIFO backpressure, deep exclusivity, and ref-counted OS lock."""
+        from unittest import mock
+        import apprentice.core as core_mod
+
+        mgr = SprintManager()
+        # 1) Two independent submit() calls MUST run concurrently on max_slots=2 (deterministic Barrier(2) proof!)
+        bar = threading.Barrier(2, timeout=2.0)
+        peak_conc = 0
+        cur_conc = 0
+        c_lock = threading.Lock()
+
+        def _par_work(tag: str) -> dict[str, Any]:
+            nonlocal peak_conc, cur_conc
+            with c_lock:
+                cur_conc += 1
+                peak_conc = max(peak_conc, cur_conc)
+            try:
+                bar.wait()
+                return {"status": "ok", "tag": tag}
+            finally:
+                with c_lock:
+                    cur_conc -= 1
+
+        j1 = mgr.submit("draft", lambda: _par_work("a"), max_slots=2, exclusive=False)
+        j2 = mgr.submit("read", lambda: _par_work("b"), max_slots=2, exclusive=False)
+        col = mgr.collect([j1["job_id"], j2["job_id"]], wait_seconds=5.0)
+        self.assertEqual(col["completed_count"], 2)
+        self.assertEqual(peak_conc, 2)
+        self.assertIsNone(mgr._gate_owner)
+
+        # 2) Depth duality + anti-starvation + FIFO queue: 2 STANDARD active -> deep waits -> std1 frees FIRST while std2 still holds Slot #2 -> std3 MUST NOT steal Slot #1 ahead of deep!
+        s1_ready, s2_ready, release_s1, release_s2 = threading.Event(), threading.Event(), threading.Event(), threading.Event()
+        events: list[str] = []
+
+        def _hold(ev_ready: threading.Event, ev_rel: threading.Event, tag: str) -> dict[str, Any]:
+            events.append(f"start:{tag}")
+            ev_ready.set()
+            ev_rel.wait(timeout=3.0)
+            events.append(f"end:{tag}")
+            return {"status": "ok"}
+
+        def _rec(tag: str) -> dict[str, Any]:
+            events.append(f"start:{tag}:slots={mgr.active_slots()}")
+            time.sleep(0.03)
+            events.append(f"end:{tag}")
+            return {"status": "ok"}
+
+        ja = mgr.submit("read", lambda: _hold(s1_ready, release_s1, "std1"), max_slots=2, exclusive=False)
+        jb = mgr.submit("read", lambda: _hold(s2_ready, release_s2, "std2"), max_slots=2, exclusive=False)
+        self.assertTrue(s1_ready.wait(2.0) and s2_ready.wait(2.0))
+        jd = mgr.submit("review", lambda: _rec("deep"), max_slots=2, exclusive=True)
+        time.sleep(0.04)  # Ensure deep waiter enters _gate_waiters before std3
+        jc = mgr.submit("read", lambda: _rec("std3"), max_slots=2, exclusive=False)
+        time.sleep(0.04)
+        release_s1.set()  # Free Slot #1 while Slot #2 (std2) is STILL occupied!
+        time.sleep(0.06)  # Without anti-starvation, std3 steals Slot #1 right here!
+        release_s2.set()
+        col2 = mgr.collect([ja["job_id"], jb["job_id"], jd["job_id"], jc["job_id"]], wait_seconds=5.0)
+        self.assertEqual(col2["completed_count"], 4)
+        self.assertIsNone(mgr._gate_owner)
+        # deep MUST start after both std1 & std2 end, run with active_slots==1, and finish before std3 starts
+        i_deep_start = events.index("start:deep:slots=1")
+        i_deep_end = events.index("end:deep")
+        i_std3_start = next(i for i, e in enumerate(events) if e.startswith("start:std3:"))
+        self.assertGreater(i_deep_start, events.index("end:std1"))
+        self.assertGreater(i_deep_start, events.index("end:std2"))
+        self.assertLess(i_deep_end, i_std3_start)
+
+        # 3) Mixed submit_batch([std, std, deep, std], max_slots=2) preserves 2-slot concurrency AND exclusive deep drain
+        bar_b = threading.Barrier(2, timeout=2.0)
+        b_ev: list[str] = []
+        subs = mgr.submit_batch(
+            [
+                ("read[1]", lambda _w: (bar_b.wait(), b_ev.append("b1"), {"status": "ok"})[2], False),
+                ("read[2]", lambda _w: (bar_b.wait(), b_ev.append("b2"), {"status": "ok"})[2], False),
+                ("read[3]", lambda _w: (b_ev.append(f"b3_deep:{mgr.active_slots()}"), {"status": "ok"})[1], True),
+                ("read[4]", lambda _w: (b_ev.append("b4"), {"status": "ok"})[1], False),
+            ],
+            max_slots=2,
+        )
+        col_b = mgr.collect([s["job_id"] for s in subs], wait_seconds=5.0)
+        self.assertEqual(col_b["completed_count"], 4)
+        self.assertIn("b3_deep:1", b_ev)
+        self.assertGreater(b_ev.index("b4"), b_ev.index("b3_deep:1"))
+        self.assertIsNone(mgr._gate_owner)
+
+        # 4) Cross-tool concurrency: foreground sync read completes on Slot #2 WHILE background draft holds Slot #1!
+        draft_started, draft_release = threading.Event(), threading.Event()
+        orig_chat = core_mod.chat_completion
+
+        def _gated_chat(profile, *, system_prompt, user_prompt, max_tokens, deep, timeout_s, workers=1, **kw):
+            if "drafting sidecar" in system_prompt:
+                draft_started.set()
+                draft_release.wait(timeout=3.0)
+                return {"content": "```python\ndef ok():\n    return 1\n```", "finish_reason": "stop", "prompt_tokens": 80, "completion_tokens": 30, "elapsed_s": 0.1, "saw_thinking": False}
+            return orig_chat(profile, system_prompt=system_prompt, user_prompt=user_prompt, max_tokens=max_tokens, deep=deep, timeout_s=timeout_s, workers=workers, **kw)
+
+        stage_dir = Path(self._tmp.name) / "stage_wa"
+        with mock.patch.object(core_mod, "chat_completion", side_effect=_gated_chat):
+            d_sub = run_draft(target_file="wa_conc.py", prompt="Write ok()", repo=str(self.repo), staging_dir=str(stage_dir), smoke_cmd=[], async_job=True, api_url=self.mock.api_url)
+            self.assertTrue(draft_started.wait(2.0), "Background draft failed to acquire Slot #1")
+            fg_rd = run_read(task="Find VAL", mode="answer", files=["sample.py"], repo=str(self.repo), async_job=False, api_url=self.mock.api_url)
+            self.assertEqual(fg_rd["status"], "ok")
+            draft_release.set()
+            d_col = run_runtime(action="collect", job_ids=[d_sub["job_id"]], wait_seconds=5.0)
+            self.assertEqual(d_col["results"][d_sub["job_id"]]["status"], "ok")
+
+        # 5) Ref-counted cross-process lock stays held while 2->1 slots active and releases cleanly on 1->0
+        ok1, _ = mgr.acquire_gpu_batch(priority=0, is_deep=False, timeout_s=1.0, slots=1, max_slots=2)
+        ok2, _ = mgr.acquire_gpu_batch(priority=0, is_deep=False, timeout_s=1.0, slots=1, max_slots=2)
+        self.assertTrue(ok1 and ok2 and mgr.active_slots() == 2)
+        fd_ref = mgr._proc_lock_fd
+        mgr.release_gpu_batch(slots=1, is_deep=False)
+        self.assertEqual(mgr.active_slots(), 1)
+        self.assertIs(mgr._proc_lock_fd, fd_ref)  # Still held while Slot #2 active!
+        mgr.release_gpu_batch(slots=1, is_deep=False)
+        self.assertEqual(mgr.active_slots(), 0)
+        self.assertIsNone(mgr._proc_lock_fd)
+        self.assertIsNone(mgr._gate_owner)
+
+    def test_sprint5_wave_a_deadlines_timeout_floors_cpu_fastpaths_and_cache(self) -> None:
+        """Wave A F-06 & F-08: 25s/90s timeout floors, >10KB & multi-file auto->outline, offline CPU tasks=[], sync/async cache sharing."""
+        from unittest import mock
+        from apprentice.backends import ModelProfile
+        import apprentice.core as core_mod
+
+        core_mod.clear_read_cache()
+        # 1) F-08: >10KB (18KB) single-file AND multi-file structural queries auto-resolve to 0-GPU outline
+        big_py = self.repo / "big_struct.py"
+        big_py.write_text("CONST_A = 1\n" + "".join(f"def func_{i}(x):\n    return x + {i}\n\n" for i in range(450)), encoding="utf-8")
+        self.assertGreater(big_py.stat().st_size, 14000)
+        c0 = self.mock.total_calls
+        ol_big = run_read(task="List all classes and functions in big_struct.py", mode="auto", files=["big_struct.py"], repo=str(self.repo), async_job=False, api_url=self.mock.api_url)
+        self.assertEqual(ol_big["mode"], "outline")
+        self.assertEqual(ol_big["metrics"]["gpu_elapsed_s"], 0.0)
+        self.assertEqual(self.mock.total_calls, c0)
+
+        ol_multi = run_read(task="Show structure and signatures across both files", mode="auto", files=["big_struct.py", "sample.py"], repo=str(self.repo), async_job=False, api_url=self.mock.api_url)
+        self.assertEqual(ol_multi["mode"], "outline")
+        self.assertEqual(self.mock.total_calls, c0)
+
+        # Semantic query on >10KB still goes to GPU map (no false outline swallow!)
+        self.assertEqual(core_mod._resolve_read_mode("auto", "Audit security defects in functions", [(big_py, None)], False, False), "map")
+
+        # 2) F-08: Offline tasks=[outline, sieve] runs 0-GPU cleanly without ONLINE_READY
+        log_f = self.repo / "offline.log"
+        log_f.write_text("2026-11-22T10:00:00Z INFO ok\n" * 40 + "2026-11-22T10:01:00Z ERROR fail_xyz\n", encoding="utf-8")
+        off_tasks = run_read(
+            tasks=[
+                {"mode": "outline", "files": ["big_struct.py"], "repo": str(self.repo), "task": "outline"},
+                {"mode": "sieve", "files": ["offline.log"], "repo": str(self.repo), "task": "sieve"},
+            ],
+            async_job=False, api_url="http://127.0.0.1:1",
+        )
+        self.assertEqual(off_tasks["status"], "ok")
+        self.assertEqual(off_tasks["parallel_slots"], 0)
+        self.assertEqual(off_tasks["sprint_count"], 2)
+        self.assertTrue(any("fail_xyz" in it for it in off_tasks["results"][1]["items"]))
+
+        # 3) F-08: Async read populates cache hit cleanly by identical sync read (is_async excluded from key)
+        c1 = self.mock.total_calls
+        sub = run_read(task="Check VAL cache sharing", mode="map", files=["sample.py"], repo=str(self.repo), async_job=True, api_url=self.mock.api_url)
+        col = run_runtime(action="collect", job_ids=[sub["job_id"]], wait_seconds=5.0)
+        self.assertEqual(col["results"][sub["job_id"]]["status"], "ok")
+        self.assertEqual(self.mock.total_calls, c1 + 1)
+        sync_hit = run_read(task="Check VAL cache sharing", mode="map", files=["sample.py"], repo=str(self.repo), async_job=False, api_url=self.mock.api_url)
+        self.assertTrue(sync_hit.get("cached"))
+        self.assertEqual(sync_hit["metrics"]["gpu_elapsed_s"], 0.0)
+        self.assertEqual(self.mock.total_calls, c1 + 1)
+
+        # 4) F-06: Physics timeout floors (25s STANDARD / 90s deep on fast VRAM; scales up to 90s on slow MoE) & dynamic cold margin
+        self.assertEqual(core_mod._turn_budget_margin([], default_s=8.0), 6.0)
+        self.assertEqual(core_mod._turn_budget_margin([], default_s=16.0), 12.0)
+        seen_tos: list[float] = []
+        p_fast = ModelProfile("lmstudio", self.mock.api_url, "ONLINE_READY", "gemma-4-26b-a4b-it", 49152, "M", True, 3500.0, 75.0, 2, True, effective_slots=2)
+        p_slow = ModelProfile("lmstudio", self.mock.api_url, "ONLINE_READY", "qwen3.6-35b-a3b", 49152, "M", True, 400.0, 25.0, 2, True, effective_slots=2)
+        from apprentice.planner import ContextChunk, ExecutionPlan
+        ch = ContextChunk(1, 1, "1: VAL = 123", 100, 12, ["sample.py#L1-L1"])
+        with mock.patch.object(core_mod, "chat_completion", side_effect=lambda *a, **kw: (seen_tos.append(kw["timeout_s"]), {"content": '{"summary":"ok","items":[],"open_questions":[]}', "finish_reason": "stop", "prompt_tokens": 50, "completion_tokens": 20, "elapsed_s": 0.1, "saw_thinking": False})[1]):
+            core_mod._run_chunks_bounded(p_fast, ExecutionPlan(True, None, False, "M", 1024, 30000, 100, 3.0, [ch], 12), system_prompt="s", build_user_msg=lambda _: "u", deep=False, workers=1)
+            core_mod._run_chunks_bounded(p_slow, ExecutionPlan(True, None, False, "M", 1024, 30000, 100, 45.0, [ch], 12), system_prompt="s", build_user_msg=lambda _: "u", deep=False, workers=1)
+            core_mod._run_chunks_bounded(p_fast, ExecutionPlan(True, None, True, "M", 4096, 30000, 100, 20.0, [ch], 12), system_prompt="s", build_user_msg=lambda _: "u", deep=True, workers=1)
+        self.assertEqual(seen_tos[0], 25.0)
+        self.assertEqual(seen_tos[1], 90.0)
+        self.assertEqual(seen_tos[2], 90.0)
+
+        # 5) Shared-vs-exclusive draft check: small context stays exclusive=False; oversized (>kv_slot_cap) upgrades to exclusive=True
+        self.assertFalse(core_mod._draft_needs_exclusive(p_fast, "Write small test", ["sample.py"], str(self.repo)))
+        huge_ctx = self.repo / "huge_ctx.py"
+        huge_ctx.write_text("x = 1234567890 # " + ("a" * 80 + "\n") * 800, encoding="utf-8")
+        self.assertTrue(core_mod._draft_needs_exclusive(p_fast, "Write test", ["huge_ctx.py"], str(self.repo)))
+
+    def test_sprint5_wave_c_f07_draft_headroom_unified_kv_read_budget_and_snippets(self) -> None:
+        """Wave C F-07: avail_out fix, 0.10*ctx starvation removal, unified-KV draft safety, stdout heal, per-chunk budget, >15KB snippets."""
+        from unittest import mock
+        from apprentice.backends import ModelProfile
+        import apprentice.core as core_mod
+
+        # 1) _compute_draft_max_out across 6/8/12/16/24/32 GB pools: removes 0.10*ctx starvation & enforces unified-KV slot share!
+        p_6g = ModelProfile("lmstudio", self.mock.api_url, "ONLINE_READY", "qwen3-4b", 8192, "S", False, 1000.0, 55.0, 1, False, effective_slots=1)
+        p_8g = ModelProfile("lmstudio", self.mock.api_url, "ONLINE_READY", "gemma-4-e4b-it", 24576, "S", True, 1000.0, 55.0, 1, False, effective_slots=1)
+        p_12g = ModelProfile("lmstudio", self.mock.api_url, "ONLINE_READY", "gemma-4-12b-it-q4", 16384, "M", True, 1600.0, 55.0, 2, True, effective_slots=2, kv_is_unified=True)
+        p_12g_o = ModelProfile("ollama", self.mock.api_url, "ONLINE_READY", "qwen3-14b-q4", 16384, "M", True, 1600.0, 55.0, 2, True, effective_slots=2, kv_is_unified=False)
+        p_16g = ModelProfile("lmstudio", self.mock.api_url, "ONLINE_READY", "gemma-4-26b-a4b-it", 49152, "M", True, 4000.0, 77.0, 2, True, effective_slots=2, kv_is_unified=True)
+
+        d_6g, _ = core_mod._compute_draft_max_out(p_6g, in_tok=3000, shared_slot=False)
+        d_8g, _ = core_mod._compute_draft_max_out(p_8g, in_tok=3000, shared_slot=False)
+        d_12g_excl, _ = core_mod._compute_draft_max_out(p_12g, in_tok=5000, shared_slot=False)
+        d_12g_sh_small, ctx_12g_sh = core_mod._compute_draft_max_out(p_12g, in_tok=2500, shared_slot=True)
+        d_12g_sh_big, _ = core_mod._compute_draft_max_out(p_12g, in_tok=5000, shared_slot=True)
+        d_12g_o, _ = core_mod._compute_draft_max_out(p_12g_o, in_tok=5000, shared_slot=True)
+        d_16g_sh, _ = core_mod._compute_draft_max_out(p_16g, in_tok=3000, shared_slot=True)
+
+        self.assertEqual(d_6g, 2048)       # 6GB 8K gets full 2048 (not 1474)
+        self.assertEqual(d_8g, 3072)       # 8GB 24K Tier S gets 3072 (not 2048)
+        self.assertEqual(d_12g_excl, 3584) # 12GB 16K exclusive gets full 3584 (not starved to 1638!)
+        self.assertEqual(d_12g_sh_small, 3584)
+        self.assertEqual(ctx_12g_sh, 8192)
+        # Unified-KV shared slot on 12GB 16K with 5000 in_tok MUST cap output so Slot #1 + Slot #2 NEVER exceed 16384!
+        self.assertLessEqual(5000 + d_12g_sh_big + 320, 8192)
+        self.assertEqual(d_12g_o, 3584)    # Non-unified Ollama keeps full 3584 even shared!
+        self.assertEqual(d_16g_sh, 3584)
+
+        # 2) _draft_needs_exclusive upgrades 12GB 16K medium context (~11KB = ~4400 tok) to exclusive so it gets full 3584 safely!
+        med_ctx = self.repo / "med_ctx_12g.py"
+        med_ctx.write_text("x = 1234567890 # " + ("z" * 80 + "\n") * 120, encoding="utf-8")
+        self.assertTrue(core_mod._draft_needs_exclusive(p_12g, "Write unit tests", ["med_ctx_12g.py"], str(self.repo)))
+        self.assertFalse(core_mod._draft_needs_exclusive(p_12g_o, "Write unit tests", ["med_ctx_12g.py"], str(self.repo)))
+        self.assertFalse(core_mod._draft_needs_exclusive(p_16g, "Write unit tests", ["med_ctx_12g.py"], str(self.repo)))
+
+        # 3) avail_out uses chunks[0].est_tokens (NOT overflowing plan.est_input_tokens!) & self-heal captures smoke stdout!
+        big_a, big_b = self.repo / "ovf_a.py", self.repo / "ovf_b.py"
+        big_a.write_text(("a = 1 # " + "x" * 80 + "\n") * 850, encoding="utf-8")
+        big_b.write_text(("b = 2 # " + "y" * 80 + "\n") * 850, encoding="utf-8")
+        seen_max_toks: list[int] = []
+        seen_fix_prompts: list[str] = []
+
+        def _fake_draft_chat(profile, *, system_prompt, user_prompt, max_tokens, deep, timeout_s, workers=1, **kw):
+            seen_max_toks.append(max_tokens)
+            if len(seen_max_toks) == 1:
+                return {"content": "```python\nprint('STDOUT_FAILURE_TOKEN_XYZ')\nraise SystemExit(1)\n```", "finish_reason": "stop", "prompt_tokens": 100, "completion_tokens": 20, "elapsed_s": 0.1, "saw_thinking": False}
+            seen_fix_prompts.append(user_prompt)
+            return {"content": "```python\nprint('PASS')\n```", "finish_reason": "stop", "prompt_tokens": 100, "completion_tokens": 12, "elapsed_s": 0.1, "saw_thinking": False}
+
+        stg = Path(self._tmp.name) / "stage_f07"
+        with mock.patch.object(core_mod, "chat_completion", side_effect=_fake_draft_chat):
+            dr = run_draft(
+                target_file="heal_stdout.py", prompt="Print PASS", context_files=["ovf_a.py", "ovf_b.py"],
+                repo=str(self.repo), staging_dir=str(stg), smoke_cmd=["{file}"], async_job=False, api_url=self.mock.api_url,
+            )
+        self.assertEqual(dr["status"], "ok")
+        self.assertTrue(dr["healed"])
+        self.assertTrue(dr.get("context_truncated"))
+        # On 49K ctx with dropped chunk 2, chunk 0 still leaves room for >2048 output (not clamped to 2048 by negative avail_out!)
+        self.assertGreater(seen_max_toks[0], 2048)
+        self.assertTrue(seen_fix_prompts and "STDOUT_FAILURE_TOKEN_XYZ" in seen_fix_prompts[0])
+
+        # 4) _adaptive_read_budget large single-chunk (>36KB) + multi-chunk item compression
+        self.assertEqual(core_mod._adaptive_read_budget(48000, "map", False, 2048, total_chunks=1), (8, 2048))
+        self.assertEqual(core_mod._adaptive_read_budget(34000, "map", False, 2048, total_chunks=2), (5, 1536))
+        self.assertEqual(core_mod._adaptive_read_budget(48000, "map", False, 1024, total_chunks=1), (8, 1024))  # Never exceeds plan_max_out!
+
+        # 5) _extract_top_snippet attaches verbatim <=24L snippet on >15KB (30KB) targeted <=2-item reads, stays None on >=3 items!
+        big_tgt = self.repo / "big_30kb.py"
+        big_tgt.write_text("TARGET_VAL = 999\n" + ("# filler line 1234567890abcdef\n" * 1000), encoding="utf-8")
+        self.assertGreater(big_tgt.stat().st_size, 28000)
+        one_item = [{"file": "big_30kb.py", "start_line": 1, "end_line": 1, "quote": "TARGET_VAL = 999", "finding": "const", "verified": True}]
+        snip_1 = core_mod._extract_top_snippet(one_item, [(big_tgt, None)], self.repo, eff_mode="map", raw_bytes=big_tgt.stat().st_size)
+        self.assertIsNotNone(snip_1)
+        assert snip_1 is not None
+        self.assertIn("TARGET_VAL = 999", snip_1["text"])
+        three_items = one_item * 3
+        self.assertIsNone(core_mod._extract_top_snippet(three_items, [(big_tgt, None)], self.repo, eff_mode="map", raw_bytes=big_tgt.stat().st_size))
+
+    def test_sprint5_wt01_atomic_json_concurrency_and_linearized_active_jobs(self) -> None:
+        """WT-01 (5 vectors): multi-thread atomic JSON, RO cleanup, concurrent sprint storm, no stale resurrection, concurrent profile persist."""
+        from concurrent.futures import ThreadPoolExecutor
+        from apprentice.backends import ModelProfile, _load_cached_profiles, _persist_profile, atomic_write_json
+        from apprentice.sprint import SprintManager, _active_jobs_path
+
+        cache_dir = Path(os.environ["APPRENTICE_CACHE_DIR"])
+
+        # Vector 1: 8 threads x 40 concurrent writes to one JSON file -> always valid JSON, 0 orphan .tmp, 0600 perms
+        target = cache_dir / "race_test.json"
+        errs: list[Exception] = []
+
+        def _write_many(tid: int) -> None:
+            for step in range(40):
+                ok = atomic_write_json(target, {"tid": tid, "step": step, "pad": "x" * 120})
+                if not ok:
+                    errs.append(RuntimeError("write returned False"))
+                try:
+                    obj = json.loads(target.read_text(encoding="utf-8"))
+                    if "tid" not in obj:
+                        errs.append(ValueError("corrupt payload"))
+                except Exception as exc:
+                    errs.append(exc)
+
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            list(ex.map(_write_many, range(8)))
+        self.assertEqual(errs, [])
+        self.assertEqual(list(cache_dir.glob("*.tmp")), [])
+        if os.name == "posix":
+            self.assertEqual(os.stat(target).st_mode & 0o777, 0o600)
+
+        # Vector 2: Read-only directory fails gracefully (returns False, no crash, 0 orphan .tmp files)
+        if os.name == "posix":
+            ro_dir = cache_dir / "ro_atomic"
+            ro_dir.mkdir()
+            os.chmod(ro_dir, 0o500)
+            try:
+                self.assertFalse(atomic_write_json(ro_dir / "blocked.json", {"a": 1}))
+                self.assertEqual(list(ro_dir.glob("*.tmp")), [])
+            finally:
+                os.chmod(ro_dir, 0o700)
+
+        # Vector 3: Concurrent SprintManager submit/complete/collect storm -> valid active_jobs.json & clean unlink at end
+        mgr = SprintManager()
+        subs = [
+            mgr.submit(f"read_{i}", lambda idx=i: (time.sleep(0.01), {"status": "ok", "i": idx})[1], max_slots=4)
+            for i in range(12)
+        ]
+        col = mgr.collect([s["job_id"] for s in subs], wait_seconds=5.0)
+        self.assertEqual(col["completed_count"], 12)
+        self.assertFalse(_active_jobs_path().exists(), "Collected jobs leaked in active_jobs.json")
+        self.assertEqual(list(cache_dir.glob("*.tmp")), [])
+
+        # Vector 4: Linearized _jobs_file_lock prevents stale-snapshot resurrection after collect() unlinks active_jobs.json
+        j_one = mgr.submit("read", lambda: {"status": "ok"}, max_slots=2)
+        self.assertEqual(mgr.collect([j_one["job_id"]], wait_seconds=5.0)["completed_count"], 1)
+        with ThreadPoolExecutor(max_workers=4) as ex:
+            list(ex.map(lambda _: mgr._sync_active_jobs_file(), range(16)))
+        self.assertFalse(_active_jobs_path().exists())
+
+        # Vector 5: Concurrent _persist_profile() across 4 distinct models retains all 4 keys intact with 0 orphan .tmp
+        profs = [
+            ModelProfile("lmstudio", "http://127.0.0.1:1234/v1", "ONLINE_READY", f"model-{k}b", 16384 * (k + 1), "M", True, 1000.0 + k * 500, 50.0 + k, 2, True, runtime_sig=f"hw=test|slots=2|m={k}")
+            for k in range(4)
+        ]
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            list(ex.map(lambda idx: _persist_profile(profs[idx % 4]), range(40)))
+        saved = _load_cached_profiles()
+        for p in profs:
+            self.assertIn(p.cache_key(), saved)
+            self.assertEqual(saved[p.cache_key()]["pp_tok_s"], p.pp_tok_s)
+        self.assertEqual(list(cache_dir.glob("*.tmp")), [])
+
+    def test_sprint5_wt03_async_cpu_fastpath_offline_and_gpu_bypass(self) -> None:
+        """WT-03 (6 vectors): async outline/sieve single & batch offline, zero deep-GPU-gate blocking, firewall fail-closed, mixed fallback."""
+        from apprentice.safety import SafetyFirewallError
+        from apprentice.sprint import get_sprint_manager
+
+        mod_f = self.repo / "wt03_mod.py"
+        mod_f.write_text("CONST_WT3 = 42\n" + "".join(f"def fn_{i}(x): return x + {i}\n" for i in range(200)), encoding="utf-8")
+        log_f = self.repo / "wt03.log"
+        log_f.write_text("2026-11-22T10:00:00Z INFO ok\n" * 30 + "2026-11-22T10:01:00Z ERROR wt03_boom\n", encoding="utf-8")
+        bad_url = "http://127.0.0.1:1"
+
+        # Vector 1: Single auto->outline with async_job=True succeeds OFFLINE & collects with wait_seconds=0
+        sub_ol = run_read(task="List all functions in wt03_mod.py", mode="auto", files=["wt03_mod.py"], repo=str(self.repo), async_job=True, api_url=bad_url)
+        self.assertEqual(sub_ol["status"], "submitted")
+        self.assertTrue(sub_ol.get("cpu_instant"))
+        col_ol = run_runtime(action="collect", job_ids=[sub_ol["job_id"]], wait_seconds=0.0)
+        res_ol = col_ol["results"][sub_ol["job_id"]]
+        self.assertEqual(res_ol["status"], "ok")
+        self.assertEqual(res_ol["mode"], "outline")
+        self.assertEqual(res_ol["metrics"]["gpu_elapsed_s"], 0.0)
+
+        # Vector 2: Single auto->sieve on .log with async_job=True succeeds OFFLINE
+        sub_sv = run_read(task="Check log errors", mode="auto", files=["wt03.log"], repo=str(self.repo), async_job=True, api_url=bad_url)
+        self.assertEqual(sub_sv["status"], "submitted")
+        res_sv = run_runtime(action="collect", job_ids=[sub_sv["job_id"]], wait_seconds=0.0)["results"][sub_sv["job_id"]]
+        self.assertEqual(res_sv["mode"], "sieve")
+        self.assertTrue(any("wt03_boom" in it for it in res_sv["items"]))
+
+        # Vector 3: Multi-task async_job=True tasks=[outline, sieve] succeeds OFFLINE & collects both jobs
+        sub_b = run_read(
+            tasks=[
+                {"task": "outline", "mode": "outline", "files": ["wt03_mod.py"], "repo": str(self.repo)},
+                {"task": "sieve", "mode": "sieve", "files": ["wt03.log"], "repo": str(self.repo)},
+            ],
+            async_job=True, api_url=bad_url,
+        )
+        self.assertEqual(sub_b["status"], "sprint_submitted")
+        self.assertEqual(len(sub_b["job_ids"]), 2)
+        col_b = run_runtime(action="collect", job_ids=sub_b["job_ids"], wait_seconds=0.0)
+        self.assertEqual(col_b["completed_count"], 2)
+
+        # Vector 4: Completely bypasses GPU gate even while an exclusive deep=True job holds the gate!
+        mgr = get_sprint_manager()
+        ok_d, _ = mgr.acquire_gpu_batch(priority=0, is_deep=True, timeout_s=2.0, slots=1, max_slots=1)
+        self.assertTrue(ok_d)
+        try:
+            t0 = time.perf_counter()
+            sub_busy = run_read(task="Show symbols", mode="outline", files=["wt03_mod.py"], repo=str(self.repo), async_job=True, api_url=self.mock.api_url)
+            sync_busy = run_read(task="Sieve log", mode="sieve", files=["wt03.log"], repo=str(self.repo), async_job=False, api_url=self.mock.api_url)
+            dt = time.perf_counter() - t0
+            self.assertLess(dt, 1.0, f"0-GPU CPU read stalled behind deep GPU gate: {dt:.2f}s")
+            self.assertEqual(sub_busy["status"], "submitted")
+            self.assertEqual(sync_busy["status"], "ok")
+            run_runtime(action="collect", job_ids=[sub_busy["job_id"]], wait_seconds=0.0)
+        finally:
+            mgr.release_gpu_batch(slots=1, is_deep=True)
+
+        # Vector 5: Safety firewall remains strictly fail-closed on async CPU fast-path (.env & .step)
+        (self.repo / ".env").write_text("SECRET=1\n", encoding="utf-8")
+        (self.repo / "part.step").write_text("ISO-10303-21;\n", encoding="utf-8")
+        with self.assertRaises(SafetyFirewallError):
+            run_read(task="outline", mode="outline", files=[".env"], repo=str(self.repo), async_job=True, api_url=bad_url)
+        with self.assertRaises(SafetyFirewallError):
+            run_read(task="outline", mode="outline", files=["part.step"], repo=str(self.repo), async_job=True, api_url=bad_url)
+
+        # Vector 6: Mixed tasks=[outline, map] with async_job=True while OFFLINE falls back cleanly to status='offline'
+        mix_off = run_read(
+            tasks=[
+                {"task": "outline", "mode": "outline", "files": ["wt03_mod.py"], "repo": str(self.repo)},
+                {"task": "Find security bugs", "mode": "map", "files": ["wt03_mod.py"], "repo": str(self.repo)},
+            ],
+            async_job=True, api_url=bad_url,
+        )
+        self.assertEqual(mix_off["status"], "offline")
+
+    def test_sprint5_deep_validation_concurrency_kv_and_recovery_vectors(self) -> None:
+        """Deep validation >=2x edge vectors: atomic cleanup, _plan_kv_safe split, bounded pool guards, SprintManager gate/leak guards."""
+        from unittest import mock
+        from apprentice.backends import ModelProfile, atomic_write_json
+        import apprentice.core as core_mod
+
+        cache_dir = Path(os.environ["APPRENTICE_CACHE_DIR"])
+
+        # 1) atomic_write_json replace-onto-directory OSError proves tmp.unlink() removes created .tmp file cleanly (2 dirs)
+        for tag in ("d1", "d2"):
+            d_target = cache_dir / f"is_dir_{tag}"
+            d_target.mkdir(parents=True, exist_ok=True)
+            self.assertFalse(atomic_write_json(d_target, {"k": tag}))
+            self.assertEqual(list(cache_dir.glob(f".is_dir_{tag}.*.tmp")), [])
+
+        # 2) _resolve_read_mode stat OSError, _kv_slot_limit None branches, _try_cpu_fast_mode None branches
+        ghost1, ghost2 = self.repo / "ghost_1.py", self.repo / "ghost_2.py"
+        self.assertEqual(core_mod._resolve_read_mode("auto", "list functions", [(ghost1, None)], False, False), "map")
+        self.assertEqual(core_mod._resolve_read_mode("auto", "list outline of functions", [(ghost2, None)], False, False), "map")
+
+        p_s1 = ModelProfile("lmstudio", self.mock.api_url, "ONLINE_READY", "qwen3-4b-q4", 8192, "S", False, 1000.0, 55.0, 1, False, effective_slots=1)
+        p_ol = ModelProfile("ollama", self.mock.api_url, "ONLINE_READY", "qwen3-14b-q4", 32768, "M", True, 1600.0, 55.0, 2, True, effective_slots=2, kv_is_unified=False)
+        self.assertIsNone(core_mod._kv_slot_limit(p_s1))
+        self.assertIsNone(core_mod._kv_slot_limit(p_ol))
+        self.assertIsNone(core_mod._try_cpu_fast_mode("outline", "auto", None, str(self.repo), False, False))
+        self.assertIsNone(core_mod._try_cpu_fast_mode("outline", "auto", ["sample.py"], str(self.repo), True, False))
+        self.assertIsNone(core_mod._try_cpu_fast_mode("outline", "auto", ["sample.py"], str(self.repo), False, True))
+
+        # 3) _plan_kv_safe unified-KV auto-re-split on 12GB 16K 2-slot (both read file & review diff -> >=2 KV-safe chunks!)
+        p_12u = ModelProfile("lmstudio", self.mock.api_url, "ONLINE_READY", "gemma-4-12b-it-q4", 16384, "M", True, 1800.0, 60.0, 2, True, effective_slots=2, kv_is_unified=True, bytes_per_token=2.8)
+        f_22k = self.repo / "kv_split_22k.py"
+        f_22k.write_text("".join(f"def fn_{i:04d}(v): return v + {i}  # unified kv test line\n" for i in range(420)), encoding="utf-8")
+        pl_r = core_mod._plan_kv_safe(p_12u, prompt="map", context_items=[(f_22k, None)], repo_root=self.repo, include_git_diff=False, deep=False, precomputed_diff="")
+        self.assertTrue(pl_r.allowed and len(pl_r.chunks) >= 2)
+        fake_diff = "".join(f"+def diff_fn_{i:04d}(a): return a + {i}  # unified kv diff\n" for i in range(420))
+        pl_rv = core_mod._plan_kv_safe(p_12u, prompt="review", context_items=[], repo_root=self.repo, include_git_diff=True, deep=False, precomputed_diff=fake_diff)
+        self.assertTrue(pl_rv.allowed and len(pl_rv.chunks) >= 2)
+        # Exercise 2nd live _execute_review on git repo for untracked discovery & review coverage
+        rv2 = run_review(repo=str(self.repo), include_git_diff=True, deep=False, async_job=False, api_url=self.mock.api_url)
+        self.assertIn(rv2["status"], {"ok", "partial", "handoff_to_cloud"})
+
+        # 4) 2nd sync & async pure-CPU tasks=[...] calls (auto->outline + auto->sieve)
+        log2 = self.repo / "dv2.log"
+        log2.write_text("2026-11-22T10:00:00Z INFO ok\n" * 20 + "2026-11-22T10:01:00Z ERROR dv2_err\n", encoding="utf-8")
+        cpu_batch = [
+            {"task": "list functions", "mode": "auto", "files": ["kv_split_22k.py"], "repo": str(self.repo)},
+            {"task": "check errors", "mode": "auto", "files": ["dv2.log"], "repo": str(self.repo)},
+        ]
+        sync_c2 = run_read(tasks=cpu_batch, async_job=False, api_url="http://127.0.0.1:1")
+        self.assertEqual(sync_c2["status"], "ok")
+        async_c2 = run_read(tasks=cpu_batch, async_job=True, api_url="http://127.0.0.1:1")
+        self.assertEqual(async_c2["status"], "sprint_submitted")
+        run_runtime(action="collect", job_ids=async_c2["job_ids"], wait_seconds=0.0)
+
+        # 5) _draft_needs_exclusive: Tier S False, SafetyFirewallError deferral (.env & .step), and Path.stat OSError skip (2 files)
+        self.assertFalse(core_mod._draft_needs_exclusive(p_s1, "Write tests", ["sample.py"], str(self.repo)))
+        (self.repo / ".env").write_text("SECRET=1\n", encoding="utf-8")
+        (self.repo / "cad.step").write_text("ISO-10303-21;\n", encoding="utf-8")
+        self.assertFalse(core_mod._draft_needs_exclusive(p_12u, "Write tests", [".env"], str(self.repo)))
+        self.assertFalse(core_mod._draft_needs_exclusive(p_12u, "Write tests", ["cad.step"], str(self.repo)))
+        with mock.patch("pathlib.Path.stat", side_effect=OSError("stat failed")):
+            self.assertFalse(core_mod._draft_needs_exclusive(p_12u, "Write tests", ["sample.py", "kv_split_22k.py"], str(self.repo)))
+
+        # 6) _run_bounded_pool: turn_budget stop (2x), try_acquire_gpu_slot rejection (2x), on_err fallback (2x), extra_held finally cleanup (2x)
+        for _ in range(2):
+            res_tb, nxt_tb, reason_tb = core_mod._run_bounded_pool(
+                3, 1, lambda i: {"i": i}, deep=False, deadline=time.perf_counter() + 2.0,
+                get_lat=lambda _r: 1.0, on_err=lambda _i, _e: None, default_margin_s=10.0,
+            )
+            self.assertEqual((len(res_tb), nxt_tb, reason_tb), (1, 1, "turn_budget"))
+
+        mgr = SprintManager()
+        # Hold 1 slot out of cap=1 so try_acquire_gpu_slot returns False inside _run_bounded_pool (2 runs)
+        ok_b, _ = mgr.acquire_gpu_batch(priority=0, is_deep=False, timeout_s=1.0, slots=1, max_slots=1)
+        self.assertTrue(ok_b)
+        try:
+            for _ in range(2):
+                r_cap, n_cap, _ = core_mod._run_bounded_pool(
+                    2, 2, lambda i: {"ok": i}, deep=False, deadline=None,
+                    get_lat=lambda _r: 0.1, on_err=lambda _i, _e: None, slot_mgr=mgr, slot_cap=1, slot_priority=0,
+                )
+                self.assertEqual((len(r_cap), n_cap), (2, 2))
+        finally:
+            mgr.release_gpu_batch(slots=1, is_deep=False)
+
+        # on_err fallback dict (2 distinct exceptions)
+        r_err, _, _ = core_mod._run_bounded_pool(
+            2, 1, lambda i: (_ for _ in ()).throw(TimeoutError("timed out") if i == 0 else ValueError("bad")),
+            deep=False, deadline=None, get_lat=lambda _r: 0.1,
+            on_err=lambda i, exc: {"idx": i, "err": type(exc).__name__},
+        )
+        self.assertEqual(r_err[0]["err"], "TimeoutError")
+        self.assertEqual(r_err[1]["err"], "ValueError")
+
+        # extra_held finally cleanup when on_err raises while sibling holds Slot #2 (2 runs -> 0 slot leak!)
+        for _ in range(2):
+            ok_ex, _ = mgr.acquire_gpu_batch(priority=0, is_deep=False, timeout_s=1.0, slots=1, max_slots=2)
+            self.assertTrue(ok_ex)
+            ev_started, ev_sib = threading.Event(), threading.Event()
+            try:
+                def _work_ex(i: int) -> dict[str, Any]:
+                    if i == 1:
+                        ev_started.set()
+                        ev_sib.wait(timeout=0.5)
+                        return {"i": 1}
+                    ev_started.wait(timeout=0.5)
+                    raise ValueError("trigger_on_err")
+                with self.assertRaises(RuntimeError):
+                    core_mod._run_bounded_pool(
+                        2, 2, _work_ex, deep=False, deadline=None,
+                        get_lat=lambda _r: 0.1,
+                        on_err=lambda _i, _e: (_ for _ in ()).throw(RuntimeError("boom")),
+                        slot_mgr=mgr, slot_cap=2, slot_priority=0,
+                    )
+                self.assertEqual(mgr.active_slots(), 1)
+            finally:
+                ev_sib.set()
+                mgr.release_gpu_batch(slots=1, is_deep=False)
+            self.assertEqual(mgr.active_slots(), 0)
+
+        # 7) SprintManager gate guards: timeout (std & deep), proc_lock fail on deep (2x), try_acquire_gpu_slot all 3 guards (2x each),
+        #    _fail_busy 2-item batch, priority-0 yield in submit_batch._launch (2x), and base_held finally cleanup (2x)
+        # 7a) try_acquire_gpu_slot when idle (0 slots) & while deep active
+        self.assertFalse(mgr.try_acquire_gpu_slot(max_slots=2, priority=0))
+        ok_d, _ = mgr.acquire_gpu_batch(priority=0, is_deep=True, timeout_s=1.0, slots=1, max_slots=1)
+        self.assertTrue(ok_d)
+        try:
+            self.assertFalse(mgr.try_acquire_gpu_slot(max_slots=2, priority=0))
+            ok_to1, own1 = mgr.acquire_gpu_batch(priority=1, is_deep=False, timeout_s=0.06, slots=1, max_slots=2)
+            self.assertFalse(ok_to1)
+            self.assertEqual(own1, "deep")
+            # 2-item submit_batch fails busy on both items!
+            busy_subs = mgr.submit_batch(
+                [("read[1]", lambda _w: {"status": "ok"}, False), ("read[2]", lambda _w: {"status": "ok"}, False)],
+                max_slots=2, gate_timeout_s=0.06,
+            )
+            col_busy = mgr.collect([s["job_id"] for s in busy_subs], wait_seconds=2.0)
+            self.assertEqual(col_busy["completed_count"], 2)
+            self.assertTrue(all(col_busy["results"][s["job_id"]]["status"] == "busy" for s in busy_subs))
+        finally:
+            mgr.release_gpu_batch(slots=1, is_deep=True)
+
+        # 7b) acquire_gpu_batch timeout while standard full + try_acquire_gpu_slot cap full (2x) & waiter guard (2x)
+        ok_s1, _ = mgr.acquire_gpu_batch(priority=0, is_deep=False, timeout_s=1.0, slots=1, max_slots=1)
+        self.assertTrue(ok_s1)
+        try:
+            ok_to2, own2 = mgr.acquire_gpu_batch(priority=1, is_deep=False, timeout_s=0.06, slots=1, max_slots=1)
+            self.assertFalse(ok_to2)
+            self.assertEqual(own2, "standard")
+            self.assertFalse(mgr.try_acquire_gpu_slot(max_slots=1, priority=0))
+            ok_s2, _ = mgr.acquire_gpu_batch(priority=0, is_deep=False, timeout_s=1.0, slots=1, max_slots=2)
+            self.assertTrue(ok_s2)
+            self.assertFalse(mgr.try_acquire_gpu_slot(max_slots=2, priority=0))
+            mgr.release_gpu_batch(slots=1, is_deep=False)
+            # Queue prio=0 waiter, then deep waiter -> try_acquire_gpu_slot(priority=1) rejects both!
+            with mgr._gate_cond:
+                mgr._gate_waiters.append((0, 999991, 1, False))
+            self.assertFalse(mgr.try_acquire_gpu_slot(max_slots=2, priority=1))
+            with mgr._gate_cond:
+                mgr._gate_waiters.remove((0, 999991, 1, False))
+                mgr._gate_waiters.append((1, 999992, 1, True))
+            self.assertFalse(mgr.try_acquire_gpu_slot(max_slots=2, priority=1))
+            with mgr._gate_cond:
+                mgr._gate_waiters.remove((1, 999992, 1, True))
+        finally:
+            mgr.release_gpu_batch(slots=1, is_deep=False)
+
+        # 7c) _acquire_proc_lock failure on is_deep=True resets _deep_active=False cleanly (2x)
+        with mock.patch.object(mgr, "_acquire_proc_lock", return_value=False):
+            for _ in range(2):
+                ok_pf, own_pf = mgr.acquire_gpu_batch(priority=0, is_deep=True, timeout_s=0.1, slots=1, max_slots=1)
+                self.assertFalse(ok_pf)
+                self.assertEqual(own_pf, "external_process")
+                self.assertFalse(mgr._deep_active)
+                self.assertIsNone(mgr._gate_owner)
+
+        # 7d) submit_batch._launch priority-0 yield (2x): yields Slot #2 when prio=0 waiter is queued
+        for _ in range(2):
+            ev_go = threading.Event()
+            with mock.patch.object(mgr, "has_priority_waiter", side_effect=[True, False, False, False, False, False]):
+                ys = mgr.submit_batch(
+                    [
+                        ("read[1]", lambda _w: (ev_go.set(), {"status": "ok"})[1], False),
+                        ("read[2]", lambda _w: {"status": "ok"}, False),
+                    ],
+                    max_slots=2,
+                )
+                col_y = mgr.collect([s["job_id"] for s in ys], wait_seconds=3.0)
+                self.assertEqual(col_y["completed_count"], 2)
+
+        # 7e) submit_batch._driver finally base_held cleanup on unexpected get_slots failure (2x -> 0 slot leak!)
+        for _ in range(2):
+            calls_gs = [0]
+            ev_boom = threading.Event()
+            def _boom_slots(_d: bool, c=calls_gs, ev=ev_boom) -> int:
+                c[0] += 1
+                if c[0] >= 2:
+                    ev.set()
+                    raise RuntimeError("injected get_slots failure")
+                return 2
+            mgr.submit_batch([("read[1]", lambda _w: {"status": "ok"}, False)], max_slots=2, get_slots=_boom_slots)
+            self.assertTrue(ev_boom.wait(2.0), "get_slots fault never triggered")
+            deadline_w = time.monotonic() + 2.0
+            while mgr.active_slots() > 0 and time.monotonic() < deadline_w:
+                time.sleep(0.01)
+            self.assertEqual(mgr.active_slots(), 0)
+            self.assertIsNone(mgr._gate_owner)
 
 
 if __name__ == "__main__":

@@ -10,18 +10,17 @@ Handles:
 """
 from __future__ import annotations
 
-import contextlib
 import json
 import os
 import re
 import sys
-import threading
 import time
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from .backends import discover_backend, resolve_cache_dir
+from .backends import ModelProfile, atomic_write_json, discover_backend, get_effective_slots, resolve_cache_dir
+from .planner import compute_context_budgets, compute_effective_chunk_cap
 from .safety import strip_dot_slash
 from .sprint import format_conversation_ledger, read_live_active_jobs, summarize_goal_metrics
 
@@ -56,17 +55,7 @@ def _load_state(conv_id: str) -> dict[str, Any]:
 
 
 def _save_state(conv_id: str, data: dict[str, Any]) -> None:
-    tmp: Path | None = None
-    try:
-        p = _hook_state_path(conv_id)
-        tmp = p.with_name(f".{p.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-        tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-        os.chmod(tmp, 0o600)
-        tmp.replace(p)
-    except OSError:
-        if tmp is not None:
-            with contextlib.suppress(OSError):
-                tmp.unlink()
+    atomic_write_json(_hook_state_path(conv_id), data, indent=2)
 
 
 def _clean_arg(val: Any) -> str:
@@ -244,15 +233,29 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
     return out
 
 
-def _build_routing_hint(tier: str, max_slots: int) -> str:
-    if tier == "S":
+def _single_chunk_hint_kb(prof: ModelProfile) -> int:
+    """Compute live single-chunk sync file-size hint (KB) from active ctx, slots, speed, and bpt."""
+    _max_out, in_budget, _margin = compute_context_budgets(prof, deep=False)
+    payload_b = max(768, in_budget - 128)
+    eff_slots = max(1, get_effective_slots(prof, deep=False))
+    cap_tok = compute_effective_chunk_cap(
+        prof, input_budget=payload_b, deep=False, multi_slot=(eff_slots > 1),
+    )
+    bpt = max(2.2, min(4.5, float(getattr(prof, "bytes_per_token", 2.8) or 2.8)))
+    return max(4, min(128, int((cap_tok * bpt * 0.85) / 1024.0)))
+
+
+def _build_routing_hint(prof: ModelProfile) -> str:
+    kb = _single_chunk_hint_kb(prof)
+    eff_slots = max(1, get_effective_slots(prof, deep=False))
+    if prof.tier == "S":
         return (
-            "[APPRENTICE TIER S — COMPACT] Offload >=4KB files/logs/diffs via `apprentice_read(mode='auto')` "
-            "(0-GPU `outline`/`sieve`, 1-file STANDARD `answer`/`map`) & >=60L drafts (`apprentice_draft`); keep core edits native."
+            f"[APPRENTICE TIER S — COMPACT (1 slot)] Offload >=4KB files/logs/diffs via `apprentice_read(mode='auto')` "
+            f"(0-GPU `outline`/`sieve`, 1-file sync <~{kb}KB, else `async_job=True`) & >=60L drafts (`apprentice_draft`); keep core edits native."
         )
     return (
-        f"[APPRENTICE TIER {tier} — AGILE SPRINT ({max_slots} slots)] "
-        f"Offload >=4KB via `apprentice_read(mode='auto')` (0-GPU `outline`/`sieve`, `answer`+snippet, or `tasks=[<= {max_slots} sync]` single-chunk <25KB, else `async_job=True`); "
+        f"[APPRENTICE TIER {prof.tier} — AGILE SPRINT ({eff_slots} slots)] "
+        f"Offload >=4KB via `apprentice_read(mode='auto')` (0-GPU `outline`/`sieve`, `answer`+snippet, or `tasks=[<= {eff_slots} sync]` single-chunk <~{kb}KB, else `async_job=True`); "
         ">=60L tests/fixtures/scripts (`apprentice_draft`), wrap-up warn/error `apprentice_review`. Keep core edits native."
     )
 
@@ -316,7 +319,10 @@ def evaluate_hook_event(
     newly_done = [j for j in live_jobs if j.get("status") in {"done", "error"} and j.get("job_id") not in announced_done]
 
     first_or_pending = (not prev) or bool(prev.get("pending_notice"))
-    cap_changed = bool(prev) and (prev.get("state"), prev.get("model_id"), prev.get("tier"), prev.get("ctx")) != (prof.state, prof.model_id, prof.tier, prof.context_length)
+    cap_changed = bool(prev) and (
+        (prev.get("state"), prev.get("model_id"), prev.get("tier"), prev.get("ctx")) != (prof.state, prof.model_id, prof.tier, prof.context_length)
+        or (prev.get("slots") is not None and int(prev.get("slots")) != int(prof.max_slots))
+    )
 
     cur_step, last_step = payload.get("initialNumSteps"), prev.get("last_notified_step")
     last_notified_at = float(prev.get("last_notified_at") or 0.0)
@@ -350,10 +356,10 @@ def evaluate_hook_event(
             )
             emitted_notice = True
         elif compacted:
-            msg = f"APPRENTICE={ledger_line}{job_sfx}\n[COMPACTION RE-SYNC] {_build_routing_hint(prof.tier, prof.max_slots)}{led_sfx}"
+            msg = f"APPRENTICE={ledger_line}{job_sfx}\n[COMPACTION RE-SYNC] {_build_routing_hint(prof)}{led_sfx}"
             emitted_notice = emitted_conv_ledger = True
         elif first_or_pending or cap_changed:
-            msg = f"APPRENTICE={ledger_line}{job_sfx}\n{_build_routing_hint(prof.tier, prof.max_slots)}{led_sfx}"
+            msg = f"APPRENTICE={ledger_line}{job_sfx}\n{_build_routing_hint(prof)}{led_sfx}"
             emitted_notice = emitted_conv_ledger = True
         elif newly_done:
             done_txt = ", ".join(f"{j['job_id']} ({j['kind']}:{j['status']})" for j in newly_done[:4])
@@ -407,7 +413,7 @@ def evaluate_hook_event(
     _save_state(conv_id, {
         "session_started_at": started_at, "last_reported_ts": last_reported_ts,
         "state": prof.state, "model_id": prof.model_id,
-        "tier": prof.tier, "ctx": prof.context_length, "pending_notice": False, "pending_compaction": False,
+        "tier": prof.tier, "ctx": prof.context_length, "slots": prof.max_slots, "pending_notice": False, "pending_compaction": False,
         "last_notified_at": last_notified_at, "last_notified_step": last_step,
         "invocations_since_notice": inv_since, "invocations_since_nudge": inv_nudge,
         "missed_reads": missed_reads, "missed_drafts": missed_drafts, "ignored_nudges": ignored_nudges,

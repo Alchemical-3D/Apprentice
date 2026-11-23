@@ -24,7 +24,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_st = sub.add_parser("status", help="Auto-discover local backend, Tier S/M/L, and goal metrics.")
     p_st.add_argument("--api-url", default=None)
 
-    p_cal = sub.add_parser("calibrate", help="Run 1-shot micro-probe to calibrate live model speed.")
+    p_cal = sub.add_parser("calibrate", help="Run 2-phase salted micro-probe to calibrate live decode, prefill, and bpt.")
     p_cal.add_argument("--api-url", default=None)
 
     p_rd = sub.add_parser("read", help="Map, extract, or sieve files/logs/diffs.")

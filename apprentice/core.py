@@ -10,7 +10,6 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import os
 import re
 import threading
 import time
@@ -20,8 +19,8 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .backends import (
-    ModelProfile, calibrate_profile, chat_completion, discover_backend,
-    get_effective_slots, record_profile_timeout, run_lifecycle_action,
+    ModelProfile, calibrate_profile, chat_completion, ctx_safety_margin, discover_backend,
+    get_effective_slots, record_profile_timeout, run_lifecycle_action, unified_slot_cap,
 )
 from .grounding import (
     extract_fenced_code, parse_structured_response, redact_secrets,
@@ -29,11 +28,11 @@ from .grounding import (
 )
 from .planner import (
     LOG_EXTENSIONS, OUTLINE_EXTENSIONS, ExecutionPlan, build_code_outline, build_execution_plan,
-    capture_git_diff, discover_changed_files, discover_untracked_files, estimate_tokens,
-    extract_surgical_hunk, sieve_log_text,
+    capture_git_diff, compute_context_budgets, discover_changed_files, discover_untracked_files,
+    estimate_tokens, extract_surgical_hunk, sieve_log_text,
 )
 from .safety import (
-    CONTEXT_SLICE_RE, SafetyFirewallError, inspect_path_security, is_path_within,
+    CONTEXT_SLICE_RE, SafetyFirewallError, env_float, inspect_path_security, is_path_within,
     resolve_context_items, resolve_staging_dir, strip_dot_slash,
 )
 from .sprint import (
@@ -41,7 +40,7 @@ from .sprint import (
     record_telemetry_event, summarize_goal_metrics,
 )
 
-SYNC_TURN_BUDGET_S = float(os.environ.get("APPRENTICE_SYNC_BUDGET_S", "65.0") or "65.0")
+SYNC_TURN_BUDGET_S = env_float("APPRENTICE_SYNC_BUDGET_S", 65.0, minimum=15.0)
 _VALID_READ_MODES = frozenset({"auto", "answer", "map", "outline", "sieve"})
 _OUTLINE_HINT_RE = re.compile(r"\b(?:outline|symbols?|functions?|classes|methods?|sections?|headings?|toc|table of contents|structure|signatures?)\b", re.I)
 _SEMANTIC_BLOCK_RE = re.compile(r"\b(?:why|bug|defect|error|fail|security|audit|review|explain|how|compare|diff|trace|contract|fix|issue|risk|leak|race|bypass)\b", re.I)
@@ -190,8 +189,6 @@ def _plan_structured_contract(
     return sys_prompt, _schema_for
 
 
-_READ_SCHEMA = _structured_schema(["info", "warn", "error"])
-_REVIEW_SCHEMA = _structured_schema(["warn", "error"])
 _TELEMETRY_QUOTA_KEYS = ("net_tokens_saved", "weighted_tokens_saved", "native_baseline_tokens", "cloud_tokens_saved_est", "cloud_baseline_tokens_est")
 
 
@@ -232,7 +229,7 @@ def clear_read_cache() -> None:
 
 def _read_cache_key(
     profile: ModelProfile, eff_mode: str, deep: bool, task: str,
-    context_items: list[tuple[Path, tuple[int, int] | None]], repo_root: Path | None, is_async: bool = False,
+    context_items: list[tuple[Path, tuple[int, int] | None]], repo_root: Path | None,
 ) -> str | None:
     if not context_items:
         return None
@@ -243,7 +240,7 @@ def _read_cache_key(
         except OSError:
             return None
         sig_files.append([str(p), st.st_mtime_ns, st.st_size, list(sl) if sl else []])
-    raw = json.dumps([eff_mode, deep, is_async, profile.cache_key(), str(repo_root or ""), task.strip(), sorted(sig_files)], separators=(",", ":"))
+    raw = json.dumps([eff_mode, deep, profile.cache_key(), str(repo_root or ""), task.strip(), sorted(sig_files)], separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
@@ -281,33 +278,39 @@ def _resolve_read_mode(
         return "map"
     if all(p.suffix.lower() in LOG_EXTENSIONS for p, _ in context_items):
         return "sieve"
-    if len(context_items) == 1:
-        p0, sl0 = context_items[0]
-        try:
-            sz = p0.stat().st_size
-        except OSError:
-            sz = 0
-        if (
-            sl0 is None and p0.suffix.lower() in OUTLINE_EXTENSIONS and 4096 <= sz <= 10240
-            and _OUTLINE_HINT_RE.search(task) and not _SEMANTIC_BLOCK_RE.search(task)
-        ):
+    if all(sl is None and p.suffix.lower() in OUTLINE_EXTENSIONS for p, sl in context_items):
+        tot_sz = 0
+        for p, _ in context_items:
+            try:
+                tot_sz += p.stat().st_size
+            except OSError:
+                pass
+        if tot_sz >= 4096 and _OUTLINE_HINT_RE.search(task) and not _SEMANTIC_BLOCK_RE.search(task):
             return "outline"
     if _ANSWER_HINT_RE.search(task.strip()) and not re.search(r"\b(?:all|every|each|list|enumerate)\b", task, re.I):
         return "answer"
     return "map"
 
 
-def _adaptive_read_budget(raw_bytes: int, eff_mode: str, deep: bool, plan_max_out: int) -> tuple[int, int]:
-    """Return (max_items, max_output_tokens) with prompt item caps + truncation-safe JSON ceilings."""
+def _adaptive_read_budget(
+    chunk_bytes: int, eff_mode: str, deep: bool, plan_max_out: int, *, total_chunks: int = 1,
+) -> tuple[int, int]:
+    """Return (max_items, max_output_tokens) sized per chunk with truncation-safe JSON ceilings."""
     if deep:
         return 10, plan_max_out
     if eff_mode == "answer":
         return 2, min(plan_max_out, 768)
-    if raw_bytes <= 6144:
-        return 3, min(plan_max_out, 896)
-    if raw_bytes <= 15360:
-        return 5, min(plan_max_out, 1152)
-    return 7, min(plan_max_out, 1536)
+    if chunk_bytes <= 6144:
+        items, tok = 3, min(plan_max_out, 896)
+    elif chunk_bytes <= 15360:
+        items, tok = 5, min(plan_max_out, 1152)
+    elif chunk_bytes <= 36864:
+        items, tok = 7, min(plan_max_out, 1536)
+    else:
+        items, tok = 8, min(plan_max_out, 2048)
+    if total_chunks >= 2:
+        items = max(3, min(items, 5))
+    return items, tok
 
 
 def _compact_items(items: list[dict[str, Any]], *, single_file: str | None) -> list[Any]:
@@ -338,11 +341,11 @@ def _extract_top_snippet(
     repo_root: Path | None,
     *,
     eff_mode: str,
-    raw_bytes: int,
+    raw_bytes: int = 0,
 ) -> dict[str, Any] | None:
-    """Attach a <=24L verbatim surgical snippet so cloud can skip read_file zoom."""
+    """Attach a <=24L / <=1600-char verbatim surgical snippet for answer or <=2-item targeted reads."""
     verified = [it for it in grounding_items if it.get("verified")]
-    if not verified or not (eff_mode == "answer" or (len(verified) <= 2 and raw_bytes <= 15360)):
+    if not verified or not (eff_mode == "answer" or len(verified) <= 2):
         return None
     by_lbl: dict[str, Path] = {}
     for p, _ in context_items:
@@ -445,23 +448,57 @@ def _execute_cpu_fast_read(
 
 
 def _sync_budget_s() -> float:
-    try:
-        return max(15.0, float(os.environ.get("APPRENTICE_SYNC_BUDGET_S", str(SYNC_TURN_BUDGET_S)) or SYNC_TURN_BUDGET_S))
-    except ValueError:
-        return SYNC_TURN_BUDGET_S
+    return env_float("APPRENTICE_SYNC_BUDGET_S", SYNC_TURN_BUDGET_S, minimum=15.0)
 
 
-def _turn_budget_margin(latencies: list[float]) -> float:
+def _quota_dict(net_tok: int, wtok: int, base_tok: int) -> dict[str, int]:
+    """Standard 5-key honest quota telemetry dict."""
+    return {
+        "net_tokens_saved": net_tok, "weighted_tokens_saved": wtok, "native_baseline_tokens": base_tok,
+        "cloud_tokens_saved_est": max(0, net_tok), "cloud_baseline_tokens_est": base_tok,
+    }
+
+
+def _kv_slot_limit(profile: ModelProfile, *, max_output_tokens: int | None = None) -> int | None:
+    """Per-slot unified-KV input ceiling when >1 concurrent slot shares VRAM (None on non-unified backends)."""
+    eff_slots = get_effective_slots(profile, deep=False)
+    if not getattr(profile, "kv_is_unified", True) or eff_slots <= 1:
+        return None
+    max_out, _in_b, _margin = compute_context_budgets(profile, deep=False)
+    eff_out = min(max_out, int(max_output_tokens)) if (max_output_tokens and max_output_tokens > 0) else max_out
+    return unified_slot_cap(profile.context_length, eff_slots, eff_out)
+
+
+def _plan_kv_safe(
+    profile: ModelProfile, *, prompt: str, context_items: list[tuple[Path, tuple[int, int] | None]],
+    repo_root: Path | None, include_git_diff: bool, deep: bool, precomputed_diff: str,
+    multi_slot: bool = False, max_output_tokens: int | None = None,
+) -> ExecutionPlan:
+    """Build ExecutionPlan and automatically re-split if a single chunk exceeds shared unified-KV slot share."""
+    kw = dict(prompt=prompt, context_items=context_items, repo_root=repo_root, include_git_diff=include_git_diff, deep=deep, precomputed_diff=precomputed_diff, max_output_tokens=max_output_tokens)
+    plan = build_execution_plan(profile, multi_slot=multi_slot, **kw)
+    kv_lim = None if deep else _kv_slot_limit(profile, max_output_tokens=max_output_tokens)
+    if plan.allowed and kv_lim and len(plan.chunks) == 1 and plan.chunks[0].est_tokens > kv_lim:
+        plan = build_execution_plan(profile, multi_slot=True, **kw)
+    return plan
+
+
+def _turn_budget_margin(latencies: list[float], *, default_s: float = 22.0) -> float:
     """Remaining-budget margin before starting another sync chunk/subtask (6s..22s)."""
-    avg_s = (sum(latencies) / len(latencies)) if latencies else 22.0
+    avg_s = (sum(latencies) / len(latencies)) if latencies else float(default_s)
     return max(6.0, min(22.0, avg_s * 0.75))
 
 
-def _with_sync_gpu_gate(deep: bool, fn: Callable[[], dict[str, Any]]) -> dict[str, Any]:
-    """Acquire outer foreground GPU batch gate once (never recursively) with busy fail-fast."""
+def _with_sync_gpu_gate(
+    deep: bool, fn: Callable[[], dict[str, Any]], *, max_slots: int = 1, turn_deadline: float | None = None,
+) -> dict[str, Any]:
+    """Acquire foreground GPU slot permit (shared <=max_slots for STANDARD; exclusive for deep) within end-to-end budget."""
     mgr = get_sprint_manager()
     wait_cap = max(25.0, min(45.0, _sync_budget_s() * 0.60))
-    ok, owner = mgr.acquire_gpu_batch(priority=0, is_deep=deep, timeout_s=wait_cap)
+    if turn_deadline is not None:
+        wait_cap = min(wait_cap, max(5.0, turn_deadline - time.perf_counter() - 5.0))
+    slot_cap = 1 if deep else max(1, int(max_slots))
+    ok, owner = mgr.acquire_gpu_batch(priority=0, is_deep=deep, timeout_s=wait_cap, slots=1, max_slots=slot_cap)
     if not ok:
         record_telemetry_event({"tool": "gate", "status": "busy", "deep": deep})
         return {
@@ -472,46 +509,70 @@ def _with_sync_gpu_gate(deep: bool, fn: Callable[[], dict[str, Any]]) -> dict[st
     try:
         return fn()
     finally:
-        mgr.release_gpu_batch()
+        mgr.release_gpu_batch(slots=1, is_deep=deep)
 
 
 def _run_bounded_pool(
     count: int, workers: int, fn: Callable[[int], dict[str, Any]], *, deep: bool,
     deadline: float | None, get_lat: Callable[[dict[str, Any]], float],
     on_err: Callable[[int, Exception], dict[str, Any] | None],
+    default_margin_s: float = 22.0, slot_mgr: Any = None, slot_cap: int = 1, slot_priority: int = 0,
 ) -> tuple[dict[int, dict[str, Any]], int, str | None]:
-    """FIRST_COMPLETED sliding-window worker pool with turn-budget guard and partial-safe collection."""
+    """FIRST_COMPLETED sliding-window worker pool with turn-budget guard, dynamic slot permits, and partial-safe collection."""
     results: dict[int, dict[str, Any]] = {}
     completed_lat: list[float] = []
     next_idx, stop_reason = 0, None
-    with ThreadPoolExecutor(max_workers=workers) as ex:
-        in_flight: dict[Future[dict[str, Any]], int] = {}
+    use_permits = slot_mgr is not None and not deep and workers > 1
+    base_free = True
+    extra_held = 0
+    try:
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            in_flight: dict[Future[dict[str, Any]], tuple[int, bool]] = {}
 
-        def _launch() -> None:
-            nonlocal next_idx, stop_reason
-            while next_idx < count and len(in_flight) < workers:
-                if deadline is not None and not deep and len(results) >= 1:
-                    if (deadline - time.perf_counter()) < _turn_budget_margin(completed_lat):
-                        stop_reason = "turn_budget"
-                        return
-                idx = next_idx
-                next_idx += 1
-                in_flight[ex.submit(fn, idx)] = idx
+            def _launch() -> None:
+                nonlocal next_idx, stop_reason, base_free, extra_held
+                while next_idx < count and len(in_flight) < workers:
+                    if deadline is not None and not deep and len(results) >= 1:
+                        if (deadline - time.perf_counter()) < _turn_budget_margin(completed_lat, default_s=default_margin_s):
+                            stop_reason = "turn_budget"
+                            return
+                    used_extra = False
+                    if use_permits:
+                        if base_free:
+                            base_free = False
+                        elif slot_mgr.try_acquire_gpu_slot(max_slots=slot_cap, priority=slot_priority):
+                            used_extra = True
+                            extra_held += 1
+                        else:
+                            return
+                    idx = next_idx
+                    next_idx += 1
+                    in_flight[ex.submit(fn, idx)] = (idx, used_extra)
 
-        _launch()
-        while in_flight:
-            done, _ = wait(list(in_flight.keys()), return_when=FIRST_COMPLETED)
-            for fut in done:
-                idx = in_flight.pop(fut)
-                try:
-                    res = fut.result()
-                    results[idx] = res
-                    completed_lat.append(get_lat(res))
-                except Exception as exc:
-                    fb = on_err(idx, exc)
-                    if fb is not None:
-                        results[idx] = fb
             _launch()
+            while in_flight:
+                done, _ = wait(list(in_flight.keys()), return_when=FIRST_COMPLETED)
+                for fut in done:
+                    idx, used_extra = in_flight.pop(fut)
+                    if use_permits:
+                        if used_extra:
+                            extra_held = max(0, extra_held - 1)
+                            slot_mgr.release_gpu_batch(slots=1, is_deep=False)
+                        else:
+                            base_free = True
+                    try:
+                        res = fut.result()
+                        results[idx] = res
+                        completed_lat.append(get_lat(res))
+                    except Exception as exc:
+                        fb = on_err(idx, exc)
+                        if fb is not None:
+                            results[idx] = fb
+                _launch()
+    finally:
+        while extra_held > 0 and slot_mgr is not None:
+            extra_held -= 1
+            slot_mgr.release_gpu_batch(slots=1, is_deep=False)
     return results, next_idx, stop_reason
 
 
@@ -519,20 +580,23 @@ def _run_chunks_bounded(
     profile: ModelProfile, plan: ExecutionPlan, *, system_prompt: str, build_user_msg: Callable[[int], str],
     deep: bool, workers: int, turn_deadline: float | None = None, ema_workers: int = 1,
     response_format: dict[str, Any] | Callable[[int], dict[str, Any] | None] | None = None,
+    slot_priority: int = 0,
 ) -> dict[str, Any]:
     """Execute planned chunks via FIRST_COMPLETED dispatch gate with partial-safe collection."""
     n = len(plan.chunks)
     eff_w = 1 if (deep or n <= 1) else max(1, min(workers, n))
-    per_req_to = max(150.0, min(240.0, plan.predicted_eta_s * 1.8 + 30.0)) if deep else max(50.0, min(90.0, plan.predicted_eta_s * 1.8 + 18.0))
+    per_req_to = max(90.0, min(240.0, plan.predicted_eta_s * 2.0 + 30.0)) if deep else max(25.0, min(90.0, plan.predicted_eta_s * 2.2 + 15.0))
     errors, uncovered = [], []
+    mgr = get_sprint_manager()
 
     def _one(idx: int) -> dict[str, Any]:
-        req_to = max(20.0, min(per_req_to, turn_deadline - time.perf_counter() + 10.0)) if (turn_deadline is not None and not deep and idx > 0) else per_req_to
+        req_to = max(15.0, min(per_req_to, turn_deadline - time.perf_counter() + 5.0)) if (turn_deadline is not None and not deep) else per_req_to
         rf = response_format(idx) if callable(response_format) else response_format
         kw = {"response_format": rf} if (rf is not None and not deep) else {}
+        live_w = max(eff_w, ema_workers, mgr.active_slots())
         cr = chat_completion(
             profile, system_prompt=system_prompt, user_prompt=build_user_msg(idx),
-            max_tokens=plan.max_output_tokens, deep=deep, timeout_s=req_to, workers=max(eff_w, ema_workers), **kw,
+            max_tokens=plan.max_output_tokens, deep=deep, timeout_s=req_to, workers=live_w, **kw,
         )
         return {**cr, "chunk_idx": idx}
 
@@ -542,12 +606,14 @@ def _run_chunks_bounded(
         errors.append({"chunk": idx + 1, "status": "timeout" if is_to else "error", "error": err_s})
         uncovered.extend(plan.chunks[idx].slices)
         if is_to:
-            record_profile_timeout(profile, prompt_tokens=plan.chunks[idx].est_tokens, elapsed_s=per_req_to, workers=max(eff_w, ema_workers))
+            record_profile_timeout(profile, prompt_tokens=plan.chunks[idx].est_tokens, elapsed_s=per_req_to, workers=max(eff_w, ema_workers, mgr.active_slots()))
         return None
 
+    use_slot_mgr = mgr if (eff_w > 1 and not deep and ema_workers <= 1) else None
     results, next_idx, stop_reason = _run_bounded_pool(
         n, eff_w, _one, deep=deep, deadline=turn_deadline,
         get_lat=lambda cr: float(cr.get("elapsed_s") or 20.0), on_err=_on_err,
+        default_margin_s=plan.predicted_eta_s or 22.0, slot_mgr=use_slot_mgr, slot_cap=workers, slot_priority=slot_priority,
     )
     for rem_i in range(next_idx, n):
         uncovered.extend(plan.chunks[rem_i].slices)
@@ -680,7 +746,7 @@ def _execute_single_read(
     context_items = resolve_context_items(files or [], repo_root=repo_root, require_exists=True)
     eff_mode = _resolve_read_mode(mode, task, context_items, include_git_diff, deep)
 
-    cache_key = None if include_git_diff else _read_cache_key(profile, eff_mode, deep, task, context_items, repo_root, is_async)
+    cache_key = None if include_git_diff else _read_cache_key(profile, eff_mode, deep, task, context_items, repo_root)
     cached = _cache_get(cache_key)
     if cached is not None:
         cached["cached"] = True
@@ -703,18 +769,23 @@ def _execute_single_read(
         _cache_put(cache_key, fast_resp)
         return fast_resp
 
-    diff_txt = capture_git_diff(repo_root) if (include_git_diff and repo_root is not None) else ""
+    diff_txt = capture_git_diff(repo_root, tier=profile.tier) if (include_git_diff and repo_root is not None) else ""
     eff_slots = inner_workers if inner_workers is not None else get_effective_slots(profile, deep=deep)
-    plan = build_execution_plan(
+    mode_out = 768 if (eff_mode == "answer" and not deep) else None
+    plan = _plan_kv_safe(
         profile, prompt=task, context_items=context_items, repo_root=repo_root,
-        include_git_diff=include_git_diff, deep=deep, precomputed_diff=diff_txt, multi_slot=(ema_workers > 1),
+        include_git_diff=include_git_diff, deep=deep, precomputed_diff=diff_txt,
+        multi_slot=(ema_workers > 1), max_output_tokens=mode_out,
     )
     if not plan.allowed:
         if emit_telemetry:
             record_telemetry_event({"tool": "read", "mode": eff_mode, "status": "handoff_to_cloud", "deep": deep, "tier": profile.tier})
         return _handoff_resp(profile, plan.handoff_reason)
 
-    max_items, plan.max_output_tokens = _adaptive_read_budget(plan.raw_input_bytes, eff_mode, deep, plan.max_output_tokens)
+    chunk_bytes = max((ch.raw_bytes for ch in plan.chunks), default=plan.raw_input_bytes)
+    max_items, plan.max_output_tokens = _adaptive_read_budget(
+        chunk_bytes, eff_mode, deep, plan.max_output_tokens, total_chunks=len(plan.chunks),
+    )
     t0 = time.perf_counter()
 
     def _msg(i: int) -> str:
@@ -728,7 +799,8 @@ def _execute_single_read(
     )
     run_out = _run_chunks_bounded(
         profile, plan, system_prompt=sys_prompt, build_user_msg=_msg,
-        deep=deep, workers=eff_slots, turn_deadline=turn_deadline, ema_workers=ema_workers, response_format=rf_for_chunk,
+        deep=deep, workers=eff_slots, turn_deadline=turn_deadline, ema_workers=ema_workers,
+        response_format=rf_for_chunk, slot_priority=(1 if is_async else 0),
     )
     col = _collect_structured_chunks(plan, run_out, source_paths=[p for p, _ in context_items], repo_root=repo_root, diff_txt=diff_txt)
     elapsed_s = round(time.perf_counter() - t0, 3)
@@ -774,6 +846,28 @@ def _execute_single_read(
     return resp
 
 
+def _try_cpu_fast_mode(
+    task: str, mode: str, files: list[str] | None, repo: str | None, include_git_diff: bool, deep: bool,
+) -> str | None:
+    """Return 'outline' or 'sieve' if request resolves to a 0-GPU CPU fast-path, else None."""
+    if not files or include_git_diff or deep:
+        return None
+    rr = _resolve_repo(repo)
+    ci = resolve_context_items(files, repo_root=rr, require_exists=True)
+    pre_m = _resolve_read_mode(mode, task or "", ci, False, False)
+    return pre_m if pre_m in {"outline", "sieve"} else None
+
+
+def _norm_subtask(
+    it: dict[str, Any], task: str, mode: str, files: list[str] | None, repo: str | None, include_git_diff: bool, deep: bool,
+) -> tuple[str, str, list[str] | None, str | None, bool, bool]:
+    return (
+        str(it.get("task") or task).strip(), str(it.get("mode") or mode),
+        it.get("files") if it.get("files") is not None else files, it.get("repo") or repo,
+        bool(it.get("include_git_diff", include_git_diff)), bool(it.get("deep", deep)),
+    )
+
+
 def run_read(
     *, task: str = "", mode: str = "auto", tasks: list[dict[str, Any]] | None = None,
     files: list[str] | None = None, repo: str | None = None, include_git_diff: bool = False,
@@ -784,14 +878,39 @@ def run_read(
     if m_norm not in _VALID_READ_MODES:
         raise ValueError(f"Unknown mode '{mode}'. Use: auto, answer, map, outline, sieve.")
 
-    # Pure-CPU outline/sieve (explicit OR auto-resolved) bypasses GPU gate and works OFFLINE (even with omitted task)
-    if not tasks and not async_job and files and not include_git_diff and not deep:
-        rr = _resolve_repo(repo)
-        ci = resolve_context_items(files, repo_root=rr, require_exists=True)
-        pre_m = _resolve_read_mode(m_norm, task or "", ci, False, False)
-        if pre_m in {"outline", "sieve"}:
+    # Pure-CPU outline/sieve (single OR tasks=[...], sync OR async) bypasses GPU gate and works OFFLINE
+    if not tasks:
+        pre_m = _try_cpu_fast_mode(task, m_norm, files, repo, include_git_diff, deep)
+        if pre_m:
             prof_cpu = discover_backend(api_url=api_url, timeout_s=0.15)
-            return _execute_single_read(prof_cpu, task=task or pre_m, mode=pre_m, files=files, repo=repo, include_git_diff=False, deep=False, is_async=False)
+            res_cpu = _execute_single_read(prof_cpu, task=task or pre_m, mode=pre_m, files=files, repo=repo, include_git_diff=False, deep=False, is_async=async_job)
+            return get_sprint_manager().register_instant_job("read", res_cpu) if async_job else res_cpu
+
+    norm_tasks = [_norm_subtask(it, task, m_norm, files, repo, include_git_diff, deep) for it in tasks] if tasks else []
+    if norm_tasks:
+        cpu_modes = [_try_cpu_fast_mode(*nt) for nt in norm_tasks]
+        if all(cm is not None for cm in cpu_modes):
+            t0 = time.perf_counter()
+            prof_cpu = discover_backend(api_url=api_url, timeout_s=0.15)
+            ordered = [
+                _execute_single_read(prof_cpu, task=st or str(cm), mode=str(cm), files=sf, repo=sr, include_git_diff=False, deep=False, is_async=async_job, emit_telemetry=False)
+                for (st, _sm, sf, sr, _sd, _sdp), cm in zip(norm_tasks, cpu_modes)
+            ]
+            elapsed_s = round(time.perf_counter() - t0, 4)
+            ok_cnt = sum(1 for r in ordered if r.get("status") == "ok")
+            net_tok = sum(int((r.get("metrics") or {}).get("net_tokens_saved") or 0) for r in ordered)
+            nat_base = sum(int((r.get("metrics") or {}).get("native_baseline_tokens") or 0) for r in ordered)
+            _emit_tool_telemetry(
+                "read", prof_cpu, status="ok" if ok_cnt == len(norm_tasks) else "partial", deep=False,
+                elapsed_s=elapsed_s, gpu_elapsed_s=0.0,
+                verified_count=sum(int((r.get("grounding") or {}).get("verified_count") or 0) for r in ordered),
+                flagged_count=0, quota=_quota_dict(net_tok, net_tok, nat_base), mode=m_norm, subtasks=len(norm_tasks), completed=ok_cnt,
+            )
+            if async_job:
+                mgr_cpu = get_sprint_manager()
+                subs_cpu = [mgr_cpu.register_instant_job(f"read[{idx}]", r) for idx, r in enumerate(ordered, start=1)]
+                return {"status": "sprint_submitted", "job_ids": [j["job_id"] for j in subs_cpu], "jobs": subs_cpu, "max_slots": 0, "tier": prof_cpu.tier, "cpu_instant": True}
+            return {"status": "ok" if ok_cnt == len(norm_tasks) else "partial", "sprint_count": len(ordered), "total_tasks": len(norm_tasks), "parallel_slots": 0, "elapsed_s": elapsed_s, "results": ordered}
 
     profile = discover_backend(api_url=api_url)
     if profile.state != "ONLINE_READY":
@@ -800,49 +919,47 @@ def run_read(
     mgr = get_sprint_manager()
     eff_slots = get_effective_slots(profile, deep=deep)
 
-    if tasks:
+    if norm_tasks:
         if async_job:
-            batch_items = []
-            for idx, item in enumerate(tasks, start=1):
-                st, sm = str(item.get("task") or task).strip(), str(item.get("mode") or m_norm)
-                sf, sr = (item.get("files") if item.get("files") is not None else files), (item.get("repo") or repo)
-                sd, sdp = bool(item.get("include_git_diff", include_git_diff)), bool(item.get("deep", deep))
-                batch_items.append((
+            batch_items = [
+                (
                     f"read[{idx}]",
                     lambda ow, st=st, sm=sm, sf=sf, sr=sr, sd=sd, sdp=sdp: _execute_single_read(
                         profile, task=st, mode=sm, files=sf, repo=sr, include_git_diff=sd, deep=sdp,
                         is_async=True, inner_workers=(1 if ow > 1 else None), ema_workers=ow,
                     ),
                     sdp,
-                ))
+                )
+                for idx, (st, sm, sf, sr, sd, sdp) in enumerate(norm_tasks, start=1)
+            ]
             submitted = mgr.submit_batch(batch_items, max_slots=eff_slots, get_slots=lambda d: get_effective_slots(profile, deep=d))
             return {"status": "sprint_submitted", "job_ids": [j["job_id"] for j in submitted], "jobs": submitted, "max_slots": eff_slots, "tier": profile.tier}
 
+        t0 = time.perf_counter()
+        deadline = t0 + _sync_budget_s()
+
         def _sync_fanout() -> dict[str, Any]:
-            t0 = time.perf_counter()
-            deadline = t0 + _sync_budget_s()
-            workers = 1 if deep else max(1, min(eff_slots, len(tasks)))
+            workers = 1 if deep else max(1, min(eff_slots, len(norm_tasks)))
 
             def _exec(i: int) -> dict[str, Any]:
-                it = tasks[i]
+                st, sm, sf, sr, sd, sdp = norm_tasks[i]
                 return _execute_single_read(
-                    profile, task=str(it.get("task") or task).strip(), mode=str(it.get("mode") or m_norm),
-                    files=it.get("files") if it.get("files") is not None else files, repo=it.get("repo") or repo,
-                    include_git_diff=bool(it.get("include_git_diff", include_git_diff)), deep=bool(it.get("deep", deep)),
+                    profile, task=st, mode=sm, files=sf, repo=sr, include_git_diff=sd, deep=sdp,
                     is_async=False, inner_workers=(1 if workers > 1 else None), ema_workers=workers,
                     turn_deadline=deadline, emit_telemetry=False,
                 )
 
             results, next_i, stop_reason = _run_bounded_pool(
-                len(tasks), workers, _exec, deep=deep, deadline=deadline,
+                len(norm_tasks), workers, _exec, deep=deep, deadline=deadline,
                 get_lat=lambda r: float((r.get("metrics") or {}).get("elapsed_s") or 20.0),
                 on_err=lambda _i, exc: {"status": "timeout" if "timed out" in str(exc).lower() else "error", "error": str(exc), "retry_hint": RETRY_HINT},
+                slot_mgr=(mgr if (workers > 1 and not deep) else None), slot_cap=eff_slots, slot_priority=0,
             )
             ordered = [results[i] for i in sorted(results)]
             ok_cnt = sum(1 for r in ordered if r.get("status") == "ok")
             part_cnt = sum(1 for r in ordered if r.get("status") == "partial")
-            remaining = sorted(set(list(range(next_i, len(tasks))) + [i for i, r in results.items() if r.get("status") != "ok"]))
-            status = "ok" if (ok_cnt == len(tasks) and not remaining) else ("partial" if (ok_cnt + part_cnt) > 0 else (ordered[0].get("status", "error") if ordered else "error"))
+            remaining = sorted(set(list(range(next_i, len(norm_tasks))) + [i for i, r in results.items() if r.get("status") != "ok"]))
+            status = "ok" if (ok_cnt == len(norm_tasks) and not remaining) else ("partial" if (ok_cnt + part_cnt) > 0 else (ordered[0].get("status", "error") if ordered else "error"))
             elapsed_s = round(time.perf_counter() - t0, 3)
             net_tok = sum(int((r.get("metrics") or {}).get("net_tokens_saved") or 0) for r in ordered)
             wtok = sum(int((r.get("metrics") or {}).get("weighted_tokens_saved") or 0) for r in ordered)
@@ -852,15 +969,14 @@ def run_read(
                 "read", profile, status=status, deep=deep, elapsed_s=elapsed_s, gpu_elapsed_s=gpu_s,
                 verified_count=sum(int((r.get("grounding") or {}).get("verified_count") or 0) for r in ordered),
                 flagged_count=sum(int((r.get("grounding") or {}).get("flagged_count") or 0) for r in ordered),
-                quota={"net_tokens_saved": net_tok, "weighted_tokens_saved": wtok, "native_baseline_tokens": nat_base, "cloud_tokens_saved_est": max(0, net_tok), "cloud_baseline_tokens_est": nat_base},
-                mode=m_norm, subtasks=len(tasks), completed=ok_cnt,
+                quota=_quota_dict(net_tok, wtok, nat_base), mode=m_norm, subtasks=len(norm_tasks), completed=ok_cnt,
             )
-            out: dict[str, Any] = {"status": status, "sprint_count": len(ordered), "total_tasks": len(tasks), "parallel_slots": workers, "elapsed_s": elapsed_s, "results": ordered}
+            out: dict[str, Any] = {"status": status, "sprint_count": len(ordered), "total_tasks": len(norm_tasks), "parallel_slots": workers, "elapsed_s": elapsed_s, "results": ordered}
             if remaining:
                 out.update({"remaining_tasks": remaining, "stop_reason": stop_reason or status, "retry_hint": RETRY_HINT})
             return out
 
-        return _with_sync_gpu_gate(deep, _sync_fanout)
+        return _with_sync_gpu_gate(deep, _sync_fanout, max_slots=eff_slots, turn_deadline=deadline)
 
     if not task.strip():
         raise ValueError("Either `task` or `tasks` must be provided to apprentice_read.")
@@ -870,18 +986,37 @@ def run_read(
             lambda: _execute_single_read(profile, task=task, mode=m_norm, files=files, repo=repo, include_git_diff=include_git_diff, deep=deep, is_async=True),
             max_slots=eff_slots, exclusive=deep,
         )
+    turn_deadline = time.perf_counter() + _sync_budget_s()
     return _with_sync_gpu_gate(
         deep,
         lambda: _execute_single_read(
             profile, task=task, mode=m_norm, files=files, repo=repo, include_git_diff=include_git_diff,
-            deep=deep, is_async=False, turn_deadline=time.perf_counter() + _sync_budget_s(),
+            deep=deep, is_async=False, turn_deadline=turn_deadline,
         ),
+        max_slots=eff_slots, turn_deadline=turn_deadline,
     )
+
+
+def _draft_tier_out_cap(profile: ModelProfile) -> int:
+    """Target draft output ceiling by capability tier & context (removes 0.10*ctx starvation)."""
+    if profile.tier in {"M", "L"}:
+        return 3584
+    return 3072 if profile.context_length >= 16384 else 2048
+
+
+def _compute_draft_max_out(profile: ModelProfile, in_tok: int, *, shared_slot: bool) -> tuple[int, int]:
+    """Compute (draft_max_out, eff_ctx_budget) honoring actual chunk input & unified-KV slot share."""
+    eff_slots = max(1, get_effective_slots(profile, deep=False))
+    kv_unified = bool(getattr(profile, "kv_is_unified", True))
+    eff_ctx = int(profile.context_length / eff_slots) if (shared_slot and kv_unified and eff_slots > 1) else max(2048, int(profile.context_length))
+    avail_out = max(512, eff_ctx - in_tok - ctx_safety_margin(eff_ctx) - 320)
+    return min(_draft_tier_out_cap(profile), avail_out), eff_ctx
 
 
 def _execute_draft(
     profile: ModelProfile, *, target_file: str, prompt: str, context_files: list[str] | None = None,
-    repo: str | None = None, staging_dir: str | None = None, smoke_cmd: list[str] | str | None = None, is_async: bool = False,
+    repo: str | None = None, staging_dir: str | None = None, smoke_cmd: list[str] | str | None = None,
+    is_async: bool = False, shared_slot: bool = False,
 ) -> dict[str, Any]:
     repo_root = _resolve_repo(repo)
     stage_root = resolve_staging_dir(staging_dir, repo_root=repo_root)
@@ -907,12 +1042,14 @@ def _execute_draft(
     dropped_slices = [s for ch in plan.chunks[1:] for s in ch.slices] if len(plan.chunks) > 1 else []
     user_msg = f"TARGET FILE: {safe_name}\nTASK: {prompt}\n" + (f"\nREFERENCE CONTEXT:\n{plan.chunks[0].text}\n" if (plan.chunks and plan.chunks[0].text) else "")
 
-    avail_out = max(plan.max_output_tokens, profile.context_length - plan.est_input_tokens - 1024)
-    draft_max_out = min(3584, avail_out, max(plan.max_output_tokens, int(profile.context_length * 0.10))) if profile.tier in {"M", "L"} else plan.max_output_tokens
     in_tok = plan.chunks[0].est_tokens if plan.chunks else plan.est_input_tokens
+    draft_max_out, eff_ctx = _compute_draft_max_out(profile, in_tok, shared_slot=shared_slot)
     draft_to = max(60.0, min(210.0, (in_tok / max(50.0, profile.pp_tok_s)) + (draft_max_out / max(5.0, profile.tg_tok_s)) * 1.35 + 20.0))
     try:
-        comp = chat_completion(profile, system_prompt=DRAFT_SYSTEM_PROMPT, user_prompt=user_msg, max_tokens=draft_max_out, deep=False, timeout_s=draft_to)
+        comp = chat_completion(
+            profile, system_prompt=DRAFT_SYSTEM_PROMPT, user_prompt=user_msg, max_tokens=draft_max_out,
+            deep=False, timeout_s=draft_to, workers=max(1, get_sprint_manager().active_slots()),
+        )
     except Exception as exc:
         st = "timeout" if "timed out" in str(exc).lower() else "error"
         record_telemetry_event({"tool": "draft", "status": st, "deep": False, "tier": profile.tier, "model_id": profile.model_id})
@@ -926,15 +1063,20 @@ def _execute_draft(
     healed, heal_err = False, ""
     was_trunc = _is_draft_truncated(last_finish, last_comp_tok, draft_max_out)
     if was_trunc or not validation["syntax_ok"] or (validation["smoke"] and validation["smoke"].get("ran") and not validation["smoke"]["ok"]):
-        err_detail = validation["syntax_error"] or (validation["smoke"] or {}).get("stderr") or "smoke failed"
-        fit_ctx = bool(plan.chunks and plan.chunks[0].text and (plan.chunks[0].est_tokens + (0 if was_trunc else estimate_tokens(code_text, code_heavy=True)) + draft_max_out + 512) <= profile.context_length)
+        sm = validation["smoke"] or {}
+        smoke_diag = "\n".join(p for p in (sm.get("stderr"), sm.get("stdout")) if p)[-1500:]
+        err_detail = validation["syntax_error"] or smoke_diag or "smoke failed"
+        fit_ctx = bool(plan.chunks and plan.chunks[0].text and (plan.chunks[0].est_tokens + (0 if was_trunc else estimate_tokens(code_text, code_heavy=True)) + draft_max_out + 512) <= eff_ctx)
         ctx_ref = f"\nREFERENCE CONTEXT:\n{plan.chunks[0].text}\n" if fit_ctx else "\n"
         if was_trunc:
             fix_prompt = f"Previous draft of `{safe_name}` was TRUNCATED at {len(code_text.splitlines())} lines (max_tokens limit). Rewrite the COMPLETE file concisely in <=140 lines (no test docstrings, compact assertions, keep all required cases).\nORIGINAL TASK: {prompt}{ctx_ref}"
         else:
             fix_prompt = f"Fix the error in `{safe_name}` and return ONLY ONE complete fenced code block.\nORIGINAL TASK: {prompt}\nERROR:\n{err_detail}{ctx_ref}PREVIOUS CODE:\n```\n{code_text}\n```"
         try:
-            comp2 = chat_completion(profile, system_prompt=DRAFT_SYSTEM_PROMPT, user_prompt=fix_prompt, max_tokens=draft_max_out, deep=False, timeout_s=draft_to)
+            comp2 = chat_completion(
+                profile, system_prompt=DRAFT_SYSTEM_PROMPT, user_prompt=fix_prompt, max_tokens=draft_max_out,
+                deep=False, timeout_s=draft_to, workers=max(1, get_sprint_manager().active_slots()),
+            )
             last_comp_tok, last_finish = int(comp2.get("completion_tokens") or 0), str(comp2.get("finish_reason") or "")
             code_text = extract_fenced_code(comp2["content"])
             out_path.write_text(code_text, encoding="utf-8")
@@ -955,7 +1097,7 @@ def _execute_draft(
     else:
         net_tok, wtok = 0, 0
     offload_pct = round(100.0 * net_tok / base_tok, 1) if (draft_ok and base_tok > 0) else (0.0 if not draft_ok else None)
-    quota = {"net_tokens_saved": net_tok, "weighted_tokens_saved": wtok, "native_baseline_tokens": base_tok, "cloud_tokens_saved_est": net_tok, "cloud_baseline_tokens_est": base_tok}
+    quota = _quota_dict(net_tok, wtok, base_tok)
     _emit_tool_telemetry(
         "draft", profile, status="ok" if draft_ok else "needs_review", deep=False, elapsed_s=elapsed_s,
         gpu_elapsed_s=elapsed_s, verified_count=1 if draft_ok else 0, flagged_count=0 if draft_ok else 1, quota=quota,
@@ -975,6 +1117,29 @@ def _execute_draft(
     return out
 
 
+def _draft_needs_exclusive(
+    profile: ModelProfile, prompt: str, context_files: list[str] | None, repo: str | None,
+) -> bool:
+    """Upgrade single-shot draft to exclusive GPU ownership if input + draft output exceeds unified-KV slot share."""
+    eff_slots = get_effective_slots(profile, deep=False)
+    if not getattr(profile, "kv_is_unified", True) or eff_slots <= 1:
+        return False
+    slot_lim = unified_slot_cap(profile.context_length, eff_slots, _draft_tier_out_cap(profile))
+    est_bytes = 0
+    if context_files:
+        try:
+            ci = resolve_context_items(context_files, repo_root=_resolve_repo(repo), require_exists=True)
+        except SafetyFirewallError:
+            ci = []
+        for p, sl in ci:
+            try:
+                sz = p.stat().st_size
+                est_bytes += min(sz, (sl[1] - sl[0] + 1) * 90) if sl is not None else sz
+            except OSError:
+                continue
+    return (estimate_tokens(prompt) + int(est_bytes / 2.5) + 450) > slot_lim
+
+
 def run_draft(
     *, target_file: str, prompt: str, context_files: list[str] | None = None, repo: str | None = None,
     staging_dir: str | None = None, smoke_cmd: list[str] | str | None = None, async_job: bool = True, api_url: str | None = None,
@@ -983,10 +1148,14 @@ def run_draft(
     profile = discover_backend(api_url=api_url)
     if profile.state != "ONLINE_READY":
         return _offline_resp(profile)
-    kw = dict(target_file=target_file, prompt=prompt, context_files=context_files, repo=repo, staging_dir=staging_dir, smoke_cmd=smoke_cmd)
+    eff_slots = get_effective_slots(profile, deep=False)
+    need_excl = _draft_needs_exclusive(profile, prompt, context_files, repo)
+    shared = (eff_slots > 1) and not need_excl
+    kw = dict(target_file=target_file, prompt=prompt, context_files=context_files, repo=repo, staging_dir=staging_dir, smoke_cmd=smoke_cmd, shared_slot=shared)
     if async_job:
-        return get_sprint_manager().submit("draft", lambda: _execute_draft(profile, is_async=True, **kw), max_slots=get_effective_slots(profile, deep=False), exclusive=False)
-    return _with_sync_gpu_gate(False, lambda: _execute_draft(profile, is_async=False, **kw))
+        return get_sprint_manager().submit("draft", lambda: _execute_draft(profile, is_async=True, **kw), max_slots=eff_slots, exclusive=need_excl)
+    turn_deadline = time.perf_counter() + _sync_budget_s()
+    return _with_sync_gpu_gate(need_excl, lambda: _execute_draft(profile, is_async=False, **kw), max_slots=eff_slots, turn_deadline=turn_deadline)
 
 
 def _execute_review(
@@ -1001,16 +1170,16 @@ def _execute_review(
     unreviewed_files: list[str] = []
     if not target_paths and include_git_diff:
         target_paths = discover_changed_files(repo_root)
-        untracked_inc, unreviewed_files = discover_untracked_files(repo_root)
+        untracked_inc, unreviewed_files = discover_untracked_files(repo_root, tier=profile.tier)
         context_items = [(p, None) for p in untracked_inc]
 
     # Step 1: Sub-second deterministic CPU truth checks ALWAYS run first
     cpu_checks = run_deterministic_review_checks(repo_root, target_paths)
     review_prompt = focus.strip() or "Review the working-tree diff and target files for logic defects, contract mismatches, safety hazards, or unhandled edge cases."
-    diff_txt = capture_git_diff(repo_root) if include_git_diff else ""
+    diff_txt = capture_git_diff(repo_root, tier=profile.tier) if include_git_diff else ""
     diff_truncated = "\n... [diff truncated at " in diff_txt
     eff_slots = get_effective_slots(profile, deep=deep)
-    plan = build_execution_plan(
+    plan = _plan_kv_safe(
         profile, prompt=review_prompt, context_items=context_items, repo_root=repo_root,
         include_git_diff=include_git_diff, deep=deep, precomputed_diff=diff_txt, multi_slot=False,
     )
@@ -1032,7 +1201,8 @@ def _execute_review(
     )
     run_out = _run_chunks_bounded(
         profile, plan, system_prompt=sys_prompt, build_user_msg=_msg,
-        deep=deep, workers=eff_slots, turn_deadline=turn_deadline, response_format=rf_for_chunk,
+        deep=deep, workers=eff_slots, turn_deadline=turn_deadline,
+        response_format=rf_for_chunk, slot_priority=(1 if is_async else 0),
     )
     col = _collect_structured_chunks(plan, run_out, source_paths=target_paths, repo_root=repo_root, diff_txt=diff_txt)
     elapsed_s = round(time.perf_counter() - t0, 3)
@@ -1098,10 +1268,12 @@ def run_review(
             "status": profile.state.lower(), "cpu_checks": run_deterministic_review_checks(repo_root, targets),
             "error": profile.error or f"Local model {profile.state}; CPU checks completed.",
         }
+    eff_slots = get_effective_slots(profile, deep=deep)
     kw = dict(repo=repo, files=files, include_git_diff=include_git_diff, focus=focus, deep=deep)
     if async_job:
-        return get_sprint_manager().submit("review", lambda: _execute_review(profile, is_async=True, **kw), max_slots=get_effective_slots(profile, deep=deep), exclusive=deep)
-    return _with_sync_gpu_gate(deep, lambda: _execute_review(profile, is_async=False, turn_deadline=time.perf_counter() + _sync_budget_s(), **kw))
+        return get_sprint_manager().submit("review", lambda: _execute_review(profile, is_async=True, **kw), max_slots=eff_slots, exclusive=deep)
+    turn_deadline = time.perf_counter() + _sync_budget_s()
+    return _with_sync_gpu_gate(deep, lambda: _execute_review(profile, is_async=False, turn_deadline=turn_deadline, **kw), max_slots=eff_slots, turn_deadline=turn_deadline)
 
 
 def run_runtime(

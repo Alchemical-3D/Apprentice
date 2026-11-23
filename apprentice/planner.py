@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import ast
 import math
-import os
 import re
 import subprocess
 import time
@@ -17,8 +16,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .backends import ModelProfile, get_effective_slots
-from .safety import inspect_path_security, is_path_within, load_forbidden_segments, safe_subprocess_cwd
+from .backends import ModelProfile, ctx_safety_margin, get_effective_slots, unified_slot_cap
+from .safety import env_int, inspect_path_security, is_path_within, load_forbidden_segments, safe_subprocess_cwd
 
 
 @dataclass
@@ -245,7 +244,7 @@ def compute_context_budgets(
 ) -> tuple[int, int, int]:
     """Compute (max_output_tokens, single_shot_input_budget, safety_margin) from live ctx."""
     live_ctx = max(2048, int(profile.context_length))
-    safety_margin = max(512, int(live_ctx * 0.10))
+    safety_margin = ctx_safety_margin(live_ctx)
     if deep:
         max_out = min(8192, max(2048, int(live_ctx * 0.22)))
     else:
@@ -262,9 +261,10 @@ def compute_effective_chunk_cap(
     deep: bool,
     multi_slot: bool = False,
     single_shot: bool = False,
+    max_output_tokens: int | None = None,
     now: float | None = None,
 ) -> int:
-    """Compute adaptive per-chunk token ceiling (deep/single_shot stay unthrottled by read chunking)."""
+    """Scale-invariant 2-Law chunk cap: min(Memory/KV Law, Prefill-Time Law, Reactive Timeout Guard)."""
     if deep:
         return input_budget
 
@@ -277,32 +277,39 @@ def compute_effective_chunk_cap(
     )
 
     if single_shot:
-        cap = min(input_budget, 24576)
+        # Law 2 (single-slot 30s prefill ceiling) bounded by Law 1 (input_budget) and active timeout guard
+        time_cap = max(2048, int(profile.pp_tok_s * 30.0))
+        cap = min(input_budget, time_cap)
         if active_ceil:
             cap = min(cap, active_ceil)
-        return max(2048, cap)
+        return max(min(2048, input_budget), cap)
 
-    if profile.context_length <= 16384 and profile.safe_chunk_tokens <= 0:
-        cap = input_budget
-    else:
-        cap = profile.safe_chunk_tokens or min(input_budget, max(2048, int(profile.pp_tok_s * 20)))
+    eff_slots = max(1, get_effective_slots(profile, deep=False, now=ts))
+    kv_unified = bool(getattr(profile, "kv_is_unified", True))
 
+    # Law 1 (Memory / KV): full input_budget when 1-slot or non-unified KV; exact per-slot share on unified KV
+    mem_cap = input_budget
+    if multi_slot and kv_unified and eff_slots > 1:
+        max_out, std_in_b, _margin = compute_context_budgets(profile, deep=False)
+        eff_out = min(max_out, int(max_output_tokens)) if (max_output_tokens and max_output_tokens > 0) else max_out
+        prompt_extra = max(0, std_in_b + (max_out - eff_out) - input_budget)
+        mem_cap = min(input_budget, unified_slot_cap(profile.context_length, eff_slots, eff_out, 320 + prompt_extra))
+
+    # Law 2 (Time / Compute): smooth across all contexts (shared compute divides pp_tok_s across concurrent slots)
+    slot_div = (1.0 + 0.5 * (eff_slots - 1)) if (multi_slot and eff_slots > 1) else 1.0
+    time_cap = max(2048, int((profile.pp_tok_s / slot_div) * 20.0))
+
+    # Law 3 (Reactive Fault Guard): downward-only safe_chunk_tokens / active timeout_ceiling
+    cap = min(mem_cap, time_cap)
+    if profile.safe_chunk_tokens > 0:
+        cap = min(cap, int(profile.safe_chunk_tokens / slot_div) if (multi_slot and eff_slots > 1) else profile.safe_chunk_tokens)
     if active_ceil:
         cap = min(cap, active_ceil)
-    min_floor = 2048
-    if multi_slot:
-        cap = int(cap * 0.75)
-        eff_slots = max(1, get_effective_slots(profile, deep=False, now=ts))
-        if eff_slots > 1:
-            max_out, std_in_b, safety_margin = compute_context_budgets(profile, deep=False)
-            usable_ctx = max(1024, max(2048, int(profile.context_length)) - safety_margin)
-            kv_slot_cap = max(768, int(usable_ctx / eff_slots) - (max_out + 320 + max(0, std_in_b - input_budget)))
-            cap = min(cap, kv_slot_cap)
-            min_floor = min(2048, kv_slot_cap)
-    return max(min_floor, min(input_budget, cap))
+    min_floor = min(2048, mem_cap)
+    return max(min_floor, min(mem_cap, cap))
 
 
-MAX_FILE_READ_BYTES = int(os.environ.get("APPRENTICE_MAX_FILE_BYTES", str(4 * 1024 * 1024)) or (4 * 1024 * 1024))
+MAX_FILE_READ_BYTES = env_int("APPRENTICE_MAX_FILE_BYTES", 4 * 1024 * 1024, minimum=65536)
 
 
 def format_line_numbered_block(
@@ -359,10 +366,26 @@ def _git_porcelain_lines(repo_root: Path) -> list[str]:
     return proc.stdout.splitlines() if proc.returncode == 0 else []
 
 
+_TIER_REVIEW_BUDGETS: dict[str, tuple[int, int, int]] = {
+    # tier: (untracked_file_bytes, untracked_total_bytes, git_diff_max_bytes)
+    "S": (16_384, 49_152, 65_536),
+    "M": (32_768, 131_072, 163_840),
+    "L": (65_536, 262_144, 327_680),
+}
+
+
 def discover_untracked_files(
-    repo_root: Path, *, max_files: int = 16, max_file_bytes: int = 16_384, max_total_bytes: int = 65_536,
+    repo_root: Path,
+    *,
+    max_files: int = 16,
+    max_file_bytes: int | None = None,
+    max_total_bytes: int | None = None,
+    tier: str | None = None,
 ) -> tuple[list[Path], list[str]]:
-    """Return size-capped untracked repo files for review critic plus any skipped relative paths."""
+    """Return tier-scaled, size-capped untracked repo files for review critic plus any skipped relative paths."""
+    tb = _TIER_REVIEW_BUDGETS.get((tier or "").upper())
+    eff_file_b = max_file_bytes if max_file_bytes is not None else (tb[0] if tb else 16_384)
+    eff_total_b = max_total_bytes if max_total_bytes is not None else (tb[1] if tb else 65_536)
     lines = _git_porcelain_lines(repo_root)
     if not lines:
         return [], []
@@ -379,7 +402,7 @@ def discover_untracked_files(
             sz = p.stat().st_size
         except OSError:
             continue
-        if len(included) < max_files and sz <= max_file_bytes and (tot_b + sz) <= max_total_bytes:
+        if len(included) < max_files and sz <= eff_file_b and (tot_b + sz) <= eff_total_b:
             included.append(p)
             tot_b += sz
         else:
@@ -408,8 +431,10 @@ def discover_changed_files(repo_root: Path, *, max_files: int = 64) -> list[Path
     return out
 
 
-def capture_git_diff(repo_root: Path, *, max_bytes: int = 120_000) -> str:
-    """Capture staged + unstaged git diff (unborn HEAD safe) filtering sensitive/CAD paths."""
+def capture_git_diff(repo_root: Path, *, max_bytes: int | None = None, tier: str | None = None) -> str:
+    """Capture tier-scaled staged + unstaged git diff (unborn HEAD safe) filtering sensitive/CAD paths."""
+    tb = _TIER_REVIEW_BUDGETS.get((tier or "").upper())
+    eff_max_b = max_bytes if max_bytes is not None else (tb[2] if tb else 120_000)
     if not (repo_root / ".git").exists():
         return ""
     diff = ""
@@ -448,8 +473,8 @@ def capture_git_diff(repo_root: Path, *, max_bytes: int = 120_000) -> str:
         kept.append("\n".join(cur))
     filtered = "\n".join(kept)
     raw = filtered.encode("utf-8", errors="replace")
-    if len(raw) > max_bytes:
-        return raw[:max_bytes].decode("utf-8", errors="ignore") + f"\n... [diff truncated at {max_bytes} bytes]"
+    if len(raw) > eff_max_b:
+        return raw[:eff_max_b].decode("utf-8", errors="ignore") + f"\n... [diff truncated at {eff_max_b} bytes]"
     return filtered
 
 
@@ -491,7 +516,8 @@ def format_diff_with_real_lines(diff_txt: str) -> list[tuple[str, list[str], int
 def build_execution_plan(
     profile: ModelProfile, *, prompt: str, context_items: list[tuple[Path, tuple[int, int] | None]],
     repo_root: Path | None = None, include_git_diff: bool = False, deep: bool = False,
-    system_prompt_tokens: int = 320, precomputed_diff: str | None = None, multi_slot: bool = False, single_shot: bool = False,
+    system_prompt_tokens: int = 320, precomputed_diff: str | None = None, multi_slot: bool = False,
+    single_shot: bool = False, max_output_tokens: int | None = None,
 ) -> ExecutionPlan:
     """Build a dynamically sized, Tier-governed execution plan with prefill-aware chunking."""
     def _reject(reason: str, *, max_out: int = 0, in_b: int = 0, est_in: int = 0, chs: list[ContextChunk] | None = None, raw_b: int = 0) -> ExecutionPlan:
@@ -504,6 +530,9 @@ def build_execution_plan(
         )
 
     max_out, input_budget, _margin = compute_context_budgets(profile, deep=deep, system_prompt_tokens=system_prompt_tokens)
+    if max_output_tokens and 0 < int(max_output_tokens) < max_out:
+        input_budget += max_out - int(max_output_tokens)
+        max_out = int(max_output_tokens)
     prompt_tok = estimate_tokens(prompt)
     payload_budget = max(768, input_budget - prompt_tok - 128)
 
@@ -520,7 +549,7 @@ def build_execution_plan(
         total_raw_bytes += rbytes
 
     if include_git_diff and repo_root is not None:
-        diff_txt = precomputed_diff if precomputed_diff is not None else capture_git_diff(repo_root)
+        diff_txt = precomputed_diff if precomputed_diff is not None else capture_git_diff(repo_root, tier=profile.tier)
         if diff_txt.strip():
             diff_secs = format_diff_with_real_lines(diff_txt)
             if diff_secs:
@@ -537,13 +566,14 @@ def build_execution_plan(
     fit_bpt = max(2.4, min(3.4, float(getattr(profile, "bytes_per_token", 3.1) or 3.1) * 0.90))
     est_in_tok = prompt_tok + estimate_tokens(full_text, code_heavy=True, bytes_per_token=fit_bpt)
     base_cap = compute_effective_chunk_cap(
-        profile, input_budget=payload_budget, deep=deep, multi_slot=(multi_slot and not single_shot), single_shot=single_shot,
+        profile, input_budget=payload_budget, deep=deep, multi_slot=(multi_slot and not single_shot),
+        single_shot=single_shot, max_output_tokens=max_out,
     )
     will_split = est_in_tok > base_cap and bool(sections)
     eff_cap = compute_effective_chunk_cap(
         profile, input_budget=payload_budget, deep=deep,
         multi_slot=(not single_shot and (multi_slot or (will_split and get_effective_slots(profile, deep=deep) > 1))),
-        single_shot=single_shot,
+        single_shot=single_shot, max_output_tokens=max_out,
     )
 
     chunks: list[ContextChunk] = []
@@ -551,7 +581,7 @@ def build_execution_plan(
         all_slices = [f"{lbl}#L1-L{max(1, len(lns) - 1)}" for lbl, lns, _ in sections]
         chunks.append(ContextChunk(1, 1, full_text, est_in_tok, total_raw_bytes, all_slices))
     else:
-        chunk_tok_cap = max(768, min(int(payload_budget * 0.65), eff_cap) if deep else eff_cap)
+        chunk_tok_cap = max(768, min(int(payload_budget * 0.85), eff_cap) if deep else eff_cap)
         cur_blocks, cur_slices, cur_tok, cur_bytes = [], [], 0, 0
 
         def _flush() -> None:
@@ -607,6 +637,7 @@ def build_execution_plan(
     total_prefill = sum(c.est_tokens for c in chunks) / max(50.0, profile.pp_tok_s)
     total_decode = (est_out_per_chunk * len(chunks)) / max(5.0, profile.tg_tok_s)
     eff_slots = get_effective_slots(profile, deep=deep)
-    waves = math.ceil(len(chunks) / max(1, eff_slots))
-    predicted_eta = round((total_prefill + total_decode) * (waves / max(1, len(chunks))) + 0.5, 2)
+    conc = 1 if deep else max(1, min(eff_slots, len(chunks)))
+    dec_speedup = 1.0 + 0.5 * (conc - 1)
+    predicted_eta = round(total_prefill + (total_decode / dec_speedup) + 0.5, 2)
     return ExecutionPlan(True, None, deep, profile.tier, max_out, input_budget, est_in_tok, predicted_eta, chunks, total_raw_bytes)

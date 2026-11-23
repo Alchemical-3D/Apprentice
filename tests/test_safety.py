@@ -134,6 +134,17 @@ class TestSafetyFirewalls(unittest.TestCase):
                 else:
                     os.environ["APPRENTICE_CACHE_DIR"] = old_cache
 
+    def test_safe_env_numeric_parsing_value_errors(self) -> None:
+        from unittest import mock
+        from apprentice.safety import env_float, env_int
+
+        with mock.patch.dict(os.environ, {"S_F1": "abc", "S_F2": "12.3.4", "S_F3": "42.5", "S_I1": "xyz", "S_I2": "7"}):
+            self.assertEqual(env_float("S_F1", 15.0, minimum=1.0), 15.0)
+            self.assertEqual(env_float("S_F2", 25.0, minimum=1.0), 25.0)
+            self.assertEqual(env_float("S_F3", 15.0, minimum=1.0), 42.5)
+            self.assertEqual(env_int("S_I1", 9, minimum=1), 9)
+            self.assertEqual(env_int("S_I2", 9, minimum=1), 7)
+
 
 if __name__ == "__main__":
     unittest.main()

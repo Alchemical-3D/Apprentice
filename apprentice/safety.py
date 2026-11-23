@@ -11,6 +11,7 @@ Enforces:
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import stat
@@ -271,6 +272,28 @@ def resolve_staging_dir(
     except OSError:
         pass
     return res
+
+
+def env_int(name: str, default: int, *, minimum: int | None = None) -> int:
+    """Parse integer environment variable safely (never crashes on malformed strings)."""
+    raw = (os.environ.get(name) or "").strip()
+    try:
+        val = int(raw) if raw else default
+    except ValueError:
+        val = default
+    return max(minimum, val) if minimum is not None else val
+
+
+def env_float(name: str, default: float, *, minimum: float | None = None) -> float:
+    """Parse finite float environment variable safely (rejects NaN/Inf/malformed strings)."""
+    raw = (os.environ.get(name) or "").strip()
+    try:
+        val = float(raw) if raw else default
+        if not math.isfinite(val):
+            val = default
+    except ValueError:
+        val = default
+    return max(minimum, val) if minimum is not None else val
 
 
 def safe_subprocess_cwd(preferred: Path | None = None) -> str:

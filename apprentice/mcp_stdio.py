@@ -4,7 +4,7 @@ Zero third-party packages (`pip install mcp` NOT required) and zero external ven
 Supports both newline-delimited JSON-RPC (MCP 2024-11-05 / 2025-03-26) and
 `Content-Length` framed stdio streams automatically.
 
-Exposes 4 strictly orthogonal tools (~21 parameters total):
+Exposes 4 strictly orthogonal tools (25 parameters total):
   1. `apprentice_read`
   2. `apprentice_draft`
   3. `apprentice_review`
@@ -256,7 +256,7 @@ def serve_stdio() -> int:
         if res is not None:
             _write_reply(stdout, res, framed, write_lock)
 
-    with ThreadPoolExecutor(max_workers=4, thread_name_prefix="apprentice-mcp") as pool:
+    with ThreadPoolExecutor(max_workers=8, thread_name_prefix="apprentice-mcp") as pool:
         while True:
             first_line = stdin.readline()
             if not first_line:

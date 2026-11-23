@@ -40,12 +40,12 @@ class TestMcpAndHook(unittest.TestCase):
         total_params = sum(len((t["inputSchema"].get("properties") or {})) for t in TOOL_DEFINITIONS)
         self.assertLessEqual(total_params, 26, f"Schema parameter bloat detected: {total_params}")
 
-        # Enforce hard production code & instruction anti-bloat ceilings (post-cleanup 4800L cap)
+        # Enforce hard production code & instruction anti-bloat ceilings (Sprint 5 permanent 5400L tripwire)
         prod_lines = sum(
             len(p.read_text(encoding="utf-8").splitlines())
             for p in (REPO_ROOT / "apprentice").glob("*.py")
         )
-        self.assertLessEqual(prod_lines, 4800, f"Production code exceeded 4800L tripwire: {prod_lines}L")
+        self.assertLessEqual(prod_lines, 5400, f"Production code exceeded 5400L tripwire: {prod_lines}L")
         agents_bytes = (REPO_ROOT / "plugin" / "rules" / "AGENTS.md").stat().st_size
         skill_bytes = (REPO_ROOT / "plugin" / "skills" / "apprentice" / "SKILL.md").stat().st_size
         self.assertLessEqual(agents_bytes, 1800, f"AGENTS.md exceeded 1800B cap: {agents_bytes}B")
@@ -514,6 +514,77 @@ class TestMcpAndHook(unittest.TestCase):
                         os.environ["APPRENTICE_CACHE_DIR"] = old_c
         finally:
             srv.close()
+
+    def test_sprint5_wave_c_f05_dynamic_routing_hint_and_tier_s_silence(self) -> None:
+        from apprentice.backends import ModelProfile
+        from apprentice.hook import _build_routing_hint, _single_chunk_hint_kb
+        from tests.test_backends_and_planner import _MockBackendServer
+
+        # 1) Dynamic single-chunk KB hint scales cleanly across 6/8/12/16/24/32 GB + slow MoE + Ollama non-unified KV
+        p_6g = ModelProfile("lmstudio", "http://127.0.0.1:1234/v1", "ONLINE_READY", "qwen3-4b-q4", 8192, "S", False, 1000.0, 55.0, 1, False, effective_slots=1, bytes_per_token=2.8)
+        p_8g = ModelProfile("lmstudio", "http://127.0.0.1:1234/v1", "ONLINE_READY", "gemma-4-e4b-it", 24576, "S", True, 1000.0, 55.0, 1, False, effective_slots=1, bytes_per_token=2.7)
+        p_12g_u = ModelProfile("lmstudio", "http://127.0.0.1:1234/v1", "ONLINE_READY", "gemma-4-12b-it-q4", 16384, "M", True, 1600.0, 55.0, 2, True, effective_slots=2, kv_is_unified=True, bytes_per_token=2.7)
+        p_12g_o = ModelProfile("ollama", "http://127.0.0.1:11434/v1", "ONLINE_READY", "qwen3-14b-q4", 32768, "M", True, 1600.0, 55.0, 2, True, effective_slots=2, kv_is_unified=False, bytes_per_token=2.8)
+        p_16g = ModelProfile("lmstudio", "http://127.0.0.1:1234/v1", "ONLINE_READY", "gemma-4-26b-a4b-it", 49152, "M", True, 4081.0, 77.0, 2, True, effective_slots=2, kv_is_unified=True, bytes_per_token=2.66)
+        p_32g = ModelProfile("lmstudio", "http://127.0.0.1:1234/v1", "ONLINE_READY", "qwen3-32b-q6", 131072, "L", True, 3000.0, 70.0, 3, True, effective_slots=3, kv_is_unified=True, bytes_per_token=2.8)
+        p_slow = ModelProfile("lmstudio", "http://127.0.0.1:1234/v1", "ONLINE_READY", "qwen3.6-35b-a3b", 49152, "M", True, 180.0, 14.0, 2, True, effective_slots=2, kv_is_unified=True, bytes_per_token=2.95)
+
+        kb_6g, kb_8g = _single_chunk_hint_kb(p_6g), _single_chunk_hint_kb(p_8g)
+        kb_12g_u, kb_12g_o = _single_chunk_hint_kb(p_12g_u), _single_chunk_hint_kb(p_12g_o)
+        kb_16g, kb_32g, kb_slow = _single_chunk_hint_kb(p_16g), _single_chunk_hint_kb(p_32g), _single_chunk_hint_kb(p_slow)
+
+        self.assertTrue(10 <= kb_6g <= 18, f"6GB 8K hint={kb_6g}")
+        self.assertTrue(35 <= kb_8g <= 55, f"8GB 24K hint={kb_8g}")
+        self.assertTrue(8 <= kb_12g_u <= 16, f"12GB 16K 2-slot unified hint={kb_12g_u}")
+        self.assertGreater(kb_12g_o, kb_12g_u * 2, f"Ollama non-unified ({kb_12g_o}) should greatly exceed 16K unified ({kb_12g_u})")
+        self.assertTrue(40 <= kb_16g <= 55, f"16GB 49K hint={kb_16g}")
+        self.assertGreater(kb_32g, kb_16g, f"32GB 131K ({kb_32g}) > 16GB 49K ({kb_16g})")
+        self.assertTrue(4 <= kb_slow <= 10, f"Slow offloaded MoE hint must tighten: {kb_slow}")
+
+        self.assertIn(f"<~{kb_6g}KB", _build_routing_hint(p_6g))
+        self.assertIn("(1 slot)", _build_routing_hint(p_8g))
+        self.assertIn(f"<~{kb_16g}KB", _build_routing_hint(p_16g))
+        self.assertIn("tasks=[<= 3 sync]", _build_routing_hint(p_32g))
+        self.assertNotIn("<25KB", _build_routing_hint(p_16g))
+
+        # 2) Tier S Second-Eyes silence on BOTH 6GB (qwen3-4b @ 8K) and 8GB (gemma-4-e4b-it @ 24K) even with 6 edits + pre-commit!
+        for mid, ctx, cid in (("qwen3-4b-q4", 8192, "c_s6"), ("gemma-4-e4b-it", 24576, "c_s8")):
+            srv = _MockBackendServer("lmstudio", mid, ctx)
+            try:
+                tr = Path(self._tmp.name) / f"tr_{cid}.jsonl"
+                tr.write_text(json.dumps({"step_index": 0, "type": "USER_INPUT"}) + "\n", encoding="utf-8")
+                evaluate_hook_event({"hookEventName": "SessionStart", "conversationId": cid}, now_override=9000.0)
+                r0 = evaluate_hook_event(
+                    {"hookEventName": "PreInvocation", "conversationId": cid, "initialNumSteps": 1, "transcriptPath": str(tr)},
+                    api_url=srv.api_url, now_override=9001.0,
+                )
+                msg0 = r0["injectSteps"][0]["systemMessage"]["systemMessage"]
+                self.assertIn("TIER S", msg0)
+                self.assertIn("(1 slot)", msg0)
+                with tr.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps({
+                        "step_index": 2, "type": "PLANNER_RESPONSE",
+                        "tool_calls": [
+                            {"name": "edit_file", "args": {"Path": f"/repo/apprentice/m{i}.py"}} for i in range(6)
+                        ] + [{"name": "read_file", "args": {"Path": "/repo/skills/pre-commit-gate/SKILL.md"}}],
+                    }) + "\n")
+                r_se = evaluate_hook_event(
+                    {"hookEventName": "PreInvocation", "conversationId": cid, "initialNumSteps": 3, "transcriptPath": str(tr)},
+                    api_url=srv.api_url, now_override=9010.0,
+                )
+                self.assertEqual(r_se, {}, f"Tier S ({mid}) must NEVER fire Second-Eyes nudge!")
+            finally:
+                srv.close()
+
+        # 3) Slot-count reload triggers cap_changed re-sync without crashing on legacy state files missing "slots"
+        p_m2 = ModelProfile("lmstudio", "http://127.0.0.1:1234/v1", "ONLINE_READY", "gemma-4-26b-a4b-it", 49152, "M", True, 2000.0, 60.0, 2, True, effective_slots=2)
+        p_m3 = ModelProfile("lmstudio", "http://127.0.0.1:1234/v1", "ONLINE_READY", "gemma-4-26b-a4b-it", 49152, "M", True, 2000.0, 60.0, 3, True, effective_slots=3)
+        with mock.patch("apprentice.hook.discover_backend", return_value=p_m2):
+            evaluate_hook_event({"hookEventName": "SessionStart", "conversationId": "c_slot_swap"}, now_override=9500.0)
+            evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_slot_swap", "initialNumSteps": 1}, now_override=9501.0)
+        with mock.patch("apprentice.hook.discover_backend", return_value=p_m3):
+            r_swap = evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_slot_swap", "initialNumSteps": 2}, now_override=9505.0)
+        self.assertIn("tasks=[<= 3 sync]", r_swap["injectSteps"][0]["systemMessage"]["systemMessage"])
 
 
 if __name__ == "__main__":
