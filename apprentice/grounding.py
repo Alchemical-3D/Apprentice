@@ -20,7 +20,9 @@ import re
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
@@ -277,15 +279,17 @@ def verify_grounded_items(
 
 
 def extract_fenced_code(raw_text: str) -> str:
-    """Extract the first fenced code block, gracefully stripping unclosed fences on truncation."""
+    """Extract outermost fenced block (safe for nested ``` inside Markdown) or strip unclosed fence."""
     text = (raw_text or "").strip()
-    m = FENCED_BLOCK_RE.search(text)
-    if m:
-        return m.group(1).strip() + "\n"
-    m_open = re.search(r"```[a-zA-Z0-9_+-]*\s*\n(.*)", text, re.DOTALL)
+    m_open = re.search(r"(?m)^(`{3,})[a-zA-Z0-9_+-]*[ \t]*\r?\n", text)
     if m_open:
-        text = re.sub(r"\n?```\s*$", "", m_open.group(1))
-    return text.strip() + "\n"
+        ticks, body = m_open.group(1), text[m_open.end():]
+        closes = list(re.finditer(rf"(?m)^[ \t]*{re.escape(ticks)}[ \t]*$", body))
+        if closes:
+            return body[:closes[-1].start()].strip() + "\n"
+        return re.sub(rf"\r?\n?{re.escape(ticks)}\s*$", "", body).strip() + "\n"
+    m = FENCED_BLOCK_RE.search(text)
+    return (m.group(1) if m else text).strip() + "\n"
 
 
 def _build_allowlisted_smoke_cmd(staged_path: Path, smoke_cmd: list[str] | str) -> tuple[list[str] | None, str | None]:
@@ -361,27 +365,50 @@ def _scrubbed_smoke_env(stage_dir: Path, repo_root: Path | None) -> dict[str, st
 
 
 def _smoke_rlimits(timeout_s: float) -> Any:
-    """Return a POSIX preexec_fn applying CPU/file bounds, or None on Windows."""
+    """Return a POSIX preexec_fn applying CPU bounds, or None on Windows."""
     if os.name != "posix":
         return None
     cpu_lim = max(5, int(timeout_s) + 5)
-
     def _apply() -> None:
         try:
             import resource
             resource.setrlimit(resource.RLIMIT_CPU, (cpu_lim, cpu_lim))
         except (ImportError, OSError, ValueError):
             pass
-
     return _apply
 
 
+def _populate_smoke_mirror(repo_root: Path, mroot: Path, target_rel: str, staged_path: Path) -> Path | None:
+    """Build an ephemeral symlinked repo mirror placing staged_path at its real relative depth."""
+    raw = Path(target_rel)
+    try:
+        rel = raw.resolve(strict=False).relative_to(repo_root.resolve(strict=False)) if raw.is_absolute() else raw
+    except ValueError:
+        return None
+    if rel.is_absolute() or not rel.parts or ".." in rel.parts or ".git" in rel.parts or rel.name != staged_path.name:
+        return None
+    try:
+        cur_src, cur_dst = repo_root.resolve(strict=False), mroot
+        for i, part in enumerate(rel.parts):
+            if cur_src.is_dir():
+                for idx, ent in enumerate(cur_src.iterdir()):
+                    if idx >= 512:
+                        break
+                    if ent.name != part:
+                        os.symlink(ent, cur_dst / ent.name)
+            if i < len(rel.parts) - 1:
+                cur_src, cur_dst = cur_src / part, cur_dst / part
+                cur_dst.mkdir(parents=True, exist_ok=True)
+        dst = cur_dst / rel.name
+        dst.write_bytes(staged_path.read_bytes())
+        return dst
+    except OSError:
+        return None
+
+
 def validate_staged_file(
-    staged_path: Path,
-    *,
-    smoke_cmd: list[str] | str | None = None,
-    repo_root: Path | None = None,
-    timeout_s: float = 20.0,
+    staged_path: Path, *, smoke_cmd: list[str] | str | None = None, repo_root: Path | None = None,
+    target_rel: str | None = None, timeout_s: float = 20.0,
 ) -> dict[str, Any]:
     """Run deterministic syntax validation + allowlisted, env-scrubbed smoke check on a staged artifact."""
     result: dict[str, Any] = {"syntax_ok": True, "syntax_error": None, "smoke": None}
@@ -391,54 +418,53 @@ def validate_staged_file(
         try:
             ast.parse(staged_path.read_text(encoding="utf-8"), filename=str(staged_path))
         except SyntaxError as exc:
-            result["syntax_ok"] = False
-            result["syntax_error"] = f"Line {exc.lineno}: {exc.msg}"
-            return result
+            return {**result, "syntax_ok": False, "syntax_error": f"Line {exc.lineno}: {exc.msg}"}
     elif suffix == ".json":
         try:
             json.loads(staged_path.read_text(encoding="utf-8"))
         except json.JSONDecodeError as exc:
-            result["syntax_ok"] = False
-            result["syntax_error"] = str(exc)
-            return result
+            return {**result, "syntax_ok": False, "syntax_error": str(exc)}
+    elif suffix == ".md":
+        md_txt = staged_path.read_text(encoding="utf-8", errors="replace")
+        if not md_txt.strip():
+            return {**result, "syntax_ok": False, "syntax_error": "Empty markdown draft"}
+        if len(re.findall(r"(?m)^[ \t]*```", md_txt)) % 2 == 1:
+            return {**result, "syntax_ok": False, "syntax_error": "Unclosed markdown code fence (possible truncation)"}
 
     if smoke_cmd:
-        cmd, reject_reason = _build_allowlisted_smoke_cmd(staged_path, smoke_cmd)
-        if reject_reason or not cmd:
-            result["smoke"] = {"ran": False, "ok": False, "returncode": -1, "elapsed_s": 0.0, "stdout": "", "stderr": reject_reason or "[SMOKE_REJECTED] Disallowed smoke_cmd."}
-            return result
-        env = _scrubbed_smoke_env(staged_path.parent, repo_root)
-        is_mod_cmd = len(cmd) >= 3 and cmd[2] == "-m"
-        run_cwd = staged_path.parent if (is_mod_cmd or repo_root is None or not repo_root.is_dir()) else repo_root
-        t0 = time.perf_counter()
-        try:
-            proc = subprocess.run(
-                cmd, cwd=safe_subprocess_cwd(run_cwd), env=env, capture_output=True, text=True,
-                timeout=timeout_s, check=False, preexec_fn=_smoke_rlimits(timeout_s),
-            )
-            result["smoke"] = {
-                "ran": True, "ok": proc.returncode == 0, "returncode": proc.returncode,
-                "elapsed_s": round(time.perf_counter() - t0, 3),
-                "stdout": proc.stdout.strip()[-1200:], "stderr": proc.stderr.strip()[-1200:],
-            }
-        except (subprocess.TimeoutExpired, OSError) as exc:
-            is_to = isinstance(exc, subprocess.TimeoutExpired)
-            result["smoke"] = {
-                "ran": True, "ok": False, "returncode": -1,
-                "elapsed_s": timeout_s if is_to else round(time.perf_counter() - t0, 3),
-                "stderr": f"Smoke command timed out after {timeout_s}s." if is_to else f"Smoke command failed: {exc}",
-            }
+        with ExitStack() as stack:
+            exec_path, mirror_root = staged_path, None
+            if target_rel and repo_root is not None and repo_root.is_dir():
+                try:
+                    td = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=staged_path.parent, prefix=".smoke_")))
+                    if (mir := _populate_smoke_mirror(repo_root, td, target_rel, staged_path)) is not None:
+                        exec_path, mirror_root = mir, td
+                except OSError:
+                    pass
+            cmd, reject_reason = _build_allowlisted_smoke_cmd(exec_path, smoke_cmd)
+            if reject_reason or not cmd:
+                result["smoke"] = {"ran": False, "ok": False, "returncode": -1, "elapsed_s": 0.0, "stdout": "", "stderr": reject_reason or "[SMOKE_REJECTED] Disallowed smoke_cmd."}
+                return result
+            env = _scrubbed_smoke_env(staged_path.parent, repo_root)
+            if mirror_root is not None:
+                env["PYTHONPATH"] = f"{mirror_root}{os.pathsep}{env.get('PYTHONPATH', '')}".rstrip(os.pathsep)
+            is_mod_cmd = len(cmd) >= 3 and cmd[2] == "-m"
+            base_root = mirror_root or repo_root
+            run_cwd = exec_path.parent if (is_mod_cmd or base_root is None or not base_root.is_dir()) else base_root
+            t0 = time.perf_counter()
+            try:
+                proc = subprocess.run(cmd, cwd=safe_subprocess_cwd(run_cwd), env=env, capture_output=True, text=True, timeout=timeout_s, check=False, preexec_fn=_smoke_rlimits(timeout_s))
+                result["smoke"] = {"ran": True, "ok": proc.returncode == 0, "returncode": proc.returncode, "elapsed_s": round(time.perf_counter() - t0, 3), "stdout": proc.stdout.strip()[-1200:], "stderr": proc.stderr.strip()[-1200:]}
+            except (subprocess.TimeoutExpired, OSError) as exc:
+                is_to = isinstance(exc, subprocess.TimeoutExpired)
+                result["smoke"] = {"ran": True, "ok": False, "returncode": -1, "elapsed_s": timeout_s if is_to else round(time.perf_counter() - t0, 3), "stderr": f"Smoke command timed out after {timeout_s}s." if is_to else f"Smoke command failed: {exc}"}
     return result
 
 
 def _resolve_optional_homunculus_root(repo_root: Path | None = None) -> Path | None:
     """Locate optional sibling/configured Homunculus repo without hardcoding developer paths."""
     env_h = os.environ.get("HOMUNCULUS_ROOT", "").strip()
-    cands: list[Path] = []
-    if env_h:
-        cands.append(Path(os.path.expanduser(env_h)))
-    if repo_root is not None:
-        cands.append(repo_root.parent / "Homunculus")
+    cands = ([Path(os.path.expanduser(env_h))] if env_h else []) + ([repo_root.parent / "Homunculus"] if repo_root is not None else [])
     for c in cands:
         if (c / "scripts" / "audit_data_boundary.py").is_file():
             return c.resolve(strict=False)
@@ -457,11 +483,7 @@ def run_deterministic_review_checks(
     for fp in target_files:
         if not fp.is_file():
             continue
-        rel = (
-            fp.resolve(strict=False).relative_to(repo_root.resolve(strict=False)).as_posix()
-            if is_path_within(fp, repo_root)
-            else fp.name
-        )
+        rel = fp.resolve(strict=False).relative_to(repo_root.resolve(strict=False)).as_posix() if is_path_within(fp, repo_root) else fp.name
         try:
             text = fp.read_text(encoding="utf-8", errors="replace")
         except OSError:
@@ -483,7 +505,8 @@ def run_deterministic_review_checks(
     def _run_oracle(args: list[str]) -> dict[str, Any]:
         try:
             proc = subprocess.run(args, cwd=safe_subprocess_cwd(repo_root), capture_output=True, text=True, timeout=20, check=False)
-            return {"ok": proc.returncode == 0, "returncode": proc.returncode, "tail": (proc.stdout + "\n" + proc.stderr).strip()[-600:]}
+            lim = 240 if proc.returncode == 0 else 600
+            return {"ok": proc.returncode == 0, "returncode": proc.returncode, "tail": (proc.stdout + "\n" + proc.stderr).strip()[-lim:]}
         except (subprocess.TimeoutExpired, OSError) as exc:
             return {"ok": False, "error": str(exc)}
 

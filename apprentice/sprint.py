@@ -604,7 +604,7 @@ def summarize_goal_metrics(
             err_cnt += 1
             recent_fail = recent_fail or (row_ts is not None and (cur_ts - row_ts) <= 300.0)
             continue
-        if st == "partial":
+        if st in {"partial", "needs_review"}:
             part_cnt += 1
         else:
             ok_cnt += 1

@@ -160,7 +160,7 @@ def _is_substantial_draft(fp: str, args: dict[str, Any]) -> bool:
     draft_path = (
         (bool(re.search(r"(?:^|/)(?:scratch|tools)/", norm)) and norm.endswith((".py", ".sh", ".json", ".yaml", ".yml")))
         or (bool(re.search(r"(?:^|/)(?:tests/|test_)", norm)) and norm.endswith(".py"))
-        or (bool(re.search(r"(?:^|/)(?:fixtures|templates|reports)/", norm)) and norm.endswith((".py", ".json", ".yaml", ".yml", ".md")))
+        or (bool(re.search(r"(?:^|/)(?:fixtures|templates)/", norm)) and norm.endswith((".py", ".json", ".yaml", ".yml", ".md")))
     )
     if not draft_path:
         return False
@@ -293,10 +293,12 @@ def _build_routing_hint(prof: ModelProfile) -> str:
             f"[APPRENTICE TIER S — COMPACT (1 slot)] Offload >=4KB files/logs/diffs via `apprentice_read(mode='auto')` "
             f"(0-GPU `outline`/`sieve`, 1-file sync <~{kb}KB, else `async_job=True`) & >=60L drafts (`apprentice_draft`); keep core edits native."
         )
+    fast = float(getattr(prof, "tg_tok_s", 0.0) or 0.0) >= 35.0
+    sync_s = "prefer sync (async_job=False) when blocked on read/review/draft; async_job=True only to overlap parallel work" if fast else "else `async_job=True`"
     return (
         f"[APPRENTICE TIER {prof.tier} — AGILE SPRINT ({eff_slots} slots)] "
-        f"Offload >=4KB via `apprentice_read(mode='auto')` (0-GPU `outline`/`sieve`, `answer`/`map`+snippets, or `tasks=[<= {eff_slots} sync]` single-chunk <~{kb}KB, else `async_job=True`); "
-        ">=60L tests/fixtures/reports/tools/scripts (`apprentice_draft`), wrap-up warn/error `apprentice_review`. Keep core edits native."
+        f"Offload >=4KB via `apprentice_read(mode='auto')` (`deep=False` STANDARD; 0-GPU `outline`/.json/`sieve`, `answer`/`map`+snippets, or `tasks=[<= {eff_slots} sync]` single-chunk <~{kb}KB; {sync_s}); "
+        ">=60L file-grounded tests/fixtures/templates/tools (`apprentice_draft` auto-writes brand-new target on `ok` -> polish via `edit_file`; write cloud-synthesized reports natively), wrap-up `apprentice_review`. Keep core edits native."
     )
 
 
@@ -413,14 +415,14 @@ def evaluate_hook_event(
             if second_eyes_due and delta["precommit_seen"] and not gpu_busy:
                 msg += (
                     f" [APPRENTICE SECOND-EYES] {len(code_files)} modified code file(s) unreviewed — "
-                    "launch `apprentice_review(repo=..., async_job=True)` before committing."
+                    "launch `apprentice_review(repo=...)` before committing."
                 )
                 code_files.clear()
         elif nudge_due and not drift_due:
             if second_eyes_due:
                 msg = (
                     f"[APPRENTICE SECOND-EYES] {len(code_files)} modified code file(s) with 0 reviews "
-                    f"(Tier {prof.tier} idle). Launch `apprentice_review(repo=..., async_job=True)` before committing."
+                    f"(Tier {prof.tier} idle). Launch `apprentice_review(repo=...)` before committing."
                 )
                 code_files.clear()
             else:

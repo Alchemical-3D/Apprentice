@@ -32,8 +32,9 @@ from .planner import (
     estimate_tokens, extract_surgical_hunk, sieve_log_text,
 )
 from .safety import (
-    CONTEXT_SLICE_RE, SafetyFirewallError, env_float, inspect_path_security, is_path_within,
-    resolve_context_items, resolve_staging_dir, strip_dot_slash,
+    CONTEXT_SLICE_RE, SafetyFirewallError, _has_unsafe_symlink_component, env_float,
+    inspect_path_security, is_path_within, load_forbidden_segments, resolve_context_items,
+    resolve_staging_dir, strip_dot_slash,
 )
 from .sprint import (
     format_conversation_ledger, format_ledger_status_line, get_sprint_manager,
@@ -42,9 +43,11 @@ from .sprint import (
 
 SYNC_TURN_BUDGET_S = env_float("APPRENTICE_SYNC_BUDGET_S", 65.0, minimum=15.0)
 _VALID_READ_MODES = frozenset({"auto", "answer", "map", "outline", "sieve"})
-_OUTLINE_HINT_RE = re.compile(r"\b(?:outline|symbols?|functions?|classes|methods?|sections?|headings?|toc|table of contents|structure|signatures?)\b", re.I)
+_OUTLINE_HINT_RE = re.compile(r"\b(?:outline|symbols?|functions?|classes|methods?|sections?|headings?|toc|table of contents|structure|signatures?|schemas?|keys?|manifests?)\b", re.I)
 _SEMANTIC_BLOCK_RE = re.compile(r"\b(?:why|bug|defect|error|fail|security|audit|review|explain|how|compare|diff|trace|contract|fix|issue|risk|leak|race|bypass)\b", re.I)
 _ANSWER_HINT_RE = re.compile(r"(?:^(?:where|what|which|when|is|are|does|do|find|locate|check|get|return|show)\b|\?)", re.I)
+_EXHAUSTIVE_RE = re.compile(r"\b(?:all|every|each|list|enumerate|cross-check)\b", re.I)
+_MARKER_QUERY_RE = re.compile(r"\b(TBD|TODO|FIXME|CONFLICT)\b", re.I)
 _READ_CACHE_LOCK = threading.Lock()
 _READ_CACHE: dict[str, dict[str, Any]] = {}
 _READ_CACHE_MAX = 64
@@ -55,7 +58,7 @@ READ_SYSTEM_PROMPT = (
     '{"summary":"<1-2 crisp sentences>","items":[{"file":"<exact label from === FILE:>",'
     '"start_line":<int>,"end_line":<int>,'
     '"quote":"<ONE single verbatim line (10-80 chars), NO newlines, NO ellipses, NO line-number prefix>",'
-    '"finding":"<concise fact/answer (<=18 words)>","severity":"info|warn|error"}],'
+    '"finding":"<concise fact/answer (<=24 words)>","severity":"info|warn|error"}],'
     '"open_questions":["[TBD: <missing detail>]"]}\n'
     "Rules: Honor the stated item LIMIT strictly. Cite ONLY visible `N: ...` lines with tight start_line<=end_line around the quoted line (never 1..EOF). Never invent values. "
     "On CHUNK X/Y extract only visible lines and omit `[TBD: not in this chunk]` filler."
@@ -63,11 +66,10 @@ READ_SYSTEM_PROMPT = (
 
 DRAFT_SYSTEM_PROMPT = (
     "You are Apprentice, a fast local engineering drafting sidecar. "
-    "Return ONLY ONE complete fenced code block (```python ... ``` or matching target file type) "
+    "Return ONLY ONE complete fenced code block (```python ... ``` or ````markdown ... ```` for .md containing code blocks) "
     "with zero extra prose outside the fence. "
-    "Use ONLY imports, symbols, and signatures verified in the provided context or Python stdlib; "
-    "never invent missing classes or keyword arguments. "
-    "Keep code compact and dense (~90-140 lines unless more is explicitly required; omit test method docstrings and verbose filler). "
+    "Use ONLY imports, symbols, facts, and dates verified in TASK or REFERENCE CONTEXT (never invent dates like 2024-xx-xx; use [TBD: date] if omitted; no emojis unless requested). "
+    "Honor requested minimum line counts; keep code compact (~90-140L unless more is required; omit test method docstrings and filler). "
     "Resolve target repo paths via Path(os.environ.get('APPRENTICE_REPO_ROOT') or Path(__file__).resolve().parent.parent) (with Path.cwd() fallback for data files) so staged -m unittest and direct smoke runs both locate repo targets cleanly. "
     "Follow stated framework, isolation constraints, and acceptance cases strictly; never add real wall-clock sleeps."
 )
@@ -133,42 +135,20 @@ def _structured_schema(
     severities: list[str], *, allowed_files: list[str] | None = None, omit_file: bool = False,
 ) -> dict[str, Any]:
     """OpenAI-standard strict json_schema for grammar-constrained read/review output (deep=False)."""
-    item_props: dict[str, Any] = {}
-    req: list[str] = []
-    if not omit_file:
-        f_schema: dict[str, Any] = {"type": "string"}
-        if allowed_files:
-            f_schema["enum"] = list(allowed_files)
-        item_props["file"] = f_schema
-        req.append("file")
-    item_props.update({
-        "start_line": {"type": "integer"}, "end_line": {"type": "integer"},
-        "quote": {"type": "string"}, "finding": {"type": "string"},
-        "severity": {"type": "string", "enum": severities},
-    })
-    req.extend(["start_line", "end_line", "quote", "finding", "severity"])
+    item_props: dict[str, Any] = {} if omit_file else {"file": {"type": "string", **({"enum": list(allowed_files)} if allowed_files else {})}}
+    item_props.update({"start_line": {"type": "integer"}, "end_line": {"type": "integer"}, "quote": {"type": "string"}, "finding": {"type": "string"}, "severity": {"type": "string", "enum": severities}})
+    req = ([] if omit_file else ["file"]) + ["start_line", "end_line", "quote", "finding", "severity"]
     return {
         "type": "json_schema",
         "json_schema": {
-            "name": "apprentice_structured",
-            "strict": True,
+            "name": "apprentice_structured", "strict": True,
             "schema": {
-                "type": "object",
+                "type": "object", "required": ["summary", "items", "open_questions"], "additionalProperties": False,
                 "properties": {
                     "summary": {"type": "string"},
-                    "items": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": item_props,
-                            "required": req,
-                            "additionalProperties": False,
-                        },
-                    },
+                    "items": {"type": "array", "items": {"type": "object", "properties": item_props, "required": req, "additionalProperties": False}},
                     "open_questions": {"type": "array", "items": {"type": "string"}},
                 },
-                "required": ["summary", "items", "open_questions"],
-                "additionalProperties": False,
             },
         },
     }
@@ -248,8 +228,7 @@ def _cache_get(key: str | None) -> dict[str, Any] | None:
     if not key:
         return None
     with _READ_CACHE_LOCK:
-        hit = _READ_CACHE.pop(key, None)
-        if hit is not None:
+        if (hit := _READ_CACHE.pop(key, None)) is not None:
             _READ_CACHE[key] = hit
             return json.loads(json.dumps(hit))
     return None
@@ -259,8 +238,7 @@ def _cache_put(key: str | None, val: dict[str, Any]) -> None:
     if not key:
         return
     with _READ_CACHE_LOCK:
-        _READ_CACHE.pop(key, None)
-        _READ_CACHE[key] = json.loads(json.dumps(val))
+        _READ_CACHE.pop(key, None); _READ_CACHE[key] = json.loads(json.dumps(val))
         while len(_READ_CACHE) > _READ_CACHE_MAX:
             _READ_CACHE.pop(next(iter(_READ_CACHE)))
 
@@ -294,19 +272,24 @@ def _resolve_read_mode(
 
 def _adaptive_read_budget(
     chunk_bytes: int, eff_mode: str, deep: bool, plan_max_out: int, *, total_chunks: int = 1, fast_vram: bool = False,
+    file_count: int = 1, exhaustive: bool = False,
 ) -> tuple[int, int]:
-    """Return (max_items, max_output_tokens) sized per chunk with truncation-safe JSON ceilings."""
+    """Return (max_items, max_output_tokens) sized per chunk & file count with truncation-safe ceilings."""
     if deep:
         return 10, plan_max_out
     if eff_mode == "answer":
+        if file_count >= 2 or exhaustive:
+            return min(14, max(6 if fast_vram else 5, file_count * 3)), min(plan_max_out, 1792 if fast_vram else 1280)
         return (4, min(plan_max_out, 1280)) if fast_vram else (2, min(plan_max_out, 768))
     if fast_vram:
         items, tok = (4, 1024) if chunk_bytes <= 6144 else ((6, 1408) if chunk_bytes <= 15360 else ((8, 1792) if chunk_bytes <= 36864 else (10, 2048)))
-        tok = min(plan_max_out, tok)
-        return (max(4, min(items, 7)) if total_chunks >= 2 else items), tok
+        if file_count >= 2:
+            items, tok = max(items, min(14, file_count * 3)), max(tok, 1792)
+        return (max(4, min(items, 7)) if total_chunks >= 2 else items), min(plan_max_out, tok)
     items, tok = (3, 896) if chunk_bytes <= 6144 else ((5, 1152) if chunk_bytes <= 15360 else ((7, 1536) if chunk_bytes <= 36864 else (8, 2048)))
-    tok = min(plan_max_out, tok)
-    return (max(3, min(items, 5)) if total_chunks >= 2 else items), tok
+    if file_count >= 2:
+        items, tok = max(items, min(12, file_count * 3)), max(tok, 1408)
+    return (max(3, min(items, 5)) if total_chunks >= 2 else items), min(plan_max_out, tok)
 
 
 def _compact_items(items: list[dict[str, Any]], *, single_file: str | None) -> list[Any]:
@@ -332,38 +315,15 @@ def _compact_items(items: list[dict[str, Any]], *, single_file: str | None) -> l
 
 
 def _extract_top_snippet(
-    grounding_items: list[dict[str, Any]],
-    context_items: list[tuple[Path, tuple[int, int] | None]],
-    repo_root: Path | None,
-    *,
-    eff_mode: str,
-    raw_bytes: int = 0,
+    grounding_items: list[dict[str, Any]], context_items: list[tuple[Path, tuple[int, int] | None]],
+    repo_root: Path | None, *, eff_mode: str, raw_bytes: int = 0,
 ) -> dict[str, Any] | None:
     """Attach a <=24L / <=1600-char verbatim surgical snippet for answer or <=2-item targeted reads."""
     verified = [it for it in grounding_items if it.get("verified")]
     if not verified or not (eff_mode == "answer" or len(verified) <= 2):
         return None
-    by_lbl: dict[str, Path] = {}
-    for p, _ in context_items:
-        by_lbl[p.name] = p
-        if repo_root is not None and is_path_within(p, repo_root):
-            by_lbl[p.resolve(strict=False).relative_to(repo_root.resolve(strict=False)).as_posix()] = p
-    for it in verified:
-        s, e = int(it.get("start_line") or 0), int(it.get("end_line") or 0)
-        fp = by_lbl.get(str(it.get("file") or ""))
-        if not fp or s < 1 or e < s or (e - s + 1) > 24:
-            continue
-        hs = max(1, s - 2)
-        hunk, he = "", e
-        for cand_s, cand_e in ((hs, e + 2), (hs, e), (s, e)):
-            if (cand_e - cand_s + 1) <= 24:
-                txt = extract_surgical_hunk(fp, cand_s, cand_e, max_lines=24)
-                if txt:
-                    hs, he, hunk = cand_s, cand_e, txt
-                    break
-        if hunk and len(hunk) <= 1600:
-            return {"file": str(it["file"]), "lines": f"L{hs}-L{he}", "text": redact_secrets(hunk)}
-    return None
+    hunks = _extract_multi_snippets(verified, context_items, repo_root, max_hunks=1, max_chars=1600, max_lines=24)
+    return hunks[0] if hunks else None
 
 
 _PF_STOP = frozenset({
@@ -406,47 +366,84 @@ def _prefilter_plan_chunks(plan: ExecutionPlan, task: str, eff_mode: str) -> str
 
 def _extract_multi_snippets(
     grounding_items: list[dict[str, Any]], context_items: list[tuple[Path, tuple[int, int] | None]],
-    repo_root: Path | None, *, max_hunks: int = 3, max_chars: int = 3000,
+    repo_root: Path | None, *, max_hunks: int | None = None, max_chars: int = 3200, max_lines: int = 18,
 ) -> list[dict[str, Any]]:
-    """Extract up to max_hunks non-overlapping <=18L verbatim hunks (0 GPU) to curb cloud zoom cascades."""
+    """Extract per-file round-robin <=max_lines verbatim hunks (0 GPU) with wide-span quote fallback."""
     verified = [it for it in grounding_items if it.get("verified")]
     if not verified:
         return []
+    cap_hunks = max_hunks if max_hunks is not None else min(5, max(3, len(context_items)))
+    rr = repo_root.resolve(strict=False) if repo_root is not None else None
     by_lbl = {p.name: p for p, _ in context_items}
-    if repo_root is not None:
-        rr = repo_root.resolve(strict=False)
-        for p, _ in context_items:
-            if is_path_within(p, repo_root):
-                by_lbl[p.resolve(strict=False).relative_to(rr).as_posix()] = p
-    out, seen_spans, used_chars = [], [], 0
+    if rr is not None:
+        by_lbl.update({p.resolve(strict=False).relative_to(rr).as_posix(): p for p, _ in context_items if is_path_within(p, rr)})
+    by_file: dict[str, list[dict[str, Any]]] = {}
     for it in verified:
-        if len(out) >= max_hunks:
+        by_file.setdefault(str(it.get("file") or ""), []).append(it)
+    ordered, buckets = [], list(by_file.values())
+    while buckets:
+        ordered.extend(b.pop(0) for b in buckets)
+        buckets = [b for b in buckets if b]
+    out, seen_spans, used_chars = [], [], 0
+    for it in ordered:
+        if len(out) >= cap_hunks:
             break
         s, e, lbl = int(it.get("start_line") or 0), int(it.get("end_line") or 0), str(it.get("file") or "")
         fp = by_lbl.get(lbl)
-        if not fp or s < 1 or e < s or (e - s + 1) > 24 or any(fl == lbl and not (e + 2 < ps or s - 2 > pe) for fl, ps, pe in seen_spans):
+        if not fp or s < 1 or e < s:
+            continue
+        if (e - s + 1) > max_lines:
+            e = min(e, s + max(10, max_lines - 4))
+        if any(fl == lbl and not (e + 2 < ps or s - 2 > pe) for fl, ps, pe in seen_spans):
             continue
         hs, hunk, he = max(1, s - 2), "", e
         for cs, ce in ((hs, e + 2), (hs, e), (s, e)):
-            if (ce - cs + 1) <= 18 and (txt := extract_surgical_hunk(fp, cs, ce, max_lines=18)):
+            if (ce - cs + 1) <= max_lines and (txt := extract_surgical_hunk(fp, cs, ce, max_lines=max_lines)):
                 hs, he, hunk = cs, ce, redact_secrets(txt)
                 break
-        if hunk and len(hunk) <= 1400 and (used_chars + len(hunk)) <= max_chars:
+        if hunk and len(hunk) <= min(1600, max_chars) and (used_chars + len(hunk)) <= max_chars:
             out.append({"file": lbl, "lines": f"L{hs}-L{he}", "text": hunk})
             seen_spans.append((lbl, hs, he))
             used_chars += len(hunk)
     return out
 
 
+def _scan_query_markers(task: str, context_items: list[tuple[Path, tuple[int, int] | None]], repo_root: Path | None) -> list[str]:
+    """0-GPU deterministic 100%-recall scan when task asks for literal TBD/TODO/FIXME/CONFLICT markers."""
+    wanted = {m.upper() for m in _MARKER_QUERY_RE.findall(task or "")}
+    if not wanted or not context_items:
+        return []
+    tok_alt = "|".join(sorted(wanted))
+    pat = re.compile(rf"(?:\[(?:{tok_alt})|\b(?:{tok_alt})\b)", re.I)
+    rr = repo_root.resolve(strict=False) if repo_root is not None else None
+    out, used = [], 0
+    for p, lslice in context_items:
+        lbl = p.resolve(strict=False).relative_to(rr).as_posix() if (rr and is_path_within(p, rr)) else p.name
+        try:
+            lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        sl, el = lslice if lslice is not None else (1, len(lines))
+        for idx in range(max(1, sl), min(len(lines), el) + 1):
+            if (ln := lines[idx - 1].strip()) and pat.search(ln):
+                entry = redact_secrets(f"{lbl}#L{idx}: {ln[:130]}")
+                if len(out) >= 24 or used + len(entry) > 1800:
+                    return out
+                out.append(entry); used += len(entry)
+    return out
+
+
 def _compute_honest_read_metrics(
-    raw_bytes: int, *, parsed_chunks: int, tot_cnt: int, resp_wire_obj: dict[str, Any], eff_mode: str, has_snippet: bool, is_async: bool,
+    raw_bytes: int, *, parsed_chunks: int, tot_cnt: int, resp_wire_obj: dict[str, Any], eff_mode: str,
+    has_snippet: bool, is_async: bool, files_covered: int = 1, total_files: int = 1,
 ) -> dict[str, Any]:
     """Honest net & quota-weighted accounting (3.5 B/tok baseline minus wire, call overhead, & expected zoom)."""
     frac_bytes = int(raw_bytes * (parsed_chunks / max(1, tot_cnt))) if parsed_chunks > 0 else 0
     native_base = (int(frac_bytes / 3.5) + 45) if parsed_chunks > 0 else 0
     wire_bytes = len(json.dumps(resp_wire_obj, separators=(",", ":"), ensure_ascii=False).encode("utf-8")) + 320
-    wire_tok = math.ceil(wire_bytes / 3.4) + (160 if is_async else 75)
-    zoom_tok = 0 if (eff_mode in {"sieve", "answer", "review"} or has_snippet) else min(native_base, 450)
+    wire_tok = math.ceil(wire_bytes / 3.4) + (380 if is_async else 75)
+    uncov_frac = max(0.0, (total_files - files_covered) / max(1, total_files)) if total_files > 1 else 0.0
+    zoom_tok = 0 if (eff_mode in {"sieve", "outline", "review"} or (has_snippet and uncov_frac == 0.0)) else min(native_base, int(450 + uncov_frac * native_base * 0.5))
     net_tok = (native_base - wire_tok - zoom_tok) if parsed_chunks > 0 else 0
     net_pct = round(100.0 * net_tok / native_base, 1) if native_base > 0 else None
     return {
@@ -672,15 +669,25 @@ def _run_chunks_bounded(
     }
 
 
-def _resolve_repo(repo: str | None) -> Path | None:
+def _resolve_repo(repo: str | None, files: list[str] | None = None) -> Path | None:
     if not repo or not repo.strip():
         return None
-    p = Path(repo).expanduser().resolve(strict=False)
-    sec = inspect_path_security(p)
-    if sec:
+    raw, inferred = repo.strip(), None
+    if raw in {".", "./"} and files:
+        for f in files:
+            fp = Path(str(f).split("#", 1)[0]).expanduser()
+            if fp.is_absolute():
+                cur = fp.parent.resolve(strict=False)
+                inferred = next((a for a in (cur, *cur.parents) if (a / ".git").exists()), cur)
+                break
+    p = inferred if inferred is not None else Path(raw).expanduser().resolve(strict=False)
+    if sec := inspect_path_security(p):
         raise SafetyFirewallError(f"[SAFETY_FIREWALL] {sec}")
     if not p.is_dir():
         raise SafetyFirewallError(f"[MISSING_REPO] Repository directory not found: {p}")
+    if inferred is None and raw in {".", "./"} and (p / "plugin.json").is_file() and files:
+        if any(not (p / str(f).split("#", 1)[0]).exists() for f in files):
+            raise SafetyFirewallError("[MISSING_REPO] repo='.' resolves to Apprentice plugin dir; pass the absolute workspace path.")
     return p
 
 
@@ -740,30 +747,36 @@ def _collect_structured_chunks(
             if parsed.get("raw_fallback"):
                 raw_fallbacks.append(parsed["raw_fallback"])
 
+    dedup_items, seen_item_keys = [], set()
+    for it in all_items:
+        if isinstance(it, dict):
+            k = (str(it.get("file") or ""), int(it.get("start_line") or 0), int(it.get("end_line") or 0), str(it.get("finding") or "").strip().lower())
+            if k in seen_item_keys:
+                continue
+            seen_item_keys.add(k)
+        dedup_items.append(it)
     virtual_sources = {"working_tree.patch": diff_txt.splitlines()} if diff_txt.strip() else {}
     grounding = verify_grounded_items(
-        all_items, source_paths=source_paths, repo_root=repo_root, virtual_sources=virtual_sources
+        dedup_items, source_paths=source_paths, repo_root=repo_root, virtual_sources=virtual_sources
     )
     done_cnt, tot_cnt = run_out["chunks_done"], run_out["chunks_total"]
     fail_reason = "context_truncated_by_server" if ctx_truncated else "invalid_json"
     if done_cnt == tot_cnt and not run_out["errors"] and parse_ok:
         status, stop_reason = "ok", None
     elif parsed_chunks > 0:
-        status = "partial"
-        stop_reason = run_out["stop_reason"] or (fail_reason if not parse_ok else "partial")
+        status, stop_reason = "partial", run_out["stop_reason"] or (fail_reason if not parse_ok else "partial")
     else:
         stop_reason = run_out["stop_reason"] or (fail_reason if not parse_ok else "error")
         status = stop_reason if (done_cnt == 0 and run_out["errors"]) else "error"
-
     summary_txt = redact_secrets(" ".join(summaries).strip() or (
         "Server silently truncated prompt context." if ctx_truncated
         else ("Model output was not valid structured JSON." if not parse_ok else "")
     ))
-
+    clean_qs = [redact_secrets(q) for q in open_qs if q.strip().lower() not in {"none", "n/a", "[tbd: none]", "[tbd: n/a]"}]
     return {
         "status": status, "stop_reason": stop_reason, "summary": summary_txt, "grounding": grounding,
         "parse_ok": parse_ok, "parsed_chunks": parsed_chunks, "context_truncated_by_server": ctx_truncated,
-        "open_questions": list(dict.fromkeys(redact_secrets(q) for q in open_qs)),
+        "open_questions": list(dict.fromkeys(clean_qs)),
         "raw_fallback": redact_secrets("\n---\n".join(raw_fallbacks)[:2400]) if raw_fallbacks else None,
         "errors": errors, "uncovered_slices": list(dict.fromkeys(uncovered)),
         "done_cnt": done_cnt, "tot_cnt": tot_cnt, "prompt_tokens": total_prompt_tok,
@@ -790,7 +803,7 @@ def _execute_single_read(
     is_async: bool = False, inner_workers: int | None = None, ema_workers: int = 1,
     turn_deadline: float | None = None, emit_telemetry: bool = True,
 ) -> dict[str, Any]:
-    repo_root = _resolve_repo(repo)
+    repo_root = _resolve_repo(repo, files)
     context_items = resolve_context_items(files or [], repo_root=repo_root, require_exists=True)
     eff_mode = _resolve_read_mode(mode, task, context_items, include_git_diff, deep)
 
@@ -833,8 +846,10 @@ def _execute_single_read(
 
     prefiltered = None if (deep or include_git_diff) else _prefilter_plan_chunks(plan, task, eff_mode)
     chunk_bytes = max((ch.raw_bytes for ch in plan.chunks), default=plan.raw_input_bytes)
+    n_files = max(1, len({p for p, _ in context_items}))
     max_items, plan.max_output_tokens = _adaptive_read_budget(
-        chunk_bytes, eff_mode, deep, plan.max_output_tokens, total_chunks=len(plan.chunks), fast_vram=fast_vram,
+        chunk_bytes, eff_mode, deep, plan.max_output_tokens, total_chunks=len(plan.chunks),
+        fast_vram=fast_vram, file_count=n_files, exhaustive=bool(_EXHAUSTIVE_RE.search(task)),
     )
     t0 = time.perf_counter()
 
@@ -842,7 +857,8 @@ def _execute_single_read(
         ch = plan.chunks[i]
         src = f"SOURCE CONTEXT:\n{ch.text}\n\n" if ch.text else ""
         chk = f"CHUNK: {ch.chunk_index}/{ch.total_chunks}\n" if ch.total_chunks > 1 else ""
-        return f"{src}{chk}LIMIT: Return at most {max_items} concise highest-signal items.\nTASK: {task}\n"
+        cov = " Cover EVERY file in === FILE: ===." if len(_extract_chunk_files(ch.slices)) >= 2 else ""
+        return f"{src}{chk}LIMIT: Return at most {max_items} concise highest-signal items.{cov}\nTASK: {task}\n"
 
     sys_prompt, rf_for_chunk = _plan_structured_contract(plan, base_prompt=READ_SYSTEM_PROMPT, single_prompt=_READ_SYSTEM_PROMPT_SINGLE, severities=["info", "warn", "error"])
     run_out = _run_chunks_bounded(profile, plan, system_prompt=sys_prompt, build_user_msg=_msg, deep=deep, workers=eff_slots, turn_deadline=turn_deadline, ema_workers=ema_workers, response_format=rf_for_chunk, slot_priority=(1 if is_async else 0))
@@ -855,11 +871,13 @@ def _execute_single_read(
         hunks = _extract_multi_snippets(raw_items, context_items, repo_root) if fast_vram else ([s] if (s := _extract_top_snippet(raw_items, context_items, repo_root, eff_mode=eff_mode, raw_bytes=plan.raw_input_bytes)) else [])
     else:
         hunks = []
+    markers = _scan_query_markers(task, context_items, repo_root)
 
     resp: dict[str, Any] = {
         "status": col["status"], "mode": eff_mode, "summary": col["summary"],
         **({"file": single_file} if single_file else {}),
         "items": _compact_items(raw_items, single_file=single_file), "open_questions": col["open_questions"],
+        **({"markers": markers} if markers else {}),
         **({"snippet": hunks[0]} if hunks else {}),
         **({"snippets": hunks[1:]} if len(hunks) >= 2 else {}),
         **({"prefiltered_chunks": prefiltered} if prefiltered else {}),
@@ -869,7 +887,8 @@ def _execute_single_read(
     if not include_git_diff and len(context_items) == 1 and plan.raw_input_bytes < 3072:
         resp["hint"] = "native_cheaper"
 
-    honest = _compute_honest_read_metrics(plan.raw_input_bytes, parsed_chunks=col["parsed_chunks"], tot_cnt=col["tot_cnt"], resp_wire_obj=resp, eff_mode=eff_mode, has_snippet=bool(hunks), is_async=is_async)
+    f_cov = len({str(it.get("file") or "") for it in raw_items if it.get("verified")})
+    honest = _compute_honest_read_metrics(plan.raw_input_bytes, parsed_chunks=col["parsed_chunks"], tot_cnt=col["tot_cnt"], resp_wire_obj=resp, eff_mode=eff_mode, has_snippet=bool(hunks), is_async=is_async, files_covered=f_cov, total_files=n_files)
     resp["metrics"] = {"elapsed_s": elapsed_s, "gpu_elapsed_s": elapsed_s, "chunks": col["tot_cnt"], "chunks_done": col["done_cnt"], "raw_input_bytes": plan.raw_input_bytes, "prompt_tokens": col["prompt_tokens"], "completion_tokens": col["completion_tokens"], "saw_thinking": any(cr.get("saw_thinking") for cr in run_out["results"]), "mode": eff_mode, "model_id": profile.model_id, "tier": profile.tier, "deep": deep, **honest}
     if emit_telemetry:
         _emit_tool_telemetry("read", profile, status=col["status"], deep=deep, elapsed_s=elapsed_s, gpu_elapsed_s=elapsed_s, verified_count=grounding["verified_count"], flagged_count=grounding["flagged_count"], quota=honest, mode=eff_mode, chunks=col["tot_cnt"], completed_chunks=col["done_cnt"], prompt_tokens=col["prompt_tokens"], completion_tokens=col["completion_tokens"])
@@ -884,7 +903,7 @@ def _try_cpu_fast_mode(
     """Return 'outline' or 'sieve' if request resolves to a 0-GPU CPU fast-path, else None."""
     if not files or include_git_diff or deep:
         return None
-    rr = _resolve_repo(repo)
+    rr = _resolve_repo(repo, files)
     ci = resolve_context_items(files, repo_root=rr, require_exists=True)
     pre_m = _resolve_read_mode(mode, task or "", ci, False, False)
     return pre_m if pre_m in {"outline", "sieve"} else None
@@ -949,15 +968,15 @@ def run_read(
             submitted = mgr.submit_batch(batch_items, max_slots=eff_slots, get_slots=lambda d: get_effective_slots(profile, deep=d))
             return {"status": "sprint_submitted", "job_ids": [j["job_id"] for j in submitted], "jobs": submitted, "max_slots": eff_slots, "tier": profile.tier}
 
-        t0 = time.perf_counter()
-        deadline = t0 + _sync_budget_s()
+        any_deep = deep or any(sdp for *_, sdp in norm_tasks)
+        t0, deadline = time.perf_counter(), time.perf_counter() + _sync_budget_s()
 
         def _sync_fanout() -> dict[str, Any]:
-            workers = 1 if deep else max(1, min(eff_slots, len(norm_tasks)))
+            workers = 1 if any_deep else max(1, min(eff_slots, len(norm_tasks)))
             def _exec(i: int) -> dict[str, Any]:
                 st, sm, sf, sr, sd, sdp = norm_tasks[i]
                 return _execute_single_read(profile, task=st, mode=sm, files=sf, repo=sr, include_git_diff=sd, deep=sdp, is_async=False, inner_workers=(1 if workers > 1 else None), ema_workers=workers, turn_deadline=deadline, emit_telemetry=False)
-            results, next_i, stop_reason = _run_bounded_pool(len(norm_tasks), workers, _exec, deep=deep, deadline=deadline, get_lat=lambda r: float((r.get("metrics") or {}).get("elapsed_s") or 20.0), on_err=lambda _i, exc: {"status": "timeout" if "timed out" in str(exc).lower() else "error", "error": str(exc), "retry_hint": RETRY_HINT}, slot_mgr=(mgr if (workers > 1 and not deep) else None), slot_cap=eff_slots, slot_priority=0)
+            results, next_i, stop_reason = _run_bounded_pool(len(norm_tasks), workers, _exec, deep=any_deep, deadline=deadline, get_lat=lambda r: float((r.get("metrics") or {}).get("elapsed_s") or 20.0), on_err=lambda _i, exc: {"status": "timeout" if "timed out" in str(exc).lower() else "error", "error": str(exc), "retry_hint": RETRY_HINT}, slot_mgr=(mgr if (workers > 1 and not any_deep) else None), slot_cap=eff_slots, slot_priority=0)
             ordered = [results[i] for i in sorted(results)]
             ok_cnt, part_cnt = sum(1 for r in ordered if r.get("status") == "ok"), sum(1 for r in ordered if r.get("status") == "partial")
             remaining = sorted(set(list(range(next_i, len(norm_tasks))) + [i for i, r in results.items() if r.get("status") != "ok"]))
@@ -967,13 +986,13 @@ def run_read(
             wtok = sum(int((r.get("metrics") or {}).get("weighted_tokens_saved") or 0) for r in ordered)
             nat_base = sum(int((r.get("metrics") or {}).get("native_baseline_tokens") or 0) for r in ordered)
             gpu_s = elapsed_s if any(float((r.get("metrics") or {}).get("gpu_elapsed_s") or 0.0) > 0.0 for r in ordered) else 0.0
-            _emit_tool_telemetry("read", profile, status=status, deep=deep, elapsed_s=elapsed_s, gpu_elapsed_s=gpu_s, verified_count=sum(int((r.get("grounding") or {}).get("verified_count") or 0) for r in ordered), flagged_count=sum(int((r.get("grounding") or {}).get("flagged_count") or 0) for r in ordered), quota=_quota_dict(net_tok, wtok, nat_base), mode=m_norm, subtasks=len(norm_tasks), completed=ok_cnt)
+            _emit_tool_telemetry("read", profile, status=status, deep=any_deep, elapsed_s=elapsed_s, gpu_elapsed_s=gpu_s, verified_count=sum(int((r.get("grounding") or {}).get("verified_count") or 0) for r in ordered), flagged_count=sum(int((r.get("grounding") or {}).get("flagged_count") or 0) for r in ordered), quota=_quota_dict(net_tok, wtok, nat_base), mode=m_norm, subtasks=len(norm_tasks), completed=ok_cnt)
             out: dict[str, Any] = {"status": status, "sprint_count": len(ordered), "total_tasks": len(norm_tasks), "parallel_slots": workers, "elapsed_s": elapsed_s, "results": ordered}
             if remaining:
                 out.update({"remaining_tasks": remaining, "stop_reason": stop_reason or status, "retry_hint": RETRY_HINT})
             return out
 
-        return _with_sync_gpu_gate(deep, _sync_fanout, max_slots=eff_slots, turn_deadline=deadline)
+        return _with_sync_gpu_gate(any_deep, _sync_fanout, max_slots=eff_slots, turn_deadline=deadline)
 
     if not task.strip():
         raise ValueError("Either `task` or `tasks` must be provided to apprentice_read.")
@@ -999,10 +1018,30 @@ def _compute_draft_max_out(profile: ModelProfile, in_tok: int, *, shared_slot: b
     return min(_draft_tier_out_cap(profile), avail_out), eff_ctx
 
 
+def _try_promote_new_target(repo_root: Path | None, target_file: str, code_text: str) -> tuple[str | None, str | None]:
+    """Fail-closed promotion of a validated ok draft to a BRAND-NEW path inside repo_root (never overwrites)."""
+    if repo_root is None or not target_file.strip():
+        return None, None
+    raw = Path(target_file)
+    dst = raw.resolve(strict=False) if raw.is_absolute() else (repo_root / raw).resolve(strict=False)
+    if not is_path_within(dst, repo_root) or ".git" in dst.parts or _has_unsafe_symlink_component(dst):
+        return None, "unsafe_target_path"
+    if inspect_path_security(dst, forbidden_segments=load_forbidden_segments(repo_root)):
+        return None, "safety_blocked"
+    if dst.exists():
+        return None, "target_exists"
+    try:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_text(code_text, encoding="utf-8")
+        return str(dst), None
+    except OSError as exc:
+        return None, f"write_failed:{exc.errno}"
+
+
 def _execute_draft(
     profile: ModelProfile, *, target_file: str, prompt: str, context_files: list[str] | None = None,
     repo: str | None = None, staging_dir: str | None = None, smoke_cmd: list[str] | str | None = None,
-    is_async: bool = False, shared_slot: bool = False,
+    is_async: bool = False, shared_slot: bool = False, apply_on_ok: bool = False,
 ) -> dict[str, Any]:
     repo_root = _resolve_repo(repo)
     stage_root = resolve_staging_dir(staging_dir, repo_root=repo_root)
@@ -1012,30 +1051,20 @@ def _execute_draft(
     out_path = (stage_root / safe_name).resolve(strict=False)
     if not is_path_within(out_path, stage_root):
         raise SafetyFirewallError(f"[STAGING_UNSAFE] Staged output escapes staging_dir: {target_file!r}")
-    sec = inspect_path_security(out_path)
-    if sec:
+    if sec := inspect_path_security(out_path):
         raise SafetyFirewallError(f"[SAFETY_FIREWALL] {sec}")
-
     context_items = resolve_context_items(context_files or [], repo_root=repo_root, require_exists=True)
-    plan = build_execution_plan(
-        profile, prompt=prompt, context_items=context_items, repo_root=repo_root,
-        include_git_diff=False, deep=False, single_shot=True,  # Drafting always stays on fast STANDARD
-    )
+    plan = build_execution_plan(profile, prompt=prompt, context_items=context_items, repo_root=repo_root, include_git_diff=False, deep=False, single_shot=True)
     if not plan.allowed:
         return {"status": "handoff_to_cloud", "reason": plan.handoff_reason}
-
     t0 = time.perf_counter()
     dropped_slices = [s for ch in plan.chunks[1:] for s in ch.slices] if len(plan.chunks) > 1 else []
     user_msg = f"TARGET FILE: {safe_name}\nTASK: {prompt}\n" + (f"\nREFERENCE CONTEXT:\n{plan.chunks[0].text}\n" if (plan.chunks and plan.chunks[0].text) else "")
-
     in_tok = plan.chunks[0].est_tokens if plan.chunks else plan.est_input_tokens
     draft_max_out, eff_ctx = _compute_draft_max_out(profile, in_tok, shared_slot=shared_slot)
     draft_to = max(60.0, min(210.0, (in_tok / max(50.0, profile.pp_tok_s)) + (draft_max_out / max(5.0, profile.tg_tok_s)) * 1.35 + 20.0))
     try:
-        comp = chat_completion(
-            profile, system_prompt=DRAFT_SYSTEM_PROMPT, user_prompt=user_msg, max_tokens=draft_max_out,
-            deep=False, timeout_s=draft_to, workers=max(1, get_sprint_manager().active_slots()),
-        )
+        comp = chat_completion(profile, system_prompt=DRAFT_SYSTEM_PROMPT, user_prompt=user_msg, max_tokens=draft_max_out, deep=False, timeout_s=draft_to, workers=max(1, get_sprint_manager().active_slots()))
     except Exception as exc:
         st = "timeout" if "timed out" in str(exc).lower() else "error"
         record_telemetry_event({"tool": "draft", "status": st, "deep": False, "tier": profile.tier, "model_id": profile.model_id})
@@ -1043,36 +1072,35 @@ def _execute_draft(
     last_comp_tok, last_finish = int(comp.get("completion_tokens") or 0), str(comp.get("finish_reason") or "")
     code_text = extract_fenced_code(comp["content"])
     out_path.write_text(code_text, encoding="utf-8")
-    validation = validate_staged_file(out_path, smoke_cmd=smoke_cmd, repo_root=repo_root)
-
-    # Single fast self-heal pass on truncation, syntax failure, or executed smoke failure (skip on allowlist rejections)
+    validation = validate_staged_file(out_path, smoke_cmd=smoke_cmd, repo_root=repo_root, target_rel=target_file)
     healed, heal_err = False, ""
     was_trunc = _is_draft_truncated(last_finish, last_comp_tok, draft_max_out)
-    if was_trunc or not validation["syntax_ok"] or (validation["smoke"] and validation["smoke"].get("ran") and not validation["smoke"]["ok"]):
+    m_min = re.search(r"(?:>=|at least)\s*(\d{2,3})\s*[-]?\s*lines?", prompt, re.I)
+    min_req = min(250, int(m_min.group(1))) if m_min else 0
+    too_short = bool(min_req >= 40 and len(code_text.splitlines()) < min_req)
+    if was_trunc or too_short or not validation["syntax_ok"] or (validation["smoke"] and validation["smoke"].get("ran") and not validation["smoke"]["ok"]):
         sm = validation["smoke"] or {}
-        smoke_diag = "\n".join(p for p in (sm.get("stderr"), sm.get("stdout")) if p)[-2200:]
-        err_detail = validation["syntax_error"] or smoke_diag or "smoke failed"
+        err_detail = validation["syntax_error"] or "\n".join(p for p in (sm.get("stderr"), sm.get("stdout")) if p)[-2200:] or "smoke failed"
         fit_ctx = bool(plan.chunks and plan.chunks[0].text and (plan.chunks[0].est_tokens + (0 if was_trunc else estimate_tokens(code_text, code_heavy=True)) + draft_max_out + 512) <= eff_ctx)
         ctx_ref = f"\nREFERENCE CONTEXT:\n{plan.chunks[0].text}\n" if fit_ctx else "\n"
         if was_trunc:
             fix_prompt = f"Previous draft of `{safe_name}` was TRUNCATED at {len(code_text.splitlines())} lines (max_tokens limit). Rewrite the COMPLETE file concisely in <=140 lines (no test docstrings, compact assertions, keep all required cases).\nORIGINAL TASK: {prompt}{ctx_ref}"
+        elif too_short and validation["syntax_ok"] and (not validation["smoke"] or validation["smoke"]["ok"]):
+            fix_prompt = f"Previous draft of `{safe_name}` has {len(code_text.splitlines())} lines, below requested >= {min_req} lines. Expand into ONE complete fenced block >= {min_req} lines using ONLY verified facts, tables, and exact #L citations.\nORIGINAL TASK: {prompt}{ctx_ref}PREVIOUS DRAFT:\n````\n{code_text}\n````"
         else:
             fix_prompt = f"Fix the error in `{safe_name}` and return ONLY ONE complete fenced code block. Resolve repo paths via Path(os.environ.get('APPRENTICE_REPO_ROOT') or Path(__file__).resolve().parent.parent) and use only verified return keys/signatures from REFERENCE CONTEXT.\nORIGINAL TASK: {prompt}\nERROR:\n{err_detail}{ctx_ref}PREVIOUS CODE:\n```\n{code_text}\n```"
         try:
-            comp2 = chat_completion(
-                profile, system_prompt=DRAFT_SYSTEM_PROMPT, user_prompt=fix_prompt, max_tokens=draft_max_out,
-                deep=False, timeout_s=draft_to, workers=max(1, get_sprint_manager().active_slots()),
-            )
+            comp2 = chat_completion(profile, system_prompt=DRAFT_SYSTEM_PROMPT, user_prompt=fix_prompt, max_tokens=draft_max_out, deep=False, timeout_s=draft_to, workers=max(1, get_sprint_manager().active_slots()))
             last_comp_tok, last_finish = int(comp2.get("completion_tokens") or 0), str(comp2.get("finish_reason") or "")
             code_text = extract_fenced_code(comp2["content"])
             out_path.write_text(code_text, encoding="utf-8")
-            validation = validate_staged_file(out_path, smoke_cmd=smoke_cmd, repo_root=repo_root)
+            validation = validate_staged_file(out_path, smoke_cmd=smoke_cmd, repo_root=repo_root, target_rel=target_file)
             healed = bool(validation["syntax_ok"] and (not validation["smoke"] or validation["smoke"]["ok"]))
         except Exception as exc:
             heal_err = str(exc)
-
     elapsed_s = round(time.perf_counter() - t0, 3)
     draft_ok = bool(validation["syntax_ok"] and (not validation["smoke"] or validation["smoke"]["ok"]))
+    written_path, apply_skip = _try_promote_new_target(repo_root, target_file, code_text) if (draft_ok and apply_on_ok) else (None, None)
     code_bytes = len(code_text.encode("utf-8"))
     outline = build_code_outline(out_path, repo_root=stage_root)["items"][:16] if (draft_ok and code_bytes > 0) else []
     code_tok, ctx_tok = (math.ceil(code_bytes / 3.5) if code_bytes > 0 else 0), int(plan.raw_input_bytes / 3.5)
@@ -1084,14 +1112,12 @@ def _execute_draft(
         net_tok, wtok = 0, 0
     offload_pct = round(100.0 * net_tok / base_tok, 1) if (draft_ok and base_tok > 0) else (0.0 if not draft_ok else None)
     quota = _quota_dict(net_tok, wtok, base_tok)
-    _emit_tool_telemetry(
-        "draft", profile, status="ok" if draft_ok else "needs_review", deep=False, elapsed_s=elapsed_s,
-        gpu_elapsed_s=elapsed_s, verified_count=1 if draft_ok else 0, flagged_count=0 if draft_ok else 1, quota=quota,
-    )
+    _emit_tool_telemetry("draft", profile, status="ok" if draft_ok else "needs_review", deep=False, elapsed_s=elapsed_s, gpu_elapsed_s=elapsed_s, verified_count=1 if draft_ok else 0, flagged_count=0 if draft_ok else 1, quota=quota)
     out: dict[str, Any] = {
         "status": "ok" if draft_ok else "needs_review", "staged_path": str(out_path),
+        **({"written_path": written_path} if written_path else {}), **({"apply_skipped": apply_skip} if apply_skip else {}),
         "bytes": code_bytes, "lines": len(code_text.splitlines()), "healed": healed, "validation": validation,
-        **({"outline": outline} if outline else {}),
+        **({"outline": outline, "promote": f"Already written to '{written_path}'; verify & polish with surgical edit_file (never write_file rewrite)." if written_path else f"Promote via cp '{out_path}' '{target_file}' (+ surgical edit_file; never write_file rewrite)."} if draft_ok else {}),
         "metrics": {"elapsed_s": elapsed_s, "gpu_elapsed_s": elapsed_s, "net_savings_pct": offload_pct, "offload_savings_pct": offload_pct, "model_id": profile.model_id, "tier": profile.tier, **quota},
     }
     if heal_err:
@@ -1128,7 +1154,8 @@ def _draft_needs_exclusive(
 
 def run_draft(
     *, target_file: str, prompt: str, context_files: list[str] | None = None, repo: str | None = None,
-    staging_dir: str | None = None, smoke_cmd: list[str] | str | None = None, async_job: bool = True, api_url: str | None = None,
+    staging_dir: str | None = None, smoke_cmd: list[str] | str | None = None, async_job: bool = True,
+    apply_on_ok: bool = False, api_url: str | None = None,
 ) -> dict[str, Any]:
     """Draft isolated scratch code/tests/snippets with automatic syntax & smoke checks."""
     profile = discover_backend(api_url=api_url)
@@ -1137,7 +1164,7 @@ def run_draft(
     eff_slots = get_effective_slots(profile, deep=False)
     need_excl = _draft_needs_exclusive(profile, prompt, context_files, repo)
     shared = (eff_slots > 1) and not need_excl
-    kw = dict(target_file=target_file, prompt=prompt, context_files=context_files, repo=repo, staging_dir=staging_dir, smoke_cmd=smoke_cmd, shared_slot=shared)
+    kw = dict(target_file=target_file, prompt=prompt, context_files=context_files, repo=repo, staging_dir=staging_dir, smoke_cmd=smoke_cmd, shared_slot=shared, apply_on_ok=apply_on_ok)
     if async_job:
         return get_sprint_manager().submit("draft", lambda: _execute_draft(profile, is_async=True, **kw), max_slots=eff_slots, exclusive=need_excl)
     turn_deadline = time.perf_counter() + _sync_budget_s()
@@ -1164,6 +1191,10 @@ def _execute_review(
     review_prompt = focus.strip() or "Review the working-tree diff and target files for logic defects, contract mismatches, safety hazards, or unhandled edge cases."
     diff_txt = capture_git_diff(repo_root, tier=profile.tier) if include_git_diff else ""
     diff_truncated = "\n... [diff truncated at " in diff_txt
+    if diff_txt.strip() and not diff_truncated and context_items:
+        rr = repo_root.resolve(strict=False)
+        diff_files = set(re.findall(r"(?m)^\+\+\+ b/(.+)$", diff_txt))
+        context_items = [(p, sl) for p, sl in context_items if sl is not None or not (is_path_within(p, rr) and p.resolve(strict=False).relative_to(rr).as_posix() in diff_files)]
     eff_slots = get_effective_slots(profile, deep=deep)
     plan = _plan_kv_safe(
         profile, prompt=review_prompt, context_items=context_items, repo_root=repo_root,
@@ -1182,14 +1213,8 @@ def _execute_review(
         al = f"CPU CHECK ALERTS: syntax_errors={len(cpu_checks['py_syntax_errors'])}, secrets={len(cpu_checks['secret_hits'])}\n" if not cpu_checks["ok"] else ""
         return f"{src}{chk}{al}REVIEW FOCUS: {review_prompt}\n"
 
-    sys_prompt, rf_for_chunk = _plan_structured_contract(
-        plan, base_prompt=REVIEW_SYSTEM_PROMPT, single_prompt=_REVIEW_SYSTEM_PROMPT_SINGLE, severities=["warn", "error"],
-    )
-    run_out = _run_chunks_bounded(
-        profile, plan, system_prompt=sys_prompt, build_user_msg=_msg,
-        deep=deep, workers=eff_slots, turn_deadline=turn_deadline,
-        response_format=rf_for_chunk, slot_priority=(1 if is_async else 0),
-    )
+    sys_prompt, rf_for_chunk = _plan_structured_contract(plan, base_prompt=REVIEW_SYSTEM_PROMPT, single_prompt=_REVIEW_SYSTEM_PROMPT_SINGLE, severities=["warn", "error"])
+    run_out = _run_chunks_bounded(profile, plan, system_prompt=sys_prompt, build_user_msg=_msg, deep=deep, workers=eff_slots, turn_deadline=turn_deadline, response_format=rf_for_chunk, slot_priority=(1 if is_async else 0))
     col = _collect_structured_chunks(plan, run_out, source_paths=target_paths, repo_root=repo_root, diff_txt=diff_txt)
     elapsed_s = round(time.perf_counter() - t0, 3)
     grounding = col["grounding"]
@@ -1197,44 +1222,25 @@ def _execute_review(
     suppressed_info = sum(1 for it in raw_findings if str(it.get("severity") or "info").lower() == "info")
     kept = [it for it in raw_findings if str(it.get("severity") or "info").lower() != "info"]
     kept.sort(key=lambda it: (0 if str(it.get("severity") or "").lower() in {"error", "critical", "high"} else 1, 0 if it.get("verified") else 1))
-    more_findings = max(0, len(kept) - 6)
-    kept = kept[:6]
+    more_findings, kept = max(0, len(kept) - 6), kept[:6]
     vc_kept = sum(1 for it in kept if it.get("verified"))
-    fc_kept = len(kept) - vc_kept
-    single_f = _single_file_label(kept)
-
+    fc_kept, single_f = len(kept) - vc_kept, _single_file_label(kept)
     out: dict[str, Any] = {
         "status": col["status"], "cpu_checks": cpu_checks, "summary": col["summary"],
         **({"file": single_f} if single_f else {}),
         "findings": _compact_items(kept, single_file=single_f), "open_questions": col["open_questions"],
         **({"suppressed_info_count": suppressed_info} if suppressed_info else {}),
         **({"more_findings": more_findings} if more_findings else {}),
-        "grounding": {
-            "parsed_json": col["parse_ok"], "verified_count": vc_kept, "flagged_count": fc_kept,
-            "verified_pct": round(100.0 * vc_kept / len(kept), 1) if kept else None, "verify_ms": grounding["elapsed_ms"],
-        },
+        "grounding": {"parsed_json": col["parse_ok"], "verified_count": vc_kept, "flagged_count": fc_kept, "verified_pct": round(100.0 * vc_kept / len(kept), 1) if kept else None, "verify_ms": grounding["elapsed_ms"]},
     }
     _attach_chunk_errors(out, col)
     if unreviewed_files:
         out["unreviewed_files"] = unreviewed_files
     if diff_truncated:
         out["diff_truncated"] = True
-
-    honest = _compute_honest_read_metrics(
-        plan.raw_input_bytes, parsed_chunks=col["parsed_chunks"], tot_cnt=col["tot_cnt"],
-        resp_wire_obj=out, eff_mode="review", has_snippet=True, is_async=is_async,
-    )
-    out["metrics"] = {
-        "elapsed_s": elapsed_s, "gpu_elapsed_s": elapsed_s, "chunks": col["tot_cnt"], "chunks_done": col["done_cnt"],
-        "prompt_tokens": col["prompt_tokens"], "completion_tokens": col["completion_tokens"],
-        "saw_thinking": any(cr.get("saw_thinking") for cr in run_out["results"]),
-        "model_id": profile.model_id, "tier": profile.tier, "deep": deep, **honest,
-    }
-    _emit_tool_telemetry(
-        "review", profile, status=col["status"], deep=deep, elapsed_s=elapsed_s, gpu_elapsed_s=elapsed_s,
-        verified_count=vc_kept, flagged_count=fc_kept, quota=honest,
-        chunks=col["tot_cnt"], completed_chunks=col["done_cnt"], prompt_tokens=col["prompt_tokens"], completion_tokens=col["completion_tokens"],
-    )
+    honest = _compute_honest_read_metrics(plan.raw_input_bytes, parsed_chunks=col["parsed_chunks"], tot_cnt=col["tot_cnt"], resp_wire_obj=out, eff_mode="review", has_snippet=True, is_async=is_async)
+    out["metrics"] = {"elapsed_s": elapsed_s, "gpu_elapsed_s": elapsed_s, "chunks": col["tot_cnt"], "chunks_done": col["done_cnt"], "prompt_tokens": col["prompt_tokens"], "completion_tokens": col["completion_tokens"], "saw_thinking": any(cr.get("saw_thinking") for cr in run_out["results"]), "model_id": profile.model_id, "tier": profile.tier, "deep": deep, **honest}
+    _emit_tool_telemetry("review", profile, status=col["status"], deep=deep, elapsed_s=elapsed_s, gpu_elapsed_s=elapsed_s, verified_count=vc_kept, flagged_count=fc_kept, quota=honest, chunks=col["tot_cnt"], completed_chunks=col["done_cnt"], prompt_tokens=col["prompt_tokens"], completion_tokens=col["completion_tokens"])
     return out
 
 
@@ -1263,32 +1269,22 @@ def run_review(
 
 
 def run_runtime(
-    *,
-    action: str = "status",
-    job_ids: list[str] | None = None,
-    wait_seconds: float = 60.0,
-    profile_name: str = "",
-    user_confirmed: bool = False,
-    api_url: str | None = None,
+    *, action: str = "status", job_ids: list[str] | None = None, wait_seconds: float = 60.0,
+    profile_name: str = "", user_confirmed: bool = False, api_url: str | None = None,
 ) -> dict[str, Any]:
     """Discover backend/Tier, calibrate EMA speed, collect async sprint jobs, or run lifecycle."""
-    act = (action or "status").strip().lower()
-    mgr = get_sprint_manager()
+    act, mgr = (action or "status").strip().lower(), get_sprint_manager()
     if act == "collect":
         return {"status": "ok", **mgr.collect(job_ids=job_ids, wait_seconds=wait_seconds)}
     if act == "jobs":
         return {"status": "ok", "jobs": mgr.list_jobs()}
-
     prof = discover_backend(api_url=api_url)
-    metrics = summarize_goal_metrics()
-    sess_metrics = summarize_goal_metrics(session_id=mgr.session_id)
-
+    metrics, sess_metrics = summarize_goal_metrics(), summarize_goal_metrics(session_id=mgr.session_id)
     if act == "status":
         p_dict = asdict(prof)
         return {
-            "status": "ok", "profile": p_dict, "session_metrics": sess_metrics,
-            "goal_metrics": metrics, "active_jobs": mgr.list_jobs(),
-            "ledger_line": format_ledger_status_line(p_dict, metrics),
+            "status": "ok", "profile": p_dict, "session_metrics": sess_metrics, "goal_metrics": metrics,
+            "active_jobs": mgr.list_jobs(), "ledger_line": format_ledger_status_line(p_dict, metrics),
             "session_ledger_line": format_ledger_status_line(p_dict, sess_metrics, session_only=True),
             "conversation_ledger": format_conversation_ledger(p_dict, sess_metrics),
         }

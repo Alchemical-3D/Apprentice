@@ -57,13 +57,18 @@ def estimate_tokens(text: str, *, code_heavy: bool = False, bytes_per_token: flo
 
 
 LOG_EXTENSIONS = frozenset({".log", ".jsonl", ".out", ".trace", ".err"})
-OUTLINE_EXTENSIONS = frozenset({".py", ".md", ".cfg", ".ini", ".toml", ".js", ".ts", ".tsx", ".rs", ".go", ".sh"})
+OUTLINE_EXTENSIONS = frozenset({".py", ".md", ".json", ".cfg", ".ini", ".toml", ".js", ".ts", ".tsx", ".rs", ".go", ".sh"})
 _GENERIC_SYM_RE = re.compile(
     r"^\s*(?:export\s+)?(?:async\s+)?(?:def|class|function|fn|func|struct|impl|interface|type)\s+([A-Za-z_][A-Za-z0-9_]*)"
 )
 _MD_HDR_RE = re.compile(r"^(#{1,3})\s+(.+?)\s*$")
 _INI_SEC_RE = re.compile(r"^\[([^\]]+)\]\s*$")
-_LOG_FLAG_RE = re.compile(r'(?i)(?:"(?:error|partial|timeout|needs_review)"|\b(?:error|exception|traceback|failed|fatal|critical|panic|warn(?:ing)?)\b)')
+_LOG_FLAG_RE = re.compile(
+    r'(?i)(?:"(?:error|partial|timeout|needs_review|fail(?:ed)?)"'
+    r'|[A-Za-z_]*(?:Error|Exception)\b|\b(?:fail(?:ed|ure)?|traceback|fatal|critical|panic|warn(?:ing)?|violation(?:s)?)\b)'
+)
+_LOG_CTX_TRIG_RE = re.compile(r"(?i)(?:traceback\b|\bFAIL\b|[A-Za-z_]*(?:Error|Exception):)")
+_LOG_STEP_RE = re.compile(r"^\s*(?:\[STEP\b|CI FINAL STATUS|SUMMARY:|={6,}\s*$)")
 _LOG_TS_RE = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}[^\s\"']*")
 _LOG_HEX_RE = re.compile(r"[0-9a-f]{8,}", re.IGNORECASE)
 _LOG_NUM_RE = re.compile(r"\b\d+(?:\.\d+)?(?=\b|[a-zA-Z%])")
@@ -141,38 +146,56 @@ def build_code_outline(path: Path, repo_root: Path | None = None, *, include_doc
                             out.append(f"L{node.lineno}: {t.id}")
         except SyntaxError as exc:
             out.append(f"L{exc.lineno or 1}: [SyntaxError] {exc.msg}")
+    elif suf == ".json":
+        import json as _json
+        try:
+            obj = _json.loads(raw)
+        except _json.JSONDecodeError as exc:
+            out.append(f"L{exc.lineno or 1}: [JSONError] {exc.msg}")
+            obj = None
+        if isinstance(obj, dict):
+            key_ln = {}
+            for idx, ln in enumerate(lines, start=1):
+                if (m_k := re.match(r'^\s{1,4}"([^"]+)"\s*:', ln)) and m_k.group(1) not in key_ln:
+                    key_ln[m_k.group(1)] = idx
+            for k, v in obj.items():
+                ln_no = key_ln.get(k, 1)
+                if isinstance(v, dict):
+                    ks = list(v.keys())
+                    sub = f", item_keys={list(v[ks[0]].keys())[:10]}" if (ks and isinstance(v[ks[0]], dict)) else ""
+                    out.append(f'L{ln_no}: "{k}": object({len(v)} keys, sample={ks[:4]}{sub})')
+                elif isinstance(v, list):
+                    sub = f", item_keys={list(v[0].keys())[:10]}" if (v and isinstance(v[0], dict)) else ""
+                    out.append(f'L{ln_no}: "{k}": array({len(v)}{sub})')
+                else:
+                    out.append(f'L{ln_no}: "{k}": {type(v).__name__}={str(v)[:60]!r}')
+        elif isinstance(obj, list):
+            sub = f", item_keys={list(obj[0].keys())[:10]}" if (obj and isinstance(obj[0], dict)) else ""
+            out.append(f"L1: root=array({len(obj)}{sub})")
     else:
         for idx, ln in enumerate(lines, start=1):
             if suf == ".md":
-                m_h = _MD_HDR_RE.match(ln)
-                if m_h:
+                if (m_h := _MD_HDR_RE.match(ln)):
                     out.append(f"L{idx}: {m_h.group(1)} {m_h.group(2)[:70]}")
             elif suf in {".cfg", ".ini", ".toml"}:
-                m_i = _INI_SEC_RE.match(ln.strip())
-                if m_i:
+                if (m_i := _INI_SEC_RE.match(ln.strip())):
                     out.append(f"L{idx}: [{m_i.group(1)}]")
-            else:
-                m_s = _GENERIC_SYM_RE.match(ln)
-                if m_s:
-                    out.append(f"L{idx}: {ln.strip()[:80]}")
+            elif _GENERIC_SYM_RE.match(ln):
+                out.append(f"L{idx}: {ln.strip()[:80]}")
 
     raw_cnt = len(out)
     out = _collapse_indexed_runs(out)
     cnt_lbl = f"{raw_cnt} symbols ({len(out)} groups)" if len(out) < raw_cnt else f"{len(out)} symbol/section anchors"
     return {
-        "file": rel, "lines": len(lines), "raw_bytes": raw_bytes,
-        "items": out[:48], "more": max(0, len(out) - 48),
+        "file": rel, "lines": len(lines), "raw_bytes": raw_bytes, "items": out[:48], "more": max(0, len(out) - 48),
         "summary": f"CPU outline of {rel} ({len(lines)}L, {raw_bytes:,}B): {cnt_lbl}.",
     }
 
 
-def sieve_log_text(path: Path, repo_root: Path | None = None, *, max_lines: int = 36) -> dict[str, Any]:
-    """Pure-Python (<5ms, 0 GPU) streaming log/JSONL deduplicator & error extractor."""
-    rel = _rel_label(path, repo_root)
-    st_size = path.stat().st_size
-    tail_cap = 256 * 1024
-    truncated = st_size > tail_cap
-    line_offset, loc_pfx = 0, "L"
+def sieve_log_text(path: Path, repo_root: Path | None = None, *, max_lines: int = 44) -> dict[str, Any]:
+    """Pure-Python (<5ms, 0 GPU) streaming log/JSONL deduplicator & high-recall error/traceback extractor."""
+    rel, st_size, tail_cap = _rel_label(path, repo_root), path.stat().st_size, 256 * 1024
+    truncated, line_offset, loc_pfx = st_size > tail_cap, 0, "L"
     with path.open("rb") as fh:
         if truncated:
             fh.seek(st_size - tail_cap)
@@ -181,34 +204,41 @@ def sieve_log_text(path: Path, repo_root: Path | None = None, *, max_lines: int 
             if st_size <= 32 * 1024 * 1024:
                 fh.seek(0)
                 rem = tail_start
-                while rem > 0:
-                    chunk = fh.read(min(65536, rem))
-                    if not chunk:
-                        break
+                while rem > 0 and (chunk := fh.read(min(65536, rem))):
                     line_offset += chunk.count(b"\n")
                     rem -= len(chunk)
             else:
                 loc_pfx = "tail+L"
             fh.seek(tail_start)
         raw_bytes_read = fh.read()
-    text = raw_bytes_read.decode("utf-8", errors="replace")
-    lines = text.splitlines()
-    flagged: list[str] = []
-    shapes: Counter[str] = Counter()
-    samples: dict[str, str] = {}
+    lines = raw_bytes_read.decode("utf-8", errors="replace").splitlines()
+    flagged, steps, shapes, samples = [], [], Counter(), {}
+    ctx_left = 0
     for idx, ln in enumerate(lines, start=1):
         s = ln.strip()
         if not s:
+            ctx_left = 0
             continue
         lbl_l = f"{loc_pfx}{line_offset + idx}"
-        if _LOG_FLAG_RE.search(s) and len(flagged) < max_lines:
-            flagged.append(f"{lbl_l}: {s[:220]}")
+        is_flag = bool(_LOG_FLAG_RE.search(s))
+        if is_flag:
+            if len(flagged) < max_lines:
+                flagged.append(f"{lbl_l}: {s[:220]}")
+            if _LOG_CTX_TRIG_RE.search(s):
+                ctx_left = 6
+        elif ctx_left > 0:
+            if len(flagged) < max_lines:
+                flagged.append(f"{lbl_l}: {s[:220]}")
+            ctx_left -= 1
+        elif _LOG_STEP_RE.match(s) and not s.startswith("======") and len(steps) < 16:
+            steps.append(f"{lbl_l}: {s[:160]}")
         sig = _LOG_NUM_RE.sub("<N>", _LOG_HEX_RE.sub("<HEX>", _LOG_TS_RE.sub("<TS>", s)))
         shapes[sig] += 1
         if sig not in samples:
             samples[sig] = f"{lbl_l}: {s[:120]}"
     top_shapes = [f"[x{cnt}] {samples[sig]}" for sig, cnt in shapes.most_common(6)]
-    items = flagged[: max(12, max_lines - 6)] + top_shapes
+    step_room = max(0, max_lines - min(len(flagged), max(16, max_lines - 14)) - len(top_shapes))
+    items = flagged[: max(16, max_lines - len(top_shapes) - min(len(steps), step_room))] + steps[:step_room] + top_shapes
     return {
         "file": rel, "lines": len(lines), "raw_bytes": st_size, "tail_only": truncated,
         "flagged_lines": len(flagged), "unique_shapes": len(shapes), "items": items[:max_lines],

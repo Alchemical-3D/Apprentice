@@ -792,9 +792,12 @@ class TestSprintAndCore(unittest.TestCase):
         self.assertEqual(sv_off["status"], "ok")
         self.assertEqual(sv_off["mode"], "sieve")
 
+        big_csv = self.repo / "data.csv"
+        big_csv.write_text("\n".join(f"k{i},{i}" for i in range(500)) + "\n", encoding="utf-8")
+        self.assertNotEqual(core_mod._resolve_read_mode("auto", "Show structure of data.csv", [(big_csv, None)], False, False), "outline")
         big_json = self.repo / "cfg.json"
         big_json.write_text(json.dumps({f"k{i}": i for i in range(450)}, indent=2), encoding="utf-8")
-        self.assertNotEqual(core_mod._resolve_read_mode("auto", "Show structure of cfg.json", [(big_json, None)], False, False), "outline")
+        self.assertEqual(core_mod._resolve_read_mode("auto", "Show structure of cfg.json", [(big_json, None)], False, False), "outline")
         self.assertEqual(core_mod._resolve_read_mode("auto", "What are all 10 routes?", [(mid_py, None)], False, False), "map")
 
         comp = core_mod._compact_items([{"file": "a.py", "start_line": 99, "end_line": 100, "quote": "q", "finding": "f", "severity": "critical", "verified": False, "verify_note": "OUT_OF_BOUNDS:99-100"}], single_file="a.py")
@@ -1628,11 +1631,162 @@ class TestSprintAndCore(unittest.TestCase):
         # OFF-03: DRAFT_SYSTEM_PROMPT instructs APPRENTICE_REPO_ROOT resolution
         self.assertIn("APPRENTICE_REPO_ROOT", core_mod.DRAFT_SYSTEM_PROMPT)
 
-        # OFF-04: tools/ scripts & reports/ >=60L MD reports trigger draft routing, while /memory/ stays exempt
+        # OFF-04 + RC-10 (Information-Locality Law): file-grounded tools/templates trigger draft routing; cloud-synthesized reports/ & /memory/ stay native
         code_70 = "x = 1\n" * 70
         self.assertTrue(_is_substantial_draft("tools/cli_inventory.py", {"Content": code_70}))
-        self.assertTrue(_is_substantial_draft("reports/v040_audit.md", {"Content": "# line\n" * 70}))
+        self.assertTrue(_is_substantial_draft("templates/checklist.md", {"Content": "# line\n" * 70}))
+        self.assertFalse(_is_substantial_draft("reports/v040_audit.md", {"Content": "# line\n" * 70}))
         self.assertFalse(_is_substantial_draft("/repo/memory/Projects/Apprentice/reports/note.md", {"Content": "# line\n" * 70}))
+
+    def test_day_sim_rca_foundational_repairs_down_to_4kb(self) -> None:
+        """Verify RC-1..RC-8 foundational repairs preserving >=4KB floor without raising caps."""
+        from unittest import mock
+        import apprentice.core as core_mod
+        import apprentice.mcp_stdio as mcp_stdio
+        from apprentice.backends import ModelProfile
+        from apprentice.grounding import extract_fenced_code, validate_staged_file
+        from apprentice.hook import _build_routing_hint
+        from apprentice.planner import build_code_outline, sieve_log_text
+
+        # RC-1a: 0-GPU JSON structural schema outline
+        man = self.repo / "manifest.json"
+        man.write_text(json.dumps({"version": "1.0", "scripts": {"a.py": {"rel_path": "scripts/a.py", "tests": ["t.py"]}, "b.py": {"rel_path": "scripts/b.py", "tests": []}}, "entries": ["x", "y"]}, indent=2), encoding="utf-8")
+        ol_j = build_code_outline(man, repo_root=self.repo)
+        self.assertTrue(any('"scripts": object(2 keys' in it and "rel_path" in it for it in ol_j["items"]), ol_j["items"])
+
+        # RC-1b: 0-GPU high-recall log sieve catches FAIL, AssertionError, Traceback context, and [STEP]
+        ci_log = self.repo / "ci.log"
+        ci_log.write_text(
+            "[STEP 01] Suite a PASSED\n" + "ok line\n" * 30 +
+            "2026-11-23T01:00:00Z ValueError: invalid port\n" + "ok line\n" * 5 +
+            "[STEP 10] Running tests\n  FAIL [10.03] test_cleanroom\n        AssertionError: 'FAIL' != 'PASS'\n"
+            "        Traceback (most recent call last):\n          File 't.py', line 86, in test_x\n            assert False\n"
+            "        Diagnostic: skipped nested dir\nCI FINAL STATUS: FAILED\n",
+            encoding="utf-8",
+        )
+        sv = sieve_log_text(ci_log, repo_root=self.repo)
+        flagged_only = "\n".join(it for it in sv["items"] if not it.startswith("[x"))
+        self.assertIn("ValueError: invalid port", flagged_only)
+        self.assertIn("FAIL [10.03]", flagged_only)
+        self.assertIn("AssertionError", flagged_only)
+        self.assertIn("Diagnostic: skipped nested dir", flagged_only)
+        self.assertIn("[STEP 01]", flagged_only)
+
+        # RC-1c: Multi-file & exhaustive budgets scale without changing 1-file defaults; round-robin + wide-span snippets; 0-GPU markers
+        self.assertGreaterEqual(core_mod._adaptive_read_budget(24000, "answer", False, 2048, fast_vram=True, file_count=4)[0], 12)
+        self.assertGreaterEqual(core_mod._adaptive_read_budget(12000, "answer", False, 2048, fast_vram=True, file_count=1, exhaustive=True)[0], 6)
+        f1, f2 = self.repo / "bom.md", self.repo / "guide.md"
+        f1.write_text("\n".join(f"bom line {i} [TBD: screw_{i}]" if i in (5, 12) else f"bom line {i}" for i in range(1, 50)) + "\n", encoding="utf-8")
+        f2.write_text("\n".join(f"guide line {i}" for i in range(1, 90)) + "\n", encoding="utf-8")
+        v_multi = [
+            {"file": "bom.md", "start_line": 5, "end_line": 6, "verified": True},
+            {"file": "bom.md", "start_line": 12, "end_line": 13, "verified": True},
+            {"file": "guide.md", "start_line": 20, "end_line": 70, "verified": True},  # wide span >18L -> clamped, not dropped!
+        ]
+        snips = core_mod._extract_multi_snippets(v_multi, [(f1, None), (f2, None)], self.repo)
+        self.assertEqual({s["file"] for s in snips}, {"bom.md", "guide.md"})
+        markers = core_mod._scan_query_markers("Extract all [TBD] markers", [(f1, None), (f2, None)], self.repo)
+        self.assertEqual(len(markers), 2)
+        self.assertIn("bom.md#L5:", markers[0])
+
+        # RC-2: extract_fenced_code preserves nested ``` blocks in Markdown; validate_staged_file flags unclosed MD fence; draft ok has promote hint
+        nested_md = "```markdown\n# Report\n\n```text\nRan 7 tests\nOK\n```\n\n## End\nAll clear.\n```"
+        extracted = extract_fenced_code(nested_md)
+        self.assertIn("Ran 7 tests", extracted)
+        self.assertIn("## End", extracted)
+        nested_4 = "````markdown\n# Report\n```python\nx = 1\n```\nDone\n````"
+        self.assertIn("Done", extract_fenced_code(nested_4))
+        bad_md = self.repo / "trunc.md"
+        bad_md.write_text("# Report\n```text\nunclosed\n", encoding="utf-8")
+        self.assertFalse(validate_staged_file(bad_md)["syntax_ok"])
+        dr = run_draft(target_file="reports/out.md", prompt="Write a short report", repo=str(self.repo), async_job=False, api_url=self.mock.api_url)
+        if dr.get("status") == "ok":
+            self.assertIn("cp '", dr.get("promote", ""))
+
+        # RC-3 & RC-5: MCP wire compaction trims alias keys, attaches inline ledger, review defaults sync, repo="." infers abs file root
+        rev_schema = [t for t in mcp_stdio.TOOL_DEFINITIONS if t["name"] == "apprentice_review"][0]
+        self.assertFalse(rev_schema["inputSchema"]["properties"]["async_job"]["default"])
+        wire_out = mcp_stdio.dispatch_tool_call("apprentice_read", {"task": "Outline manifest schema", "files": ["manifest.json"], "repo": str(self.repo), "mode": "outline"})
+        self.assertIn("ledger", wire_out)
+        self.assertIn("Conv:", wire_out["ledger"])
+        self.assertNotIn("cloud_baseline_tokens_est", wire_out.get("metrics") or {})
+        self.assertEqual(core_mod._resolve_repo(".", [str(man)]), self.repo.resolve())
+
+        # RC-4: Fast-VRAM hook hint promotes sync when blocked; slow MoE retains async_job=True guidance
+        p_fast = ModelProfile("lmstudio", "http://127.0.0.1:1234/v1", "ONLINE_READY", "gemma-4-26b-a4b-it", 49152, "M", True, 3500.0, 75.0, 2, True, effective_slots=2)
+        p_slow = ModelProfile("lmstudio", "http://127.0.0.1:1234/v1", "ONLINE_READY", "qwen3.6-35b-a3b", 49152, "M", True, 180.0, 14.0, 2, True, effective_slots=2)
+        self.assertIn("prefer sync (async_job=False)", _build_routing_hint(p_fast))
+        self.assertNotIn("prefer sync (async_job=False)", _build_routing_hint(p_slow))
+
+        # RC-2b: apply_on_ok=True writes brand-new target inside repo, NEVER overwrites existing file, and blocks path escape
+        w_new, skip_new = core_mod._try_promote_new_target(self.repo, "reports/brand_new.md", "# Hello\n")
+        self.assertTrue(w_new and Path(w_new).read_text(encoding="utf-8") == "# Hello\n" and skip_new is None)
+        w_dup, skip_dup = core_mod._try_promote_new_target(self.repo, "reports/brand_new.md", "# Overwrite!\n")
+        self.assertIsNone(w_dup)
+        self.assertEqual(skip_dup, "target_exists")
+        self.assertEqual(Path(w_new).read_text(encoding="utf-8"), "# Hello\n")
+        w_esc, skip_esc = core_mod._try_promote_new_target(self.repo, "../escape.py", "x = 1\n")
+        self.assertIsNone(w_esc)
+        self.assertEqual(skip_esc, "unsafe_target_path")
+
+        # RC-5b: >8.5KB multi-task wire payload drops secondary snippets while keeping snippet[0] & items
+        big_multi = {"results": [{"items": ["a"], "snippet": {"text": "keep"}, "snippets": [{"text": "X" * 5000}]}, {"items": ["b"], "snippet": {"text": "keep2"}, "snippets": [{"text": "Y" * 5000}]}]}
+        slimmed = mcp_stdio._slim_wire_dict(big_multi)
+        self.assertNotIn("snippets", slimmed["results"][0])
+        self.assertEqual(slimmed["results"][0]["snippet"]["text"], "keep")
+
+        # RC-6: Duplicate findings deduped & [TBD: None] stripped
+        dup_json = json.dumps({
+            "summary": "Check.",
+            "items": [
+                {"file": "app.py", "start_line": 1, "end_line": 1, "quote": "NAME = 'demo'", "finding": "Same issue", "severity": "warn"},
+                {"file": "app.py", "start_line": 1, "end_line": 1, "quote": "NAME = 'demo'", "finding": "Same issue", "severity": "warn"},
+            ],
+            "open_questions": ["[TBD: None]", "None"],
+        })
+        with mock.patch.object(core_mod, "chat_completion", return_value={"content": dup_json, "finish_reason": "stop", "prompt_tokens": 200, "completion_tokens": 80, "elapsed_s": 0.1, "saw_thinking": False}):
+            rv_dup = run_review(repo=str(self.repo), files=["app.py"], include_git_diff=False, async_job=False, api_url=self.mock.api_url)
+        self.assertEqual(len(rv_dup["findings"]), 1)
+        self.assertEqual(rv_dup["open_questions"], [])
+
+        # RC-9a: Staged smoke mirror places drafted tools/ and tests/ at real repo depth so Path(__file__).resolve().parent.parent works without APPRENTICE_REPO_ROOT
+        (self.repo / "scripts").mkdir(exist_ok=True)
+        (self.repo / "scripts" / "data.json").write_text('{"ok": true}\n', encoding="utf-8")
+        stg_dir = Path(self._tmp.name) / "stage_rc9"
+        stg_dir.mkdir(exist_ok=True)
+        stg_tool = stg_dir / "inv_tool.py"
+        stg_tool.write_text(
+            "import json\nfrom pathlib import Path\n"
+            "REPO = Path(__file__).resolve().parent.parent\n"
+            "d = json.loads((REPO / 'scripts' / 'data.json').read_text(encoding='utf-8'))\n"
+            "assert d['ok'] is True\n",
+            encoding="utf-8",
+        )
+        v_tool = validate_staged_file(stg_tool, smoke_cmd=["tools/inv_tool.py"], repo_root=self.repo, target_rel="tools/inv_tool.py")
+        self.assertTrue(v_tool["syntax_ok"] and v_tool["smoke"]["ok"], v_tool)
+        # Promote tool, then smoke a staged unittest in tests/ that imports and executes REPO/tools/inv_tool.py via parent.parent
+        (self.repo / "tools").mkdir(exist_ok=True)
+        (self.repo / "tools" / "inv_tool.py").write_text(stg_tool.read_text(encoding="utf-8"), encoding="utf-8")
+        stg_test = stg_dir / "test_inv_tool.py"
+        stg_test.write_text(
+            "import subprocess, sys, unittest\nfrom pathlib import Path\n"
+            "REPO = Path(__file__).resolve().parent.parent\n"
+            "class T(unittest.TestCase):\n"
+            "    def test_run(self):\n"
+            "        p = subprocess.run([sys.executable, str(REPO / 'tools' / 'inv_tool.py')], capture_output=True, text=True)\n"
+            "        self.assertEqual(p.returncode, 0, p.stderr)\n",
+            encoding="utf-8",
+        )
+        v_test = validate_staged_file(stg_test, smoke_cmd=["-m", "unittest", "tests/test_inv_tool.py"], repo_root=self.repo, target_rel="tests/test_inv_tool.py")
+        self.assertTrue(v_test["syntax_ok"] and v_test["smoke"]["ok"], v_test)
+        self.assertFalse(any(p.name.startswith(".smoke_") for p in stg_dir.iterdir()))
+
+        # RC-9b: needs_review drafts increment partial_calls (NEVER ok_calls) in summarize_goal_metrics
+        from apprentice.sprint import record_telemetry_event
+        sid_rc9 = "SES-rc9test1"
+        record_telemetry_event({"tool": "draft", "status": "needs_review", "session_id": sid_rc9, "elapsed_s": 1.0, "gpu_elapsed_s": 1.0})
+        gm_rc9 = summarize_goal_metrics(session_id=sid_rc9)
+        self.assertEqual((gm_rc9["ok_calls"], gm_rc9["partial_calls"]), (0, 1))
 
 
 if __name__ == "__main__":

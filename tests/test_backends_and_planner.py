@@ -1320,9 +1320,9 @@ class TestBackendsAndPlanner(unittest.TestCase):
         exp_d = round(sum(c.est_tokens for c in pl_d.chunks) / 2000.0 + (2400.0 * 2) / 50.0 + 0.5, 2)
         self.assertEqual(pl_d.predicted_eta_s, exp_d)
 
-        # Vector 5: CLI calibrate help & MCP docstring reflect current 2-phase calibrate and 25 params
+        # Vector 5: CLI calibrate help & MCP docstring reflect current 2-phase calibrate and 26 params
         self.assertIn("2-phase", main_mod.build_parser().format_help())
-        self.assertIn("25 parameters", mcp_mod.__doc__ or "")
+        self.assertIn("26 parameters", mcp_mod.__doc__ or "")
 
     def test_sprint5_deep_validation_edge_vectors(self) -> None:
         """Deep validation >=2x edge vectors: unknown params, llama.cpp /props kv_unified, solver guards, direct timings, diff truncation."""
