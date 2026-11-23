@@ -1,10 +1,10 @@
-"""Agile-Sprint parallel job pool & goal-aligned telemetry for Apprentice v3.0.
+"""Agile-Sprint parallel job pool, session control state & goal telemetry for Apprentice v4.0.
 
 Replaces single-model clean/corrected vanity metrics with metrics aligned to
-Apprentice's 4 Core Goals:
+Apprentice's core goals:
   1. Active Offload Volume (are we actually using the sidecar?)
   2. Estimated Cloud Tokens Saved (raw input + output offloaded - compact summary returned)
-  3. Median Latency (target <15s for STANDARD lightwork)
+  3. Median Latency (fast STANDARD execution on mid-deep hosts)
   4. Deterministic First-Pass Verified Rate (accuracy without heavy repair loops)
 """
 from __future__ import annotations
@@ -491,6 +491,46 @@ _GLOBAL_SPRINT_MANAGER = SprintManager()
 
 def get_sprint_manager() -> SprintManager:
     return _GLOBAL_SPRINT_MANAGER
+
+
+def _sessions_dir() -> Path:
+    return resolve_cache_dir() / "sessions"
+
+
+def get_session_control(session_id: str) -> dict[str, Any]:
+    """Read atomic per-session On/Off control state (`enabled`, `forced`, `updated_at`)."""
+    safe = "".join(ch for ch in (session_id or "") if ch.isalnum() or ch in "._-")[:64]
+    if not safe:
+        return {}
+    p = _sessions_dir() / f"{safe}.json"
+    try:
+        obj = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
+        return obj if isinstance(obj, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def set_session_control(
+    session_id: str, *, enabled: bool | None = None, forced: bool | None = None, declined: bool | None = None,
+) -> dict[str, Any]:
+    """Persist per-session On/Off engagement state atomically (0600, RO-safe)."""
+    safe = "".join(ch for ch in (session_id or "") if ch.isalnum() or ch in "._-")[:64]
+    if not safe:
+        return {}
+    cur = get_session_control(safe)
+    if enabled is not None:
+        cur["enabled"] = bool(enabled)
+    if forced is not None:
+        cur["forced"] = bool(forced)
+    if declined is not None:
+        cur["declined"] = bool(declined)
+    cur["session_id"] = safe
+    cur["updated_at"] = round(time.time(), 3)
+    p = _sessions_dir() / f"{safe}.json"
+    with contextlib.suppress(OSError):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_json(p, cur)
+    return cur
 
 
 def _telemetry_path() -> Path:

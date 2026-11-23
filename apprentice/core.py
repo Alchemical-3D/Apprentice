@@ -37,11 +37,13 @@ from .safety import (
     resolve_staging_dir, strip_dot_slash,
 )
 from .sprint import (
-    format_conversation_ledger, format_ledger_status_line, get_sprint_manager,
-    record_telemetry_event, summarize_goal_metrics,
+    format_conversation_ledger, format_ledger_status_line, get_session_control,
+    get_sprint_manager, record_telemetry_event, set_session_control, summarize_goal_metrics,
 )
 
 SYNC_TURN_BUDGET_S = env_float("APPRENTICE_SYNC_BUDGET_S", 65.0, minimum=15.0)
+CPU_FAST_FLOOR_BYTES = 4096
+GPU_SINGLE_FILE_FLOOR_BYTES = 10240
 _VALID_READ_MODES = frozenset({"auto", "answer", "map", "outline", "sieve"})
 _OUTLINE_HINT_RE = re.compile(r"\b(?:outline|symbols?|functions?|classes|methods?|sections?|headings?|toc|table of contents|structure|signatures?|schemas?|keys?|manifests?)\b", re.I)
 _SEMANTIC_BLOCK_RE = re.compile(r"\b(?:why|bug|defect|error|fail|security|audit|review|explain|how|compare|diff|trace|contract|fix|issue|risk|leak|race|bypass)\b", re.I)
@@ -263,7 +265,7 @@ def _resolve_read_mode(
                 tot_sz += p.stat().st_size
             except OSError:
                 pass
-        if tot_sz >= 4096 and _OUTLINE_HINT_RE.search(task) and not _SEMANTIC_BLOCK_RE.search(task):
+        if tot_sz >= CPU_FAST_FLOOR_BYTES and _OUTLINE_HINT_RE.search(task) and not _SEMANTIC_BLOCK_RE.search(task):
             return "outline"
     if _ANSWER_HINT_RE.search(task.strip()) and not re.search(r"\b(?:all|every|each|list|enumerate)\b", task, re.I):
         return "answer"
@@ -282,11 +284,11 @@ def _adaptive_read_budget(
             return min(14, max(6 if fast_vram else 5, file_count * 3)), min(plan_max_out, 1792 if fast_vram else 1280)
         return (4, min(plan_max_out, 1280)) if fast_vram else (2, min(plan_max_out, 768))
     if fast_vram:
-        items, tok = (4, 1024) if chunk_bytes <= 6144 else ((6, 1408) if chunk_bytes <= 15360 else ((8, 1792) if chunk_bytes <= 36864 else (10, 2048)))
+        items, tok = (6, 1408) if chunk_bytes <= 15360 else ((8, 1792) if chunk_bytes <= 36864 else (10, 2048))
         if file_count >= 2:
             items, tok = max(items, min(14, file_count * 3)), max(tok, 1792)
         return (max(4, min(items, 7)) if total_chunks >= 2 else items), min(plan_max_out, tok)
-    items, tok = (3, 896) if chunk_bytes <= 6144 else ((5, 1152) if chunk_bytes <= 15360 else ((7, 1536) if chunk_bytes <= 36864 else (8, 2048)))
+    items, tok = (5, 1152) if chunk_bytes <= 15360 else ((7, 1536) if chunk_bytes <= 36864 else (8, 2048))
     if file_count >= 2:
         items, tok = max(items, min(12, file_count * 3)), max(tok, 1408)
     return (max(3, min(items, 5)) if total_chunks >= 2 else items), min(plan_max_out, tok)
@@ -884,7 +886,7 @@ def _execute_single_read(
         "grounding": {"parsed_json": col["parse_ok"], "verified_count": grounding["verified_count"], "flagged_count": grounding["flagged_count"], "verified_pct": grounding["verified_pct"], "verify_ms": grounding["elapsed_ms"]},
     }
     _attach_chunk_errors(resp, col)
-    if not include_git_diff and len(context_items) == 1 and plan.raw_input_bytes < 3072:
+    if not include_git_diff and len(context_items) == 1 and plan.raw_input_bytes < GPU_SINGLE_FILE_FLOOR_BYTES:
         resp["hint"] = "native_cheaper"
 
     f_cov = len({str(it.get("file") or "") for it in raw_items if it.get("verified")})
@@ -1271,19 +1273,44 @@ def run_review(
 def run_runtime(
     *, action: str = "status", job_ids: list[str] | None = None, wait_seconds: float = 60.0,
     profile_name: str = "", user_confirmed: bool = False, api_url: str | None = None,
+    session_id: str | None = None,
 ) -> dict[str, Any]:
-    """Discover backend/Tier, calibrate EMA speed, collect async sprint jobs, or run lifecycle."""
+    """Engage/disengage session, discover backend/Tier, calibrate EMA speed, collect sprints, or run lifecycle."""
     act, mgr = (action or "status").strip().lower(), get_sprint_manager()
+    target_sid = (session_id or "").strip() or mgr.session_id
+    if act == "off":
+        ctrl = set_session_control(target_sid, enabled=False, forced=False)
+        return {
+            "session_id": target_sid, "status": "ok", "enabled": False, "control": ctrl,
+            "message": "Apprentice disabled for this session. Work natively.",
+        }
     if act == "collect":
         return {"status": "ok", **mgr.collect(job_ids=job_ids, wait_seconds=wait_seconds)}
     if act == "jobs":
         return {"status": "ok", "jobs": mgr.list_jobs()}
     prof = discover_backend(api_url=api_url)
-    metrics, sess_metrics = summarize_goal_metrics(), summarize_goal_metrics(session_id=mgr.session_id)
-    if act == "status":
-        p_dict = asdict(prof)
+    metrics, sess_metrics = summarize_goal_metrics(), summarize_goal_metrics(session_id=target_sid)
+    p_dict = asdict(prof)
+    if act == "on":
+        ctrl = set_session_control(target_sid, enabled=True, forced=bool(user_confirmed), declined=False)
+        eff_slots = max(1, get_effective_slots(prof, deep=False))
+        sync_s = "prefer sync (async_job=False) when blocked; async_job=True only to overlap parallel work" if float(getattr(prof, "tg_tok_s", 0.0) or 0.0) >= 35.0 else "async_job=True for multi-chunk"
+        routing = (
+            f"Tier {prof.tier} ({eff_slots} slots, {prof.state}): offload >=4KB logs/structural files (0-GPU outline/sieve) "
+            f"& >=10KB single files or multi-file batches via apprentice_read(mode='auto') ({sync_s}); "
+            ">=60L file-grounded tests/fixtures/templates/tools via apprentice_draft; wrap-up apprentice_review(async_job=False)."
+        )
         return {
-            "status": "ok", "profile": p_dict, "session_metrics": sess_metrics, "goal_metrics": metrics,
+            "session_id": target_sid, "status": "ok", "enabled": True, "forced": bool(ctrl.get("forced")),
+            "control": ctrl, "profile": p_dict, "routing": routing,
+            "session_metrics": sess_metrics, "active_jobs": mgr.list_jobs(),
+            "ledger_line": format_ledger_status_line(p_dict, metrics),
+            "conversation_ledger": format_conversation_ledger(p_dict, sess_metrics),
+        }
+    if act == "status":
+        return {
+            "status": "ok", "profile": p_dict, "control": get_session_control(target_sid),
+            "session_metrics": sess_metrics, "goal_metrics": metrics,
             "active_jobs": mgr.list_jobs(), "ledger_line": format_ledger_status_line(p_dict, metrics),
             "session_ledger_line": format_ledger_status_line(p_dict, sess_metrics, session_only=True),
             "conversation_ledger": format_conversation_ledger(p_dict, sess_metrics),
@@ -1294,4 +1321,4 @@ def run_runtime(
         res = run_lifecycle_action(act, profile_name=profile_name, user_confirmed=user_confirmed)
         refreshed = discover_backend(api_url=api_url) if res.get("ok") else prof
         return {**res, "profile": asdict(refreshed), "ledger_line": format_ledger_status_line(asdict(refreshed), metrics)}
-    return {"status": "error", "error": f"Unknown runtime action '{action}'. Use: status, collect, jobs, calibrate, start, load, unload, stop."}
+    return {"status": "error", "error": f"Unknown runtime action '{action}'. Use: status, on, off, collect, jobs, calibrate, start, load, unload, stop."}

@@ -7,9 +7,9 @@ Core Philosophy (#1 Accuracy & Truth without 500-line regex/LLM repair loops):
      files (using longest-matching POSIX path suffix per PRIN-06, with ±2 line
      auto-snap on exact quote matches).
   3. Validate drafted code via `ast.parse`/`py_compile` + optional smoke command.
-  4. Automatically plug in Homunculus CPU oracles (`audit_data_boundary.py`,
-     `audit_repo_docs.py`) when `HOMUNCULUS_ROOT` is present — and degrade
-     cleanly to built-in stdlib checks when running standalone.
+  4. Plug in optional external review oracles (`audit_data_boundary.py`,
+     `audit_repo_docs.py`) ONLY when `HOMUNCULUS_ROOT` is explicitly set in env,
+     degrading cleanly to pure-stdlib AST + secret checks standalone.
 """
 from __future__ import annotations
 
@@ -462,13 +462,13 @@ def validate_staged_file(
 
 
 def _resolve_optional_homunculus_root(repo_root: Path | None = None) -> Path | None:
-    """Locate optional sibling/configured Homunculus repo without hardcoding developer paths."""
+    """Locate optional external oracle root ONLY when HOMUNCULUS_ROOT is explicitly configured."""
+    del repo_root
     env_h = os.environ.get("HOMUNCULUS_ROOT", "").strip()
-    cands = ([Path(os.path.expanduser(env_h))] if env_h else []) + ([repo_root.parent / "Homunculus"] if repo_root is not None else [])
-    for c in cands:
-        if (c / "scripts" / "audit_data_boundary.py").is_file():
-            return c.resolve(strict=False)
-    return None
+    if not env_h:
+        return None
+    cand = Path(os.path.expanduser(env_h))
+    return cand.resolve(strict=False) if (cand / "scripts" / "audit_data_boundary.py").is_file() else None
 
 
 def run_deterministic_review_checks(

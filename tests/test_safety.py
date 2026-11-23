@@ -52,11 +52,19 @@ class TestSafetyFirewalls(unittest.TestCase):
         self.assertIsNone(inspect_path_security("src/main.py"))
 
     def test_workspace_configurable_forbidden_segments(self) -> None:
+        from apprentice.safety import load_apprentice_config
+
         with tempfile.TemporaryDirectory() as td:
             repo = Path(td)
-            (repo / ".apprentice.json").write_text(
-                json.dumps({"forbidden_segments": ["client_alpha_vault"]}), encoding="utf-8"
+            # v4 decoupling: .homunculus.json must NOT be auto-loaded; only .apprentice.json applies
+            (repo / ".homunculus.json").write_text(
+                json.dumps({"forbidden_segments": ["should_ignore_homunculus"]}), encoding="utf-8"
             )
+            self.assertIsNone(inspect_path_security("should_ignore_homunculus/notes.md"))
+            (repo / ".apprentice.json").write_text(
+                json.dumps({"forbidden_segments": ["client_alpha_vault"], "model_allowlist": ["custom-deep"]}), encoding="utf-8"
+            )
+            self.assertEqual(load_apprentice_config(repo).get("model_allowlist"), ["custom-deep"])
             secret_doc = repo / "client_alpha_vault" / "notes.md"
             secret_doc.parent.mkdir(parents=True)
             secret_doc.write_text("private", encoding="utf-8")

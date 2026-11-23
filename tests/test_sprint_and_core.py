@@ -662,8 +662,8 @@ class TestSprintAndCore(unittest.TestCase):
         import apprentice.core as core_mod
 
         core_mod.clear_read_cache()
-        # 1) V1 adaptive budget tiers (prompt item caps + truncation-safe JSON ceilings)
-        self.assertEqual(core_mod._adaptive_read_budget(4500, "map", False, 2048), (3, 896))
+        # 1) V4 adaptive budget tiers (simplified 3-bracket caps + truncation-safe JSON ceilings)
+        self.assertEqual(core_mod._adaptive_read_budget(4500, "map", False, 2048), (5, 1152))
         self.assertEqual(core_mod._adaptive_read_budget(10000, "map", False, 2048), (5, 1152))
         self.assertEqual(core_mod._adaptive_read_budget(30000, "map", False, 2048), (7, 1536))
         self.assertEqual(core_mod._adaptive_read_budget(30000, "answer", False, 2048), (2, 768))
@@ -1787,6 +1787,38 @@ class TestSprintAndCore(unittest.TestCase):
         record_telemetry_event({"tool": "draft", "status": "needs_review", "session_id": sid_rc9, "elapsed_s": 1.0, "gpu_elapsed_s": 1.0})
         gm_rc9 = summarize_goal_metrics(session_id=sid_rc9)
         self.assertEqual((gm_rc9["ok_calls"], gm_rc9["partial_calls"]), (0, 1))
+
+    def test_v4_split_read_floor_and_runtime_on_off(self) -> None:
+        import apprentice.core as core_mod
+
+        core_mod.clear_read_cache()
+        # 1) 6 KB file: 0-GPU outline has no native_cheaper hint, while single-file GPU answer < 10 KB returns native_cheaper
+        f_6k = self.repo / "mid_6k.py"
+        f_6k.write_text("VAL = 123\n" + "# pad line 1234567890\n" * 280, encoding="utf-8")
+        out_cpu = run_read(task="Outline mid_6k.py", mode="auto", files=["mid_6k.py"], repo=str(self.repo), async_job=False, api_url=self.mock.api_url)
+        self.assertEqual(out_cpu["mode"], "outline")
+        self.assertNotIn("hint", out_cpu)
+
+        rd_6k = run_read(task="What is VAL in mid_6k.py?", mode="answer", files=["mid_6k.py"], repo=str(self.repo), async_job=False, api_url=self.mock.api_url)
+        self.assertEqual(rd_6k.get("hint"), "native_cheaper")
+
+        # 2) >= 10 KB single-file GPU read has NO native_cheaper hint
+        f_11k = self.repo / "big_11k.py"
+        f_11k.write_text("VAL = 123\n" + "# pad line 1234567890\n" * 520, encoding="utf-8")
+        rd_11k = run_read(task="What is VAL in big_11k.py?", mode="answer", files=["big_11k.py"], repo=str(self.repo), async_job=False, api_url=self.mock.api_url)
+        self.assertNotIn("hint", rd_11k)
+
+        # 3) run_runtime(action="on"|"off") persists per-session control state and returns routing on enable
+        on_res = run_runtime(action="on", session_id="SES-v4core01", api_url=self.mock.api_url)
+        self.assertTrue(on_res["enabled"])
+        self.assertFalse(on_res["forced"])
+        self.assertIn("routing", on_res)
+        st_res = run_runtime(action="status", session_id="SES-v4core01", api_url=self.mock.api_url)
+        self.assertTrue(st_res["control"]["enabled"])
+        off_res = run_runtime(action="off", session_id="SES-v4core01")
+        self.assertFalse(off_res["enabled"])
+        st_after = run_runtime(action="status", session_id="SES-v4core01", api_url=self.mock.api_url)
+        self.assertFalse(st_after["control"]["enabled"])
 
 
 if __name__ == "__main__":

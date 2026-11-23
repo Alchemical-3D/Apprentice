@@ -1,38 +1,35 @@
-# Apprentice v3.0 — Architecture, Pillar Treaties & Anti-Bloat Ceilings
+# Apprentice v4.0 — Architecture, Portability Treaties & Prompt Ceilings
 
-## 1. Unified Pillar Matrix
+## 1. Unified Pillar Matrix (`Simplicity = Portability`)
 
-Apprentice v3.0 balances **Apprentice's 4 Core Goals** directly against **Alchemical-3D's Engineering Mission** and **Homunculus's Governing Priority Law** (`1. Accuracy & Truth > 2. Efficiency -> 3. Data Safety > 4. Speed`):
+Apprentice v4.0 optimizes for **Quota Savings & Speed** on **Mid-Deep cloud models** (`Neon`, `Carbon`, `Argon`, `Opus`, `Fable`) as a standalone, pure-Python `3.10+` stdlib plugin governed by `1. Accuracy & Truth > 2. Efficiency > 3. Data Safety > 4. Simplicity = Portability`:
 
-| Governing Pillar | Architectural Treaty in Apprentice v3.0 |
+| Governing Pillar | Architectural Treaty in Apprentice v4.0 |
 | :--- | :--- |
-| **Alchemical-3D: Scalpel vs. Sledgehammer** | Exactly **4 strictly orthogonal tools** (`apprentice_read`, `apprentice_draft`, `apprentice_review`, `apprentice_runtime`) and `[CALC: 8 + 6 + 6 + 5 = 25]` total schema parameters (`<= 26` hard cap, down from `67` in `v2.6`). Zero overlapping monoliths (`repo_audit` retired, and Quarantine note writing stays in Homunculus `memory_gateway.py`). |
-| **Alchemical-3D: Self-Tuning Accessibility** | Auto-discovers loopback backends (`LM Studio` `:1234`, `Ollama` `:11434`, `llama.cpp` `:8080`, `openai_compat`), authoritative metadata (`params_string`, `size_bytes`, `num_experts`, `offload_kv_cache_to_gpu`, `kv_is_unified`), live `context_length`, and server `parallel` / `total_slots`. Self-calibrates speed + `bytes_per_token` via a condition-guarded 2×2 solver, monotonicity KV-cache guard, 60% decode-noise gate, direct decode timing (`stats.tokens_per_second` / `timings`), and 2-phase salted `calibrate`, scaling budgets with 2-Law Memory/Time physics, roofline ETA (`1x` prefill / `1.5x` decode), multi-slot timeout backoff, and gradual `-1`/`+1` slot stepping across `6–32 GB` pools. |
-| **Zero-Install Drop-In Portability** | `100%` pure Python `3.10+` stdlib including a concurrent JSON-RPC 2.0 MCP stdio server (`apprentice/mcp_stdio.py` with `ThreadPoolExecutor(max_workers=8)` `tools/call` dispatch, compact wire JSON, and both newline-delimited and `Content-Length` framing). Zero third-party `pip` packages, zero external venvs, zero hardcoded developer paths or GPU/model lookup tables; finite `env_int`/`env_float` parsing and PID+TID+nonce owner-only chmod permission (`0600`) `atomic_write_json` everywhere. |
-| **Homunculus #1 Accuracy & Truth** | Grammar-constrained `json_schema` structured JSON (`deep=False`, portable `HTTP 400` strip-and-retry fallback + `JSONDecoder.raw_decode` recovery) verified in `< 1 ms` pure Python (`verify_grounded_items`: longest POSIX relative path suffix match, line bounds check, PEP-8 multi-line bracket normalization, quote-style/escape normalization, and verbatim quote match with `±3` line auto-snap) + `ast.parse`/smoke validation + optional Homunculus CPU oracles. `"verified"` confirms line/quote location only. |
-| **Goal #1 Reduce Quota Usage** | Preserves the **`>= 4 KB` offload entry gate** via Hybrid H2 (`apprentice_read(mode="auto|answer|map|outline|sieve")`): `< 5 ms` 0-GPU CPU `outline` (any `>= 4 KB` structural single/multi-file query + sync/async offline `tasks=[...]`) / `sieve` (unit-suffix normalized log deduplicator), per-chunk size-adaptive item caps (`2`/`3`/`5`/`7`/`8`), zero-zoom surgical `snippet` (`<= 24` lines / `<= 1,600` chars on `answer` or `<= 2`-item targeted reads regardless of source size), context-first KV-prefix prompt ordering, sync/async-shared E-4 content-hash LRU cache (`64` entries), and honest `net_tokens_saved` / `weighted_tokens_saved` (`5x` verified draft output) 2-line `Conv:` + `Since Last Report:` telemetry. |
-| **Goal #2 Accuracy Support** | Deterministic CPU checks always execute first (even if the local model is offline), followed by tier-scaled untracked/diff intake (`S: 16K/64K`, `M: 32K/160K`, `L: 64K/320K`) and a high-precision `warn`/`error`-only Second-Eyes critic (`<= 6` findings, `info` suppressed; Tier S Second-Eyes hook nudges OFF). |
-| **Goal #3 Simple Tasks** | Fast `STANDARD` (`deep=False`, `reasoning_effort="none"`) is the universal default across all tools. Broadened `>= 60`-line `apprentice_draft` (tests, fixtures, templates, scratch scripts) uses unified-KV-safe output headroom (`2,048` on `6 GB`, `3,072` on `8 GB >= 16K`, `3,584` on Tier M/L), runs direct staged scripts with `cwd=repo_root` + `APPRENTICE_REPO_ROOT` (keeping `-m unittest`/`pytest` in staging), performs stderr+stdout context-aware self-heal, and returns an AST `outline` on `ok` (`5x` output savings). |
-| **Goal #4 Agile-Sprint Parallelism** | Built-in `apprentice_read(tasks=[...])` 1-turn fan-out + `async_job=True` across all 3 work tools + single-barrier `apprentice_runtime(action="collect")`, protected by a slot-counting GPU gate with anti-starvation for exclusive `deep=True` calls + ref-counted Cross-OS advisory `gpu_gate.lock` (priority `0` sync vs. `1` async) + linearized `active_jobs.json` + `max_workers=4` sprint pool auto-throttled to `1` slot (Tier S), `2` default / up to `4` (Tier M), or `3` default / up to `4` (Tier L), while pure-CPU `outline`/`sieve` (sync & async via `register_instant_job`) bypass the GPU gate completely. |
+| **User-Engaged `On/Off` Control** | Every conversation starts **`OFF`** (`0` hook GPU probes, `0` nudges, `~75%` slimmer `AGENTS.md`). On qualifying Mid-Deep work, the AI asks **once** to engage `apprentice_runtime(action="on")`; fast/excluded models (`Hydrogen`, `Haiku`, `Sonnet`, `Flash`, `Mini`, `Orchestrator`) stay quiet unless explicitly forced (`user_confirmed=True`). |
+| **Zero Host/Framework Lock-In** | Universal MCP control plane (`apprentice_runtime` `on`/`off` + `SERVER_INSTRUCTIONS`) works across Antigravity, Claude Code, Cursor, and generic stdio clients (`install.sh --client`). Portable hook adapter normalizes both Antigravity (`SessionStart`, `PreInvocation`, `PreToolUse`) and Claude Code (`SessionStart`, `UserPromptSubmit`, `PreToolUse` `Bash`) payloads and transcripts without implicit `.homunculus.json` or sibling-repo snooping. |
+| **Scalpel Tool Surface (`<= 26` Params)** | Exactly **4 orthogonal tools** (`apprentice_read`, `apprentice_draft`, `apprentice_review`, `apprentice_runtime`) totaling `[CALC: 8 + 7 + 6 + 5 = 26]` schema parameters (`<= 26` hard cap). |
+| **Self-Tuning Loopback Backends** | Auto-discovers loopback endpoints (`LM Studio :1234`, `Ollama :11434`, `llama.cpp :8080`, `APPRENTICE_API_URL`), reads live model metadata (`kv_is_unified`, `capabilities.reasoning`, server `parallel`), self-calibrates `pp_tok_s`/`tg_tok_s`/`bytes_per_token`, and scales concurrency & chunks via 2-Law Memory/Time math across Tier `S`/`M`/`L`. |
+| **Split `0-GPU >= 4 KB` vs. `GPU >= 10 KB` Floor** | Preserves **`>= 4 KB`** for `< 5 ms` `0-GPU` CPU `outline` / `sieve` and multi-file batches while setting **`>= 10 KB` (`10,240 B`)** for single-file GPU `answer`/`map` reads so small prose/code files stay fast natively. |
+| **Deterministic Grounding & Firewalls** | Grammar-constrained structured JSON (`deep=False`) verified in `< 1 ms` pure Python (`verify_grounded_items`), AST/smoke validation (`apprentice_draft` with `apply_on_ok=True`), loopback URL lock, binary/CAD & credential path firewalls (`.apprentice.json`), and unconditional `PreToolUse` raw-HTTP block (`:1234/:11434/:8080`). |
 
 ---
 
-## 2. Anti-Bloat Ceilings & Code-Clarity Guidelines
+## 2. Prompt Token Ceilings & Module Map
 
-To prevent band-aid monolith accretion without sacrificing quality or portability, cloud-facing instruction budgets stay hard-capped while Python per-module targets act as soft clarity guidelines under a permanent **`<= 5,400`-line** anti-bloat tripwire (`tests/` isolated separately across `5` files / `[CALC: 20 + 7 + 9 + 7 + 20 = 63]` deterministic unit tests):
+Cloud-facing prompt surfaces remain strictly byte-capped (`plugin/rules/AGENTS.md` `800B` cap, `plugin/skills/apprentice/SKILL.md` `3500B` cap, `26` MCP parameters). The `5400`-line Python mark is tracked as a **soft advisory guideline** so clarity and portability never yield to destructive code-golfing:
 
-| Module / Surface | Responsibility | Current Lines / Bytes | Guideline / Hard Cap |
-| :--- | :--- | :---: | :---: |
-| `apprentice/__init__.py` | Package version (`3.0.0`) and metadata export | `6` lines | `~20` lines (soft) |
-| `apprentice/__main__.py` | CLI entrypoint (`mcp`, `hook`, `status`, `calibrate`, `read --mode`, `draft`, `review`) | `134` lines | `~150` lines (soft) |
-| `apprentice/safety.py` | Loopback lock, `ZERO_ADHOC_CAD_PARSING`, secret/repo/staging/CWD firewalls, finite `env_int`/`env_float` | `308` lines | `~320` lines (soft) |
-| `apprentice/backends.py` | Multi-backend metadata discovery, `kv_is_unified`, `ctx_safety_margin`/`unified_slot_cap`, `atomic_write_json`, 2×2 solver, monotonicity KV guard, 2-phase salted `calibrate`, gradual slot backoff/recovery | `1014` lines | `~1,050` lines (soft) |
-| `apprentice/planner.py` | Scale-invariant 2-Law Memory/Time chunking, roofline ETA, tier-scaled review budgets, CPU `outline`/`sieve`, surgical hunks, real-line diffs | `643` lines | `~660` lines (soft) |
-| `apprentice/grounding.py` | Structured JSON `raw_decode` parser, `< 1 ms` line/quote verifier, AST/smoke, optional Homunculus adapter | `502` lines | `~540` lines (soft) |
-| `apprentice/sprint.py` | Slot-counting GPU gate with `deep` anti-starvation, ref-counted `gpu_gate.lock`, linearized `active_jobs.json`, `register_instant_job`, `max_workers=4` pool, `O(tail)` telemetry, 2-line ledger | `675` lines | `~700` lines (soft) |
-| `apprentice/core.py` | 4-tool orchestration, end-to-end deadlines, Hybrid H2 modes, `_plan_kv_safe`, unified-KV draft headroom, stderr+stdout heal, `warn/error` review | `1315` lines | `~1,350` lines (soft) |
-| `apprentice/mcp_stdio.py` | Concurrent pure-stdlib JSON-RPC 2.0 MCP stdio server (`max_workers=8`, compact wire JSON) | `302` lines | `~320` lines (soft) |
-| `apprentice/hook.py` | Atomic/RO-safe hook state, dynamic KB routing hint, Tier S Second-Eyes silence, spoof-proof JSONL compaction re-sync, 2-line ledger | `435` lines | `~460` lines (soft) |
-| **Total Production Python (`apprentice/` modules)** | Full standalone engine + MCP server + hook across `10` modules | **`[CALC: 6 + 134 + 308 + 1014 + 643 + 502 + 675 + 1315 + 302 + 435 = 5334]` lines** | **`<= 5,400` lines (hard)** |
-| `plugin/rules/AGENTS.md` | Universal always-on routing rule (cloud prompt tax every turn) | Hard ceiling | **`<= 1,800` bytes (hard)** |
-| `plugin/skills/apprentice/SKILL.md` | On-demand tool & Agile-Sprint runbook (cloud prompt tax on load) | Hard ceiling | **`<= 3,500` bytes (hard)** |
+| Surface / Module | Responsibility | Policy / Ceiling |
+| :--- | :--- | :---: |
+| `plugin/rules/AGENTS.md` | Ultra-lean `OFF`-by-default & Mid-Deep gate (cloud prompt tax every turn) | **`<= 800B` (hard)** |
+| `plugin/skills/apprentice/SKILL.md` | On-demand tool & Agile-Sprint runbook | **`<= 3500B` (hard)** |
+| `apprentice/mcp_stdio.py` | Pure-stdlib JSON-RPC 2.0 MCP stdio server (`max_workers=8`, `26` params) | **`<= 26` params (hard)** |
+| `apprentice/__init__.py`, `__main__.py` | Package version (`4.0.0`) & CLI (`mcp`, `hook`, `on`, `off`, `status`, `calibrate`, `read`, `draft`, `review`) | Standalone stdlib |
+| `apprentice/safety.py` | Loopback lock, binary/CAD & secret firewalls, `.apprentice.json` config loader | Standalone stdlib |
+| `apprentice/backends.py` | Loopback backend auto-discovery, unified-KV scaling, 2×2 solver, 2-phase `calibrate`, lifecycle | Standalone stdlib |
+| `apprentice/planner.py` | 2-Law chunking, roofline ETA, tier-scaled review budgets, CPU `outline`/`sieve` | Standalone stdlib |
+| `apprentice/grounding.py` | `raw_decode` JSON parser, `< 1 ms` line/quote verifier, AST/smoke, explicit `HOMUNCULUS_ROOT` opt-in | Standalone stdlib |
+| `apprentice/sprint.py` | Slot-counting GPU gate, advisory `gpu_gate.lock`, per-session `sessions/` state, generic `Conv:` ledger | Standalone stdlib |
+| `apprentice/core.py` | 4-tool orchestration, `on`/`off` session control, split `4 KB` CPU / `10 KB` GPU floor | Standalone stdlib |
+| `apprentice/hook.py` | Portable Antigravity + Claude Code hook adapter, Mid-Deep bar, `"auto"` Turn-2 resolution, downgrade auto-pause | Standalone stdlib |
+| `apprentice/` total Python | Full standalone engine + MCP + hooks | `~5,400` lines *(soft advisory)* |

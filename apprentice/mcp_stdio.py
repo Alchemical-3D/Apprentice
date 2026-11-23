@@ -1,4 +1,4 @@
-"""100% Pure-Stdlib JSON-RPC 2.0 MCP Stdio Server for Apprentice v3.0.
+"""100% Pure-Stdlib JSON-RPC 2.0 MCP Stdio Server for Apprentice v4.0.
 
 Zero third-party packages (`pip install mcp` NOT required) and zero external venvs.
 Supports both newline-delimited JSON-RPC (MCP 2024-11-05 / 2025-03-26) and
@@ -23,10 +23,11 @@ from .core import run_draft, run_read, run_review, run_runtime
 from .sprint import _fmt_tool_counts, get_sprint_manager, summarize_goal_metrics
 
 SERVER_INSTRUCTIONS = (
-    "Apprentice local sidecar (pass repo=<abs_path>, never '.'): offload >=4KB files/logs/diffs/JSON to "
-    "apprentice_read(mode='auto') (0-GPU outline/sieve, answer/map+verbatim snippets/markers); offload new >=60L "
-    "file-grounded tests/fixtures/templates/tools to apprentice_draft (apply_on_ok=True writes brand-new target; polish via edit_file; write cloud-synthesized reports natively); "
-    "run apprentice_review(async_job=False) before git commit; prefer sync on fast VRAM when blocked; copy inline ledger (no status polls)."
+    "Apprentice v4 local sidecar (starts OFF per session; built for Mid-Deep models like Neon/Carbon/Opus/Fable — "
+    "skip proactively on fast models like Hydrogen/Haiku/Sonnet/Orchestrator unless user_confirmed=True). "
+    "Ask once on large tasks -> apprentice_runtime(action='on'). When ON (pass repo=<abs_path>): offload >=4KB "
+    "logs/structural files (0-GPU outline/sieve) & >=10KB single files or multi-file batches via apprentice_read(mode='auto'), "
+    ">=60L file-grounded tests/fixtures/templates/tools via apprentice_draft, and wrap-up review via apprentice_review(async_job=False)."
 )
 
 _WIRE_DROP_METRIC_KEYS = frozenset({
@@ -37,7 +38,7 @@ _WIRE_DROP_METRIC_KEYS = frozenset({
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "apprentice_read",
-        "description": "Local file/log/diff/JSON reader with CPU outline/sieve, verbatim snippets, and markers (`>=4KB`).",
+        "description": "Local file/log/diff/JSON reader with 0-GPU outline/sieve (>=4KB) and GPU answer/map (>=10KB or batches).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -101,11 +102,11 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "apprentice_runtime",
-        "description": "Async `collect`, `jobs`, `calibrate`, or confirmed lifecycle (avoid `status` polls; tools emit inline `ledger`).",
+        "description": "Session `on`/`off` engagement, async `collect`, `jobs`, `calibrate`, `status`, or confirmed lifecycle.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "action": {"type": "string", "default": "status", "enum": ["status", "collect", "jobs", "calibrate", "start", "load", "unload", "stop"]},
+                "action": {"type": "string", "default": "status", "enum": ["status", "on", "off", "collect", "jobs", "calibrate", "start", "load", "unload", "stop"]},
                 "job_ids": {"type": "array", "items": {"type": "string"}},
                 "wait_seconds": {"type": "number", "default": 50.0},
                 "profile": {"type": "string", "default": ""},
@@ -168,10 +169,10 @@ def dispatch_tool_call(name: str, arguments: dict[str, Any] | None) -> dict[str,
     if not isinstance(res, dict):
         return res
     sid = get_sprint_manager().session_id
-    is_status = name == "apprentice_runtime" and str(args.get("action") or "status").strip().lower() == "status"
-    out = res if is_status else _slim_wire_dict(res)
+    act = str(args.get("action") or "status").strip().lower() if name == "apprentice_runtime" else ""
+    out = res if (name == "apprentice_runtime" and act == "status") else _slim_wire_dict(res)
     completed_work = (name in {"apprentice_read", "apprentice_draft", "apprentice_review"} and ("metrics" in out or "results" in out)) or (
-        name == "apprentice_runtime" and str(args.get("action") or "").strip().lower() == "collect" and int(out.get("completed_count") or 0) > 0
+        name == "apprentice_runtime" and ((act == "collect" and int(out.get("completed_count") or 0) > 0) or act == "on")
     )
     if completed_work and "ledger" not in out:
         out["ledger"] = _inline_conv_ledger(sid)

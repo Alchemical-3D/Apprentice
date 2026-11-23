@@ -933,6 +933,7 @@ def calibrate_profile(profile: ModelProfile) -> dict[str, Any]:
     probe_tok = min(4096, max(1024, in_budget // 3))
     pf_elapsed_s = 0.0
     pf_prompt_tok = 0
+    pf_error: str | None = None
     try:
         res_pf = chat_completion(
             profile,
@@ -953,8 +954,8 @@ def calibrate_profile(profile: ModelProfile) -> dict[str, Any]:
                 measured_pp = pf_prompt_tok / pure_pf_s
             profile.pp_tok_s = round(max(50.0, min(12000.0, measured_pp)), 1)
             _persist_profile(profile)
-    except Exception:
-        pass
+    except (RuntimeError, ValueError, OSError) as exc:
+        pf_error = str(exc)[:200]
 
     return {
         "ok": True,
@@ -963,6 +964,7 @@ def calibrate_profile(profile: ModelProfile) -> dict[str, Any]:
         "prefill_elapsed_s": pf_elapsed_s,
         "completion_tokens": res_dec["completion_tokens"],
         "prefill_prompt_tokens": pf_prompt_tok,
+        **({"prefill_error": pf_error} if pf_error else {}),
         "profile": asdict(profile),
     }
 

@@ -1,11 +1,11 @@
-"""Fail-closed safety firewalls for Apprentice v3.0.
+"""Fail-closed safety firewalls for Apprentice v4.0.
 
 Enforces:
   1. Loopback-only inference endpoints (127.0.0.1 / localhost / ::1).
-  2. ZERO_ADHOC_CAD_PARSING (.step/.stp/.stl/.3mf/.iges/.igs/.fcstd blocked).
+  2. Binary/CAD file guard (.step/.stp/.stl/.3mf/.iges/.igs/.fcstd blocked).
   3. Zero credential/secret file access (.env*, private keys, token/oauth JSONs).
   4. Single-repo containment & configurable workspace forbidden path segments
-     (loaded from env/workspace config — zero hardcoded private client names).
+     (loaded from env or `.apprentice.json` — zero hardcoded private client names).
   5. Safe isolated staging directory resolution (rejecting bare TMPDIR or repo roots).
 """
 from __future__ import annotations
@@ -83,8 +83,22 @@ def is_path_within(child: Path, parent: Path) -> bool:
         return False
 
 
+def load_apprentice_config(repo_root: Path | None = None) -> dict[str, object]:
+    """Load optional `.apprentice.json` workspace config (repo_root first, cwd fallback)."""
+    for base in [p for p in (repo_root, Path.cwd()) if p is not None]:
+        cfg = base / ".apprentice.json"
+        if cfg.is_file():
+            try:
+                data = json.loads(cfg.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    return data
+            except (OSError, json.JSONDecodeError):
+                pass
+    return {}
+
+
 def load_forbidden_segments(repo_root: Path | None = None) -> frozenset[str]:
-    """Load optional workspace/env forbidden path segments without hardcoding private names."""
+    """Load optional `.apprentice.json` / env forbidden path segments without hardcoding private names."""
     segs = set(DEFAULT_FORBIDDEN_DIRS)
     env_raw = os.environ.get("APPRENTICE_FORBIDDEN_SEGMENTS", "").strip()
     if env_raw:
@@ -93,22 +107,13 @@ def load_forbidden_segments(repo_root: Path | None = None) -> frozenset[str]:
             if clean:
                 segs.add(clean)
 
-    # Optionally honor workspace .homunculus.json or .apprentice.json forbidden segments
-    candidates: list[Path] = []
-    if repo_root is not None:
-        candidates.append(repo_root / ".apprentice.json")
-        candidates.append(repo_root / ".homunculus.json")
-    for cfg in candidates:
-        if cfg.is_file():
-            try:
-                data = json.loads(cfg.read_text(encoding="utf-8"))
-                if isinstance(data, dict):
-                    for key in ("forbidden_segments", "forbidden_dirs"):
-                        for item in data.get(key) or []:
-                            if isinstance(item, str) and item.strip():
-                                segs.add(item.strip().lower())
-            except (OSError, json.JSONDecodeError):
-                pass
+    data = load_apprentice_config(repo_root)
+    for key in ("forbidden_segments", "forbidden_dirs"):
+        raw = data.get(key)
+        if isinstance(raw, list):
+            for item in raw:
+                if isinstance(item, str) and item.strip():
+                    segs.add(item.strip().lower())
     return frozenset(segs)
 
 

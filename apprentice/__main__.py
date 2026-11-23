@@ -1,4 +1,4 @@
-"""CLI entrypoint for Apprentice v3.0 (`python3 -m apprentice <command>`)."""
+"""CLI entrypoint for Apprentice v4.0 (`python3 -m apprentice <command>`)."""
 from __future__ import annotations
 
 import argparse
@@ -14,12 +14,20 @@ from .mcp_stdio import serve_stdio
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="apprentice",
-        description=f"Apprentice v{__version__} — Portable, Goal-Driven Local LLM Sidecar",
+        description=f"Apprentice v{__version__} — Simple, Portable Local LLM Sidecar",
     )
     sub = p.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("mcp", help="Run pure-stdlib JSON-RPC 2.0 MCP stdio server.")
-    sub.add_parser("hook", help="Run Antigravity lifecycle hook handler (reads stdin JSON).")
+    sub.add_parser("hook", help="Run portable Antigravity/Claude Code lifecycle hook handler (reads stdin JSON).")
+
+    p_on = sub.add_parser("on", help="Engage Apprentice for a session ID (or verify backend).")
+    p_on.add_argument("--session-id", default=None)
+    p_on.add_argument("--confirm", action="store_true", help="Mark explicit user override (e.g. fast model).")
+    p_on.add_argument("--api-url", default=None)
+
+    p_off = sub.add_parser("off", help="Disengage Apprentice for a session ID.")
+    p_off.add_argument("--session-id", default=None)
 
     p_st = sub.add_parser("status", help="Auto-discover local backend, Tier S/M/L, and goal metrics.")
     p_st.add_argument("--api-url", default=None)
@@ -87,7 +95,11 @@ def main(argv: list[str] | None = None) -> int:
         return serve_stdio()
     if args.cmd == "hook":
         return run_hook_cli()
-    if args.cmd == "status":
+    if args.cmd == "on":
+        res = run_runtime(action="on", user_confirmed=args.confirm, api_url=args.api_url, session_id=args.session_id)
+    elif args.cmd == "off":
+        res = run_runtime(action="off", session_id=args.session_id)
+    elif args.cmd == "status":
         res = run_runtime(action="status", api_url=args.api_url)
     elif args.cmd == "calibrate":
         res = run_runtime(action="calibrate", api_url=args.api_url)

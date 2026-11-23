@@ -1,8 +1,7 @@
-# Apprentice — Local Sidecar Routing
+# Apprentice — Local Sidecar Gate (`OFF` by Default)
 
-Use `call_mcp_tool(ServerName="apprentice_sidecar", ...)` with `repo=<abs_path>` (never `"."`).
+Starts **OFF** per session. Target **Mid-Deep models** (`Neon`, `Carbon`, `Argon`, `Opus`, `Fable`); skip fast/excluded models (`Hydrogen`, `Haiku`, `Sonnet`, `Flash`, `Mini`, `Orchestrator`).
 
-- **Read (`>= 4 KB`)**: Offload unfamiliar `>= 4 KB` files/logs/diffs/JSON to `apprentice_read(task, files, repo, mode="auto", tasks, async_job=False)` (`deep=False`; 0-GPU `outline`/`.json`/`sieve`, `answer`/`map`+verbatim `snippet`/`snippets`+`markers`, or `tasks=[<= max_slots]`). Read `< 3 KB` files, rules, `SKILL.md`, memory headers, and unreturned `30–80L` zooms natively.
-- **Sync vs. Async**: On fast VRAM (`Tier M/L`), prefer **sync** (`async_job=False`) when blocked (`<= max_slots` read, `apprentice_review`, blocked `apprentice_draft`); use `async_job=True` **only** to overlap work, slow Tier S, `deep=True`, or `> max_slots`. Collect before turn end via `apprentice_runtime(action="collect")` (MCP jobs do not wake idle turns).
-- **Draft & Review (`>= 60L`)**: Offload new `>= 60L` file-grounded tests/fixtures/templates/tools to `apprentice_draft(target_file, prompt, context_files, repo, smoke_cmd, async_job=...)` (`<= 250w` Mini-Contract + `#L` slices; never paste essays; write cloud-synthesized audit/incident reports natively). On `ok`, `apply_on_ok=True` writes brand-new target (`written_path`)—polish via `edit_file`, **NEVER** `write_file` rewrite. Run `apprentice_review(repo, files, include_git_diff=True, async_job=False)` before `git commit`.
-- **Truth & Ledger**: `snippet`/`snippets`, `markers`, and 0-GPU `outline`/`sieve` are verbatim disk reads—do NOT re-read natively; verify unquoted prose via `#L` zooms. Copy hook/tool `ledger` (`Conv:`) verbatim into `### ▪ Project State Ledger`—**NEVER** poll `status` just to refresh `Conv:`. Never HTTP `:1234`/`:11434`/`:8080`; `user_confirmed=True` for lifecycle.
+- **Engage**: On large tasks with a Mid-Deep model, ask **once**: `"Turn on Apprentice for this session?"` (slower on fast models). Call `apprentice_runtime(action="on")` (`user_confirmed=True` if user forces on fast model) or `action="off"`.
+- **When ON**: Load `apprentice` skill and pass `repo=<abs_path>`; offload `>=4KB` logs/outlines (`0-GPU`), `>=10KB` GPU reads/batches, `>=60L` drafts, and wrap-up `apprentice_review`.
+- **Safety**: Never curl `:1234`/`:11434`/`:8080`; lifecycle actions require `user_confirmed=True`.
