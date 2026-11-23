@@ -20,6 +20,7 @@ from typing import Any
 
 from . import __version__
 from .core import run_draft, run_read, run_review, run_runtime
+from .sprint import get_sprint_manager
 
 SERVER_INSTRUCTIONS = (
     "Apprentice local sidecar: offload >=4KB files/logs/diffs to apprentice_read(mode='auto') "
@@ -129,44 +130,16 @@ def dispatch_tool_call(name: str, arguments: dict[str, Any] | None) -> dict[str,
     """Dispatch one MCP tool call cleanly to core functions."""
     args = dict(arguments or {})
     if name == "apprentice_read":
-        return run_read(
-            task=str(args.get("task") or ""),
-            tasks=args.get("tasks"),
-            files=args.get("files"),
-            repo=args.get("repo"),
-            include_git_diff=bool(args.get("include_git_diff", False)),
-            deep=bool(args.get("deep", False)),
-            async_job=bool(args.get("async_job", False)),
-            mode=str(args.get("mode") or "auto"),
-        )
-    if name == "apprentice_draft":
-        return run_draft(
-            target_file=_req_str(args, "target_file", name),
-            prompt=_req_str(args, "prompt", name),
-            context_files=args.get("context_files"),
-            repo=args.get("repo"),
-            staging_dir=args.get("staging_dir"),
-            smoke_cmd=args.get("smoke_cmd"),
-            async_job=bool(args.get("async_job", True)),
-        )
-    if name == "apprentice_review":
-        return run_review(
-            repo=_req_str(args, "repo", name),
-            files=args.get("files"),
-            include_git_diff=bool(args.get("include_git_diff", True)),
-            focus=str(args.get("focus") or ""),
-            deep=bool(args.get("deep", False)),
-            async_job=bool(args.get("async_job", True)),
-        )
-    if name == "apprentice_runtime":
-        return run_runtime(
-            action=str(args.get("action") or "status"),
-            job_ids=args.get("job_ids"),
-            wait_seconds=min(50.0, float(args.get("wait_seconds", 50.0))),
-            profile_name=str(args.get("profile") or ""),
-            user_confirmed=bool(args.get("user_confirmed", False)),
-        )
-    raise ValueError(f"Unknown MCP tool: {name}")
+        res = run_read(task=str(args.get("task") or ""), tasks=args.get("tasks"), files=args.get("files"), repo=args.get("repo"), include_git_diff=bool(args.get("include_git_diff", False)), deep=bool(args.get("deep", False)), async_job=bool(args.get("async_job", False)), mode=str(args.get("mode") or "auto"))
+    elif name == "apprentice_draft":
+        res = run_draft(target_file=_req_str(args, "target_file", name), prompt=_req_str(args, "prompt", name), context_files=args.get("context_files"), repo=args.get("repo"), staging_dir=args.get("staging_dir"), smoke_cmd=args.get("smoke_cmd"), async_job=bool(args.get("async_job", True)))
+    elif name == "apprentice_review":
+        res = run_review(repo=_req_str(args, "repo", name), files=args.get("files"), include_git_diff=bool(args.get("include_git_diff", True)), focus=str(args.get("focus") or ""), deep=bool(args.get("deep", False)), async_job=bool(args.get("async_job", True)))
+    elif name == "apprentice_runtime":
+        res = run_runtime(action=str(args.get("action") or "status"), job_ids=args.get("job_ids"), wait_seconds=min(50.0, float(args.get("wait_seconds", 50.0))), profile_name=str(args.get("profile") or ""), user_confirmed=bool(args.get("user_confirmed", False)))
+    else:
+        raise ValueError(f"Unknown MCP tool: {name}")
+    return {"session_id": get_sprint_manager().session_id, **res} if (isinstance(res, dict) and "session_id" not in res) else res
 
 
 def handle_jsonrpc_message(msg: dict[str, Any]) -> dict[str, Any] | None:

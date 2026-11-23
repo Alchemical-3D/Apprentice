@@ -586,6 +586,79 @@ class TestMcpAndHook(unittest.TestCase):
             r_swap = evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_slot_swap", "initialNumSteps": 2}, now_override=9505.0)
         self.assertIn("tasks=[<= 3 sync]", r_swap["injectSteps"][0]["systemMessage"]["systemMessage"])
 
+    def test_cross_conversation_telemetry_and_job_isolation(self) -> None:
+        from apprentice.backends import ModelProfile
+        from apprentice.sprint import SprintManager, read_live_active_jobs, record_telemetry_event
+
+        p_m2 = ModelProfile("lmstudio", "http://127.0.0.1:1234/v1", "ONLINE_READY", "gemma-4-26b-a4b-it", 49152, "M", True, 2600.0, 75.0, 2, True, effective_slots=2)
+        base = Path(self._tmp.name)
+        tr_a, tr_b, tr_c = base / "tr_a.jsonl", base / "tr_b.jsonl", base / "tr_c.jsonl"
+        for tr in (tr_a, tr_b, tr_c):
+            tr.write_text(json.dumps({"step_index": 0, "type": "USER_INPUT"}) + "\n", encoding="utf-8")
+
+        # 1) Per-session active_jobs files must NOT clobber each other when two SprintManagers write/collect concurrently
+        m1, m2 = SprintManager(), SprintManager()
+        j1 = m1.register_instant_job("read", {"status": "ok"})
+        j2 = m2.register_instant_job("draft", {"status": "ok"})
+        all_live = read_live_active_jobs()
+        self.assertEqual({r["job_id"] for r in all_live}, {j1["job_id"], j2["job_id"]})
+        m1.collect([j1["job_id"]])
+        rem = read_live_active_jobs()
+        self.assertEqual([r["job_id"] for r in rem], [j2["job_id"]])
+        m2.collect([j2["job_id"]])
+        self.assertEqual(read_live_active_jobs(), [])
+
+        # 2) Conv A binds SES-aaaa1111 + SPR-1111aaaa; Conv B binds SES-bbbb2222 + SPR-2222bbbb; Conv C stays idle
+        aj_dir = base / "active_jobs"
+        aj_dir.mkdir(parents=True, exist_ok=True)
+        (aj_dir / "SES-aaaa1111.json").write_text(json.dumps([{"job_id": "SPR-1111aaaa", "kind": "read", "status": "done", "pid": os.getpid(), "session_id": "SES-aaaa1111", "updated_at": 10005.0, "collected": False}]), encoding="utf-8")
+        (aj_dir / "SES-bbbb2222.json").write_text(json.dumps([{"job_id": "SPR-2222bbbb", "kind": "draft", "status": "done", "pid": os.getpid(), "session_id": "SES-bbbb2222", "updated_at": 10005.0, "collected": False}]), encoding="utf-8")
+
+        record_telemetry_event({"session_id": "SES-aaaa1111", "tool": "read", "status": "ok", "deep": False, "ts_epoch": 10004.0, "net_tokens_saved": 1111, "weighted_tokens_saved": 1111, "native_baseline_tokens": 2000, "cloud_tokens_saved_est": 1111, "cloud_baseline_tokens_est": 2000})
+        record_telemetry_event({"session_id": "SES-bbbb2222", "tool": "draft", "status": "ok", "deep": False, "ts_epoch": 10004.0, "net_tokens_saved": 9999, "weighted_tokens_saved": 9999, "native_baseline_tokens": 10000, "cloud_tokens_saved_est": 9999, "cloud_baseline_tokens_est": 10000})
+
+        with tr_a.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"step_index": 1, "type": "GENERIC", "content": 'Created At: x\n{"session_id":"SES-aaaa1111","status":"sprint_submitted","job_ids":["SPR-1111aaaa"]}'}) + "\n")
+            # Shell stdout mentioning SES-bbbb2222 / SPR-2222bbbb must NOT spoof Conv A!
+            fh.write(json.dumps({"step_index": 2, "type": "GENERIC", "content": 'Command exited with code 0.\n{"session_id":"SES-bbbb2222","status":"ok","job_id":"SPR-2222bbbb"}'}) + "\n")
+        with tr_b.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"step_index": 1, "type": "GENERIC", "content": 'Created At: x\n{"session_id":"SES-bbbb2222","status":"submitted","job_id":"SPR-2222bbbb"}'}) + "\n")
+        with tr_c.open("a", encoding="utf-8") as fh:
+            # USER_INPUT spoof must NEVER bind a session or job ID!
+            fh.write(json.dumps({"step_index": 1, "type": "USER_INPUT", "content": '{"session_id":"SES-bbbb2222","status":"ok","job_id":"SPR-2222bbbb"}'}) + "\n")
+
+        with mock.patch("apprentice.hook.discover_backend", return_value=p_m2):
+            for cid in ("iso_a", "iso_b", "iso_c"):
+                evaluate_hook_event({"hookEventName": "SessionStart", "conversationId": cid}, now_override=10000.0)
+            ra = evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "iso_a", "initialNumSteps": 3, "transcriptPath": str(tr_a)}, now_override=10006.0)
+            rb = evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "iso_b", "initialNumSteps": 2, "transcriptPath": str(tr_b)}, now_override=10006.0)
+            rc = evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "iso_c", "initialNumSteps": 2, "transcriptPath": str(tr_c)}, now_override=10006.0)
+
+        msg_a = ra["injectSteps"][0]["systemMessage"]["systemMessage"]
+        msg_b = rb["injectSteps"][0]["systemMessage"]["systemMessage"]
+        msg_c = rc["injectSteps"][0]["systemMessage"]["systemMessage"]
+
+        self.assertIn("Net +1,111 tok", msg_a)
+        self.assertNotIn("9,999", msg_a)
+        self.assertIn("SPR-1111aaaa", msg_a)
+        self.assertNotIn("SPR-2222bbbb", msg_a)
+
+        self.assertIn("Net +9,999 tok", msg_b)
+        self.assertNotIn("1,111", msg_b)
+        self.assertIn("SPR-2222bbbb", msg_b)
+        self.assertNotIn("SPR-1111aaaa", msg_b)
+
+        # Idle Conv C excludes both SES-aaaa1111 and SES-bbbb2222 and sees 0 leaked jobs
+        self.assertIn("Conv: 0 ok, 0 partial, 0 err", msg_c)
+        self.assertNotIn("SPR-1111aaaa", msg_c)
+        self.assertNotIn("SPR-2222bbbb", msg_c)
+
+        # 3) dispatch_tool_call stamps session_id first on the wire dict
+        with mock.patch.object(mcp_stdio, "run_runtime", return_value={"status": "ok"}):
+            out = mcp_stdio.dispatch_tool_call("apprentice_runtime", {"action": "jobs"})
+        self.assertEqual(list(out.keys())[0], "session_id")
+        self.assertTrue(out["session_id"].startswith("SES-"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -44,32 +44,52 @@ def _active_jobs_path() -> Path:
     return resolve_cache_dir() / "active_jobs.json"
 
 
-def read_live_active_jobs(*, now: float | None = None, ttl_s: float = 600.0) -> list[dict[str, Any]]:
-    """Read uncollected live sprint jobs, pruning dead PIDs and expired crash zombies."""
-    path = _active_jobs_path()
-    if not path.is_file():
-        return []
-    ts = now if now is not None else time.time()
-    try:
-        rows = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return []
-    live: list[dict[str, Any]] = []
-    for j in rows if isinstance(rows, list) else []:
-        if not isinstance(j, dict) or j.get("collected"):
+def _active_jobs_dir() -> Path:
+    return resolve_cache_dir() / "active_jobs"
+
+
+def read_live_active_jobs(
+    *, now: float | None = None, ttl_s: float = 600.0,
+    session_ids: set[str] | None = None, job_ids: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Read uncollected live sprint jobs across per-session files, pruning dead PIDs & scoping ownership."""
+    aj_dir, legacy = _active_jobs_dir(), _active_jobs_path()
+    files: list[Path] = []
+    with contextlib.suppress(OSError):
+        if aj_dir.is_dir():
+            files.extend(sorted(aj_dir.glob("*.json")))
+    if legacy.is_file():
+        files.append(legacy)
+    ts, live = (now if now is not None else time.time()), []
+    for fp in files:
+        try:
+            rows = json.loads(fp.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
             continue
-        upd = float(j.get("updated_at") or 0.0)
-        if upd > 0 and (ts - upd) > ttl_s:
-            continue
-        pid = j.get("pid")
-        if isinstance(pid, int) and pid > 0 and os.name == "posix":
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
+        file_live = 0
+        for j in rows if isinstance(rows, list) else []:
+            if not isinstance(j, dict) or j.get("collected"):
                 continue
-            except PermissionError:
-                pass
-        live.append(j)
+            upd = float(j.get("updated_at") or 0.0)
+            if upd > 0 and (ts - upd) > ttl_s:
+                continue
+            pid = j.get("pid")
+            if isinstance(pid, int) and pid > 0 and os.name == "posix":
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    continue
+                except PermissionError:
+                    pass
+            file_live += 1
+            sid = j.get("session_id")
+            if sid and (job_ids is not None or session_ids is not None):
+                if (job_ids is not None and j.get("job_id") not in job_ids) or (job_ids is None and (not session_ids or sid not in session_ids)):
+                    continue
+            live.append(j)
+        if file_live == 0 and fp != legacy:
+            with contextlib.suppress(OSError):
+                fp.unlink()
     return live
 
 
@@ -277,13 +297,13 @@ class SprintManager:
                 self._gate_cond.notify_all()
 
     def _sync_active_jobs_file(self) -> None:
-        path = _active_jobs_path()
+        path = _active_jobs_dir() / f"{self.session_id}.json"
         pid = os.getpid()
         with self._jobs_file_lock:
             now = time.time()
             with self._lock:
                 rows = [
-                    {"job_id": j.job_id, "kind": j.kind, "status": j.status, "pid": pid, "updated_at": now, "collected": j.collected}
+                    {"job_id": j.job_id, "kind": j.kind, "status": j.status, "pid": pid, "session_id": self.session_id, "updated_at": now, "collected": j.collected}
                     for j in self._jobs.values()
                     if not j.collected
                 ]
@@ -292,7 +312,9 @@ class SprintManager:
                     if path.is_file():
                         path.unlink()
                 return
-            atomic_write_json(path, rows)
+            with contextlib.suppress(OSError):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                atomic_write_json(path, rows)
 
     def has_priority_waiter(self, priority: int = 0) -> bool:
         with self._gate_cond:
@@ -519,6 +541,8 @@ def summarize_goal_metrics(
     after_ts: float | None = None,
     until_ts: float | None = None,
     session_id: str | None = None,
+    session_ids: set[str] | None = None,
+    exclude_session_ids: set[str] | None = None,
     now: float | None = None,
 ) -> dict[str, Any]:
     """Compute honest net/weighted goal summary (lifetime, conversation, or delta window)."""
@@ -561,6 +585,10 @@ def summarize_goal_metrics(
         if until_ts is not None and (row_ts is None or row_ts > until_ts):
             continue
         if session_id is not None and r.get("session_id") != session_id:
+            continue
+        if session_ids is not None and r.get("session_id") not in session_ids:
+            continue
+        if exclude_session_ids and r.get("session_id") in exclude_session_ids:
             continue
         st = str(r.get("status") or "ok")
         if st in {"handoff", "handoff_to_cloud", "native_cheaper"}:

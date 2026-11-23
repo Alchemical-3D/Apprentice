@@ -36,6 +36,8 @@ RAW_LOOPBACK_INFERENCE_RE = re.compile(
     r"\b(?:curl|wget|http|xh)\s+[^\n]*(?:127\.0\.0\.1|localhost|\[::1\]):(?:(?:1234|11434)\b|8080/(?:v1/|api/|completion\b|props\b|slots\b|tokenize\b|embedding\b|infill\b))",
     re.IGNORECASE,
 )
+_MCP_JSON_HDR_RE = re.compile(r'^\{"(?:session_id":"(SES-[0-9a-f]{8})","status"|"status"):"(ok|partial|submitted|sprint_submitted|offline|unloaded|busy|handoff_to_cloud|error)"')
+_SPR_ID_RE = re.compile(r'"(SPR-[0-9a-f]{8})"')
 
 
 def _hook_state_path(conv_id: str) -> Path:
@@ -56,6 +58,36 @@ def _load_state(conv_id: str) -> dict[str, Any]:
 
 def _save_state(conv_id: str, data: dict[str, Any]) -> None:
     atomic_write_json(_hook_state_path(conv_id), data, indent=2)
+
+
+def _other_conv_session_ids(conv_id: str, now: float) -> set[str]:
+    own = f"{re.sub(r'[^A-Za-z0-9_.-]+', '_', conv_id or 'default')[:64] or 'default'}.json"
+    out: set[str] = set()
+    try:
+        paths = list((resolve_cache_dir() / "hook_state").glob("*.json"))
+    except OSError:
+        return out
+    for p in paths:
+        if p.name == own:
+            continue
+        try:
+            obj = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(obj, dict) and (now - float(obj.get("updated_at") or 0.0)) <= 86400.0:
+                out.update(s for s in (obj.get("session_ids") or []) if isinstance(s, str))
+        except (OSError, json.JSONDecodeError, ValueError, TypeError):
+            continue
+    return out
+
+
+def _extract_mcp_identities(content: Any) -> tuple[list[str], list[str]]:
+    txt = "\n".join(str(b.get("text") or "") for b in content if isinstance(b, dict)) if isinstance(content, list) else str(content or "")
+    if not txt or "Command exited with code " in txt[:180] or "Showing lines " in txt[:180]:
+        return [], []
+    for ln in reversed(txt.splitlines()):
+        m = _MCP_JSON_HDR_RE.match(ln.strip())
+        if m:
+            return ([m.group(1)] if m.group(1) else []), _SPR_ID_RE.findall(ln)
+    return [], []
 
 
 def _clean_arg(val: Any) -> str:
@@ -151,6 +183,7 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
     out: dict[str, Any] = {
         "compacted": False, "new_offset": prev_offset, "wide_read_paths": [], "mapped_files": [], "scratch_drafts": 0,
         "code_edits": [], "precommit_seen": False, "committed": False, "apprentice_used": False, "review_used": False,
+        "session_ids": [], "owned_job_ids": [],
     }
     if not transcript_path:
         return out
@@ -183,7 +216,8 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
                 new_offset = fh.tell()
                 is_comp = (b"CHECKPOINT" in raw) or (b"compact_boundary" in raw)
                 is_pr = b'"PLANNER_RESPONSE"' in raw
-                if not (is_comp or is_pr):
+                is_mcp = (b'"SES-' in raw) or (b'"SPR-' in raw)
+                if not (is_comp or is_pr or is_mcp):
                     continue
                 try:
                     obj = json.loads(raw.decode("utf-8", errors="replace"))
@@ -194,6 +228,10 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
                 tp = obj.get("type")
                 if tp in COMPACTION_TYPES:
                     out["compacted"] = True
+                if is_mcp and tp not in {"USER_INPUT", "PLANNER_RESPONSE", "SYSTEM_MESSAGE", "CHECKPOINT", "compact_boundary"}:
+                    s_found, j_found = _extract_mcp_identities(obj.get("content"))
+                    out["session_ids"].extend(s_found)
+                    out["owned_job_ids"].extend(j_found)
                 if tp != "PLANNER_RESPONSE":
                     continue
                 for tc in obj.get("tool_calls") or []:
@@ -300,9 +338,13 @@ def evaluate_hook_event(
     tr_path = payload.get("transcriptPath") or payload.get("transcript_path")
     delta = scan_transcript_delta(tr_path, int(prev.get("transcript_offset") or 0))
     prof = discover_backend(api_url=api_url, timeout_s=0.25)
-    sess = summarize_goal_metrics(since_ts=started_at, now=now)
-    delta_metrics = summarize_goal_metrics(after_ts=last_reported_ts, now=now) if last_reported_ts > 0.0 else None
-    live_jobs = read_live_active_jobs(now=now)
+    bound_sids = sorted(set(prev.get("session_ids") or []) | set(delta["session_ids"]))[-8:]
+    owned_jids = sorted(set(prev.get("owned_job_ids") or []) | set(delta["owned_job_ids"]))[-64:]
+    sid_kw = {"session_ids": set(bound_sids)} if bound_sids else {"exclude_session_ids": _other_conv_session_ids(conv_id, now)}
+    sess = summarize_goal_metrics(since_ts=started_at, now=now, **sid_kw)
+    delta_metrics = summarize_goal_metrics(after_ts=last_reported_ts, now=now, **sid_kw) if last_reported_ts > 0.0 else None
+    all_live_jobs = read_live_active_jobs(now=now)
+    live_jobs = read_live_active_jobs(now=now, session_ids=set(bound_sids) if bound_sids else None, job_ids=set(owned_jids) if tr_path else None)
     compacted = delta["compacted"] or bool(prev.get("pending_compaction"))
     ledger_on = _ledger_enabled()
     ledger_line = format_conversation_ledger(asdict(prof), sess, delta_metrics)
@@ -333,7 +375,7 @@ def evaluate_hook_event(
     time_due = (last_notified_at > 0.0) and ((now - last_notified_at) >= IDLE_RENOTIFY_S) and has_new_activity
     drift_due = (step_due or ((cur_step is None) and inv_since >= 25) or time_due) if prof.state == "ONLINE_READY" else False
 
-    gpu_busy = any(j.get("status") in {"queued", "running"} for j in live_jobs) or bool(sess.get("recent_failure"))
+    gpu_busy = any(j.get("status") in {"queued", "running"} for j in all_live_jobs) or bool(sess.get("recent_failure"))
     cooldown_inv = 20 * (2 ** min(ignored_nudges, 2))
     second_eyes_due = prof.tier in {"M", "L"} and (len(code_files) >= 5 or (delta["precommit_seen"] and len(code_files) >= 1))
     nudge_due = prof.state == "ONLINE_READY" and not gpu_busy and ((inv_nudge >= cooldown_inv and (missed_reads >= 3 or missed_drafts >= 2 or second_eyes_due)) or (delta["precommit_seen"] and second_eyes_due))
@@ -418,6 +460,7 @@ def evaluate_hook_event(
         "invocations_since_notice": inv_since, "invocations_since_nudge": inv_nudge,
         "missed_reads": missed_reads, "missed_drafts": missed_drafts, "ignored_nudges": ignored_nudges,
         "unreviewed_code_files": sorted(code_files)[-32:], "mapped_files": sorted(mapped_files)[-32:],
+        "session_ids": bound_sids, "owned_job_ids": owned_jids,
         "announced_done_jobs": sorted(announced_done)[-32:], "transcript_offset": delta["new_offset"], "updated_at": now,
     })
     return {"injectSteps": steps} if steps else {}
