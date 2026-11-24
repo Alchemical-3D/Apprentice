@@ -18,13 +18,18 @@ from .grounding import (
     _RECALL_CALLSITE_RE, _extract_recall_terms, _is_definition_line, _term_pattern,
     build_verbatim_hunks, parse_structured_response, redact_secrets, verify_grounded_items,
 )
-from .planner import build_execution_plan, discover_changed_files
+from .planner import build_execution_plan, capture_git_diff, discover_changed_files, format_diff_with_real_lines
+from .review_critic import (
+    MAX_DIFF_CAPTURE_BYTES, REVIEW_CRITIC_MAX_OUTPUT_TOKENS, REVIEW_HUNK_PROXIMITY_LINES,
+    TIER_S_REVIEW_MAX_CHANGED_LINES, TIER_S_REVIEW_MAX_DIFF_BYTES,
+    check_tier_diff_ceiling, filter_hunk_proximity as _filter_hunk_proximity, run_gpu_1file_critic,
+)
 from .safety import SafetyFirewallError, detect_text_encoding, env_float, has_untrusted_repo_validators, inspect_path_security, resolve_context_items
 from .sprint import (
     format_conversation_ledger, format_ledger_status_line, get_session_control, get_sprint_manager,
     record_telemetry_event, set_session_control, summarize_goal_metrics,
 )
-from .validators import list_registered_validators, run_builtin_cpu_checks, run_test_distiller, run_user_validators
+from .validators import classify_diff_risk, list_registered_validators, run_builtin_cpu_checks, run_test_distiller, run_user_validators
 
 SYNC_TURN_BUDGET_S = env_float("APPRENTICE_SYNC_BUDGET_S", 65.0, minimum=15.0)
 ASYNC_JOB_BUDGET_S = env_float("APPRENTICE_ASYNC_BUDGET_S", 180.0, minimum=30.0)
@@ -732,12 +737,18 @@ def run_draft(**_kw: Any) -> dict[str, Any]:
     return {"status": "wave_disabled", "capability": "draft.bounded", "active_wave": wave, "required_wave": "3B", "reason": "apprentice_draft is built and activated in Wave 3B."}
 
 
+def _repo_validator_alerts(repo_root: Path) -> list[str]:
+    if not has_untrusted_repo_validators(repo_root):
+        return []
+    return ["[REPO_VALIDATOR_BLOCKED] Ignored untrusted 'validators' in repo .apprentice.json; configure user-owned ~/.config/apprentice/validators.json instead."]
+
+
 def run_review(
     *, repo: str, files: list[str] | None = None, include_git_diff: bool = True, focus: str = "",
     deep: bool = False, async_job: bool = False, api_url: str | None = None,
+    _allow_tier_s_scoped: bool = False, _error_only: bool = False,
 ) -> dict[str, Any]:
-    """Wave 0 deterministic CPU verification: AST/JSON/secrets, real-line git diff, tests, and user validators."""
-    del api_url
+    """Wave 0 CPU verification + Wave 2 hardened 1-file diff GPU critic & CPU/GPU async jobs."""
     wave = get_active_wave()
     for flag, op in ((deep, "deep"), (async_job, "runtime.async_pool")):
         if flag:
@@ -746,40 +757,179 @@ def run_review(
                 return rej  # type: ignore[return-value]
     f_clean = (focus or "").strip()
     f_low = f_clean.lower()
-    if f_low in {"gpu", "critic", "second-eyes", "second_eyes"}:
-        ok, rej = check_allowed("review.gpu", tier="0-GPU", wave=wave)
-        if not ok:
-            return rej  # type: ignore[return-value]
+    wants_gpu_critic = f_low in {"gpu", "critic", "second-eyes", "second_eyes"}
+    if wants_gpu_critic and not is_wave_enabled("2", wave=wave):
+        _, rej = check_allowed("review.gpu_1file", tier="0-GPU", wave=wave)
+        return rej  # type: ignore[return-value]
 
     repo_root = _resolve_repo(repo, files)
     if repo_root is None:
         raise SafetyFirewallError("[MISSING_REPO] `repo` is required for apprentice_review.")
 
-    t0 = time.perf_counter()
-    alerts = (
-        ["[REPO_VALIDATOR_BLOCKED] Ignored untrusted 'validators' in repo .apprentice.json; configure user-owned ~/.config/apprentice/validators.json instead."]
-        if has_untrusted_repo_validators(repo_root) else []
-    )
+    explicit_files = bool(files)
     context_items = resolve_context_items(files or [], repo_root=repo_root, require_exists=True)
     target_paths = [p for p, _ in context_items] or discover_changed_files(repo_root)
-    is_focused_run = f_low in {"tests", "validators"} or f_low.startswith(("tests:", "validators:"))
-    cpu_checks = run_builtin_cpu_checks(repo_root, target_paths, include_git_diff=include_git_diff, include_diff_preview=not is_focused_run)
-    tests_res = run_test_distiller(repo_root, focus=f_clean) if (f_low == "tests" or f_low.startswith("tests:")) else None
-    val_res = run_user_validators(repo_root, target_paths, focus=f_clean) if (f_low == "validators" or f_low.startswith("validators:")) else None
 
-    all_passed = bool(cpu_checks.get("ok")) and (tests_res is None or bool(tests_res.get("ok"))) and (val_res is None or bool(val_res.get("ok")))
-    elapsed_s = round(time.perf_counter() - t0, 4)
-    raw_b = sum((p.stat().st_size for p in target_paths if p.is_file()), 0) + int((tests_res or {}).get("raw_output_bytes") or 0) + sum(int(r.get("raw_output_bytes") or 0) for r in ((val_res or {}).get("results") or []))
-    resp: dict[str, Any] = {
-        "status": "ok", "wave": wave, "tier": "0-GPU", "all_passed": all_passed, "cpu_checks": cpu_checks,
-        **({"tests": tests_res} if tests_res is not None else {}),
-        **({"validators": val_res} if val_res is not None else {}),
-        **({"security_alerts": alerts} if alerts else {}),
+    def _run_cpu_only() -> dict[str, Any]:
+        t0 = time.perf_counter()
+        alerts = _repo_validator_alerts(repo_root)
+        is_focused_run = f_low in {"tests", "validators"} or f_low.startswith(("tests:", "validators:"))
+        cpu_checks = run_builtin_cpu_checks(
+            repo_root, target_paths, include_git_diff=include_git_diff, include_diff_preview=not is_focused_run,
+            scope_diff_to_targets=explicit_files,
+        )
+        tests_res = run_test_distiller(repo_root, focus=f_clean) if (f_low == "tests" or f_low.startswith("tests:")) else None
+        val_res = run_user_validators(repo_root, target_paths, focus=f_clean) if (f_low == "validators" or f_low.startswith("validators:")) else None
+        all_passed = bool(cpu_checks.get("ok")) and (tests_res is None or bool(tests_res.get("ok"))) and (val_res is None or bool(val_res.get("ok")))
+        elapsed_s = round(time.perf_counter() - t0, 4)
+        raw_b = sum((p.stat().st_size for p in target_paths if p.is_file()), 0) + int((tests_res or {}).get("raw_output_bytes") or 0) + sum(int(r.get("raw_output_bytes") or 0) for r in ((val_res or {}).get("results") or []))
+        resp: dict[str, Any] = {
+            "status": "ok", "wave": wave, "tier": "0-GPU", "all_passed": all_passed, "cpu_checks": cpu_checks,
+            **({"tests": tests_res} if tests_res is not None else {}),
+            **({"validators": val_res} if val_res is not None else {}),
+            **({"security_alerts": alerts} if alerts else {}),
+        }
+        quota = _compute_wave0_metrics(raw_b, resp)
+        resp["metrics"] = {"elapsed_s": elapsed_s, "gpu_elapsed_s": 0.0, "raw_input_bytes": raw_b, "wave": wave, "tier": "0-GPU", **quota}
+        _emit_wave0_telemetry("review", mode=(f_low.split(":", 1)[0] or "cpu"), status="ok", elapsed_s=elapsed_s, verified_count=1 if all_passed else 0, quota=quota)
+        return resp
+
+    mgr = get_sprint_manager()
+    if not wants_gpu_critic:
+        if async_job:
+            sub = mgr.submit_cpu("review", _run_cpu_only)
+            return {**sub, "wave": wave, "tier": "0-GPU", "focus": f_low or "cpu"}
+        return _run_cpu_only()
+
+    # Wave 2+ Hardened 1-File Diff-Only GPU Critic (RV-F): ALWAYS run <250ms cpu_checks + scoped diff FIRST!
+    t0 = time.perf_counter()
+    alerts = _repo_validator_alerts(repo_root)
+    cpu_checks = run_builtin_cpu_checks(
+        repo_root, target_paths, include_git_diff=True, include_diff_preview=True, scope_diff_to_targets=explicit_files,
+    )
+
+    def _inline_return(
+        status: str, *, tier: str, gpu_review: dict[str, Any], extra: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        elapsed_s = round(time.perf_counter() - t0, 4)
+        raw_b = sum((p.stat().st_size for p in target_paths if p.is_file()), 0)
+        resp: dict[str, Any] = {
+            "status": status, "wave": wave, "tier": tier, "all_passed": bool(cpu_checks.get("ok")),
+            "cpu_checks": cpu_checks, "gpu_review": gpu_review,
+            **({"security_alerts": alerts} if alerts else {}),
+            **(extra or {}),
+        }
+        quota = _compute_wave0_metrics(raw_b, resp)
+        resp["metrics"] = {"elapsed_s": elapsed_s, "gpu_elapsed_s": 0.0, "raw_input_bytes": raw_b, "wave": wave, "tier": tier, **quota}
+        _emit_wave0_telemetry("review", mode="gpu_1file", status=status, elapsed_s=elapsed_s, verified_count=1 if resp["all_passed"] else 0, quota=quota)
+        return resp
+
+    # 1) Enforce 1-file aperture BEFORE probing GPU (multi-file GPU review is Wave 3A!)
+    if explicit_files and len(target_paths) > 1 and not is_wave_enabled("3A", wave=wave):
+        _, rej_mf = check_allowed("review.gpu", tier="M", wave=wave)
+        return _inline_return(
+            "wave_disabled", tier="0-GPU",
+            gpu_review={"status": "wave_disabled", "reason": "Multi-file GPU diff review requires Wave 3A; pass 1 file in `files`.", "findings": []},
+            extra={k: v for k, v in (rej_mf or {}).items() if k != "status"},
+        )
+
+    # C-2: Capture up to Tier L max (320 KB) pre-triage so Stage-1 skips incur 0 probes while M/L diffs <=160/320KB aren't prematurely truncated!
+    diff_txt = capture_git_diff(repo_root, max_bytes=MAX_DIFF_CAPTURE_BYTES, paths=(target_paths if explicit_files else None))
+    if "\n... [diff truncated at " in diff_txt:
+        return _inline_return(
+            "handoff_to_cloud", tier="0-GPU",
+            gpu_review={"status": "handoff_to_cloud", "reason": "Git diff exceeded 320 KB capture limit and was truncated; inspect natively or narrow file.", "findings": []},
+            extra={"reason": "Git diff truncated; refusing partial diff review."},
+        )
+    diff_secs = format_diff_with_real_lines(diff_txt) if diff_txt.strip() else []
+    if not diff_secs:
+        resp_skip = _inline_return("ok", tier="0-GPU", gpu_review={"status": "skipped", "reason": "no_git_diff_changes", "findings": []})
+        return {**mgr.register_instant_job("review", resp_skip), "wave": wave, "tier": "0-GPU", "focus": "gpu"} if async_job else resp_skip
+
+    if len(diff_secs) > 1 and not is_wave_enabled("3A", wave=wave):
+        _, rej_mf = check_allowed("review.gpu", tier="M", wave=wave)
+        return _inline_return(
+            "wave_disabled", tier="0-GPU",
+            gpu_review={"status": "wave_disabled", "reason": f"Working tree diff spans {len(diff_secs)} files (Wave 2 GPU critic is 1-file only); pass 1 file in `files`.", "changed_files": [s[0] for s in diff_secs], "findings": []},
+            extra={k: v for k, v in (rej_mf or {}).items() if k != "status"},
+        )
+
+    target_rel, sec_lines, sec_bytes = diff_secs[0]
+    target_path = (repo_root / target_rel).resolve(strict=False)
+
+    # 2) Stage-1 0-GPU Risk-Triage (<1 ms): skip GPU on empty/doc/whitespace/comment-only diffs across ALL tiers!
+    is_risky, triage_reason, chg_cnt, chg_lines = classify_diff_risk(target_rel, sec_lines)
+    if not is_risky:
+        resp_tri = _inline_return(
+            "ok", tier="0-GPU",
+            gpu_review={"status": "skipped", "file": target_rel, "reason": f"non_code_diff:{triage_reason}", "changed_lines": chg_cnt, "findings": []},
+        )
+        return {**mgr.register_instant_job("review", resp_tri), "wave": wave, "tier": "0-GPU", "focus": "gpu"} if async_job else resp_tri
+
+    # 3) Backend Discovery + Fail-Closed Tier/VRAM Gate (returns inline cpu_checks + diff -> 0 wasted turns!)
+    prof = discover_backend(api_url=api_url)
+    eff_tier = prof.tier if prof.state == "ONLINE_READY" else "0-GPU"
+    ok_cap, rej_cap = check_allowed("review.gpu_1file", tier=eff_tier, wave=wave, vram_regime=prof.vram_regime)
+    tier_s_eval_ok = (
+        not ok_cap and _allow_tier_s_scoped and prof.state == "ONLINE_READY"
+        and eff_tier == "S" and prof.vram_regime != "degraded_offload"
+        and chg_cnt <= TIER_S_REVIEW_MAX_CHANGED_LINES and sec_bytes <= TIER_S_REVIEW_MAX_DIFF_BYTES
+    )
+    if not ok_cap and not tier_s_eval_ok:
+        rej_d = dict(rej_cap or {"status": "handoff_to_cloud", "capability": "review.gpu_1file"})
+        st_out = str(rej_d.pop("status", "handoff_to_cloud"))
+        return _inline_return(
+            st_out, tier=eff_tier,
+            gpu_review={"status": st_out, "file": target_rel, "reason": rej_d.get("reason", ""), "findings": []},
+            extra={**rej_d, "backend_state": prof.state, "vram_regime": prof.vram_regime},
+        )
+
+    # 4) Enforce exact post-discovery Tier diff byte ceiling (S: 64KB, M: 160KB, L: 320KB) + 1-chunk fit
+    diff_raw_b = len(diff_txt.encode("utf-8", errors="ignore"))
+    ok_diff_b, tier_diff_cap = check_tier_diff_ceiling(prof.tier, diff_raw_b)
+    if not ok_diff_b:
+        msg = f"Diff ({diff_raw_b:,} B) exceeds Tier {prof.tier} review ceiling ({tier_diff_cap:,} B); inspect inline cpu_checks/diff natively."
+        return _inline_return(
+            "handoff_to_cloud", tier=prof.tier,
+            gpu_review={"status": "handoff_to_cloud", "file": target_rel, "reason": msg, "findings": []},
+            extra={"reason": msg, "diff_bytes": diff_raw_b, "tier_diff_cap": tier_diff_cap},
+        )
+
+    plan = build_execution_plan(
+        prof, prompt=f"Review 1-file diff for {target_rel}", context_items=[], repo_root=repo_root,
+        include_git_diff=True, precomputed_diff=diff_txt, deep=False, single_shot=True,
+        max_output_tokens=REVIEW_CRITIC_MAX_OUTPUT_TOKENS, max_chunks=1,
+    )
+    if not plan.allowed:
+        return _inline_return(
+            "handoff_to_cloud", tier=prof.tier,
+            gpu_review={"status": "handoff_to_cloud", "file": target_rel, "reason": plan.handoff_reason or "Diff exceeds 1-chunk single-shot budget.", "findings": []},
+            extra={"reason": plan.handoff_reason or "Diff exceeds 1-chunk single-shot budget."},
+        )
+
+    critic_kw: dict[str, Any] = {
+        "prof": prof, "repo_root": repo_root, "target_path": target_path, "target_rel": target_rel,
+        "diff_lines": sec_lines, "diff_bytes": sec_bytes, "changed_lines": chg_lines,
+        "cpu_checks": cpu_checks, "alerts": alerts, "wave": wave,
+        "sync_budget_s": SYNC_TURN_BUDGET_S, "error_only": _error_only, "chat_fn": chat_completion,
     }
-    quota = _compute_wave0_metrics(raw_b, resp)
-    resp["metrics"] = {"elapsed_s": elapsed_s, "gpu_elapsed_s": 0.0, "raw_input_bytes": raw_b, "wave": wave, "tier": "0-GPU", **quota}
-    _emit_wave0_telemetry("review", mode=(f_low.split(":", 1)[0] or "cpu"), status="ok", elapsed_s=elapsed_s, verified_count=1 if all_passed else 0, quota=quota)
-    return resp
+    if async_job:
+        sub = mgr.submit("review", lambda: run_gpu_1file_critic(**critic_kw, is_async=True, t0=time.perf_counter()), max_slots=1, exclusive=False)
+        return {**sub, "wave": wave, "tier": prof.tier, "focus": "gpu", "file": target_rel}
+
+    gate_wait_s = min(15.0, SYNC_TURN_BUDGET_S * 0.25)
+    acquired, owner = mgr.acquire_gpu_batch(priority=0, is_deep=False, timeout_s=gate_wait_s, slots=1, max_slots=1)
+    if not acquired:
+        return _inline_return(
+            "busy", tier=prof.tier,
+            gpu_review={"status": "busy", "file": target_rel, "owner": owner, "reason": f"Local GPU gate busy ({owner}).", "findings": []},
+            extra={"owner": owner, "reason": f"Local GPU gate busy ({owner}); retry shortly or inspect inline cpu_checks/git_diff."},
+        )
+
+    try:
+        return run_gpu_1file_critic(**critic_kw, is_async=False, t0=t0)
+    finally:
+        mgr.release_gpu_batch(slots=1, is_deep=False)
 
 
 def run_runtime(

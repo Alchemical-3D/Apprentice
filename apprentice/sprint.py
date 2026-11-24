@@ -95,6 +95,7 @@ class SprintManager:
         self._jobs_file_lock = threading.Lock()
         self._jobs: dict[str, SprintJob] = {}
         self._pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="apprentice-sprint")
+        self._cpu_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="apprentice-cpu")
         self._gate_cond = threading.Condition()
         self._gate_owner: str | None = None
         self._active_slots = 0
@@ -421,6 +422,25 @@ class SprintManager:
         self, kind: str, fn: Callable[[], dict[str, Any]], *, max_slots: int = 2, exclusive: bool = False,
     ) -> dict[str, Any]:
         return self.submit_batch([(kind, lambda _w: fn(), exclusive)], max_slots=max_slots)[0]
+
+    def submit_cpu(self, kind: str, fn: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+        """Submit a 0-GPU CPU background job (tests/validators/checks) with 0 GPU slot contention."""
+        jid = f"SPR-{uuid.uuid4().hex[:8]}"
+        jb = SprintJob(job_id=jid, kind=kind, submitted_at=time.time(), future=Future(), status="queued")
+        with self._lock:
+            self._jobs[jid] = jb
+        self._sync_active_jobs_file()
+
+        def _worker() -> None:
+            jb.status = "running"
+            self._sync_active_jobs_file()
+            res = self._run_body(jb, fn)
+            self._sync_active_jobs_file()
+            if jb.future is not None and not jb.future.done():
+                jb.future.set_result(res)
+
+        self._cpu_pool.submit(_worker)
+        return {"status": "submitted", "job_id": jid, "kind": kind, "exclusive": False, "max_slots": 0, "cpu_async": True}
 
     def register_instant_job(self, kind: str, result: dict[str, Any]) -> dict[str, Any]:
         jid = f"SPR-{uuid.uuid4().hex[:8]}"

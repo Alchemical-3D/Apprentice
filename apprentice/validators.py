@@ -43,15 +43,70 @@ def _clean_env(repo_root: Path) -> dict[str, str]:
     return env
 
 
+_DOC_ONLY_SUFFIXES = frozenset({".md", ".mdx", ".txt", ".rst"})
+_HASH_COMMENT_SUFFIXES = frozenset({".py", ".sh", ".bash", ".zsh", ".cfg", ".ini", ".toml", ".yaml", ".yml"})
+_SLASH_COMMENT_SUFFIXES = frozenset({".js", ".ts", ".tsx", ".jsx", ".c", ".cc", ".cpp", ".h", ".hpp", ".go", ".rs", ".java"})
+_ADDED_DIFF_LINE_RE = re.compile(r"^(\d+):\s*\+(.*)$")
+_NUMBERED_DIFF_LINE_RE = re.compile(r"^(\d+):\s?(.*)$")
+
+
+def classify_diff_risk(fname: str, diff_section_lines: list[str]) -> tuple[bool, str, int, set[int]]:
+    """Stage-1 0-GPU Risk-Triage (<1 ms): skip GPU on empty/doc/whitespace/comment diffs & extract changed line anchors."""
+    body = diff_section_lines[1:] if (diff_section_lines and diff_section_lines[0].startswith("=== FILE:")) else list(diff_section_lines)
+    changed_texts: list[str] = []
+    changed_lines: set[int] = set()
+    pending_del = False
+    last_ln: int | None = None
+    for ln in body:
+        if ln.startswith("# @@ "):
+            if pending_del and last_ln is not None:
+                changed_lines.add(last_ln)
+            pending_del = False
+            continue
+        if ln.startswith("-: -"):
+            changed_texts.append(ln[4:])
+            pending_del = True
+            continue
+        if (m_add := _ADDED_DIFF_LINE_RE.match(ln)):
+            ln_no = int(m_add.group(1))
+            changed_lines.add(ln_no)
+            changed_texts.append(m_add.group(2))
+            last_ln, pending_del = ln_no, False
+            continue
+        if (m_num := _NUMBERED_DIFF_LINE_RE.match(ln)):
+            ln_no = int(m_num.group(1))
+            if pending_del:
+                changed_lines.add(ln_no)
+                pending_del = False
+            last_ln = ln_no
+    if pending_del and last_ln is not None:
+        changed_lines.add(last_ln)
+
+    chg_cnt = len(changed_texts)
+    if chg_cnt == 0:
+        return False, "empty_diff", 0, set()
+    suf = Path(fname).suffix.lower()
+    if suf in _DOC_ONLY_SUFFIXES:
+        return False, "doc_only", chg_cnt, changed_lines
+    non_blank = [t.strip() for t in changed_texts if t.strip()]
+    if not non_blank:
+        return False, "whitespace_only", chg_cnt, changed_lines
+    if suf in _HASH_COMMENT_SUFFIXES and all(t.startswith(("#", ";")) if suf in {".ini", ".cfg"} else t.startswith("#") for t in non_blank):
+        return False, "comment_only", chg_cnt, changed_lines
+    if suf in _SLASH_COMMENT_SUFFIXES and all(t.startswith(("//", "/*", "*", "*/")) for t in non_blank):
+        return False, "comment_only", chg_cnt, changed_lines
+    return True, "code_or_config", chg_cnt, changed_lines
+
+
 def run_builtin_cpu_checks(
     repo_root: Path, target_files: list[Path], *, include_git_diff: bool = True,
-    include_diff_preview: bool = True, max_diff_chars: int = 4000,
+    include_diff_preview: bool = True, max_diff_chars: int = 4000, scope_diff_to_targets: bool = False,
 ) -> dict[str, Any]:
     """Run <250 ms AST/JSON/secret checks plus optional real-line `@@ +new @@` git diff summary."""
     base = run_deterministic_review_checks(repo_root, target_files)
     if not include_git_diff:
         return base
-    diff_txt = capture_git_diff(repo_root)
+    diff_txt = capture_git_diff(repo_root, paths=(target_files if (scope_diff_to_targets and target_files) else None))
     if not diff_txt.strip():
         return {**base, "git_diff": {"has_changes": False, "files": [], "added_lines": 0, "removed_lines": 0}}
     sections = format_diff_with_real_lines(diff_txt)

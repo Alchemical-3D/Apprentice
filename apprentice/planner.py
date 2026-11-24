@@ -225,14 +225,28 @@ def discover_changed_files(repo_root: Path, *, max_files: int = 64) -> list[Path
     return out
 
 
-def capture_git_diff(repo_root: Path, *, max_bytes: int | None = None, tier: str | None = None) -> str:
+def capture_git_diff(
+    repo_root: Path, *, max_bytes: int | None = None, tier: str | None = None, paths: list[Path] | None = None,
+) -> str:
     """Capture tier-scaled staged + unstaged git diff (unborn HEAD safe) filtering sensitive/CAD paths."""
     tb = _TIER_REVIEW_BUDGETS.get((tier or "").upper())
     eff_max_b = max_bytes if max_bytes is not None else (tb[2] if tb else 120_000)
     if not (repo_root / ".git").exists():
         return ""
+    forbid = load_forbidden_segments(repo_root)
+    path_args: list[str] = []
+    if paths:
+        r_res = repo_root.resolve(strict=False)
+        rels: list[str] = []
+        for p in paths:
+            p_res = p.resolve(strict=False)
+            if is_path_within(p_res, r_res) and inspect_path_security(p_res, forbidden_segments=forbid) is None:
+                rels.append(p_res.relative_to(r_res).as_posix())
+        if not rels:
+            return ""
+        path_args = ["--", *rels]
     diff = ""
-    for git_args in (["diff", "HEAD"], ["diff", "--cached"], ["diff"]):
+    for git_args in (["diff", "HEAD", *path_args], ["diff", "--cached", *path_args], ["diff", *path_args]):
         try:
             proc = subprocess.run(["git", "--no-optional-locks", "-C", str(repo_root), *git_args], cwd=safe_subprocess_cwd(repo_root), capture_output=True, text=True, timeout=10, check=False)
             if proc.returncode == 0 and proc.stdout.strip():
@@ -241,7 +255,7 @@ def capture_git_diff(repo_root: Path, *, max_bytes: int | None = None, tier: str
             continue
     if not diff:
         return ""
-    forbid, kept, cur, allowed = load_forbidden_segments(repo_root), [], [], True
+    kept, cur, allowed = [], [], True
     for ln in diff.splitlines():
         if ln.startswith("diff --git "):
             if cur and allowed:
