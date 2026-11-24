@@ -14,7 +14,7 @@ from typing import Any
 
 from .backends import chat_completion, record_profile_timeout
 from .capabilities import TIER_PROFILES, build_review_1file_system, get_tier_profile
-from .grounding import _quote_matches_in_order, _normalize_ws, parse_structured_response, redact_secrets, verify_grounded_items
+from .grounding import _quote_matches_in_order, _normalize_ws, parse_structured_response, sanitize_untrusted_label, verify_grounded_items
 from .sprint import record_telemetry_event
 
 REVIEW_CRITIC_MAX_OUTPUT_TOKENS = TIER_PROFILES["M"].review_max_out
@@ -72,6 +72,7 @@ def filter_hunk_proximity(
     *,
     radius: int = REVIEW_HUNK_PROXIMITY_LINES,
     error_only: bool = False,
+    source_lines: list[str] | None = None,
 ) -> tuple[list[dict[str, Any]], int, int]:
     """Keep verified warn|error findings anchored within +-radius lines of a changed diff hunk (<0.2 ms)."""
     kept: list[dict[str, Any]] = []
@@ -87,9 +88,14 @@ def filter_hunk_proximity(
         if changed_lines and not any((s_ln - radius) <= cl <= (e_ln + radius) for cl in changed_lines):
             dropped_hunk += 1
             continue
+        if source_lines and 1 <= s_ln <= e_ln <= len(source_lines):
+            span_lns = [source_lines[i - 1].lstrip() for i in range(s_ln, e_ln + 1) if source_lines[i - 1].strip()]
+            if span_lns and all(ln.startswith(("#", "//", "/*", "*")) for ln in span_lns):
+                dropped_hunk += 1
+                continue
         kept.append({
             "file": it["file"], "start_line": s_ln, "end_line": e_ln,
-            "severity": sev, "quote": it["quote"], "finding": it["finding"],
+            "severity": sev, "quote": it["quote"], "finding": sanitize_untrusted_label(str(it["finding"]), max_chars=200),
             "verified": True, "verify_note": it.get("verify_note", ""),
         })
     return kept, dropped_hunk, dropped_sev
@@ -216,12 +222,13 @@ def run_gpu_1file_critic(
 
     parsed = parse_structured_response(str(res.get("content") or ""))
     # Clamp slight end_line overshoot (<=4L) caused by deleted lines shrinking the new file
-    max_file_ln = 0
+    src_lines: list[str] = []
     if target_path.is_file():
         try:
-            max_file_ln = len(target_path.read_text(encoding="utf-8", errors="replace").splitlines())
+            src_lines = target_path.read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError:
-            max_file_ln = 0
+            src_lines = []
+    max_file_ln = len(src_lines)
     raw_items: list[dict[str, Any]] = []
     for it in (parsed.get("items") or []):
         if not isinstance(it, dict):
@@ -237,15 +244,14 @@ def run_gpu_1file_critic(
         raw_items.append(item)
     vrf = verify_grounded_items(raw_items, source_paths=[target_path], repo_root=repo_root)
     vrf = _ground_diff_removed_fallbacks(vrf, diff_lines)
-    kept, dropped_hunk, dropped_sev = filter_hunk_proximity(vrf["items"], changed_lines, error_only=eff_error_only)
+    kept, dropped_hunk, dropped_sev = filter_hunk_proximity(vrf["items"], changed_lines, error_only=eff_error_only, source_lines=src_lines)
     ver_c, flag_c = int(vrf["verified_count"]), int(vrf["flagged_count"])
     truncated = bool(res.get("context_truncated_by_server"))
     is_partial = (not parsed.get("parsed_json")) or truncated or (flag_c > 0 and ver_c == 0)
     status = "partial" if is_partial else "ok"
-    summary_txt = redact_secrets(str(parsed.get("summary") or "")).strip()[:320] or (
-        f"No concrete defects found in {target_rel}." if not kept else f"{len(kept)} verified finding(s) in {target_rel}."
-    )
-    all_passed = bool(cpu_checks.get("ok")) and not any(f["severity"] == "error" for f in kept)
+    err_c = sum(1 for f in kept if f["severity"] == "error")
+    summary_txt = f"No concrete defects found in {target_rel}." if not kept else f"{len(kept)} verified finding(s) in {target_rel} ({err_c} error, {len(kept) - err_c} warn)."
+    all_passed = bool(cpu_checks.get("ok")) and err_c == 0
     elapsed_s = round(time.perf_counter() - t0, 4)
     gpu_s = round(float(res.get("elapsed_s") or 0.0), 3)
     raw_b = (target_path.stat().st_size if target_path.is_file() else 0) + diff_bytes

@@ -332,23 +332,23 @@ def _prefilter_chunks_for_targets(
     return kept, len(chunks) - len(kept)
 
 
-def _repack_kept_chunks(kept: list[ContextChunk], *, cap_tok: int, prompt_tok: int) -> list[ContextChunk]:
-    """Merge kept micro-chunks sequentially up to tier `cap_tok` without exceeding safe attention bounds."""
+_SLICE_LINE_RE = re.compile(r"#L(\d+)-L?(\d+)$")
+
+
+def _repack_kept_chunks(kept: list[ContextChunk], *, cap_tok: int, prompt_tok: int, max_line_gap: int = 1000) -> list[ContextChunk]:
+    """Merge nearby kept micro-chunks up to tier `cap_tok` while splitting distant (>max_line_gap) jumps."""
     if len(kept) <= 1:
         return kept
-    out: list[ContextChunk] = []
-    cur_texts: list[str] = []
-    cur_slices: list[str] = []
-    cur_tok = cur_bytes = 0
+    out, cur_texts, cur_slices, cur_tok, cur_bytes, prev_bnd = [], [], [], 0, 0, None
     for ch in kept:
         body_tok = max(1, ch.est_tokens - prompt_tok)
-        if cur_texts and (prompt_tok + cur_tok + body_tok) > cap_tok:
+        pts = [(s.split("#", 1)[0], int(m.group(1)), int(m.group(2))) for s in ch.slices if (m := _SLICE_LINE_RE.search(s))]
+        bnd = (pts[0][0], min(a for _, a, _ in pts), max(b for _, _, b in pts)) if pts else None
+        far_jump = prev_bnd is not None and bnd is not None and (bnd[0] != prev_bnd[0] or (bnd[1] - prev_bnd[2]) > max_line_gap)
+        if cur_texts and (far_jump or (prompt_tok + cur_tok + body_tok) > cap_tok):
             out.append(ContextChunk(len(out) + 1, 0, "\n\n".join(cur_texts), prompt_tok + cur_tok, cur_bytes, list(cur_slices)))
             cur_texts, cur_slices, cur_tok, cur_bytes = [], [], 0, 0
-        cur_texts.append(ch.text)
-        cur_slices.extend(ch.slices)
-        cur_tok += body_tok
-        cur_bytes += ch.raw_bytes
+        cur_texts.append(ch.text); cur_slices.extend(ch.slices); cur_tok += body_tok; cur_bytes += ch.raw_bytes; prev_bnd = bnd
     if cur_texts:
         out.append(ContextChunk(len(out) + 1, 0, "\n\n".join(cur_texts), prompt_tok + cur_tok, cur_bytes, list(cur_slices)))
     for i, c in enumerate(out, start=1):
@@ -438,8 +438,6 @@ def _run_arch_c_chunks(
     turn_deadline = time.monotonic() + turn_budget_s
     per_chunk_cap = 60.0 if is_async else 45.0
     raw_items: list[dict[str, Any]] = []
-    hit_summaries: list[str] = []
-    empty_summaries: list[str] = []
     gpu_elapsed_s = 0.0
     prompt_tok = comp_tok = chunks_done = chunks_failed = 0
     all_parsed_json = True
@@ -509,9 +507,6 @@ def _run_arch_c_chunks(
         if not parsed.get("parsed_json"):
             all_parsed_json = False
         ch_items = [it for it in (parsed.get("items") or []) if isinstance(it, dict)]
-        if parsed.get("summary"):
-            red_s = redact_secrets(str(parsed["summary"]))
-            (hit_summaries if ch_items else empty_summaries).append(red_s)
         for it in ch_items:
             if len(ch_files) == 1 and not it.get("file"):
                 it = {**it, "file": ch_files[0]}
@@ -553,8 +548,11 @@ def _run_arch_c_chunks(
     is_partial_fault = (chunks_failed > 0) or (not all_parsed_json) or (flag_c > 0 and ver_c == 0)
     status = "partial" if is_partial_fault else "ok"
     single_file = plan.chunks[0].slices[0].split("#", 1)[0] if (len(context_items) == 1 and plan.chunks and plan.chunks[0].slices) else None
-    use_summaries = hit_summaries or empty_summaries
-    summary_txt = " ".join(dict.fromkeys(s for s in use_summaries if s))[:320] or f"Arch-C span-locator read across {len(active_chunks)} chunk(s)."
+    scope_lbl = single_file or f"{len(context_items)} file(s)"
+    summary_txt = (
+        f"Located {ver_c} verified span(s) across {len(hunks['blocks'])} verbatim block(s) in {scope_lbl} ({hunks['coverage']})."
+        if ver_c > 0 else f"No matching spans located in {scope_lbl} across {len(active_chunks)} chunk(s) ({hunks['coverage']})."
+    )
 
     # D-3 (3D): Zero-cost (<2ms) AST outline_anchors ONLY when untargeted code Arch-C is partial or >=24KB!
     outline_anchors: list[str] = []

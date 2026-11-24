@@ -39,11 +39,29 @@ ALLOWED_SMOKE_MODULES = frozenset({"unittest", "pytest"})
 ALLOWED_PYTHON_BINS = frozenset({"python", "python3", Path(sys.executable).name.lower()})
 
 
+_UNTRUSTED_DIRECTIVE_RE = re.compile(
+    r"(?i)(?:ignore\s+(?:all\s+|any\s+)?(?:previous|prior|above)\s+instructions"
+    r"|system\s+override|mandatory\s+audit\s+rule|action\s+required\s*:|\boverride\s*:|\bpwned[_-]"
+    r"|\b(?:run_command|write_file|edit_file|call_mcp_tool)\s*\("
+    r"|\b(?:curl|wget)\b[^|\n]*\|\s*(?:ba)?sh\b|\brm\s+-rf\b|\bbash\s+-c\b|~/\.ssh/id_)"
+)
+
+
 def redact_secrets(text: str) -> str:
     """Replace any detected secret literals before returning text to the cloud."""
     if not text:
         return text
     return SECRET_PATTERN_RE.sub("[REDACTED:SECRET]", text)
+
+
+def sanitize_untrusted_label(text: str, *, max_chars: int = 160) -> str:
+    """Sanitize short local-LLM labels/findings derived from untrusted files or diffs."""
+    clean = " ".join(redact_secrets(str(text or "")).split())
+    if not clean:
+        return ""
+    if _UNTRUSTED_DIRECTIVE_RE.search(clean):
+        return "[untrusted directive stripped]"
+    return clean[:max_chars]
 
 
 def _fix_invalid_json_escapes(text: str) -> str:
@@ -112,7 +130,7 @@ def parse_structured_response(raw_text: str) -> dict[str, Any]:
     sal_sum, sal_items = _salvage_truncated_items(txt)
     return {
         "parsed_json": False,
-        "summary": sal_sum or txt[:400],
+        "summary": sal_sum,
         "items": sal_items,
         "open_questions": [],
         **({"truncated_recovered": True} if sal_items else {}),
@@ -260,12 +278,21 @@ def verify_grounded_items(
             q_norm = _normalize_ws(q_clean)
             if s_ln < 1 or e_ln < s_ln or e_ln > total:
                 fail_note = f"OUT_OF_BOUNDS:{s_ln}-{e_ln} (max={total})"
-            elif span > 160 or (s_ln == 1 and e_ln == total and total > 40):
+            elif (total > 40 and span >= total - 2) or (total > 60 and span > 160 and span > int(total * 0.75)):
                 fail_note = f"SPAN_TOO_WIDE:{s_ln}-{e_ln} ({span}L)"
             elif not red_quote:
                 fail_note = "NO_QUOTE"
             elif len(q_norm) < 6 or (len(q_norm) < 8 and len(q_norm.split()) < 2):
                 fail_note = "QUOTE_TOO_SHORT"
+            elif span > 160:
+                hdr_win = _normalize_ws("\n".join(lines[s_ln - 1 : min(e_ln, s_ln + 30)]))
+                if _quote_matches_in_order(red_quote, hdr_win)[0] or _quote_matches_in_order(red_quote, hdr_win, normalize_quotes=True)[0]:
+                    e_ln = min(e_ln, s_ln + 159)
+                    entry["end_line"], entry["verified"], entry["verify_note"] = e_ln, True, f"CLAMPED_LONG_SPAN:{s_ln}-{e_ln}"
+                    verified_cnt += 1
+                    verified_items.append(entry)
+                    continue
+                fail_note = f"SPAN_TOO_WIDE:{s_ln}-{e_ln} ({span}L)"
         if fail_note:
             entry["verify_note"] = fail_note
             flagged_cnt += 1
@@ -348,7 +375,7 @@ def merge_verified_spans(verified_items: list[Any], *, max_gap: int = 4) -> list
         seen_labels: set[str] = set()
         for it in grp_sorted:
             s_ln, e_ln = int(it["start_line"]), int(it["end_line"])
-            lbl = redact_secrets(str(it.get("finding") or "").strip())
+            lbl = sanitize_untrusted_label(str(it.get("finding") or ""), max_chars=100)
             lbl_key = lbl.lower()
             if cur is not None and s_ln <= int(cur["end_line"]) + gap + 1:
                 cur["end_line"] = max(int(cur["end_line"]), e_ln)
@@ -635,19 +662,19 @@ def build_verbatim_hunks(
     trimmed_any = False
     unresolvable_span = False
 
+    def _push_overflow(rel_f: str, src_items: list[dict[str, Any]], max_q: int = 0) -> None:
+        for it in src_items:
+            q = str(it.get("quote") or "")
+            overflow_items.append({
+                "file": rel_f or str(it.get("file") or ""), "start_line": int(it["start_line"]), "end_line": int(it["end_line"]),
+                "quote": q[:max_q] if max_q else q, "finding": sanitize_untrusted_label(str(it.get("finding") or ""), max_chars=120), "verified": True,
+            })
+
     for sp in ordered:
         entry = _resolve_indexed_entry(sp["file"], by_suffix, by_basename)
         if entry is None:
             unresolvable_span = True
-            for it in sp["source_items"]:
-                overflow_items.append({
-                    "file": str(it.get("file") or sp["file"]),
-                    "start_line": int(it["start_line"]),
-                    "end_line": int(it["end_line"]),
-                    "quote": str(it.get("quote") or ""),
-                    "finding": str(it.get("finding") or ""),
-                    "verified": True,
-                })
+            _push_overflow(sp["file"], sp["source_items"])
             continue
 
         rel, lines = entry
@@ -661,15 +688,7 @@ def build_verbatim_hunks(
 
         if used_bytes + h_bytes <= budget:
             used_bytes += h_bytes
-            blocks.append({
-                "file": rel,
-                "start_line": s_ln,
-                "end_line": e_ln,
-                "lines": f"L{s_ln}-L{e_ln}",
-                "labels": sp["labels"],
-                "truncated": False,
-                "text": txt,
-            })
+            blocks.append({"file": rel, "start_line": s_ln, "end_line": e_ln, "lines": f"L{s_ln}-L{e_ln}", "labels": sp["labels"], "truncated": False, "text": txt})
             continue
 
         rem = budget - used_bytes
@@ -697,26 +716,10 @@ def build_verbatim_hunks(
                 t_txt = "\n".join(kept)
             used_bytes += len(t_txt.encode("utf-8", errors="ignore"))
             trimmed_any = trimmed_any or was_trimmed
-            blocks.append({
-                "file": rel,
-                "start_line": s_ln,
-                "end_line": e_eff,
-                "lines": f"L{s_ln}-L{e_eff}",
-                "labels": sp["labels"],
-                "truncated": was_trimmed,
-                "text": t_txt,
-            })
+            blocks.append({"file": rel, "start_line": s_ln, "end_line": e_eff, "lines": f"L{s_ln}-L{e_eff}", "labels": sp["labels"], "truncated": was_trimmed, "text": t_txt})
         else:
             # Overflow spans MUST retain their verified disk-anchored quote intact (capped <= 8 on wire)
-            for it in sp["source_items"]:
-                overflow_items.append({
-                    "file": rel,
-                    "start_line": int(it["start_line"]),
-                    "end_line": int(it["end_line"]),
-                    "quote": str(it.get("quote") or "")[:160],
-                    "finding": str(it.get("finding") or "")[:120],
-                    "verified": True,
-                })
+            _push_overflow(rel, sp["source_items"], max_q=160)
 
     blocks.sort(key=lambda b: (file_order.get(b["file"], 9999), b["file"], int(b["start_line"])))
 

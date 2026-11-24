@@ -328,8 +328,10 @@ class TestWave1Brick1DSurfaceAndLocks(unittest.TestCase):
              mock.patch("apprentice.core.chat_completion", side_effect=_fake_chat):
             r = run_read(task="Summarize what this file calculates", mode="answer", files=["multi_sum.py"], repo=str(self.repo))
             self.assertEqual(r["status"], "ok")
-            self.assertIn("Found real target_real", r["summary"])
+            self.assertIn("verified span", r["summary"])
+            self.assertIn("multi_sum.py", r["summary"])
             self.assertNotIn("NOT PRESENT", r["summary"])
+            self.assertTrue(any("def target_real" in b["text"] for b in r["blocks"]))
 
 
 if __name__ == "__main__":

@@ -24,6 +24,7 @@ class TestSafetyFirewalls(unittest.TestCase):
         self.assertEqual(validate_loopback_url("http://[::1]:8080/v1"), "http://[::1]:8080/v1")
         for bad in (
             "https://127.0.0.1:1234/v1",
+            "http://0.0.0.0:1234/v1",
             "http://192.168.1.50:1234/v1",
             "http://example.com/v1",
             "http://user:pass@127.0.0.1:1234/v1",
