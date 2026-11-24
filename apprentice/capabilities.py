@@ -47,7 +47,7 @@ CAPABILITY_MATRIX: dict[str, dict[str, Any]] = {
     "deep":                {"min_wave": "4",  "tiers": LARGE_ONLY_TIERS,  "gpu": True},
 }
 
-_DEGRADED_BLOCKED_OPS = frozenset({"read.answer", "read.tasks", "review.gpu", "draft.bounded", "draft.large", "deep"})
+_DEGRADED_BLOCKED_OPS = frozenset({"read.answer", "read.async", "read.tasks", "review.gpu_1file", "review.gpu", "draft.bounded", "draft.large", "deep"})
 MIN_READ_FLOOR_BYTES = 4096
 
 

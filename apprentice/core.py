@@ -27,6 +27,7 @@ from .sprint import (
 from .validators import list_registered_validators, run_builtin_cpu_checks, run_test_distiller, run_user_validators
 
 SYNC_TURN_BUDGET_S = env_float("APPRENTICE_SYNC_BUDGET_S", 65.0, minimum=15.0)
+ASYNC_JOB_BUDGET_S = env_float("APPRENTICE_ASYNC_BUDGET_S", 180.0, minimum=30.0)
 ARCH_C_MAX_OUTPUT_TOKENS = 1536
 
 ARCH_C_SYSTEM = (
@@ -314,101 +315,17 @@ def _prefilter_chunks_for_targets(chunks: list[Any], task: str, exclude_files: l
     return kept, len(chunks) - len(kept)
 
 
-def _execute_wave1_arch_c_read(
-    *, task: str, context_items: list[tuple[Path, tuple[int, int] | None]], repo_root: Path | None,
-    wave: str, api_url: str | None, routed_from: str | None, route_reason: str,
+def _run_arch_c_chunks(
+    *, prof: Any, plan: Any, task: str, context_items: list[tuple[Path, tuple[int, int] | None]],
+    repo_root: Path | None, wave: str, cache_key: str | None, routed_from: str | None,
+    route_reason: str, turn_budget_s: float, is_async: bool, t0: float,
 ) -> dict[str, Any]:
-    """Wave 1 Single-File Architecture C Span-Locator Read with closed-loop grounding and fail-safe guards."""
-    t0 = time.perf_counter()
-    # Strict Wave-1 single-file aperture: multi-file GPU remains Wave 3A (`0 ms`, `0` backend probes!)
-    if len(context_items) > 1 and not is_wave_enabled("3A", wave=wave):
-        _, rej_mf = check_allowed("read.multi_file_gpu", tier="M", wave=wave)
-        return {
-            **(rej_mf or {"status": "wave_disabled", "capability": "read.multi_file_gpu", "active_wave": wave, "required_wave": "3A"}),
-            "reason": (
-                f"Capability 'read.multi_file_gpu' requires Wave 3A (active: Wave {wave}). "
-                "Use Wave 0 mode='extract'|'outline'|'slice' for multi-file batches, or pass 1 file per mode='answer' call."
-            ),
-        }
-
-    prof = discover_backend(api_url=api_url)
-    eff_tier = prof.tier if prof.state == "ONLINE_READY" else "0-GPU"
-    if prof.state != "ONLINE_READY" or prof.vram_regime == "degraded_offload":
-        if routed_from == "auto":
-            fb_reason = (
-                "fallback_degraded_offload"
-                if (prof.state == "ONLINE_READY" and prof.vram_regime == "degraded_offload")
-                else f"fallback_backend_{prof.state.lower()}"
-            )
-            fb_key = _read_cache_key(wave, "extract", task, context_items, repo_root, backend_key=f"{prof.state}:{prof.vram_regime}:0-GPU")
-            if (fb_hit := _cache_get(fb_key)) is not None:
-                fb_hit["cached"] = True
-                if isinstance(fb_hit.get("metrics"), dict):
-                    fb_hit["metrics"].update({"elapsed_s": 0.0, "gpu_elapsed_s": 0.0, "cached": True})
-                return fb_hit
-            fb_resp = _execute_wave0_read(eff_mode="extract", task=task, context_items=context_items, repo_root=repo_root)
-            fb_resp.update({
-                "routed_from": "auto", "fallback_from": "answer", "route_reason": fb_reason,
-                "backend_state": prof.state, "vram_regime": prof.vram_regime,
-            })
-            if fb_resp.get("status") == "ok":
-                _cache_put(fb_key, fb_resp)
-            return fb_resp
-        _, rej = check_allowed("read.answer", tier=eff_tier, wave=wave, vram_regime=prof.vram_regime)
-        return {
-            **(rej or {"status": "handoff_to_cloud", "capability": "read.answer", "active_wave": wave}),
-            "mode": "answer", "backend_state": prof.state, "vram_regime": prof.vram_regime,
-        }
-
-    ok_ans, rej_ans = check_allowed("read.answer", tier=prof.tier, wave=wave, vram_regime=prof.vram_regime)
-    if not ok_ans:
-        return rej_ans  # type: ignore[return-value]
-    if len(context_items) > 1:
-        ok_mf, rej_mf = check_allowed("read.multi_file_gpu", tier=prof.tier, wave=wave, vram_regime=prof.vram_regime)
-        if not ok_mf:
-            return rej_mf  # type: ignore[return-value]
-
-    bkey = f"ONLINE:{prof.tier}:{prof.model_id}:{prof.context_length}"
-    cache_key = _read_cache_key(wave, "answer", task, context_items, repo_root, backend_key=bkey)
-    if (cached := _cache_get(cache_key)) is not None:
-        cached["cached"] = True
-        if routed_from:
-            cached["routed_from"] = routed_from
-            cached["route_reason"] = route_reason
-        if isinstance(cached.get("metrics"), dict):
-            cached["metrics"].update({"elapsed_s": 0.0, "gpu_elapsed_s": 0.0, "cached": True})
-        return cached
-
-    max_ch = 1 if prof.tier == "S" else 32
-    plan = build_execution_plan(
-        prof, prompt=task, context_items=context_items, repo_root=repo_root,
-        include_git_diff=False, deep=False, max_output_tokens=ARCH_C_MAX_OUTPUT_TOKENS, max_chunks=max_ch,
-    )
-    if not plan.allowed:
-        return {
-            "status": "handoff_to_cloud", "mode": "answer", "wave": wave, "tier": prof.tier,
-            "reason": plan.handoff_reason or "Payload exceeds local execution plan bounds.",
-            **({"chunks_needed": len(plan.chunks), "max_chunks": max_ch} if plan.chunks else {}),
-        }
-
-    mgr = get_sprint_manager()
-    gate_wait_s = min(15.0, SYNC_TURN_BUDGET_S * 0.25)
-    acquired, owner = mgr.acquire_gpu_batch(priority=0, is_deep=False, timeout_s=gate_wait_s, slots=1, max_slots=1)
-    if not acquired:
-        record_telemetry_event({
-            "tool": "read", "mode": "answer", "status": "busy", "wave": wave, "tier": prof.tier,
-            "model_id": prof.model_id, "deep": False, "elapsed_s": round(time.perf_counter() - t0, 4),
-            "gpu_elapsed_s": 0.0, "route_reason": route_reason,
-        })
-        return {
-            "status": "busy", "mode": "answer", "wave": wave, "tier": prof.tier, "owner": owner,
-            "reason": f"Local GPU gate busy ({owner}); retry shortly or read natively.",
-        }
-
+    """Execute planned Arch-C chunks (caller owns GPU gate), verify grounding, and build verbatim hunks."""
     exclude_names = [s.split("#", 1)[0] for ch in plan.chunks for s in ch.slices] + [p.name for p, _ in context_items]
     active_chunks, chunks_prefiltered = _prefilter_chunks_for_targets(list(plan.chunks), task, exclude_names)
 
-    turn_deadline = time.monotonic() + SYNC_TURN_BUDGET_S
+    turn_deadline = time.monotonic() + turn_budget_s
+    per_chunk_cap = 60.0 if is_async else 45.0
     raw_items: list[dict[str, Any]] = []
     hit_summaries: list[str] = []
     empty_summaries: list[str] = []
@@ -417,57 +334,54 @@ def _execute_wave1_arch_c_read(
     all_parsed_json = True
     last_err = ""
     had_timeout = False
-    try:
-        for idx, ch in enumerate(active_chunks):
-            rem_s = turn_deadline - time.monotonic()
-            if idx > 0 and rem_s < 8.0:
-                chunks_failed += len(active_chunks) - idx
-                last_err = f"Sync turn budget ({SYNC_TURN_BUDGET_S:.0f}s) reached after {idx}/{len(active_chunks)} chunk(s)."
+    for idx, ch in enumerate(active_chunks):
+        rem_s = turn_deadline - time.monotonic()
+        if idx > 0 and rem_s < 8.0:
+            chunks_failed += len(active_chunks) - idx
+            last_err = f"{'Async' if is_async else 'Sync'} budget ({turn_budget_s:.0f}s) reached after {idx}/{len(active_chunks)} chunk(s)."
+            break
+        ch_files = sorted({s.split("#", 1)[0] for s in ch.slices}) or [context_items[0][0].name]
+        req_t = _chunk_required_targets(task, ch.text, ch_files)
+        t_line = f"\nRequired targets present in this chunk: {', '.join(req_t)}" if req_t else ""
+        user_p = f"Task: {task}{t_line}\n\nContext:\n{ch.text}"
+        ch_t0 = time.perf_counter()
+        try:
+            res = chat_completion(
+                prof, system_prompt=ARCH_C_SYSTEM, user_prompt=user_p, max_tokens=ARCH_C_MAX_OUTPUT_TOKENS,
+                deep=False, temperature=0.1, timeout_s=max(12.0, min(per_chunk_cap, rem_s)), workers=1,
+                response_format=_build_arch_c_schema(ch_files),
+            )
+        except RuntimeError as exc:
+            ch_dt = round(time.perf_counter() - ch_t0, 3)
+            gpu_elapsed_s += ch_dt
+            err_s = str(exc)
+            last_err = err_s[:240]
+            chunks_failed += 1
+            if "timed out" in err_s.lower() or "timeout" in err_s.lower():
+                had_timeout = True
+                record_profile_timeout(prof, prompt_tokens=ch.est_tokens, elapsed_s=ch_dt, workers=1)
+            if "connection failed" in err_s.lower() and not had_timeout:
+                chunks_failed += max(0, len(active_chunks) - idx - 1)
                 break
-            ch_files = sorted({s.split("#", 1)[0] for s in ch.slices}) or [context_items[0][0].name]
-            req_t = _chunk_required_targets(task, ch.text, ch_files)
-            t_line = f"\nRequired targets present in this chunk: {', '.join(req_t)}" if req_t else ""
-            user_p = f"Task: {task}{t_line}\n\nContext:\n{ch.text}"
-            ch_t0 = time.perf_counter()
-            try:
-                res = chat_completion(
-                    prof, system_prompt=ARCH_C_SYSTEM, user_prompt=user_p, max_tokens=ARCH_C_MAX_OUTPUT_TOKENS,
-                    deep=False, temperature=0.1, timeout_s=max(12.0, min(45.0, rem_s)), workers=1,
-                    response_format=_build_arch_c_schema(ch_files),
-                )
-            except RuntimeError as exc:
-                ch_dt = round(time.perf_counter() - ch_t0, 3)
-                gpu_elapsed_s += ch_dt
-                err_s = str(exc)
-                last_err = err_s[:240]
-                chunks_failed += 1
-                if "timed out" in err_s.lower() or "timeout" in err_s.lower():
-                    had_timeout = True
-                    record_profile_timeout(prof, prompt_tokens=ch.est_tokens, elapsed_s=ch_dt, workers=1)
-                if "connection failed" in err_s.lower() and not had_timeout:
-                    chunks_failed += max(0, len(active_chunks) - idx - 1)
-                    break
-                continue
+            continue
 
-            chunks_done += 1
-            gpu_elapsed_s += float(res.get("elapsed_s") or 0.0)
-            prompt_tok += int(res.get("prompt_tokens") or 0)
-            comp_tok += int(res.get("completion_tokens") or 0)
-            if res.get("context_truncated_by_server"):
-                chunks_failed += 1
-            parsed = parse_structured_response(str(res.get("content") or ""))
-            if not parsed.get("parsed_json"):
-                all_parsed_json = False
-            ch_items = [it for it in (parsed.get("items") or []) if isinstance(it, dict)]
-            if parsed.get("summary"):
-                red_s = redact_secrets(str(parsed["summary"]))
-                (hit_summaries if ch_items else empty_summaries).append(red_s)
-            for it in ch_items:
-                if len(ch_files) == 1 and not it.get("file"):
-                    it = {**it, "file": ch_files[0]}
-                raw_items.append(it)
-    finally:
-        mgr.release_gpu_batch(slots=1, is_deep=False)
+        chunks_done += 1
+        gpu_elapsed_s += float(res.get("elapsed_s") or 0.0)
+        prompt_tok += int(res.get("prompt_tokens") or 0)
+        comp_tok += int(res.get("completion_tokens") or 0)
+        if res.get("context_truncated_by_server"):
+            chunks_failed += 1
+        parsed = parse_structured_response(str(res.get("content") or ""))
+        if not parsed.get("parsed_json"):
+            all_parsed_json = False
+        ch_items = [it for it in (parsed.get("items") or []) if isinstance(it, dict)]
+        if parsed.get("summary"):
+            red_s = redact_secrets(str(parsed["summary"]))
+            (hit_summaries if ch_items else empty_summaries).append(red_s)
+        for it in ch_items:
+            if len(ch_files) == 1 and not it.get("file"):
+                it = {**it, "file": ch_files[0]}
+            raw_items.append(it)
 
     elapsed_s = round(time.perf_counter() - t0, 4)
     gpu_elapsed_s = round(gpu_elapsed_s, 3)
@@ -476,7 +390,7 @@ def _execute_wave1_arch_c_read(
         record_telemetry_event({
             "tool": "read", "mode": "answer", "status": st_fail, "wave": wave, "tier": prof.tier,
             "model_id": prof.model_id, "deep": False, "elapsed_s": elapsed_s, "gpu_elapsed_s": gpu_elapsed_s,
-            "route_reason": route_reason,
+            "route_reason": route_reason, **({"async_job": True} if is_async else {}),
         })
         return {
             "status": st_fail, "mode": "answer", "wave": wave, "tier": prof.tier, "model_id": prof.model_id,
@@ -530,6 +444,7 @@ def _execute_wave1_arch_c_read(
         "prompt_tokens": prompt_tok, "completion_tokens": comp_tok, "chunks": len(active_chunks),
         "chunks_done": chunks_done, "chunks_failed": chunks_failed,
         **({"chunks_prefiltered": chunks_prefiltered} if chunks_prefiltered else {}),
+        **({"async_job": True} if is_async else {}),
         "mode": "answer", "wave": wave, "tier": prof.tier, **quota,
     }
     record_telemetry_event({
@@ -538,6 +453,7 @@ def _execute_wave1_arch_c_read(
         "verified_count": ver_c, "flagged_count": flag_c, "coverage": hunks["coverage"],
         "partial_reasons": hunks["partial_reasons"], "missed_task_terms_count": len(hunks["missed_task_terms"]),
         "route_reason": route_reason, **({"routed_from": routed_from} if routed_from else {}),
+        **({"async_job": True} if is_async else {}),
         "net_tokens_saved": int(quota.get("net_tokens_saved") or 0),
         "weighted_tokens_saved": int(quota.get("weighted_tokens_saved") or 0),
         "native_baseline_tokens": int(quota.get("native_baseline_tokens") or 0),
@@ -547,18 +463,144 @@ def _execute_wave1_arch_c_read(
     return resp
 
 
+def _execute_wave1_arch_c_read(
+    *, task: str, context_items: list[tuple[Path, tuple[int, int] | None]], repo_root: Path | None,
+    wave: str, api_url: str | None, routed_from: str | None, route_reason: str, async_job: bool = False,
+) -> dict[str, Any]:
+    """Wave 1/2 Single-File Architecture C Span-Locator Read (sync or Wave 2 1-slot async)."""
+    t0 = time.perf_counter()
+    # Strict Wave-1/2 single-file aperture: multi-file GPU remains Wave 3A (`0 ms`, `0` backend probes!)
+    if len(context_items) > 1 and not is_wave_enabled("3A", wave=wave):
+        _, rej_mf = check_allowed("read.multi_file_gpu", tier="M", wave=wave)
+        return {
+            **(rej_mf or {"status": "wave_disabled", "capability": "read.multi_file_gpu", "active_wave": wave, "required_wave": "3A"}),
+            "reason": (
+                f"Capability 'read.multi_file_gpu' requires Wave 3A (active: Wave {wave}). "
+                "Use Wave 0 mode='extract'|'outline'|'slice' for multi-file batches, or pass 1 file per mode='answer' call."
+            ),
+        }
+
+    mgr = get_sprint_manager()
+    prof = discover_backend(api_url=api_url)
+    eff_tier = prof.tier if prof.state == "ONLINE_READY" else "0-GPU"
+    if prof.state != "ONLINE_READY" or prof.vram_regime == "degraded_offload":
+        if routed_from == "auto":
+            fb_reason = (
+                "fallback_degraded_offload"
+                if (prof.state == "ONLINE_READY" and prof.vram_regime == "degraded_offload")
+                else f"fallback_backend_{prof.state.lower()}"
+            )
+            fb_key = _read_cache_key(wave, "extract", task, context_items, repo_root, backend_key=f"{prof.state}:{prof.vram_regime}:0-GPU")
+            if (fb_hit := _cache_get(fb_key)) is not None:
+                fb_hit["cached"] = True
+                if isinstance(fb_hit.get("metrics"), dict):
+                    fb_hit["metrics"].update({"elapsed_s": 0.0, "gpu_elapsed_s": 0.0, "cached": True})
+                fb_resp = fb_hit
+            else:
+                fb_resp = _execute_wave0_read(eff_mode="extract", task=task, context_items=context_items, repo_root=repo_root)
+                fb_resp.update({
+                    "routed_from": "auto", "fallback_from": "answer", "route_reason": fb_reason,
+                    "backend_state": prof.state, "vram_regime": prof.vram_regime,
+                })
+                if fb_resp.get("status") == "ok":
+                    _cache_put(fb_key, fb_resp)
+            if async_job:
+                return {**mgr.register_instant_job("read", fb_resp), "wave": wave, "mode": "extract", "routed_from": "auto", "fallback_from": "answer"}
+            return fb_resp
+        _, rej = check_allowed("read.answer", tier=eff_tier, wave=wave, vram_regime=prof.vram_regime)
+        return {
+            **(rej or {"status": "handoff_to_cloud", "capability": "read.answer", "active_wave": wave}),
+            "mode": "answer", "backend_state": prof.state, "vram_regime": prof.vram_regime,
+        }
+
+    ok_ans, rej_ans = check_allowed("read.answer", tier=prof.tier, wave=wave, vram_regime=prof.vram_regime)
+    if not ok_ans:
+        return rej_ans  # type: ignore[return-value]
+    if async_job:
+        ok_as, rej_as = check_allowed("read.async", tier=prof.tier, wave=wave, vram_regime=prof.vram_regime)
+        if not ok_as:
+            return rej_as  # type: ignore[return-value]
+    if len(context_items) > 1:
+        ok_mf, rej_mf = check_allowed("read.multi_file_gpu", tier=prof.tier, wave=wave, vram_regime=prof.vram_regime)
+        if not ok_mf:
+            return rej_mf  # type: ignore[return-value]
+
+    bkey = f"ONLINE:{prof.tier}:{prof.model_id}:{prof.context_length}"
+    cache_key = _read_cache_key(wave, "answer", task, context_items, repo_root, backend_key=bkey)
+    if (cached := _cache_get(cache_key)) is not None:
+        cached["cached"] = True
+        if routed_from:
+            cached["routed_from"] = routed_from
+            cached["route_reason"] = route_reason
+        if isinstance(cached.get("metrics"), dict):
+            cached["metrics"].update({"elapsed_s": 0.0, "gpu_elapsed_s": 0.0, "cached": True})
+        if async_job:
+            return {**mgr.register_instant_job("read", cached), "wave": wave, "mode": "answer", "cached": True}
+        return cached
+
+    max_ch = 1 if prof.tier == "S" else 32
+    plan = build_execution_plan(
+        prof, prompt=task, context_items=context_items, repo_root=repo_root,
+        include_git_diff=False, deep=False, max_output_tokens=ARCH_C_MAX_OUTPUT_TOKENS, max_chunks=max_ch,
+    )
+    if not plan.allowed:
+        return {
+            "status": "handoff_to_cloud", "mode": "answer", "wave": wave, "tier": prof.tier,
+            "reason": plan.handoff_reason or "Payload exceeds local execution plan bounds.",
+            **({"chunks_needed": len(plan.chunks), "max_chunks": max_ch} if plan.chunks else {}),
+        }
+
+    if async_job:
+        # Wave 2 keeps GPU execution strictly 1-slot (SprintManager._driver owns the priority=1 GPU gate!)
+        sub = mgr.submit(
+            "read",
+            lambda: _run_arch_c_chunks(
+                prof=prof, plan=plan, task=task, context_items=context_items, repo_root=repo_root,
+                wave=wave, cache_key=cache_key, routed_from=routed_from, route_reason=route_reason,
+                turn_budget_s=ASYNC_JOB_BUDGET_S, is_async=True, t0=time.perf_counter(),
+            ),
+            max_slots=1, exclusive=False,
+        )
+        return {**sub, "wave": wave, "mode": "answer", "tier": prof.tier, **({"routed_from": routed_from} if routed_from else {})}
+
+    gate_wait_s = min(15.0, SYNC_TURN_BUDGET_S * 0.25)
+    acquired, owner = mgr.acquire_gpu_batch(priority=0, is_deep=False, timeout_s=gate_wait_s, slots=1, max_slots=1)
+    if not acquired:
+        record_telemetry_event({
+            "tool": "read", "mode": "answer", "status": "busy", "wave": wave, "tier": prof.tier,
+            "model_id": prof.model_id, "deep": False, "elapsed_s": round(time.perf_counter() - t0, 4),
+            "gpu_elapsed_s": 0.0, "route_reason": route_reason,
+        })
+        return {
+            "status": "busy", "mode": "answer", "wave": wave, "tier": prof.tier, "owner": owner,
+            "reason": f"Local GPU gate busy ({owner}); retry shortly or read natively.",
+        }
+
+    try:
+        return _run_arch_c_chunks(
+            prof=prof, plan=plan, task=task, context_items=context_items, repo_root=repo_root,
+            wave=wave, cache_key=cache_key, routed_from=routed_from, route_reason=route_reason,
+            turn_budget_s=SYNC_TURN_BUDGET_S, is_async=False, t0=t0,
+        )
+    finally:
+        mgr.release_gpu_batch(slots=1, is_deep=False)
+
+
 def run_read(
     *, task: str = "", mode: str = "extract", tasks: list[dict[str, Any]] | None = None,
     files: list[str] | None = None, repo: str | None = None, include_git_diff: bool = False,
     deep: bool = False, async_job: bool = False, api_url: str | None = None,
 ) -> dict[str, Any]:
-    """Wave-gated file reader: Wave 0 executes 0-GPU modes; Wave 1 adds single-file Arch-C auto/answer."""
+    """Wave-gated file reader: Wave 0 0-GPU; Wave 1 1-file Arch-C sync; Wave 2 adds 1-slot async_job."""
     wave = get_active_wave()
-    for flag, op in ((deep, "deep"), (tasks is not None, "read.tasks"), (async_job, "read.async"), (include_git_diff, "read.git_diff")):
+    for flag, op in ((deep, "deep"), (tasks is not None, "read.tasks"), (include_git_diff, "read.git_diff")):
         if flag:
             ok, rej = check_allowed(op, tier="0-GPU", wave=wave)
             if not ok:
                 return rej  # type: ignore[return-value]
+    if async_job and not is_wave_enabled("2", wave=wave):
+        _, rej = check_allowed("read.async", tier="0-GPU", wave=wave)
+        return rej  # type: ignore[return-value]
 
     m_norm = (mode or ("auto" if is_wave_enabled("1", wave=wave) else "extract")).strip().lower()
     cap = _READ_MODE_TO_CAP.get(m_norm)
@@ -585,7 +627,7 @@ def run_read(
     if eff_mode == "answer":
         return _execute_wave1_arch_c_read(
             task=task, context_items=context_items, repo_root=repo_root, wave=wave,
-            api_url=api_url, routed_from=routed_from, route_reason=route_reason,
+            api_url=api_url, routed_from=routed_from, route_reason=route_reason, async_job=async_job,
         )
 
     cache_key = _read_cache_key(wave, eff_mode, task, context_items, repo_root, backend_key="0-GPU")
@@ -596,6 +638,8 @@ def run_read(
             cached["route_reason"] = route_reason
         if isinstance(cached.get("metrics"), dict):
             cached["metrics"].update({"elapsed_s": 0.0, "gpu_elapsed_s": 0.0, "cached": True})
+        if async_job:
+            return {**get_sprint_manager().register_instant_job("read", cached), "wave": wave, "mode": eff_mode, "cached": True}
         return cached
     resp = _execute_wave0_read(eff_mode=eff_mode, task=task, context_items=context_items, repo_root=repo_root)
     if routed_from:
@@ -603,6 +647,8 @@ def run_read(
         resp["route_reason"] = route_reason
     if resp.get("status") == "ok":
         _cache_put(cache_key, resp)
+    if async_job:
+        return {**get_sprint_manager().register_instant_job("read", resp), "wave": wave, "mode": eff_mode, **({"routed_from": routed_from} if routed_from else {})}
     return resp
 
 

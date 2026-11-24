@@ -140,10 +140,12 @@ def dispatch_tool_call(name: str, arguments: dict[str, Any] | None) -> dict[str,
             async_job=bool(args.get("async_job", False)),
         )
     elif name == "apprentice_runtime":
+        raw_wait = args.get("wait_seconds")
+        wait_s = max(0.0, min(50.0, float(50.0 if raw_wait is None else raw_wait)))
         res = run_runtime(
             action=str(args.get("action") or "status"),
             job_ids=args.get("job_ids"),
-            wait_seconds=min(50.0, float(args.get("wait_seconds", 50.0))),
+            wait_seconds=wait_s,
             profile_name=str(args.get("profile") or ""),
             user_confirmed=bool(args.get("user_confirmed", False)),
         )
