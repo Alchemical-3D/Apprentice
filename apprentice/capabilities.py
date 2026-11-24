@@ -133,10 +133,24 @@ def active_tool_definitions(wave: int | str | None = None, tier: str = "0-GPU") 
     has_w3a, has_w3b = is_wave_enabled("3A", wave=cur), is_wave_enabled("3B", wave=cur)
     has_w4_l = is_wave_enabled("4", wave=cur) and norm == "L"
 
+    rd_mode_desc = (
+        "extract (default; 1-call verbatim blocks, do NOT pair with outline), outline (AST/heading map >=4KB), sieve (logs >=4KB), slice (#L ranges)."
+        if not has_w1
+        else (
+            "auto (default; <=4KB/#L->slice, .log->sieve, empty task->outline, >=4KB 1-file->grounded GPU answer w/ 0-GPU fallback), "
+            "answer (1-file GPU), extract (0-GPU multi-file/fast), outline, sieve, slice"
+            + (", map." if has_w4_l else ".")
+        )
+    )
+    rd_files_desc = (
+        "1 path for auto/answer (GPU), or 1+ paths for 0-GPU extract/outline/sieve/slice (`path#Lstart-Lend` supported)."
+        if (has_w1 and not has_w3a)
+        else "One or more paths / `path#Lstart-Lend` slices (batch multiple files in 1 call)."
+    )
     rd_props: dict[str, Any] = {
         "task": {"type": "string", "description": "ALL targets/keywords in ONE string (OR-matched in 1 call: symbols, BOM/table terms, keys, or TBD/CONFLICT markers)."},
-        "mode": {"type": "string", "default": "auto" if has_w1 else "extract", "enum": r_modes, "description": "extract (default; 1-call verbatim blocks, do NOT pair with outline), outline (AST/heading map >=4KB), sieve (logs >=4KB), slice (#L ranges)."},
-        "files": {"type": "array", "items": {"type": "string"}, "description": "One or more paths / `path#Lstart-Lend` slices (batch multiple files in 1 call)."},
+        "mode": {"type": "string", "default": "auto" if has_w1 else "extract", "enum": r_modes, "description": rd_mode_desc},
+        "files": {"type": "array", "items": {"type": "string"}, "description": rd_files_desc},
         "repo": {"type": "string", "description": "Absolute path to repository root (never '.')."},
     }
     if has_w3a:
@@ -148,9 +162,18 @@ def active_tool_definitions(wave: int | str | None = None, tier: str = "0-GPU") 
     if has_w4_l:
         rd_props["deep"] = {"type": "boolean", "default": False}
 
+    rd_desc = (
+        "0-GPU deterministic extractor (AST outline, exact symbol/table/BOM/JSON/TOML/marker extract, log sieve, #L slice)."
+        if not has_w1
+        else (
+            "0-GPU deterministic extractor + 1-file grounded local GPU span-locator reader (uniform >=4KB floor; auto falls back to 0-GPU extract offline)."
+            if not has_w3a
+            else "0-GPU deterministic extractor + multi-file grounded local GPU span-locator reader."
+        )
+    )
     tools: list[dict[str, Any]] = [{
         "name": "apprentice_read",
-        "description": "0-GPU deterministic extractor (AST outline, exact symbol/table/BOM/JSON/TOML/marker extract, log sieve, #L slice)." if not has_w1 else "0-GPU deterministic extractor + grounded local GPU span-locator reader.",
+        "description": rd_desc,
         "inputSchema": {"type": "object", "properties": rd_props},
     }]
 
@@ -215,23 +238,41 @@ def server_instructions(wave: int | str | None = None) -> str:
             "Call apprentice_runtime(action='on') for the compact inline tool contract: "
             "apprentice_read(outline|extract|sieve|slice) and apprentice_review(AST/secrets/diff, focus='tests'|'validators:<name>')."
         )
+    if cur == "1":
+        return (
+            "Apprentice v5 Wave 1 (0-GPU Python + 1-file grounded local GPU reader; starts OFF per session; Mid-Deep hosts). "
+            "Call apprentice_runtime(action='on') for the compact inline tool contract: "
+            "apprentice_read(auto|answer|outline|extract|sieve|slice), apprentice_review(AST/secrets/diff/tests/validators), "
+            "apprentice_runtime(on|off|status|calibrate)."
+        )
     return f"Apprentice v5 Wave {cur} (starts OFF per session; Mid-Deep hosts). Call apprentice_runtime(action='on') for active contract."
 
 
 def build_inline_contract(wave: int | str | None = None, tier: str = "0-GPU", *, validators: list[str] | None = None) -> dict[str, Any]:
     cur, norm = (get_active_wave() if wave is None else normalize_wave(wave)), normalize_tier(tier)
-    contract: dict[str, Any] = {
-        "gpu_calls": cur != "0",
-        "tools": {
-            "apprentice_read": f"mode={'|'.join(active_read_modes(cur, norm))}; args=(task,mode,files,repo)",
-            "apprentice_review": "args=(repo,files,include_git_diff,focus=''|'tests:<a.py b.py>'|'validators:<a,b>')",
-            "apprentice_runtime": f"action={'|'.join(active_runtime_actions(cur))}",
-        },
-        "rules": [
+    has_w1 = is_wave_enabled("1", wave=cur)
+    read_sig = f"mode={'|'.join(active_read_modes(cur, norm))}" + ("; default=auto" if has_w1 else "") + "; args=(task,mode,files,repo)"
+    rules = (
+        [
             "Pass repo=<abs_path> (never '.'). Read ALL <4KB single files natively with read_file; use Wave 0 for >=4KB files/logs/batches.",
             "extract OR-matches ALL query terms & files=[...] in 1 single call with verbatim Lstart-Lend blocks; NEVER pair outline+extract on the same file.",
             "Never re-read returned verbatim blocks/slices/sieves natively. Use apprentice_review(repo, include_git_diff=False, focus='tests:a.py b.py') for 1-call AST/secrets+tests.",
-        ],
+        ]
+        if not has_w1
+        else [
+            "Pass repo=<abs_path> (never '.'). Read ALL <4KB single files natively with read_file; use Apprentice for >=4KB files/logs/batches.",
+            "Wave 1 GPU (mode='auto'|'answer') is strictly 1-file sync (Tier S <=1 chunk; offline/unloaded/degraded auto falls back to 0-GPU extract). Batch multi-file reads via mode='extract' (0-GPU); NEVER pair outline+extract on the same file.",
+            "Never re-read returned verbatim hunks/blocks/slices/sieves natively. Use apprentice_review(repo, include_git_diff=False, focus='tests:a.py b.py') for 1-call AST/secrets+tests.",
+        ]
+    )
+    contract: dict[str, Any] = {
+        "gpu_calls": has_w1 and norm != "0-GPU",
+        "tools": {
+            "apprentice_read": read_sig,
+            "apprentice_review": "args=(repo,files,include_git_diff,focus=''|'tests:<a.py b.py>'|'validators:<a,b>')",
+            "apprentice_runtime": f"action={'|'.join(active_runtime_actions(cur))}",
+        },
+        "rules": rules,
     }
     if validators:
         contract["registered_validators"] = list(validators)

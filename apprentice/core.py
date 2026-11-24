@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .backends import calibrate_profile, chat_completion, discover_backend, record_profile_timeout, run_lifecycle_action
-from .capabilities import CAPABILITY_MATRIX, MIN_READ_FLOOR_BYTES, build_inline_contract, check_allowed, get_active_wave, is_wave_enabled
+from .capabilities import CAPABILITY_MATRIX, MIN_READ_FLOOR_BYTES, active_runtime_actions, build_inline_contract, check_allowed, get_active_wave, is_wave_enabled
 from .extractors import LOG_EXTENSIONS, MAX_FILE_READ_BYTES, _MARKER_QUERY_RE, build_code_outline, extract_from_file, scan_markers, sieve_log_text, slice_files
 from .grounding import _extract_recall_terms, _term_pattern, build_verbatim_hunks, parse_structured_response, redact_secrets, verify_grounded_items
 from .planner import build_execution_plan, discover_changed_files
@@ -642,7 +642,7 @@ def run_runtime(
         ctrl = set_session_control(target_sid, enabled=False, forced=False)
         return {"session_id": target_sid, "status": "ok", "wave": wave, "enabled": False, "control": ctrl, "message": "Apprentice disabled for this session. Work natively."}
     if act not in {"on", "status"}:
-        return {"status": "error", "error": f"Unknown runtime action '{action}'. Use: status, on, off."}
+        return {"status": "error", "error": f"Unknown runtime action '{action}'. Use: {', '.join(active_runtime_actions(wave))}."}
 
     reg_vals, val_err = list_registered_validators()
     sess_metrics = summarize_goal_metrics(session_id=target_sid)

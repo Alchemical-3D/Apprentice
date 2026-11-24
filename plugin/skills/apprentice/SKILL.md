@@ -1,23 +1,21 @@
 ---
 name: apprentice
 description: >-
-  Portable, user-engaged (`OFF` default) Wave-0 `0-GPU` Python sidecar for
-  Mid-Deep hosts (`Neon`, `Carbon`, `Argon`, `Opus`, `Fable`): AST/table/BOM/config
-  extractors, log sieve, and distilled test/validator receipts.
+  Portable, user-engaged (`OFF` default) local sidecar for Mid-Deep hosts
+  (`Neon`, `Carbon`, `Argon`, `Opus`, `Fable`): 0-GPU AST/table/BOM/sieve
+  extractors, Wave-1 1-file grounded GPU reader, and test/validator receipts.
 ---
 
-# Apprentice v5 Wave 0 (`0-GPU`)
+# Apprentice v5 (Wave 0–1)
 
 Priority: `1. Truth > 2. Efficiency > 3. Data Safety > 4. Simplicity = Portability`.
 
-- **Gate (`OFF` Default)**: Zero probes/nudges until engaged. Offer **once** on `Neon`/`Carbon`/`Argon`/`Opus`/`Fable`; quiet on fast/excluded models unless `user_confirmed=True`. `apprentice_runtime(action="on")` returns the contract inline.
+- **Gate (`OFF` Default)**: Zero probes/nudges until engaged. Offer **once** on Mid-Deep hosts; quiet on fast/excluded models unless `user_confirmed=True`. `apprentice_runtime(action="on")` returns the active contract inline.
 - **`apprentice_read(task, mode, files, repo)`**:
-  - `extract` *(default)*: 1-call OR-matched AST symbols/call-sites, MD tables/BOM/alerts (`Lstart-Lend`), JSON/TOML/INI keys, `TBD`/`CONFLICT`/`TODO`/`FIXME` markers. Put ALL terms in one `task` and batch `files=[...]`.
-  - `outline`: Full-file AST/heading/config map (public totals, `#L` sliceable, query-filterable). **Never pair `outline`+`extract`.**
-  - `sieve`: Log/JSONL/traceback sieve (`>= 4 KB`). `slice`: Multi-range `#L` verbatim slicer.
-  - Pass `repo=<abs_path>`; read **ALL `< 4 KB` single files natively**; never re-read returned blocks/slices/sieves.
-- **`apprentice_review(repo, files, include_git_diff=True, focus="")`**:
-  - Runs `< 250 ms` AST/JSON/secrets on `files` or git-changed files even when `include_git_diff=False`.
-  - `focus="tests"` or `"tests:tests/a.py tests/b.py"`: runs ALL targets + AST/secrets in **1 call** (`<= 250 B` PASS / fail tracebacks).
-  - `focus="validators"` (`validators:a,b`): `~/.config/apprentice/validators.json` ONLY (never repo `.apprentice.json`).
-- **`apprentice_runtime(action="on"|"off"|"status", user_confirmed=False)`**: Toggle session or status.
+  - `auto` *(Wave 1 default)*: `<=4KB/#L`->`slice`, `.log`->`sieve`, empty `task`->`outline`, `>=4KB` **1-file**->GPU `answer` (0-GPU `extract` fallback offline/unloaded/degraded; `Tier S` `<=1` chunk).
+  - `answer` *(Wave 1, 1-file GPU)*: verbatim line-anchored span locator (`>=4KB`).
+  - `extract` *(Wave 0 default; 0-GPU)*: 1-call OR-matched AST symbols/call-sites, MD tables/BOM/alerts, JSON/TOML/INI keys, markers; batch multi-file `files=[...]` here.
+  - `outline` (AST/heading map; never pair w/ `extract`), `sieve` (logs `>=4KB`), `slice` (`#L` ranges).
+  - Pass `repo=<abs_path>`; read **ALL `<4KB` single files natively**; never re-read returned blocks/slices/sieves.
+- **`apprentice_review(repo, files, include_git_diff=True, focus="")`**: `<250ms` AST/JSON/secrets; `focus="tests[:a.py b.py]"` runs targets+checks in 1 call; `focus="validators[:a,b]"` uses `~/.config/apprentice/validators.json` ONLY (never repo `.apprentice.json`).
+- **`apprentice_runtime(action="on"|"off"|"status"|"calibrate", user_confirmed=False)`**: Toggle, status, or read-only calibration (`calibrate` Wave 1+).

@@ -313,6 +313,9 @@ def _build_routing_hint(prof: ModelProfile | None, *, wave: str | None = None) -
     if prof.vram_regime == "degraded_offload":
         return "[APPRENTICE DEGRADED OFFLOAD — 0-GPU PREFERRED] Slow offload detected; use Wave 0 `apprentice_read` & `apprentice_review` CPU receipts."
     kb, eff_slots = _single_chunk_hint_kb(prof), max(1, get_effective_slots(prof, deep=False))
+    if cur == "1":
+        slot_lbl = "1-file <=1 chunk" if prof.tier == "S" else "1-file sync"
+        return f"[APPRENTICE TIER {prof.tier}] Wave 1 Tier {prof.tier} ({slot_lbl}, <~{kb}KB/chunk): use `apprentice_read` (auto/answer 1-file >=4KB; extract multi-file 0-GPU)."
     slot_lbl = f"{eff_slots} slots" if (is_wave_enabled("3A", wave=cur) and eff_slots > 1) else "1-file sync"
     parts = [f"Wave {cur} Tier {prof.tier} ({slot_lbl}, <~{kb}KB/chunk): use `apprentice_read`"]
     if is_wave_enabled("3A", wave=cur) and prof.tier in {"M", "L"}:
@@ -476,7 +479,8 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
             else:
                 r_hint = "offload via Wave 0 `apprentice_read(mode='outline'|'extract'|'sieve')`" if wave == "0" else "offload via `apprentice_read`"
                 hints = ([r_hint] if missed_reads >= 3 else []) + (["offload bounded drafts via `apprentice_draft`"] if draft_due else [])
-                out_msg = f"[APPRENTICE NUDGE] Wide native reads/drafts detected: {' and '.join(hints)}."
+                kind_lbl = "reads/drafts" if draft_due else "reads"
+                out_msg = f"[APPRENTICE NUDGE] Wide native {kind_lbl} detected: {' and '.join(hints)}."
                 missed_reads = missed_drafts = 0
             ignored_nudges += 1; inv_nudge = 0
         else:

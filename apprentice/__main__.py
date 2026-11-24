@@ -36,7 +36,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cal = sub.add_parser("calibrate", help="Run 2-phase salted micro-probe to calibrate live decode, prefill, and bpt (Wave 1+).")
     p_cal.add_argument("--api-url", default=None)
 
-    p_rd = sub.add_parser("read", help="Extract, outline, sieve, or slice files deterministically (0-GPU Wave 0).")
+    p_rd = sub.add_parser("read", help="Read files via 0-GPU extract/outline/sieve/slice (Wave 0) or 1-file grounded auto/answer (Wave 1+).")
     p_rd.add_argument("--task", default="")
     p_rd.add_argument("--mode", default=None, choices=["outline", "extract", "sieve", "slice", "auto", "answer", "map"])
     p_rd.add_argument("--file", dest="files", action="append", default=[])
