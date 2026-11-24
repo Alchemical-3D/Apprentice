@@ -316,6 +316,17 @@ def _build_routing_hint(prof: ModelProfile | None, *, wave: str | None = None) -
     if cur == "1":
         slot_lbl = "1-file <=1 chunk" if prof.tier == "S" else "1-file sync"
         return f"[APPRENTICE TIER {prof.tier}] Wave 1 Tier {prof.tier} ({slot_lbl}, <~{kb}KB/chunk): use `apprentice_read` (auto/answer 1-file >=4KB; extract multi-file 0-GPU)."
+    if cur == "2":
+        if prof.tier == "S":
+            return (
+                f"[APPRENTICE TIER S] Wave 2 Tier S (1-slot async/sync, Prefilter-First <=2 targeted ch, <~{kb}KB/chunk): "
+                "overlap `apprentice_read(async_job=True)` with `0-GPU extract` or `apprentice_review(focus='tests', async_job=True)` (0 GPU slots); never solo async+collect."
+            )
+        return (
+            f"[APPRENTICE TIER {prof.tier}] Wave 2 Tier {prof.tier} (1-slot async/sync, <~{kb}KB/chunk): "
+            "overlap `apprentice_read(async_job=True)` with `0-GPU extract`/edits/`apprentice_review(focus='tests', async_job=True)`; "
+            "use 1-file `apprentice_review(files=[f], focus='gpu')` for code diffs (never solo async+collect)."
+        )
     slot_lbl = f"{eff_slots} slots" if (is_wave_enabled("3A", wave=cur) and eff_slots > 1) else "1-file sync"
     parts = [f"Wave {cur} Tier {prof.tier} ({slot_lbl}, <~{kb}KB/chunk): use `apprentice_read`"]
     if is_wave_enabled("3A", wave=cur) and prof.tier in {"M", "L"}:

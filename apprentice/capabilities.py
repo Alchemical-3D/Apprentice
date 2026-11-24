@@ -156,7 +156,7 @@ def active_tool_definitions(wave: int | str | None = None, tier: str = "0-GPU") 
     if has_w3a:
         rd_props["include_git_diff"] = {"type": "boolean", "default": False}
     if has_w2:
-        rd_props["async_job"] = {"type": "boolean", "default": False}
+        rd_props["async_job"] = {"type": "boolean", "default": False, "description": "Overlap 1-slot async read with other work before runtime(action='collect'); NEVER solo async+collect."}
     if has_w3a:
         rd_props["tasks"] = {"type": "array", "description": "Parallel sub-tasks (`<=max_slots` sync).", "items": {"type": "object", "properties": {"task": {"type": "string"}, "mode": {"type": "string", "enum": r_modes}, "files": {"type": "array", "items": {"type": "string"}}, "repo": {"type": "string"}}}}
     if has_w4_l:
@@ -192,34 +192,47 @@ def active_tool_definitions(wave: int | str | None = None, tier: str = "0-GPU") 
             },
         })
 
+    rv_focus_desc = (
+        "'' (AST+secrets+diff), 'tests' or 'tests:tests/a.py tests/b.py' (runs ALL listed tests + AST/secrets in 1 call), or 'validators' / 'validators:a,b'."
+        if not has_w2
+        else (
+            "'' (AST+secrets+diff), 'tests[:a.py b.py]', 'validators[:a,b]', or 'gpu' (1-file code diff critic, Tier M/L)."
+            if not has_w3a
+            else "'' (AST+secrets+diff), 'tests[:a.py b.py]', 'validators[:a,b]', or 'gpu' (diff critic, Tier M/L)."
+        )
+    )
     rv_props: dict[str, Any] = {
         "repo": {"type": "string", "description": "Absolute path to repository root (never '.')."},
-        "files": {"type": "array", "items": {"type": "string"}, "description": "Optional paths (defaults to git-changed files for AST/secret checks)."},
+        "files": {"type": "array", "items": {"type": "string"}, "description": "Optional paths (pass 1 file for Wave-2 focus='gpu'; defaults to git-changed files for CPU checks)."},
         "include_git_diff": {"type": "boolean", "default": True, "description": "Include git diff (pass False if only syntax/secrets/tests needed)."},
-        "focus": {"type": "string", "default": "", "description": "'' (AST+secrets+diff), 'tests' or 'tests:tests/a.py tests/b.py' (runs ALL listed tests + AST/secrets in 1 call), or 'validators' / 'validators:a,b'."},
+        "focus": {"type": "string", "default": "", "description": rv_focus_desc},
     }
     if has_w2:
-        rv_props["async_job"] = {"type": "boolean", "default": False}
+        rv_props["async_job"] = {"type": "boolean", "default": False, "description": "Run CPU checks/tests/validators (0 GPU slots) or 1-file GPU critic in background; collect via runtime(action='collect')."}
     if has_w4_l:
         rv_props["deep"] = {"type": "boolean", "default": False}
     tools.append({
         "name": "apprentice_review",
-        "description": "0-GPU checks (<250ms AST, secrets, real-line diff), distilled unittest/pytest (focus='tests'), or user-owned validators (focus='validators:<name>')." if not has_w2 else "CPU checks/tests/validators + diff-only Second-Eyes critic.",
+        "description": (
+            "0-GPU checks (<250ms AST, secrets, real-line diff), distilled unittest/pytest (focus='tests'), or user-owned validators (focus='validators:<name>')."
+            if not has_w2
+            else "0-GPU checks/tests/validators (0-GPU async supported) + opt-in 1-file code diff GPU critic (focus='gpu', Tier M/L)."
+        ),
         "inputSchema": {"type": "object", "required": ["repo"], "properties": rv_props},
     })
 
     rt_props: dict[str, Any] = {"action": {"type": "string", "default": "status", "enum": rt_actions}, "user_confirmed": {"type": "boolean", "default": False}}
     if has_w2:
-        rt_props["job_ids"] = {"type": "array", "items": {"type": "string"}}
-        rt_props["wait_seconds"] = {"type": "number", "default": 50.0}
-        rt_props["profile"] = {"type": "string", "default": ""}
+        rt_props["job_ids"] = {"type": "array", "items": {"type": "string"}, "description": "Optional job IDs for action='collect'."}
+        rt_props["wait_seconds"] = {"type": "number", "default": 50.0, "description": "Max seconds to wait on action='collect' (clamped 0..50s)."}
+        rt_props["profile"] = {"type": "string", "default": "", "description": "Optional profile name for opt-in lifecycle commands (user_confirmed=True)."}
     rt_desc = (
         "Toggle session on/off (returns compact active Wave-0 contract inline) or query status."
         if not has_w1
         else (
             "Toggle session on/off, query status, or calibrate local backend."
             if not has_w2
-            else "Toggle session on/off, collect async jobs, calibrate, or run lifecycle."
+            else "Toggle session on/off, collect/list async jobs, calibrate, or run user-confirmed lifecycle."
         )
     )
     tools.append({
@@ -245,31 +258,60 @@ def server_instructions(wave: int | str | None = None) -> str:
             "apprentice_read(auto|answer|outline|extract|sieve|slice), apprentice_review(AST/secrets/diff/tests/validators), "
             "apprentice_runtime(on|off|status|calibrate)."
         )
+    if cur == "2":
+        return (
+            "Apprentice v5 Wave 2 (0-GPU Python + 1-file grounded GPU reader + 1-slot async/CPU pool + opt-in lifecycle + Tier M/L 1-file diff critic; starts OFF per session; Mid-Deep hosts). "
+            "Call apprentice_runtime(action='on') for the tier-specific inline tool contract."
+        )
     return f"Apprentice v5 Wave {cur} (starts OFF per session; Mid-Deep hosts). Call apprentice_runtime(action='on') for active contract."
 
 
 def build_inline_contract(wave: int | str | None = None, tier: str = "0-GPU", *, validators: list[str] | None = None) -> dict[str, Any]:
     cur, norm = (get_active_wave() if wave is None else normalize_wave(wave)), normalize_tier(tier)
-    has_w1 = is_wave_enabled("1", wave=cur)
-    read_sig = f"mode={'|'.join(active_read_modes(cur, norm))}" + ("; default=auto" if has_w1 else "") + "; args=(task,mode,files,repo)"
-    rules = (
-        [
-            "Pass repo=<abs_path> (never '.'). Read known <4KB single files natively with read_file; NEVER run ls/stat/wc just to check file size — use Wave 0 for >=4KB or unknown-size files/logs/batches.",
-            "extract OR-matches ALL query terms & files=[...] in 1 single call with verbatim Lstart-Lend blocks; NEVER pair outline+extract on the same file.",
-            "Never re-read returned verbatim blocks/slices/sieves natively. Use apprentice_review(repo, include_git_diff=False, focus='tests:a.py b.py') for 1-call AST/secrets+tests.",
+    has_w1, has_w2 = is_wave_enabled("1", wave=cur), is_wave_enabled("2", wave=cur)
+    if has_w2:
+        rd_sig = f"mode={'|'.join(active_read_modes(cur, norm))}; default=auto; args=(task,mode,files,repo,async_job)"
+        rv_focus = "''|'gpu'|'tests:<a.py b.py>'|'validators:<a,b>'" if norm in {"M", "L"} else "''|'tests:<a.py b.py>'|'validators:<a,b>'"
+        rv_sig = f"args=(repo,files,include_git_diff,focus={rv_focus},async_job)"
+        if norm == "S":
+            tier_rule = (
+                "Wave 2 Tier S: 1-file GPU reads (Prefilter-First <=2 targeted / <=1 untargeted ch; mode='auto' overflow & offline/degraded fall back in 2ms to 0-GPU extract/outline). "
+                "Batch multi-file via mode='extract'; NEVER pair outline+extract."
+            )
+        elif norm in {"M", "L"}:
+            tier_rule = (
+                f"Wave 2 Tier {norm}: 1-file GPU reads (Prefilter-First >=2ch; offline/degraded auto falls back to 0-GPU extract) & opt-in 1-file code diff critic focus='gpu' (pass files=[1_file]; non-code auto-skips). "
+                "Batch multi-file via mode='extract'; NEVER pair outline+extract."
+            )
+        else:
+            tier_rule = "Wave 2 (0-GPU offline): auto falls back to 0-GPU extract; batch multi-file via mode='extract'; NEVER pair outline+extract."
+        rules = [
+            "Pass repo=<abs_path> (never '.'). Read known <4KB files natively; NEVER run ls/stat/wc for size — call apprentice_read(mode='auto') directly (<=4KB returns verbatim in 1ms on 0-GPU).",
+            tier_rule,
+            "Async hiding: use async_job=True ONLY when overlapping other work (0-GPU extract, edits, or async focus='tests' on 0 GPU slots) before runtime(action='collect'); NEVER solo async + immediate collect.",
+            "Never re-read returned verbatim hunks/blocks/slices/sieves natively. Use lifecycle (start|load|unload|stop) only with user_confirmed=True.",
         ]
-        if not has_w1
-        else [
-            "Pass repo=<abs_path> (never '.'). Read known <4KB single files natively with read_file; NEVER run ls/stat/wc just to check file size — if size is unknown, call apprentice_read(mode='auto') directly (<=4KB returns verbatim in 1ms on 0-GPU).",
-            "Wave 1 GPU (mode='auto'|'answer') is strictly 1-file sync (Tier S <=1 chunk; offline/unloaded/degraded auto falls back to 0-GPU extract). Batch multi-file reads via mode='extract' (0-GPU); NEVER pair outline+extract on the same file.",
-            "Never re-read returned verbatim hunks/blocks/slices/sieves natively. Use apprentice_review(repo, include_git_diff=False, focus='tests:a.py b.py') for 1-call AST/secrets+tests.",
-        ]
-    )
+    else:
+        rd_sig = f"mode={'|'.join(active_read_modes(cur, norm))}" + ("; default=auto" if has_w1 else "") + "; args=(task,mode,files,repo)"
+        rv_sig = "args=(repo,files,include_git_diff,focus=''|'tests:<a.py b.py>'|'validators:<a,b>')"
+        rules = (
+            [
+                "Pass repo=<abs_path> (never '.'). Read known <4KB single files natively with read_file; NEVER run ls/stat/wc just to check file size — use Wave 0 for >=4KB or unknown-size files/logs/batches.",
+                "extract OR-matches ALL query terms & files=[...] in 1 single call with verbatim Lstart-Lend blocks; NEVER pair outline+extract on the same file.",
+                "Never re-read returned verbatim blocks/slices/sieves natively. Use apprentice_review(repo, include_git_diff=False, focus='tests:a.py b.py') for 1-call AST/secrets+tests.",
+            ]
+            if not has_w1
+            else [
+                "Pass repo=<abs_path> (never '.'). Read known <4KB single files natively with read_file; NEVER run ls/stat/wc just to check file size — if size is unknown, call apprentice_read(mode='auto') directly (<=4KB returns verbatim in 1ms on 0-GPU).",
+                "Wave 1 GPU (mode='auto'|'answer') is strictly 1-file sync (Tier S <=1 chunk; offline/unloaded/degraded auto falls back to 0-GPU extract). Batch multi-file reads via mode='extract' (0-GPU); NEVER pair outline+extract on the same file.",
+                "Never re-read returned verbatim hunks/blocks/slices/sieves natively. Use apprentice_review(repo, include_git_diff=False, focus='tests:a.py b.py') for 1-call AST/secrets+tests.",
+            ]
+        )
     contract: dict[str, Any] = {
         "gpu_calls": has_w1 and norm != "0-GPU",
         "tools": {
-            "apprentice_read": read_sig,
-            "apprentice_review": "args=(repo,files,include_git_diff,focus=''|'tests:<a.py b.py>'|'validators:<a,b>')",
+            "apprentice_read": rd_sig,
+            "apprentice_review": rv_sig,
             "apprentice_runtime": f"action={'|'.join(active_runtime_actions(cur))}",
         },
         "rules": rules,
