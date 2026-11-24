@@ -25,19 +25,19 @@ CAPABILITY_MATRIX: dict[str, dict[str, Any]] = {
     "review.tests":        {"min_wave": "0",  "tiers": ALL_TIERS,         "gpu": False},
     "review.validators":   {"min_wave": "0",  "tiers": ALL_TIERS,         "gpu": False},
     "runtime.control":     {"min_wave": "0",  "tiers": ALL_TIERS,         "gpu": False},
-    # Wave 1 — All GPU Tiers (S/M/L): Architecture C Span-Locator Read
+    # Wave 1 — All GPU Tiers (S/M/L): Single-File Architecture C Span-Locator Read
     "read.answer":         {"min_wave": "1",  "tiers": GPU_TIERS,         "gpu": True},
     "read.auto":           {"min_wave": "1",  "tiers": GPU_TIERS,         "gpu": True},
-    "read.git_diff":       {"min_wave": "1",  "tiers": GPU_TIERS,         "gpu": True},
     "runtime.calibrate":   {"min_wave": "1",  "tiers": GPU_TIERS,         "gpu": True},
-    "runtime.lifecycle":   {"min_wave": "1",  "tiers": ALL_TIERS,         "gpu": False},
-    # Wave 2 — Tier S Specialization, Async Hiding & Tight 1-File Diff
+    # Wave 2 — Tier S Specialization, Async Hiding, Lifecycle & Tight 1-File Diff
     "read.async":          {"min_wave": "2",  "tiers": GPU_TIERS,         "gpu": True},
     "review.gpu_1file":    {"min_wave": "2",  "tiers": GPU_TIERS,         "gpu": True},
     "runtime.async_pool":  {"min_wave": "2",  "tiers": ALL_TIERS,         "gpu": False},
-    # Wave 3A — Tier M/L: 2-Slot Parallel Fan-Out & Multi-File Diff Review
+    "runtime.lifecycle":   {"min_wave": "2",  "tiers": ALL_TIERS,         "gpu": False},
+    # Wave 3A — Tier M/L: 2-Slot Parallel Fan-Out, Multi-File GPU & Diff Review
     "read.tasks":          {"min_wave": "3A", "tiers": MEDIUM_PLUS_TIERS, "gpu": True},
     "read.multi_file_gpu": {"min_wave": "3A", "tiers": MEDIUM_PLUS_TIERS, "gpu": True},
+    "read.git_diff":       {"min_wave": "3A", "tiers": MEDIUM_PLUS_TIERS, "gpu": True},
     "review.gpu":          {"min_wave": "3A", "tiers": MEDIUM_PLUS_TIERS, "gpu": True},
     # Wave 3B — Tier M/L: Bounded 30-80L Drafts
     "draft.bounded":       {"min_wave": "3B", "tiers": MEDIUM_PLUS_TIERS, "gpu": True},
@@ -47,7 +47,8 @@ CAPABILITY_MATRIX: dict[str, dict[str, Any]] = {
     "deep":                {"min_wave": "4",  "tiers": LARGE_ONLY_TIERS,  "gpu": True},
 }
 
-_DEGRADED_BLOCKED_OPS = frozenset({"read.tasks", "review.gpu", "draft.bounded", "draft.large", "deep"})
+_DEGRADED_BLOCKED_OPS = frozenset({"read.answer", "read.tasks", "review.gpu", "draft.bounded", "draft.large", "deep"})
+MIN_READ_FLOOR_BYTES = 4096
 
 
 def normalize_wave(val: int | str | None) -> str:
@@ -104,15 +105,6 @@ def check_allowed(
     return True, None
 
 
-def dynamic_roi_floor_bytes(tier: str = "0-GPU", *, pp_tok_s: float = 0.0, tg_tok_s: float = 0.0) -> int:
-    norm = normalize_tier(tier)
-    if norm == "0-GPU":
-        return 4096
-    if norm == "S":
-        return 16384 if (0.0 < tg_tok_s < 40.0 or 0.0 < pp_tok_s < 600.0) else 12288
-    return 10240
-
-
 def active_read_modes(wave: int | str | None = None, tier: str = "0-GPU") -> list[str]:
     cur = get_active_wave() if wave is None else normalize_wave(wave)
     modes = ["outline", "extract", "sieve", "slice"]
@@ -126,10 +118,10 @@ def active_read_modes(wave: int | str | None = None, tier: str = "0-GPU") -> lis
 def active_runtime_actions(wave: int | str | None = None) -> list[str]:
     cur = get_active_wave() if wave is None else normalize_wave(wave)
     actions = ["status", "on", "off"]
-    if is_wave_enabled("2", wave=cur):
-        actions.extend(["collect", "jobs"])
     if is_wave_enabled("1", wave=cur):
-        actions.extend(["calibrate", "start", "load", "unload", "stop"])
+        actions.append("calibrate")
+    if is_wave_enabled("2", wave=cur):
+        actions.extend(["collect", "jobs", "start", "load", "unload", "stop"])
     return actions
 
 
@@ -147,7 +139,7 @@ def active_tool_definitions(wave: int | str | None = None, tier: str = "0-GPU") 
         "files": {"type": "array", "items": {"type": "string"}, "description": "One or more paths / `path#Lstart-Lend` slices (batch multiple files in 1 call)."},
         "repo": {"type": "string", "description": "Absolute path to repository root (never '.')."},
     }
-    if has_w1:
+    if has_w3a:
         rd_props["include_git_diff"] = {"type": "boolean", "default": False}
     if has_w2:
         rd_props["async_job"] = {"type": "boolean", "default": False}
@@ -197,11 +189,19 @@ def active_tool_definitions(wave: int | str | None = None, tier: str = "0-GPU") 
     if has_w2:
         rt_props["job_ids"] = {"type": "array", "items": {"type": "string"}}
         rt_props["wait_seconds"] = {"type": "number", "default": 50.0}
-    if has_w1:
         rt_props["profile"] = {"type": "string", "default": ""}
+    rt_desc = (
+        "Toggle session on/off (returns compact active Wave-0 contract inline) or query status."
+        if not has_w1
+        else (
+            "Toggle session on/off, query status, or calibrate local backend."
+            if not has_w2
+            else "Toggle session on/off, collect async jobs, calibrate, or run lifecycle."
+        )
+    )
     tools.append({
         "name": "apprentice_runtime",
-        "description": "Toggle session on/off (returns compact active Wave-0 contract inline) or query status." if not has_w1 else "Toggle session on/off, collect async jobs, calibrate, or run lifecycle.",
+        "description": rt_desc,
         "inputSchema": {"type": "object", "properties": rt_props},
     })
     return tools

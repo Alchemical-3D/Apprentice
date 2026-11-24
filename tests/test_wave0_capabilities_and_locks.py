@@ -73,13 +73,13 @@ class TestWave0CapabilitiesAndLocks(unittest.TestCase):
         ok_deg, rej_deg = capabilities.check_allowed("read.tasks", tier="M", wave="3A", vram_regime="degraded_offload")
         self.assertFalse(ok_deg)
         self.assertEqual((rej_deg or {}).get("vram_regime"), "degraded_offload")
+        ok_deg_ans, rej_deg_ans = capabilities.check_allowed("read.answer", tier="M", wave="1", vram_regime="degraded_offload")
+        self.assertFalse(ok_deg_ans)
+        self.assertEqual((rej_deg_ans or {}).get("vram_regime"), "degraded_offload")
 
-        # Dynamic ROI byte floors
-        self.assertEqual(capabilities.dynamic_roi_floor_bytes("0-GPU"), 4096)
-        self.assertEqual(capabilities.dynamic_roi_floor_bytes("S", pp_tok_s=1000, tg_tok_s=60), 12288)
-        self.assertEqual(capabilities.dynamic_roi_floor_bytes("S", pp_tok_s=450, tg_tok_s=30), 16384)
-        self.assertEqual(capabilities.dynamic_roi_floor_bytes("M"), 10240)
-        self.assertEqual(capabilities.dynamic_roi_floor_bytes("L"), 10240)
+        # Uniform >=4 KB entry floor (no sweeping >4 KB GPU floor walls)
+        self.assertEqual(capabilities.MIN_READ_FLOOR_BYTES, 4096)
+        self.assertFalse(hasattr(capabilities, "dynamic_roi_floor_bytes"))
 
     def test_negative_wave1_to_4_locks_tools_list_direct_and_rpc(self) -> None:
         """At ENABLED_WAVE=0, all Wave 1..4 tools/modes/params are physically hidden AND hard-rejected."""

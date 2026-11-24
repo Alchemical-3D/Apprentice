@@ -431,6 +431,11 @@ def _term_pattern(term: str) -> re.Pattern[str]:
         return re.compile(rf"(?<![A-Za-z0-9_]){esc}(?![A-Za-z0-9_])", re.IGNORECASE)
     if term.startswith("--"):
         return re.compile(rf"(?<![A-Za-z0-9_-]){esc}(?![A-Za-z0-9_-])", re.IGNORECASE)
+    if term.isupper() and term.isalpha() and len(term) >= 3:
+        return re.compile(rf"(?<![A-Za-z0-9]){esc}(?![A-Za-z0-9])", re.IGNORECASE)
+    if len(term) >= 4 and term[-1] in "sS" and not term.lower().endswith("ss") and ("-" in term or term.isalpha()):
+        stem = re.escape(term[:-1])
+        return re.compile(rf"(?<![A-Za-z0-9_]){stem}s?(?![A-Za-z0-9_])", re.IGNORECASE)
     return re.compile(rf"(?<![A-Za-z0-9_]){esc}(?![A-Za-z0-9_])", re.IGNORECASE)
 
 

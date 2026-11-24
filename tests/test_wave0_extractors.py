@@ -80,13 +80,14 @@ class TestWave0Extractors(unittest.TestCase):
         self.assertTrue(any("CPU_FLOOR = 4096" in b["text"] for b in r_const["blocks"]))
         self.assertTrue(any("def route(self, size: int)" in b["text"] for b in r_const["blocks"]))
 
-        # Call-site lookup for helper_call
+        # Call-site lookup for helper_call (hyphenated 'call-sites' must NOT emit bogus literal_hits!)
         r_calls = extract_from_file(mod, repo_root=self.repo, task="Find all callers and call-sites of helper_call")
         call_joined = "\n".join(r_calls["items"])
         self.assertIn("Router._dispatch", call_joined)
         self.assertIn("caller_entry", call_joined)
         self.assertIn("L11:", call_joined)
         self.assertIn("L17:", call_joined)
+        self.assertNotIn("literal_hits", [b["kind"] for b in r_calls["blocks"]])
 
         # Mixed symbol + literal lookup returns BOTH AST symbol and unmatched string literal lines
         mix = self.repo / "seal_tool.py"
@@ -118,6 +119,24 @@ class TestWave0Extractors(unittest.TestCase):
         joined_blocks = "\n".join(b["text"] for b in res["blocks"])
         for expected in ("M3 x 65mm SHCS", "M3 x 8mm SHCS", "9x2 mm O-ring", "PC4-M10", "PLA or PETG"):
             self.assertIn(expected, joined_blocks, f"Missing verbatim row/alert for {expected}")
+
+        # 2-char alphanumeric spec 'M3' with >=5 occurrences must NEVER be dropped as prose stopword!
+        bom_many_m3 = self.repo / "BOM_M3.md"
+        bom_many_m3.write_text(
+            "# BOM\n\n| Item | Qty | Description |\n| :--- | :---: | :--- |\n"
+            "| M3 Heat Set Inserts | 4 | M3x5x4mm brass |\n"
+            "| M3 x 65mm SHCS | 2 | Tie-bolts |\n"
+            "| M3 x 8mm SHCS | 8 | Cover screws |\n"
+            "| M3 x 20mm BHCS | 2 | Strain relief |\n"
+            "| M3 x 24mm BHCS | 2 | Baffle |\n"
+            "| M3 Grub Screws | 2 | M3x4mm set screws |\n"
+            "| O-Ring 9x2 | 2 | Seals air path |\n",
+            encoding="utf-8",
+        )
+        r_m3 = extract_from_file(bom_many_m3, repo_root=self.repo, task="list all M3 fasteners, heat-set inserts, and O-rings with their quantities")
+        m3_txt = "\n".join(b["text"] for b in r_m3["blocks"])
+        for exp in ("M3x5x4mm", "65mm", "8mm", "20mm", "24mm", "Grub", "9x2"):
+            self.assertIn(exp, m3_txt, f"2-char alnum M3 dropped row containing {exp}")
         self.assertEqual(res["provenance"], "disk_verbatim")
 
         # Multi-topic 4-part Markdown query preserves 1-hit rare identifier lines (P05 PreToolUse/:1234 + blocked/Blocks stem)

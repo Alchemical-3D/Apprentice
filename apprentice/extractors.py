@@ -42,7 +42,7 @@ _QUERY_STOP = frozenset({
     "structure", "schema", "keys", "key", "values", "value", "specifically", "unnecessarily",
     "implementations", "implementation", "full", "read", "not", "are", "does", "into", "their",
     "about", "across", "verify", "whether", "state", "also", "both", "any", "only", "using", "used",
-    "callers", "caller", "call", "calls", "callsite", "callsites", "sites", "site", "references",
+    "callers", "caller", "call", "calls", "callsite", "callsites", "call-site", "call-sites", "sites", "site", "references",
 })
 
 
@@ -467,7 +467,7 @@ def _extract_markdown(
     df = [sum(1 for _, _, low, comp in line_data if _group_matches(low, comp, g)) for g in groups]
     ubiq_cap = max(6, int(len(line_data) * 0.22))
     has_rare = any(0 < d <= 3 for d in df)
-    sig_idx = [gi for gi, g in enumerate(groups) if len(groups) < 4 or (df[gi] <= ubiq_cap and not (len(g[0][0]) <= 2 and df[gi] >= 5 and has_rare))] or list(range(len(groups)))
+    sig_idx = [gi for gi, g in enumerate(groups) if len(groups) < 4 or (df[gi] <= ubiq_cap and not (len(g[0][0]) <= 2 and g[0][0].isalpha() and df[gi] >= 5 and has_rare))] or list(range(len(groups)))
     sig_groups = [groups[gi] for gi in sig_idx]
     rare_groups = [groups[gi] for gi in sig_idx if 0 < df[gi] <= 4]
 

@@ -313,7 +313,8 @@ def _build_routing_hint(prof: ModelProfile | None, *, wave: str | None = None) -
     if prof.vram_regime == "degraded_offload":
         return "[APPRENTICE DEGRADED OFFLOAD — 0-GPU PREFERRED] Slow offload detected; use Wave 0 `apprentice_read` & `apprentice_review` CPU receipts."
     kb, eff_slots = _single_chunk_hint_kb(prof), max(1, get_effective_slots(prof, deep=False))
-    parts = [f"Wave {cur} Tier {prof.tier} ({eff_slots} slot{'s' if eff_slots != 1 else ''}, <~{kb}KB/chunk): use `apprentice_read`"]
+    slot_lbl = f"{eff_slots} slots" if (is_wave_enabled("3A", wave=cur) and eff_slots > 1) else "1-file sync"
+    parts = [f"Wave {cur} Tier {prof.tier} ({slot_lbl}, <~{kb}KB/chunk): use `apprentice_read`"]
     if is_wave_enabled("3A", wave=cur) and prof.tier in {"M", "L"}:
         parts.append(f"`tasks=[<= {eff_slots} sync]` & diff-only `apprentice_review`")
     if is_wave_enabled("3B", wave=cur) and prof.tier in {"M", "L"}:
