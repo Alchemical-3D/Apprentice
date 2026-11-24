@@ -56,12 +56,13 @@ class TestWave1Brick1DSurfaceAndLocks(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_wave1_dynamic_surface_v5_initialize_tools_list_and_inline_contract(self) -> None:
-        # 1) Live subprocess MCP handshake + tools/list under APPRENTICE_WAVE_OVERRIDE=1
+        # 1) Live subprocess MCP handshake + tools/list under default live ENABLED_WAVE=1 (no override required)
         reqs = "\n".join([
             json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
             json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
         ]) + "\n"
-        env = {**os.environ, "PYTHONPATH": str(REPO_ROOT), "APPRENTICE_WAVE_OVERRIDE": "1"}
+        env = {k: v for k, v in os.environ.items() if k != "APPRENTICE_WAVE_OVERRIDE"}
+        env["PYTHONPATH"] = str(REPO_ROOT)
         proc = subprocess.run([sys.executable, "-B", "-m", "apprentice", "mcp"], input=reqs, capture_output=True, text=True, env=env, timeout=10, check=False)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         replies = [json.loads(ln) for ln in proc.stdout.strip().splitlines() if ln.strip()]
@@ -124,9 +125,10 @@ class TestWave1Brick1DSurfaceAndLocks(unittest.TestCase):
             self.assertEqual(bad_act["status"], "error")
             self.assertIn("calibrate", bad_act["error"])
 
-        # Wave 0 unknown action does NOT advertise calibrate
-        bad_w0 = run_runtime(action="bogus")
-        self.assertNotIn("calibrate", bad_w0["error"])
+        # Wave 0 rollback unknown action does NOT advertise calibrate
+        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "0"}):
+            bad_w0 = run_runtime(action="bogus")
+            self.assertNotIn("calibrate", bad_w0["error"])
 
     def test_negative_wave2_to_4_locks_under_wave1_direct_rpc_and_cli(self) -> None:
         with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "1"}), \
@@ -263,7 +265,8 @@ class TestWave1Brick1DSurfaceAndLocks(unittest.TestCase):
             self.assertIn("Wave 1 Tier M (1-file sync", msg3)
 
     def test_skill_md_wave0_1_accuracy_ceilings_and_wave0_still_pinned(self) -> None:
-        self.assertEqual(capabilities.ENABLED_WAVE, 0)
+        self.assertEqual(capabilities.ENABLED_WAVE, 1)
+        self.assertEqual(capabilities.get_active_wave(), "1")
         agents_p = REPO_ROOT / "plugin" / "rules" / "AGENTS.md"
         skill_p = REPO_ROOT / "plugin" / "skills" / "apprentice" / "SKILL.md"
         self.assertLessEqual(agents_p.stat().st_size, 800)

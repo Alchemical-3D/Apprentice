@@ -57,67 +57,69 @@ class TestSprintAndCore(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_wave0_core_read_all_modes_cache_and_offline_zero_gpu(self) -> None:
-        # 1) All 4 Wave 0 modes succeed OFFLINE with gpu_elapsed_s == 0.0
-        ol = run_read(task="Outline sample.py", mode="outline", files=["sample.py"], repo=str(self.repo), api_url="http://127.0.0.1:1")
-        self.assertEqual((ol["status"], ol["mode"], ol["wave"], ol["tier"], ol["metrics"]["gpu_elapsed_s"]), ("ok", "outline", "0", "0-GPU", 0.0))
-        self.assertTrue(any("def compute" in it for it in ol["items"]))
+        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "0"}):
+            # 1) All 4 Wave 0 modes succeed OFFLINE with gpu_elapsed_s == 0.0
+            ol = run_read(task="Outline sample.py", mode="outline", files=["sample.py"], repo=str(self.repo), api_url="http://127.0.0.1:1")
+            self.assertEqual((ol["status"], ol["mode"], ol["wave"], ol["tier"], ol["metrics"]["gpu_elapsed_s"]), ("ok", "outline", "0", "0-GPU", 0.0))
+            self.assertTrue(any("def compute" in it for it in ol["items"]))
 
-        ex = run_read(task="Extract compute and VAL", mode="extract", files=["sample.py"], repo=str(self.repo), api_url="http://127.0.0.1:1")
-        self.assertEqual((ex["status"], ex["mode"], ex["provenance"], ex["metrics"]["gpu_elapsed_s"]), ("ok", "extract", "disk_verbatim", 0.0))
-        self.assertTrue(any("VAL = 123" in b["text"] for b in ex["blocks"]))
+            ex = run_read(task="Extract compute and VAL", mode="extract", files=["sample.py"], repo=str(self.repo), api_url="http://127.0.0.1:1")
+            self.assertEqual((ex["status"], ex["mode"], ex["provenance"], ex["metrics"]["gpu_elapsed_s"]), ("ok", "extract", "disk_verbatim", 0.0))
+            self.assertTrue(any("VAL = 123" in b["text"] for b in ex["blocks"]))
 
-        # Cache hit & invalidation on file mutation
-        ex_hit = run_read(task="Extract compute and VAL", mode="extract", files=["sample.py"], repo=str(self.repo))
-        self.assertTrue(ex_hit.get("cached"))
-        (self.repo / "sample.py").write_text("VAL = 999\ndef compute(x: int) -> int:\n    return x + VAL\n", encoding="utf-8")
-        ex_new = run_read(task="Extract compute and VAL", mode="extract", files=["sample.py"], repo=str(self.repo))
-        self.assertFalse(ex_new.get("cached", False))
-        self.assertTrue(any("VAL = 999" in b["text"] for b in ex_new["blocks"]))
+            # Cache hit & invalidation on file mutation
+            ex_hit = run_read(task="Extract compute and VAL", mode="extract", files=["sample.py"], repo=str(self.repo))
+            self.assertTrue(ex_hit.get("cached"))
+            (self.repo / "sample.py").write_text("VAL = 999\ndef compute(x: int) -> int:\n    return x + VAL\n", encoding="utf-8")
+            ex_new = run_read(task="Extract compute and VAL", mode="extract", files=["sample.py"], repo=str(self.repo))
+            self.assertFalse(ex_new.get("cached", False))
+            self.assertTrue(any("VAL = 999" in b["text"] for b in ex_new["blocks"]))
 
-        # Sieve mode
-        log_f = self.repo / "run.jsonl"
-        log_f.write_text('{"status":"ok"}\n' * 60 + '{"status":"error","msg":"disk full"}\n', encoding="utf-8")
-        sv = run_read(task="Check errors", mode="sieve", files=["run.jsonl"], repo=str(self.repo))
-        self.assertEqual((sv["status"], sv["mode"], sv["metrics"]["gpu_elapsed_s"]), ("ok", "sieve", 0.0))
-        self.assertTrue(any("disk full" in it for it in sv["items"]))
+            # Sieve mode
+            log_f = self.repo / "run.jsonl"
+            log_f.write_text('{"status":"ok"}\n' * 60 + '{"status":"error","msg":"disk full"}\n', encoding="utf-8")
+            sv = run_read(task="Check errors", mode="sieve", files=["run.jsonl"], repo=str(self.repo))
+            self.assertEqual((sv["status"], sv["mode"], sv["metrics"]["gpu_elapsed_s"]), ("ok", "sieve", 0.0))
+            self.assertTrue(any("disk full" in it for it in sv["items"]))
 
-        # Slice mode (<4KB pass-through & #L range)
-        sl = run_read(mode="slice", files=["app.py"], repo=str(self.repo))
-        self.assertEqual((sl["status"], sl["mode"], sl["coverage"]), ("ok", "slice", "complete"))
-        self.assertTrue(sl["slices"][0]["passthrough"])
+            # Slice mode (<4KB pass-through & #L range)
+            sl = run_read(mode="slice", files=["app.py"], repo=str(self.repo))
+            self.assertEqual((sl["status"], sl["mode"], sl["coverage"]), ("ok", "slice", "complete"))
+            self.assertTrue(sl["slices"][0]["passthrough"])
 
-        # repo="." infers workspace root from absolute file path
-        self.assertEqual(core_mod._resolve_repo(".", [str(self.repo / "app.py")]), self.repo.resolve())
+            # repo="." infers workspace root from absolute file path
+            self.assertEqual(core_mod._resolve_repo(".", [str(self.repo / "app.py")]), self.repo.resolve())
 
     def test_wave0_core_review_runtime_and_draft_lock(self) -> None:
-        with self.assertRaises(SafetyFirewallError):
-            run_review(repo="")
+        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "0"}):
+            with self.assertRaises(SafetyFirewallError):
+                run_review(repo="")
 
-        subprocess.run(["git", "-C", str(self.repo), "init", "-q"], check=False)
-        rv = run_review(repo=str(self.repo), files=["app.py"], include_git_diff=True)
-        self.assertEqual((rv["status"], rv["wave"], rv["tier"], rv["all_passed"]), ("ok", "0", "0-GPU", True))
-        self.assertEqual(rv["metrics"]["gpu_elapsed_s"], 0.0)
+            subprocess.run(["git", "-C", str(self.repo), "init", "-q"], check=False)
+            rv = run_review(repo=str(self.repo), files=["app.py"], include_git_diff=True)
+            self.assertEqual((rv["status"], rv["wave"], rv["tier"], rv["all_passed"]), ("ok", "0", "0-GPU", True))
+            self.assertEqual(rv["metrics"]["gpu_elapsed_s"], 0.0)
 
-        # Runtime on/status/off at Wave 0 never calls discover_backend
-        with mock.patch("apprentice.core.discover_backend") as m_disc:
-            on_res = run_runtime(action="on", session_id="SES-v5core01")
-            self.assertEqual((on_res["status"], on_res["wave"], on_res["enabled"], on_res["forced"]), ("ok", "0", True, False))
-            self.assertIn("contract", on_res)
-            self.assertEqual(on_res["contract"]["gpu_calls"], False)
+            # Runtime on/status/off at Wave 0 never calls discover_backend
+            with mock.patch("apprentice.core.discover_backend") as m_disc:
+                on_res = run_runtime(action="on", session_id="SES-v5core01")
+                self.assertEqual((on_res["status"], on_res["wave"], on_res["enabled"], on_res["forced"]), ("ok", "0", True, False))
+                self.assertIn("contract", on_res)
+                self.assertEqual(on_res["contract"]["gpu_calls"], False)
 
-            st_res = run_runtime(action="status", session_id="SES-v5core01")
-            self.assertTrue(st_res["control"]["enabled"])
-            self.assertIn("WAVE 0", st_res["ledger_line"])
-            self.assertIn("Conv:", st_res["conversation_ledger"])
+                st_res = run_runtime(action="status", session_id="SES-v5core01")
+                self.assertTrue(st_res["control"]["enabled"])
+                self.assertIn("WAVE 0", st_res["ledger_line"])
+                self.assertIn("Conv:", st_res["conversation_ledger"])
 
-            off_res = run_runtime(action="off", session_id="SES-v5core01")
-            self.assertFalse(off_res["enabled"])
-            self.assertFalse(run_runtime(action="status", session_id="SES-v5core01")["control"]["enabled"])
-            m_disc.assert_not_called()
+                off_res = run_runtime(action="off", session_id="SES-v5core01")
+                self.assertFalse(off_res["enabled"])
+                self.assertFalse(run_runtime(action="status", session_id="SES-v5core01")["control"]["enabled"])
+                m_disc.assert_not_called()
 
-        # Draft hard-rejected at Wave 0
-        dr = run_draft(target_file="x.py", prompt="write code", repo=str(self.repo))
-        self.assertEqual(dr["status"], "wave_disabled")
+            # Draft hard-rejected at Wave 0
+            dr = run_draft(target_file="x.py", prompt="write code", repo=str(self.repo))
+            self.assertEqual(dr["status"], "wave_disabled")
 
     def test_cross_process_gpu_lock_exclusion_timeout_and_crash_recovery(self) -> None:
         repo_root = str(Path(__file__).resolve().parents[1])

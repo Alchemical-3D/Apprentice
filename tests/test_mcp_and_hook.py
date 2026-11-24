@@ -150,7 +150,7 @@ class TestMcpAndHook(unittest.TestCase):
 
     def test_hook_session_start_and_preinvocation_wave0_and_wave1(self) -> None:
         self.assertEqual(evaluate_hook_event({"hookEventName": "SessionStart", "conversationId": "c1"}), {})
-        with mock.patch("apprentice.hook.discover_backend") as m_disc:
+        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "0"}), mock.patch("apprentice.hook.discover_backend") as m_disc:
             self.assertEqual(evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c1"}), {})
             m_disc.assert_not_called()
 
@@ -163,14 +163,13 @@ class TestMcpAndHook(unittest.TestCase):
             self.assertEqual(evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_w0", "transcriptPath": str(tr_w0)}), {})
             m_disc.assert_not_called()
 
-        # Under Wave 1+, reports OFFLINE cleanly once then stays quiet
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "1"}):
-            tr_c1 = Path(self._tmp.name) / "tr_c1.jsonl"
-            tr_c1.write_text("", encoding="utf-8")
-            self._engage_conv_via_transcript("c1", tr_c1, "SES-c1000001")
-            res1 = evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c1", "transcriptPath": str(tr_c1)}, api_url="http://127.0.0.1:1")
-            self.assertIn("OFFLINE", res1["injectSteps"][0]["systemMessage"]["systemMessage"])
-            self.assertEqual(evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c1", "transcriptPath": str(tr_c1)}, api_url="http://127.0.0.1:1"), {})
+        # Under live Wave 1 (default), reports OFFLINE cleanly once then stays quiet
+        tr_c1 = Path(self._tmp.name) / "tr_c1.jsonl"
+        tr_c1.write_text("", encoding="utf-8")
+        self._engage_conv_via_transcript("c1", tr_c1, "SES-c1000001")
+        res1 = evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c1", "transcriptPath": str(tr_c1)}, api_url="http://127.0.0.1:1")
+        self.assertIn("OFFLINE", res1["injectSteps"][0]["systemMessage"]["systemMessage"])
+        self.assertEqual(evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c1", "transcriptPath": str(tr_c1)}, api_url="http://127.0.0.1:1"), {})
 
     def test_wave3b_compaction_spoof_immunity_nudges_ready_and_ledger(self) -> None:
         from tests.test_backends_and_planner import _MockBackendServer
@@ -365,7 +364,7 @@ class TestMcpAndHook(unittest.TestCase):
         for mid in ("", "auto", "unknown-future-model"):
             self.assertEqual(classify_host_model(mid)[0], "unknown", mid)
 
-        with mock.patch("apprentice.hook.discover_backend") as m_disc:
+        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "0"}), mock.patch("apprentice.hook.discover_backend") as m_disc:
             for idx, mname in enumerate(("gemini-4-hydrogen-xhigh", "claude-sonnet-4-5", "claude-haiku-4-5", "gemini-pro-orchestrator", "auto")):
                 cid = f"c_quiet_{idx}"
                 evaluate_hook_event({"hookEventName": "SessionStart", "conversationId": cid, "modelName": mname})
@@ -446,14 +445,14 @@ class TestMcpAndHook(unittest.TestCase):
         delta = scan_transcript_delta(tr, 0)
         self.assertEqual(delta["wide_read_paths"], [str(mid_py)])
 
-        # 2) CLI --mode defaults cleanly to None so Wave 0 -> 'extract' and Wave 1+ -> 'auto'
+        # 2) CLI --mode defaults cleanly to None so Wave 0 -> 'extract' and live Wave 1 -> 'auto'
         args = cli_mod.build_parser().parse_args(["read", "--file", str(mid_py)])
         self.assertIsNone(args.mode)
-        with mock.patch.object(cli_mod, "run_read", return_value={"status": "ok"}) as m_rd:
+        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "0"}), \
+             mock.patch.object(cli_mod, "run_read", return_value={"status": "ok"}) as m_rd:
             cli_mod.main(["read", "--file", str(mid_py)])
             self.assertEqual(m_rd.call_args.kwargs["mode"], "extract")
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "1"}), \
-             mock.patch.object(cli_mod, "run_read", return_value={"status": "ok"}) as m_rd:
+        with mock.patch.object(cli_mod, "run_read", return_value={"status": "ok"}) as m_rd:
             cli_mod.main(["read", "--file", str(mid_py)])
             self.assertEqual(m_rd.call_args.kwargs["mode"], "auto")
 

@@ -79,8 +79,8 @@ class TestWave1Brick1CRead(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_v1_to_v7_strict_wave1_aperture_and_surface_locks(self) -> None:
-        # V1: uniform 4KB floor; legacy dynamic_roi_floor_bytes removed
-        self.assertEqual(capabilities.ENABLED_WAVE, 0)
+        # V1: uniform 4KB floor; legacy dynamic_roi_floor_bytes removed; Wave 1 cutover live
+        self.assertEqual(capabilities.ENABLED_WAVE, 1)
         self.assertEqual(capabilities.MIN_READ_FLOOR_BYTES, 4096)
         self.assertFalse(hasattr(capabilities, "dynamic_roi_floor_bytes"))
 

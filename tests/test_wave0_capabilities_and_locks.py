@@ -41,11 +41,13 @@ class TestWave0CapabilitiesAndLocks(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_code_pinned_wave0_and_matrix_progression(self) -> None:
-        self.assertEqual(capabilities.ENABLED_WAVE, 0)
-        self.assertEqual(capabilities.get_active_wave(), "0")
+        self.assertEqual(capabilities.ENABLED_WAVE, 1)
+        self.assertEqual(capabilities.get_active_wave(), "1")
 
-        # Invalid APPRENTICE_WAVE_OVERRIDE falls back safely to ENABLED_WAVE
+        # Invalid APPRENTICE_WAVE_OVERRIDE falls back safely to ENABLED_WAVE; '0' rolls back cleanly to Wave 0
         with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "999"}):
+            self.assertEqual(capabilities.get_active_wave(), "1")
+        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "0"}):
             self.assertEqual(capabilities.get_active_wave(), "0")
         with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3b"}):
             self.assertEqual(capabilities.get_active_wave(), "3B")
@@ -82,7 +84,7 @@ class TestWave0CapabilitiesAndLocks(unittest.TestCase):
         self.assertFalse(hasattr(capabilities, "dynamic_roi_floor_bytes"))
 
     def test_negative_wave1_to_4_locks_tools_list_direct_and_rpc(self) -> None:
-        """At ENABLED_WAVE=0, all Wave 1..4 tools/modes/params are physically hidden AND hard-rejected."""
+        """Under Wave 0 rollback (APPRENTICE_WAVE_OVERRIDE=0), all Wave 1..4 tools/modes/params are physically hidden AND hard-rejected."""
         # 1) Live subprocess tools/list at Wave 0 exposes ONLY 3 tools / 10 params
         reqs = "\n".join([
             json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
@@ -91,7 +93,7 @@ class TestWave0CapabilitiesAndLocks(unittest.TestCase):
         proc = subprocess.run(
             [sys.executable, "-B", "-m", "apprentice", "mcp"],
             input=reqs, capture_output=True, text=True,
-            env={**os.environ, "PYTHONPATH": str(REPO_ROOT)}, timeout=10, check=False,
+            env={**os.environ, "PYTHONPATH": str(REPO_ROOT), "APPRENTICE_WAVE_OVERRIDE": "0"}, timeout=10, check=False,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         replies = [json.loads(ln) for ln in proc.stdout.strip().splitlines() if ln.strip()]
@@ -112,44 +114,45 @@ class TestWave0CapabilitiesAndLocks(unittest.TestCase):
         for hidden_p in ("job_ids", "wait_seconds", "profile"):
             self.assertNotIn(hidden_p, by_name["apprentice_runtime"])
 
-        # 2) Direct Python calls hard-reject EVERY Wave 1..4 op with status='wave_disabled'
-        direct_cases = [
-            run_draft(target_file="x.py", prompt="write code", repo=str(self.repo)),
-            run_read(task="q", mode="answer", files=["sample.py"], repo=str(self.repo)),
-            run_read(task="q", mode="map", files=["sample.py"], repo=str(self.repo)),
-            run_read(task="q", mode="auto", files=["sample.py"], repo=str(self.repo)),
-            run_read(tasks=[{"task": "q", "files": ["sample.py"]}], repo=str(self.repo)),
-            run_read(task="q", mode="extract", files=["sample.py"], repo=str(self.repo), deep=True),
-            run_read(task="q", mode="extract", files=["sample.py"], repo=str(self.repo), async_job=True),
-            run_read(task="q", mode="extract", files=["sample.py"], repo=str(self.repo), include_git_diff=True),
-            run_review(repo=str(self.repo), deep=True),
-            run_review(repo=str(self.repo), async_job=True),
-            run_review(repo=str(self.repo), focus="gpu"),
-            run_review(repo=str(self.repo), focus="second-eyes"),
-            run_runtime(action="collect"),
-            run_runtime(action="jobs"),
-            run_runtime(action="calibrate"),
-            run_runtime(action="start", user_confirmed=True),
-            run_runtime(action="load", user_confirmed=True),
-            run_runtime(action="unload", user_confirmed=True),
-            run_runtime(action="stop", user_confirmed=True),
-        ]
-        for idx, res in enumerate(direct_cases):
-            self.assertEqual(res.get("status"), "wave_disabled", f"Case #{idx} was not wave_disabled: {res}")
+        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "0"}):
+            # 2) Direct Python calls hard-reject EVERY Wave 1..4 op with status='wave_disabled'
+            direct_cases = [
+                run_draft(target_file="x.py", prompt="write code", repo=str(self.repo)),
+                run_read(task="q", mode="answer", files=["sample.py"], repo=str(self.repo)),
+                run_read(task="q", mode="map", files=["sample.py"], repo=str(self.repo)),
+                run_read(task="q", mode="auto", files=["sample.py"], repo=str(self.repo)),
+                run_read(tasks=[{"task": "q", "files": ["sample.py"]}], repo=str(self.repo)),
+                run_read(task="q", mode="extract", files=["sample.py"], repo=str(self.repo), deep=True),
+                run_read(task="q", mode="extract", files=["sample.py"], repo=str(self.repo), async_job=True),
+                run_read(task="q", mode="extract", files=["sample.py"], repo=str(self.repo), include_git_diff=True),
+                run_review(repo=str(self.repo), deep=True),
+                run_review(repo=str(self.repo), async_job=True),
+                run_review(repo=str(self.repo), focus="gpu"),
+                run_review(repo=str(self.repo), focus="second-eyes"),
+                run_runtime(action="collect"),
+                run_runtime(action="jobs"),
+                run_runtime(action="calibrate"),
+                run_runtime(action="start", user_confirmed=True),
+                run_runtime(action="load", user_confirmed=True),
+                run_runtime(action="unload", user_confirmed=True),
+                run_runtime(action="stop", user_confirmed=True),
+            ]
+            for idx, res in enumerate(direct_cases):
+                self.assertEqual(res.get("status"), "wave_disabled", f"Case #{idx} was not wave_disabled: {res}")
 
-        # 3) Direct MCP JSON-RPC tools/call hard-rejects hidden tools & disabled ops
-        rpc_cases = [
-            ("apprentice_draft", {"target_file": "x.py", "prompt": "hi"}),
-            ("apprentice_read", {"mode": "answer", "files": ["sample.py"], "repo": str(self.repo)}),
-            ("apprentice_read", {"tasks": [{"files": ["sample.py"]}], "repo": str(self.repo)}),
-            ("apprentice_review", {"repo": str(self.repo), "deep": True}),
-            ("apprentice_runtime", {"action": "collect"}),
-        ]
-        for tname, targs in rpc_cases:
-            rep = mcp_stdio.handle_jsonrpc_message({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tname, "arguments": targs}})
-            assert rep is not None
-            body = json.loads(rep["result"]["content"][0]["text"])
-            self.assertEqual(body.get("status"), "wave_disabled", f"RPC {tname}({targs}) not wave_disabled: {body}")
+            # 3) Direct MCP JSON-RPC tools/call hard-rejects hidden tools & disabled ops
+            rpc_cases = [
+                ("apprentice_draft", {"target_file": "x.py", "prompt": "hi"}),
+                ("apprentice_read", {"mode": "answer", "files": ["sample.py"], "repo": str(self.repo)}),
+                ("apprentice_read", {"tasks": [{"files": ["sample.py"]}], "repo": str(self.repo)}),
+                ("apprentice_review", {"repo": str(self.repo), "deep": True}),
+                ("apprentice_runtime", {"action": "collect"}),
+            ]
+            for tname, targs in rpc_cases:
+                rep = mcp_stdio.handle_jsonrpc_message({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tname, "arguments": targs}})
+                assert rep is not None
+                body = json.loads(rep["result"]["content"][0]["text"])
+                self.assertEqual(body.get("status"), "wave_disabled", f"RPC {tname}({targs}) not wave_disabled: {body}")
 
     def test_negative_wave0_hook_silence_no_gpu_probes_or_wave1_nudges(self) -> None:
         tr = Path(self._tmp.name) / "tr_w0.jsonl"
@@ -162,7 +165,7 @@ class TestWave0CapabilitiesAndLocks(unittest.TestCase):
         aj.parent.mkdir(parents=True, exist_ok=True)
         aj.write_text(json.dumps([{"job_id": "SPR-11223344", "kind": "draft", "status": "done", "pid": os.getpid(), "updated_at": 1005.0, "collected": False}]), encoding="utf-8")
 
-        with mock.patch("apprentice.hook.discover_backend") as m_disc:
+        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "0"}), mock.patch("apprentice.hook.discover_backend") as m_disc:
             r0 = evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_w0", "modelName": "gemini-4-neon-high", "initialNumSteps": 1, "transcriptPath": str(tr)}, now_override=1000.0)
             msg0 = r0["injectSteps"][0]["systemMessage"]["systemMessage"]
             self.assertIn("WAVE 0", msg0)
