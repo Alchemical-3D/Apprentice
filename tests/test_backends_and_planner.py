@@ -35,7 +35,7 @@ from apprentice.backends import (
     run_lifecycle_action,
     update_profile_ema,
 )
-from apprentice.extractors import build_code_outline, extract_surgical_hunk, sieve_log_text
+from apprentice.extractors import build_code_outline, sieve_log_text
 from apprentice.planner import (
     build_execution_plan,
     capture_git_diff,
@@ -589,10 +589,6 @@ class TestBackendsAndPlanner(unittest.TestCase):
             sv_lat = sieve_log_text(lat_log, repo_root=Path(td))
             self.assertEqual(sv_lat["unique_shapes"], 1)
             self.assertTrue(any("[x3]" in x for x in sv_lat["items"]))
-
-            hunk = extract_surgical_hunk(p_py, 7, 9, max_lines=10)
-            self.assertIn("7: def run(a, b):", hunk)
-            self.assertEqual(extract_surgical_hunk(p_py, 1, 50, max_lines=10), "")
 
             big_log = Path(td) / "tail_big.log"
             big_log.write_text("".join(f"2026-11-21T01:00:00Z INFO row={i:06d} pad=abcdefghijklmnopqrstuvwxyz\n" for i in range(1, 6000)) + "2026-11-21T01:05:00Z ERROR final_boom\n", encoding="utf-8")

@@ -12,7 +12,6 @@ from typing import Any
 
 from .backends import ModelProfile, atomic_write_json, discover_backend, get_effective_slots, resolve_cache_dir
 from .capabilities import get_active_wave, is_wave_enabled
-from .extractors import LOG_EXTENSIONS
 from .planner import compute_context_budgets, compute_effective_chunk_cap
 from .safety import load_apprentice_config, strip_dot_slash
 from .sprint import format_conversation_ledger, get_session_control, read_live_active_jobs, summarize_goal_metrics
@@ -21,7 +20,6 @@ IDLE_RENOTIFY_S = 900.0
 STEP_CADENCE = 80
 MAX_TAIL_SCAN_BYTES = 512 * 1024
 CPU_FAST_FLOOR_BYTES = 4096
-GPU_SINGLE_FILE_FLOOR_BYTES = 10240
 COMPACTION_TYPES = frozenset({"CHECKPOINT", "compact_boundary"})
 READ_TOOLS = frozenset({"read_file", "Read", "view_file"})
 WRITE_TOOLS = frozenset({"write_file", "Write"})
@@ -275,8 +273,7 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
                         if "pre-commit-gate" in fp:
                             out["precommit_seen"] = True
                         if fp and not _is_exempt_read(fp) and os.path.exists(fp):
-                            floor = CPU_FAST_FLOOR_BYTES if Path(fp).suffix.lower() in LOG_EXTENSIONS else GPU_SINGLE_FILE_FLOOR_BYTES
-                            if os.path.getsize(fp) >= floor:
+                            if os.path.getsize(fp) >= CPU_FAST_FLOOR_BYTES:
                                 sl, el = _int_arg(args.get("StartLine") or args.get("offset")), _int_arg(args.get("EndLine"))
                                 if ((el - sl + 1) if (sl is not None and el is not None) else _file_line_count(fp)) > 90:
                                     out["wide_read_paths"].append(fp)

@@ -61,7 +61,7 @@ def run_builtin_cpu_checks(
         return {**base, "git_diff": {"has_changes": True, "files": [s[0] for s in sections], "added_lines": added, "removed_lines": removed}}
     previews, used, truncated = [], 0, False
     for fname, lns, rbytes in sections:
-        body = redact_secrets("\n".join(lns[1:]))
+        body = "\n".join(lns[1:])
         if used + len(body) > max_diff_chars:
             if (room := max(0, max_diff_chars - used)) >= 120:
                 previews.append({"file": fname, "bytes": rbytes, "truncated": True, "diff": body[:room] + "\n... [diff preview truncated]"})

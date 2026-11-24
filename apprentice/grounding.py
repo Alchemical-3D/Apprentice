@@ -18,7 +18,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
-from .safety import is_path_within, safe_subprocess_cwd, strip_dot_slash
+from .safety import detect_text_encoding, env_int, is_path_within, safe_subprocess_cwd, strip_dot_slash
 
 FENCED_BLOCK_RE = re.compile(r"```(?:[a-zA-Z0-9_+-]*)\r?\n(.*?)```", re.DOTALL)
 _JSON_ESCAPE_FIX_RE = re.compile(r'\\(["\\/bfnrt]|u[0-9a-fA-F]{4}|.)')
@@ -53,8 +53,38 @@ def _fix_invalid_json_escapes(text: str) -> str:
     )
 
 
+def _salvage_truncated_items(txt: str) -> tuple[str, list[dict[str, Any]]]:
+    """Recover complete JSON item objects from a length-truncated model reply (caller stays fail-closed)."""
+    fixed = _fix_invalid_json_escapes(txt)
+    summary = ""
+    if (m_sum := re.search(r'"summary"\s*:\s*"((?:\\.|[^"\\])*)"', fixed)):
+        try:
+            summary = str(json.loads(f'"{m_sum.group(1)}"')).strip()
+        except json.JSONDecodeError:
+            summary = m_sum.group(1).strip()
+    m_arr = re.search(r'"items"\s*:\s*\[', fixed)
+    if not m_arr:
+        return summary, []
+    dec = json.JSONDecoder(strict=False)
+    pos, n = m_arr.end(), len(fixed)
+    recovered: list[dict[str, Any]] = []
+    while pos < n:
+        while pos < n and fixed[pos] in " \t\r\n,":
+            pos += 1
+        if pos >= n or fixed[pos] != "{":
+            break
+        try:
+            obj, end_pos = dec.raw_decode(fixed, pos)
+        except json.JSONDecodeError:
+            break
+        if isinstance(obj, dict) and ("start_line" in obj or "quote" in obj or "finding" in obj):
+            recovered.append(obj)
+        pos = end_pos
+    return summary, recovered
+
+
 def parse_structured_response(raw_text: str) -> dict[str, Any]:
-    """Parse structured JSON response from local model with raw_decode & escape recovery."""
+    """Parse structured JSON response from local model with raw_decode, escape, and partial-array recovery."""
     txt = (raw_text or "").strip()
     candidates = [m.group(1).strip() for m in FENCED_BLOCK_RE.finditer(txt)]
     candidates.append(txt)
@@ -79,7 +109,15 @@ def parse_structured_response(raw_text: str) -> dict[str, Any]:
                     "items": obj.get("items") if isinstance(obj.get("items"), list) else [],
                     "open_questions": obj.get("open_questions") if isinstance(obj.get("open_questions"), list) else [],
                 }
-    return {"parsed_json": False, "summary": txt[:400], "items": [], "open_questions": [], "raw_fallback": txt}
+    sal_sum, sal_items = _salvage_truncated_items(txt)
+    return {
+        "parsed_json": False,
+        "summary": sal_sum or txt[:400],
+        "items": sal_items,
+        "open_questions": [],
+        **({"truncated_recovered": True} if sal_items else {}),
+        "raw_fallback": txt,
+    }
 
 
 def _build_source_index(
@@ -118,14 +156,17 @@ def _build_source_index(
             if (repo_root is not None and is_path_within(res, repo_root))
             else res.name
         )
+        enc = detect_text_encoding(res)
+        if enc is None:
+            continue
         try:
-            lines = res.read_text(encoding="utf-8", errors="replace").splitlines()
+            lines = [redact_secrets(ln) for ln in res.read_text(encoding=enc, errors="replace").splitlines()]
         except OSError:
             continue
         _register(rel, lines)
 
     for vname, vlines in (virtual_sources or {}).items():
-        _register(vname, vlines)
+        _register(vname, [redact_secrets(ln) for ln in vlines])
 
     return by_suffix, by_basename
 
@@ -208,19 +249,20 @@ def verify_grounded_items(
                 entry["verify_note"] = f"AMBIGUOUS_BASENAME:{bn}"
 
         fail_note = ""
+        red_quote = entry["quote"]
         if matched is None:
             fail_note = entry["verify_note"] or f"UNKNOWN_FILE:{f_raw}"
         else:
             canonical_rel, lines = matched
             entry["file"], total = canonical_rel, len(lines)
             span = e_ln - s_ln + 1
-            q_clean = _QUOTE_PREFIX_RE.sub("", quote).strip()
+            q_clean = _QUOTE_PREFIX_RE.sub("", red_quote).strip()
             q_norm = _normalize_ws(q_clean)
             if s_ln < 1 or e_ln < s_ln or e_ln > total:
                 fail_note = f"OUT_OF_BOUNDS:{s_ln}-{e_ln} (max={total})"
             elif span > 160 or (s_ln == 1 and e_ln == total and total > 40):
                 fail_note = f"SPAN_TOO_WIDE:{s_ln}-{e_ln} ({span}L)"
-            elif not quote:
+            elif not red_quote:
                 fail_note = "NO_QUOTE"
             elif len(q_norm) < 6 or (len(q_norm) < 8 and len(q_norm.split()) < 2):
                 fail_note = "QUOTE_TOO_SHORT"
@@ -231,17 +273,17 @@ def verify_grounded_items(
             continue
 
         window_text = _normalize_ws("\n".join(lines[s_ln - 1 : e_ln]))
-        ok_win, was_elided = _quote_matches_in_order(quote, window_text)
+        ok_win, was_elided = _quote_matches_in_order(red_quote, window_text)
         if ok_win:
             entry["verified"], entry["verify_note"] = True, ("EXACT_ELIDED_SEGMENTS" if was_elided else "EXACT_ANCHOR_AND_QUOTE")
-        elif _quote_matches_in_order(quote, window_text, normalize_quotes=True)[0]:
+        elif _quote_matches_in_order(red_quote, window_text, normalize_quotes=True)[0]:
             entry["verified"], entry["verify_note"] = True, "EXACT_QUOTE_STYLE_NORMALIZED"
-        elif canonical_rel.lower().endswith(".md") and _quote_matches_in_order(quote, window_text, strip_md_bold=True)[0]:
+        elif canonical_rel.lower().endswith(".md") and _quote_matches_in_order(red_quote, window_text, strip_md_bold=True)[0]:
             entry["verified"], entry["verify_note"] = True, "EXACT_MD_EMPHASIS_NORMALIZED"
         else:
             lo, hi = max(1, s_ln - 3), min(total, e_ln + 3)
             wide_text = _normalize_ws("\n".join(lines[lo - 1 : hi]))
-            if _quote_matches_in_order(quote, wide_text)[0] or _quote_matches_in_order(quote, wide_text, normalize_quotes=True)[0]:
+            if _quote_matches_in_order(red_quote, wide_text)[0] or _quote_matches_in_order(red_quote, wide_text, normalize_quotes=True)[0]:
                 anchor_frag = _normalize_ws(re.split(r"\.{3,}|…", q_clean)[0]).replace("'", '"')[:24]
                 snapped_s, snapped_e = s_ln, e_ln
                 for idx in range(lo, hi + 1):
@@ -264,6 +306,466 @@ def verify_grounded_items(
         "items": verified_items, "verified_count": verified_cnt, "flagged_count": flagged_cnt,
         "verified_pct": round(100.0 * verified_cnt / total_checked, 1) if total_checked > 0 else None,
         "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+    }
+
+
+_RECALL_BACKTICK_RE = re.compile(r"`([^`\r\n]{2,64})`")
+_RECALL_QUOTED_RE = re.compile(r"""(?<![A-Za-z0-9_])(["'])([A-Za-z0-9_./:-]{2,48})\1""")
+_RECALL_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:\.[A-Za-z][A-Za-z0-9_.-]{1,}|--[A-Za-z0-9][A-Za-z0-9_-]{1,}|[A-Za-z0-9_][A-Za-z0-9_./-]{1,})"
+)
+_RECALL_SKIP_UNITS_RE = re.compile(r"^(?:v\d+(?:\.\d+)*|\d+(?:\.\d+)?(?:kb|mb|gb|tb|ms|us|ns|hz|khz|mhz|ghz|s|x|k|l|b))$", re.I)
+_RECALL_CAPS_STOP = frozenset({
+    "ALL", "NOT", "AND", "THE", "FOR", "ARE", "ONE", "TWO", "ANY", "USE", "GET", "SET", "RUN",
+    "NEW", "OLD", "MAX", "MIN", "OUT", "VIA", "WHY", "HOW", "WHO", "CAN", "MAY", "YES", "OFF",
+    "API", "URL", "CLI", "CPU", "GPU", "LLM", "MCP", "SRC", "DOC", "DOCS", "FILE", "FILES",
+    "CODE", "LINE", "LINES", "LIST", "ONLY", "EACH", "BOTH", "MUST", "ZERO", "FULL", "FAST",
+    "RAW", "END", "KEY", "KEYS", "JSON", "YAML", "TOML", "HTML", "HTTP", "HTTPS", "UTF", "TEXT",
+})
+
+
+def merge_verified_spans(verified_items: list[Any], *, max_gap: int = 4) -> list[dict[str, Any]]:
+    """Merge overlapping and <=max_gap-adjacent verified spans per file in deterministic order."""
+    gap = max(0, int(max_gap))
+    by_file: dict[str, list[dict[str, Any]]] = {}
+    for it in verified_items:
+        if not isinstance(it, dict) or not it.get("verified"):
+            continue
+        fname = str(it.get("file") or "").strip()
+        try:
+            s_ln = int(it.get("start_line") or 0)
+            e_ln = int(it.get("end_line") or s_ln)
+        except (TypeError, ValueError):
+            continue
+        if not fname or s_ln < 1 or e_ln < s_ln:
+            continue
+        by_file.setdefault(fname, []).append({**it, "start_line": s_ln, "end_line": e_ln})
+
+    merged: list[dict[str, Any]] = []
+    for fname, grp in by_file.items():
+        grp_sorted = sorted(grp, key=lambda x: (int(x["start_line"]), int(x["end_line"])))
+        cur: dict[str, Any] | None = None
+        seen_labels: set[str] = set()
+        for it in grp_sorted:
+            s_ln, e_ln = int(it["start_line"]), int(it["end_line"])
+            lbl = redact_secrets(str(it.get("finding") or "").strip())
+            lbl_key = lbl.lower()
+            if cur is not None and s_ln <= int(cur["end_line"]) + gap + 1:
+                cur["end_line"] = max(int(cur["end_line"]), e_ln)
+                if lbl and lbl_key not in seen_labels and len(cur["labels"]) < 4:
+                    seen_labels.add(lbl_key)
+                    cur["labels"].append(lbl)
+                cur["source_items"].append(it)
+            else:
+                if cur is not None:
+                    merged.append(cur)
+                seen_labels = {lbl_key} if lbl else set()
+                cur = {
+                    "file": fname,
+                    "start_line": s_ln,
+                    "end_line": e_ln,
+                    "labels": [lbl] if lbl else [],
+                    "source_items": [it],
+                }
+        if cur is not None:
+            merged.append(cur)
+    return merged
+
+
+def _extract_recall_terms(task: str, *, exclude_files: set[str]) -> list[str]:
+    """Extract high-specificity technical literals from task (zero common prose words)."""
+    if not task or not task.strip():
+        return []
+    excl = {strip_dot_slash(f).lower() for f in exclude_files if f}
+    excl |= {Path(f).name.lower() for f in exclude_files if f}
+
+    terms: list[str] = []
+    seen: set[str] = set()
+
+    def _add(tok: str) -> None:
+        key = tok.lower()
+        if not tok or key in seen or key in excl:
+            return
+        seen.add(key)
+        terms.append(tok)
+
+    # 1) Explicit backtick- or quote-delimited technical literals
+    for m in _RECALL_BACKTICK_RE.finditer(task):
+        raw = m.group(1).strip()
+        if not raw:
+            continue
+        if (raw.startswith("[") and raw.endswith("]")) or (" " not in raw and len(raw) >= 2):
+            _add(raw)
+    for m in _RECALL_QUOTED_RE.finditer(task):
+        raw = m.group(2).strip()
+        if len(raw) >= 2 and any(ch.isalpha() for ch in raw):
+            _add(raw)
+
+    # 2) Structural technical tokens (dotfiles, dotted files/attrs, snake_case, camelCase, CLI flags, mixed alnum, caps)
+    for m in _RECALL_TOKEN_RE.finditer(task):
+        tok = m.group(0).rstrip(".,:;()[]{}\"'?!")
+        if len(tok) < 3 or _RECALL_SKIP_UNITS_RE.match(tok):
+            continue
+        if tok.lower() in excl:
+            continue
+        is_dotfile = tok.startswith(".") and sum(c.isalpha() for c in tok) >= 2
+        is_dotted = (not tok.startswith(".")) and "." in tok and bool(re.search(r"[A-Za-z]\.[A-Za-z]", tok))
+        is_snake = "_" in tok and any(c.isalpha() for c in tok)
+        is_camel = bool(re.search(r"[a-z][A-Z]|[A-Z]{2,}[a-z]", tok))
+        is_flag_or_tech_hyphen = (
+            (tok.startswith("--") and len(tok) >= 4)
+            or ("-" in tok and not tok.startswith("-") and (any(c.isdigit() for c in tok) or any(c.isupper() for c in tok)))
+        )
+        is_mixed_alnum = any(c.isalpha() for c in tok) and any(c.isdigit() for c in tok) and ("/" not in tok)
+        is_caps = tok.isupper() and any(c.isalpha() for c in tok) and tok not in _RECALL_CAPS_STOP and tok.isalnum()
+        if is_dotfile or is_dotted or is_snake or is_camel or is_flag_or_tech_hyphen or is_mixed_alnum or is_caps:
+            _add(tok)
+    return terms
+
+
+def _term_pattern(term: str) -> re.Pattern[str]:
+    esc = re.escape(term)
+    if term.startswith("[") and term.endswith("]"):
+        return re.compile(esc, re.IGNORECASE)
+    if term.startswith("."):
+        return re.compile(rf"(?<![A-Za-z0-9_]){esc}(?![A-Za-z0-9_])", re.IGNORECASE)
+    if term.startswith("--"):
+        return re.compile(rf"(?<![A-Za-z0-9_-]){esc}(?![A-Za-z0-9_-])", re.IGNORECASE)
+    return re.compile(rf"(?<![A-Za-z0-9_]){esc}(?![A-Za-z0-9_])", re.IGNORECASE)
+
+
+_RECALL_CALLSITE_RE = re.compile(r"\b(?:callers?|call[- ]?sites?|references?|usages?|every\s+occurrence)\b", re.IGNORECASE)
+_CODE_EXT_SET = frozenset({".py", ".js", ".ts", ".tsx", ".jsx", ".go", ".rs", ".c", ".cc", ".cpp", ".h", ".hpp", ".java", ".sh", ".ps1"})
+
+
+def _doc_or_comment_lines(rel: str, lines: list[str]) -> set[int]:
+    """Identify comment and Python triple-quoted docstring lines so recall avoids prose noise."""
+    suf = Path(rel).suffix.lower()
+    if suf not in _CODE_EXT_SET:
+        return set()
+    marked: set[int] = set()
+    in_delim: str | None = None
+    for idx, ln in enumerate(lines, start=1):
+        s = ln.lstrip()
+        if in_delim is not None:
+            marked.add(idx)
+            if in_delim in s:
+                in_delim = None
+            continue
+        if s.startswith(("#", "//", "/*", "*")):
+            marked.add(idx)
+            continue
+        if suf == ".py":
+            for q in ('"""', "'''"):
+                if s.startswith((q, f"r{q}", f"f{q}", f"u{q}")):
+                    marked.add(idx)
+                    if s.count(q) % 2 == 1:
+                        in_delim = q
+                    break
+    return marked
+
+
+def _is_definition_line(line: str, term: str) -> bool:
+    esc = re.escape(term)
+    if term.startswith("[") and term.endswith("]"):
+        return bool(re.match(rf"^\s*{esc}\s*$", line, re.IGNORECASE))
+    return bool(
+        re.match(
+            rf"^\s*(?:export\s+)?(?:async\s+)?(?:def|class|function|fn|func|struct|impl|interface|type|const|let|var)\s+{esc}\b",
+            line,
+        )
+        or re.match(rf"^\s*{esc}\s*(?::[^=]+)?=", line)
+        or re.match(rf"^\s*\[{{1,2}}[^\]]*{esc}[^\]]*\]{{1,2}}\s*$", line, re.IGNORECASE)
+    )
+
+
+def audit_task_term_recall(
+    task: str,
+    blocks: list[dict[str, Any]],
+    *,
+    indexed_files: dict[str, list[str]],
+    allowed_ranges: dict[str, list[tuple[int, int]]] | None = None,
+    max_df: int = 8,
+    max_terms: int = 6,
+) -> list[dict[str, Any]]:
+    """<0.5 ms deterministic check for explicit task technical terms on disk outside returned blocks."""
+    if not task or not task.strip() or not indexed_files:
+        return []
+    terms = _extract_recall_terms(task, exclude_files=set(indexed_files.keys()))
+    if not terms:
+        return []
+    want_callsites = bool(_RECALL_CALLSITE_RE.search(task))
+
+    covered: dict[str, set[int]] = {}
+    for blk in blocks:
+        rel = str(blk.get("file") or "")
+        s_ln, e_ln = int(blk.get("start_line") or 0), int(blk.get("end_line") or 0)
+        if rel and s_ln >= 1 and e_ln >= s_ln:
+            covered.setdefault(rel, set()).update(range(s_ln, e_ln + 1))
+
+    norm_allowed: dict[str, list[tuple[int, int]]] = {}
+    for k, rngs in (allowed_ranges or {}).items():
+        norm_allowed[strip_dot_slash(k).lower()] = list(rngs)
+    doc_lines_by_file = {rel: _doc_or_comment_lines(rel, lns) for rel, lns in indexed_files.items()}
+
+    missed: list[dict[str, Any]] = []
+    for term in terms:
+        pat = _term_pattern(term)
+        for rel, lines in indexed_files.items():
+            ranges = norm_allowed.get(rel.lower())
+            if ranges:
+                line_nums = sorted({
+                    ln_no
+                    for s_r, e_r in ranges
+                    for ln_no in range(max(1, s_r), min(len(lines), e_r) + 1)
+                })
+            else:
+                line_nums = list(range(1, len(lines) + 1))
+
+            hit_lines = [ln_no for ln_no in line_nums if pat.search(lines[ln_no - 1])]
+            if not hit_lines:
+                continue
+            doc_set = doc_lines_by_file[rel]
+            code_hits = [ln_no for ln_no in hit_lines if ln_no not in doc_set]
+            eff_hits = code_hits if code_hits else hit_lines
+
+            cov_set = covered.get(rel, set())
+            cov_hits = [ln_no for ln_no in eff_hits if ln_no in cov_set]
+            uncov_hits = [ln_no for ln_no in eff_hits if ln_no not in cov_set]
+            if not uncov_hits:
+                continue
+
+            if not cov_hits:
+                # Rule 1: Complete miss — explicit task term exists on disk, 0 hits in returned blocks
+                report_lines = uncov_hits
+            else:
+                # Rule 2: Already covered -> flag ONLY uncovered definitions (or call-sites when explicitly asked)
+                def_misses = [ln_no for ln_no in uncov_hits if _is_definition_line(lines[ln_no - 1], term)]
+                if def_misses:
+                    report_lines = def_misses
+                elif want_callsites and len(eff_hits) <= max_df:
+                    report_lines = uncov_hits
+                else:
+                    continue
+
+            missed.append({
+                "file": rel,
+                "term": term,
+                "lines": [f"L{n}" for n in report_lines[:4]],
+                **({"more": len(report_lines) - 4} if len(report_lines) > 4 else {}),
+            })
+            if len(missed) >= max_terms:
+                return missed
+    return missed
+
+
+def _resolve_indexed_entry(
+    fname: str,
+    by_suffix: dict[str, tuple[str, list[str]] | None],
+    by_basename: dict[str, list[tuple[str, list[str]]]],
+) -> tuple[str, list[str]] | None:
+    f_low = strip_dot_slash(fname).lower()
+    if f_low in by_suffix:
+        return by_suffix[f_low]
+    bn = Path(f_low).name if f_low else ""
+    cands = by_basename.get(bn) or []
+    return cands[0] if len(cands) == 1 else None
+
+
+def build_verbatim_hunks(
+    verified_result: dict[str, Any],
+    *,
+    source_paths: list[Path],
+    repo_root: Path | None = None,
+    raw_source_bytes: int = 0,
+    task: str = "",
+    virtual_sources: dict[str, list[str]] | None = None,
+    allowed_ranges: dict[str, list[tuple[int, int]]] | None = None,
+    max_gap: int = 4,
+    max_ratio: float = 0.35,
+    min_budget: int = 1500,
+    max_budget: int = 6500,
+    chunks_failed: int = 0,
+    chunks_skipped: int = 0,
+    all_parsed_json: bool = True,
+) -> dict[str, Any]:
+    """Merge verified spans, slice proportional disk-verbatim hunks, and enforce fail-closed coverage."""
+    by_suffix, by_basename = _build_source_index(source_paths, repo_root, virtual_sources)
+    indexed_files: dict[str, list[str]] = {}
+    for cands in by_basename.values():
+        for rel, lines in cands:
+            indexed_files.setdefault(rel, lines)
+
+    eff_raw = int(raw_source_bytes)
+    if eff_raw <= 0:
+        eff_raw = sum(len("\n".join(lines).encode("utf-8", errors="ignore")) for lines in indexed_files.values())
+    eff_min = min(max(256, int(min_budget)), max(256, int(max_budget)))
+    eff_max = max(eff_min, int(max_budget))
+    budget = max(eff_min, min(eff_max, int(eff_raw * max(0.05, float(max_ratio)))))
+
+    raw_items = verified_result.get("items") if isinstance(verified_result, dict) else []
+    merged_spans = merge_verified_spans(raw_items or [], max_gap=max_gap)
+
+    # Round-robin multi-file selection so later files never starve under tight budgets (LL-17)
+    per_file: dict[str, list[dict[str, Any]]] = {}
+    for sp in merged_spans:
+        per_file.setdefault(sp["file"], []).append(sp)
+    file_order = {fk: i for i, fk in enumerate(per_file.keys())}
+    ordered: list[dict[str, Any]] = []
+    slot_idx = 0
+    while True:
+        added = False
+        for fk in per_file:
+            if slot_idx < len(per_file[fk]):
+                ordered.append(per_file[fk][slot_idx])
+                added = True
+        if not added:
+            break
+        slot_idx += 1
+
+    blocks: list[dict[str, Any]] = []
+    overflow_items: list[dict[str, Any]] = []
+    used_bytes = 0
+    trimmed_any = False
+    unresolvable_span = False
+
+    for sp in ordered:
+        entry = _resolve_indexed_entry(sp["file"], by_suffix, by_basename)
+        if entry is None:
+            unresolvable_span = True
+            for it in sp["source_items"]:
+                overflow_items.append({
+                    "file": str(it.get("file") or sp["file"]),
+                    "start_line": int(it["start_line"]),
+                    "end_line": int(it["end_line"]),
+                    "quote": str(it.get("quote") or ""),
+                    "finding": str(it.get("finding") or ""),
+                    "verified": True,
+                })
+            continue
+
+        rel, lines = entry
+        if not lines:
+            continue
+        s_ln = max(1, min(len(lines), int(sp["start_line"])))
+        e_ln = max(s_ln, min(len(lines), int(sp["end_line"])))
+        numbered = [f"{ln_no}: {lines[ln_no - 1]}" for ln_no in range(s_ln, e_ln + 1)]
+        txt = "\n".join(numbered)
+        h_bytes = len(txt.encode("utf-8", errors="ignore"))
+
+        if used_bytes + h_bytes <= budget:
+            used_bytes += h_bytes
+            blocks.append({
+                "file": rel,
+                "start_line": s_ln,
+                "end_line": e_ln,
+                "lines": f"L{s_ln}-L{e_ln}",
+                "labels": sp["labels"],
+                "truncated": False,
+                "text": txt,
+            })
+            continue
+
+        rem = budget - used_bytes
+        if rem >= 320 or not blocks:
+            cap_b = max(320, rem) if blocks else budget
+            kept: list[str] = []
+            kb = 0
+            line_clipped = False
+            for nl in numbered:
+                lb = len(nl.encode("utf-8", errors="ignore")) + 1
+                if kb + lb > cap_b:
+                    if not kept:
+                        # Single oversized line on first block: clip safely inside cap_b
+                        kept.append(nl.encode("utf-8", errors="ignore")[: max(120, cap_b - 96)].decode("utf-8", errors="ignore") + " ...")
+                        line_clipped = True
+                    break
+                kept.append(nl)
+                kb += lb
+            e_eff = s_ln + len(kept) - 1
+            was_trimmed = (e_eff < e_ln) or line_clipped
+            if e_eff < e_ln:
+                note = f"\n... [L{e_eff + 1}-L{e_ln} omitted; use mode='slice' files=['{rel}#L{e_eff + 1}-L{e_ln}']]"
+                t_txt = "\n".join(kept) + note
+            else:
+                t_txt = "\n".join(kept)
+            used_bytes += len(t_txt.encode("utf-8", errors="ignore"))
+            trimmed_any = trimmed_any or was_trimmed
+            blocks.append({
+                "file": rel,
+                "start_line": s_ln,
+                "end_line": e_eff,
+                "lines": f"L{s_ln}-L{e_eff}",
+                "labels": sp["labels"],
+                "truncated": was_trimmed,
+                "text": t_txt,
+            })
+        else:
+            # Overflow spans MUST retain their verified disk-anchored quote intact (capped <= 8 on wire)
+            for it in sp["source_items"]:
+                overflow_items.append({
+                    "file": rel,
+                    "start_line": int(it["start_line"]),
+                    "end_line": int(it["end_line"]),
+                    "quote": str(it.get("quote") or "")[:160],
+                    "finding": str(it.get("finding") or "")[:120],
+                    "verified": True,
+                })
+
+    blocks.sort(key=lambda b: (file_order.get(b["file"], 9999), b["file"], int(b["start_line"])))
+
+    # Check whether any flagged (unverified) items lie outside the delivered verbatim blocks
+    covered_by_file: dict[str, set[int]] = {}
+    for blk in blocks:
+        covered_by_file.setdefault(blk["file"], set()).update(range(int(blk["start_line"]), int(blk["end_line"]) + 1))
+
+    uncovered_flagged = 0
+    for it in raw_items or []:
+        if not isinstance(it, dict) or it.get("verified"):
+            continue
+        f_rel = str(it.get("file") or "")
+        try:
+            fs, fe = int(it.get("start_line") or 0), int(it.get("end_line") or 0)
+        except (TypeError, ValueError):
+            fs, fe = 0, 0
+        cov_set = covered_by_file.get(f_rel)
+        if not cov_set or fs < 1 or fe < fs or not all(ln in cov_set for ln in range(fs, fe + 1)):
+            uncovered_flagged += 1
+
+    missed_terms = audit_task_term_recall(
+        task, blocks, indexed_files=indexed_files, allowed_ranges=allowed_ranges,
+    ) if task and task.strip() else []
+
+    partial_reasons: list[str] = []
+    if int(chunks_failed) > 0:
+        partial_reasons.append("chunks_failed")
+    if int(chunks_skipped) > 0:
+        partial_reasons.append("chunks_skipped")
+    if not all_parsed_json:
+        partial_reasons.append("unparsed_model_output")
+    if uncovered_flagged > 0:
+        partial_reasons.append("uncovered_flagged_items")
+    if trimmed_any:
+        partial_reasons.append("budget_trimmed")
+    if overflow_items:
+        partial_reasons.append("budget_overflow")
+    if unresolvable_span:
+        partial_reasons.append("unresolvable_span")
+    if missed_terms:
+        partial_reasons.append("missed_task_terms")
+
+    return {
+        "provenance": "disk_verbatim",
+        "coverage": "partial" if partial_reasons else "complete",
+        "partial_reasons": partial_reasons,
+        "budget_bytes": budget,
+        "used_bytes": used_bytes,
+        "merged_span_count": len(merged_spans),
+        "blocks": blocks,
+        "items": overflow_items[:8],
+        **({"overflow_more": len(overflow_items) - 8} if len(overflow_items) > 8 else {}),
+        "missed_task_terms": missed_terms,
+        "uncovered_flagged_count": uncovered_flagged,
     }
 
 
@@ -461,14 +963,22 @@ def run_deterministic_review_checks(
     json_errors: list[dict[str, Any]] = []
     secret_hits: list[dict[str, Any]] = []
 
+    max_scan_bytes = env_int("APPRENTICE_MAX_FILE_BYTES", 4 * 1024 * 1024, minimum=65536)
+    checked_cnt = 0
     for fp in target_files:
         if not fp.is_file():
             continue
-        rel = fp.resolve(strict=False).relative_to(repo_root.resolve(strict=False)).as_posix() if is_path_within(fp, repo_root) else fp.name
+        enc = detect_text_encoding(fp)
+        if enc is None:
+            continue
         try:
-            text = fp.read_text(encoding="utf-8", errors="replace")
+            if fp.stat().st_size > max_scan_bytes:
+                continue
+            text = fp.read_text(encoding=enc, errors="replace")
         except OSError:
             continue
+        checked_cnt += 1
+        rel = fp.resolve(strict=False).relative_to(repo_root.resolve(strict=False)).as_posix() if is_path_within(fp, repo_root) else fp.name
 
         suf = fp.suffix.lower()
         if suf == ".py":
@@ -490,7 +1000,7 @@ def run_deterministic_review_checks(
     return {
         "ok": cpu_ok,
         "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
-        "checked_files": len(target_files),
+        "checked_files": checked_cnt,
         "py_syntax_errors": py_errors,
         "json_errors": json_errors,
         "secret_hits": secret_hits,

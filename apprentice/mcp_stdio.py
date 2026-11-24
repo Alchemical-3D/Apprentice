@@ -55,7 +55,8 @@ def _slim_wire_dict(obj: Any) -> Any:
             m["gpu_elapsed_s"] = out["metrics"]["gpu_elapsed_s"]
         out["metrics"] = m
     if (
-        out.get("provenance") in {"disk_verbatim", "structural_ast"}
+        out.get("tier") == "0-GPU"
+        and out.get("provenance") in {"disk_verbatim", "structural_ast"}
         and isinstance(out.get("grounding"), dict)
         and int(out["grounding"].get("flagged_count") or 0) == 0
     ):
@@ -63,8 +64,20 @@ def _slim_wire_dict(obj: Any) -> Any:
     if isinstance(out.get("blocks"), list) and out["blocks"]:
         if isinstance(out.get("items"), list) and out["items"] and all(isinstance(x, str) and _MIRROR_ITEM_RE.match(x) for x in out["items"]):
             out.pop("items", None)
-        if top_f := out.get("file"):
-            out["blocks"] = [{k: v for k, v in b.items() if not (k == "file" and v == top_f)} if isinstance(b, dict) else b for b in out["blocks"]]
+        top_f = out.get("file")
+        slim_blocks = []
+        for b in out["blocks"]:
+            if not isinstance(b, dict):
+                slim_blocks.append(b)
+                continue
+            has_lines = bool(b.get("lines"))
+            slim_blocks.append({
+                k: v for k, v in b.items()
+                if not (top_f and k == "file" and v == top_f)
+                and not (has_lines and k in {"start_line", "end_line"})
+                and not (k == "truncated" and v is False)
+            })
+        out["blocks"] = slim_blocks
     if isinstance(out.get("slices"), list) and (top_f := out.get("file")):
         out["slices"] = [{k: v for k, v in s.items() if not (k == "file" and v == top_f)} if isinstance(s, dict) else s for s in out["slices"]]
     if isinstance(out.get("results"), list):

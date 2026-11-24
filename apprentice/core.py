@@ -4,7 +4,6 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import re
 import threading
 import time
 from dataclasses import asdict
@@ -13,7 +12,7 @@ from typing import Any
 
 from .backends import calibrate_profile, discover_backend, run_lifecycle_action
 from .capabilities import build_inline_contract, check_allowed, get_active_wave, is_wave_enabled
-from .extractors import build_code_outline, extract_from_file, scan_markers, sieve_log_text, slice_files
+from .extractors import _MARKER_QUERY_RE, build_code_outline, extract_from_file, scan_markers, sieve_log_text, slice_files
 from .grounding import redact_secrets
 from .planner import discover_changed_files
 from .safety import SafetyFirewallError, env_float, has_untrusted_repo_validators, inspect_path_security, resolve_context_items
@@ -24,14 +23,11 @@ from .sprint import (
 from .validators import list_registered_validators, run_builtin_cpu_checks, run_test_distiller, run_user_validators
 
 SYNC_TURN_BUDGET_S = env_float("APPRENTICE_SYNC_BUDGET_S", 65.0, minimum=15.0)
-CPU_FAST_FLOOR_BYTES = 4096
-GPU_SINGLE_FILE_FLOOR_BYTES = 10240
 
 _READ_MODE_TO_CAP: dict[str, str] = {
     "outline": "read.outline", "extract": "read.extract", "sieve": "read.sieve", "slice": "read.slice",
     "answer": "read.answer", "auto": "read.auto", "map": "read.map",
 }
-_MARKER_QUERY_RE = re.compile(r"\b(TBD|TODO|FIXME|CONFLICT|XXX)\b", re.I)
 
 _READ_CACHE_LOCK = threading.Lock()
 _READ_CACHE: dict[str, dict[str, Any]] = {}
@@ -126,7 +122,7 @@ def _execute_wave0_read(*, eff_mode: str, task: str, context_items: list[tuple[P
         try:
             sl_res = slice_files(context_items, repo_root=repo_root)
         except ValueError as exc:
-            if "[FILE_TOO_LARGE]" in str(exc):
+            if "[FILE_TOO_LARGE]" in str(exc) or "[BINARY_FILE]" in str(exc):
                 return {"status": "handoff_to_cloud", "reason": str(exc), "wave": wave, "tier": "0-GPU"}
             raise
         elapsed_s, s_list = round(time.perf_counter() - t0, 4), sl_res["slices"]
@@ -151,7 +147,7 @@ def _execute_wave0_read(*, eff_mode: str, task: str, context_items: list[tuple[P
             else:
                 res = extract_from_file(p, repo_root=repo_root, task=task, line_slice=lslice)
         except ValueError as exc:
-            if "[FILE_TOO_LARGE]" in str(exc):
+            if "[FILE_TOO_LARGE]" in str(exc) or "[BINARY_FILE]" in str(exc):
                 return {"status": "handoff_to_cloud", "reason": str(exc), "wave": wave, "tier": "0-GPU"}
             raise
         total_raw += int(res["raw_bytes"]); total_more += int(res.get("more") or 0)
@@ -237,7 +233,7 @@ def run_review(
     """Wave 0 deterministic CPU verification: AST/JSON/secrets, real-line git diff, tests, and user validators."""
     del api_url
     wave = get_active_wave()
-    for flag, op in ((deep, "deep"), (async_job, "read.async")):
+    for flag, op in ((deep, "deep"), (async_job, "runtime.async_pool")):
         if flag:
             ok, rej = check_allowed(op, tier="0-GPU", wave=wave)
             if not ok:

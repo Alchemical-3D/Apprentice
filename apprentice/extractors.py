@@ -9,13 +9,12 @@ from pathlib import Path
 from typing import Any
 
 from .grounding import redact_secrets
-from .safety import env_int, is_path_within
+from .safety import BINARY_EXTENSIONS, detect_text_encoding, env_int, is_binary_file, is_path_within
 
 MAX_FILE_READ_BYTES = env_int("APPRENTICE_MAX_FILE_BYTES", 4 * 1024 * 1024, minimum=65536)
 SMALL_PASSTHROUGH_BYTES = 4096
 
 LOG_EXTENSIONS = frozenset({".log", ".jsonl", ".out", ".trace", ".err"})
-OUTLINE_EXTENSIONS = frozenset({".py", ".md", ".json", ".cfg", ".ini", ".toml", ".js", ".ts", ".tsx", ".rs", ".go", ".sh", ".ps1"})
 
 _GENERIC_SYM_RE = re.compile(r"^\s*(?:export\s+)?(?:async\s+)?(?:def|class|function|fn|func|struct|impl|interface|type)\s+([A-Za-z_][A-Za-z0-9_]*)")
 _SHELL_FN_RE = re.compile(r"^\s*(?:function\s+)?([A-Za-z_][A-Za-z0-9_-]*)\s*\(\)\s*\{")
@@ -58,7 +57,10 @@ def _read_bounded_text(path: Path, rel: str, *, max_file_bytes: int | None = Non
     st_size = path.stat().st_size
     if st_size > cap:
         raise ValueError(f"[FILE_TOO_LARGE] {rel} ({st_size:,} bytes > {cap:,} limit).")
-    raw = path.read_text(encoding="utf-8", errors="replace")
+    enc = detect_text_encoding(path)
+    if enc is None:
+        raise ValueError(f"[BINARY_FILE] {rel} is binary and cannot be extracted as text.")
+    raw = path.read_text(encoding=enc, errors="replace")
     return raw, raw.splitlines(), len(raw.encode("utf-8", errors="ignore"))
 
 
@@ -297,8 +299,13 @@ def scan_markers(
     out, used = [], 0
     for p, lslice in context_items:
         lbl = _rel_label(p, repo_root)
+        enc = detect_text_encoding(p)
+        if enc is None:
+            continue
         try:
-            lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+            if p.stat().st_size > MAX_FILE_READ_BYTES:
+                continue
+            lines = p.read_text(encoding=enc, errors="replace").splitlines()
         except OSError:
             continue
         sl, el = lslice if lslice is not None else (1, len(lines))
@@ -351,7 +358,7 @@ def _extract_python(
     def _add_block(kind: str, name: str, s_ln: int, e_ln: int, *, body_cap: int = 40) -> None:
         nonlocal used_chars, truncated
         eff_e = min(e_ln, s_ln + body_cap - 1) if (e_ln - s_ln + 1) > body_cap else e_ln
-        txt = redact_secrets("\n".join(f"{i}: {lines[i - 1]}" for i in range(max(1, s_ln), min(len(lines), eff_e) + 1)))
+        txt = "\n".join(f"{i}: {redact_secrets(lines[i - 1])}" for i in range(max(1, s_ln), min(len(lines), eff_e) + 1))
         if eff_e < e_ln:
             txt += f"\n... [L{eff_e + 1}-L{e_ln} omitted; use mode='slice' files=['{rel}#L{s_ln}-L{e_ln}']]"
             truncated = True
@@ -415,7 +422,7 @@ def _extract_python(
                     if len(lit_hits) >= 12 or len(covered_m) == len(missing):
                         break
             if lit_hits:
-                lit_txt = redact_secrets("\n".join(f"{n}: {t[:180]}" for n, t in lit_hits))
+                lit_txt = "\n".join(f"{n}: {redact_secrets(t[:180])}" for n, t in lit_hits)
                 blocks.append({"file": rel, "kind": "literal_hits", "name": ",".join(sorted(covered_m))[:60], "lines": f"L{lit_hits[0][0]}-L{lit_hits[-1][0]}", "text": lit_txt})
                 items.extend(redact_secrets(f"L{n}: {t[:140]}") for n, t in lit_hits)
 
@@ -468,7 +475,7 @@ def _extract_markdown(
 
     def _emit(kind: str, name: str, s_ln: int, e_ln: int, txt: str) -> None:
         nonlocal used, truncated
-        clean = redact_secrets(txt)
+        clean = "\n".join(redact_secrets(ln) for ln in txt.splitlines())
         if used + len(clean) > max_chars and blocks:
             truncated = True; return
         used += len(clean)
@@ -588,7 +595,7 @@ def _extract_json(
         if hits:
             sel = hits[:30]
             truncated = len(hits) > 30
-            blocks.append({"file": rel, "kind": "json_lines", "name": "matched", "lines": f"L{sel[0][0]}-L{sel[-1][0]}", "text": redact_secrets("\n".join(f"{n}: {s}" for n, s in sel))})
+            blocks.append({"file": rel, "kind": "json_lines", "name": "matched", "lines": f"L{sel[0][0]}-L{sel[-1][0]}", "text": "\n".join(f"{n}: {redact_secrets(s)}" for n, s in sel)})
             items.extend(redact_secrets(f"L{n}: {s[:140]}") for n, s in sel[:20])
 
     if not items and not blocks:
@@ -628,7 +635,7 @@ def _extract_toml_ini_cfg(
         if not sec_hit and not ents:
             continue
         body = ([f"{sec['start_line']}: [{sec['name']}]"] if sec["name"] != "(root)" else []) + [f"{n}: {fs}" for n, _, fs in ents]
-        txt = redact_secrets("\n".join(body))
+        txt = "\n".join(redact_secrets(ln) for ln in body)
         if used + len(txt) > max_chars and blocks:
             truncated = True; break
         used += len(txt)
@@ -667,7 +674,7 @@ def extract_from_file(
         sel = hits[:40]
         res = {
             "items": [redact_secrets(f"L{n}: {ln.strip()[:140]}") for n, ln in sel[:25]],
-            "blocks": ([{"file": rel, "kind": "matched_lines", "name": rel, "lines": f"L{sel[0][0]}-L{sel[-1][0]}", "text": redact_secrets("\n".join(f"{n}: {ln}" for n, ln in sel))}] if sel else []),
+            "blocks": ([{"file": rel, "kind": "matched_lines", "name": rel, "lines": f"L{sel[0][0]}-L{sel[-1][0]}", "text": "\n".join(f"{n}: {redact_secrets(ln)}" for n, ln in sel)}] if sel else []),
             "coverage": "partial" if len(hits) > 40 else "complete",
         }
     return {
@@ -679,7 +686,10 @@ def extract_from_file(
 
 def sieve_log_text(path: Path, repo_root: Path | None = None, *, max_lines: int = 44, query: str = "") -> dict[str, Any]:
     """Pure-Python (<5 ms, 0 GPU) streaming log/JSONL deduplicator & high-recall error/traceback extractor."""
-    rel, st_size, tail_cap = _rel_label(path, repo_root), path.stat().st_size, 256 * 1024
+    rel, suf = _rel_label(path, repo_root), path.suffix.lower()
+    if suf in BINARY_EXTENSIONS or (suf not in LOG_EXTENSIONS and is_binary_file(path)):
+        raise ValueError(f"[BINARY_FILE] {rel} is binary and cannot be sieved as text.")
+    st_size, tail_cap = path.stat().st_size, 256 * 1024
     truncated, line_offset, loc_pfx = st_size > tail_cap, 0, "L"
     with path.open("rb") as fh:
         if truncated:
@@ -693,7 +703,7 @@ def sieve_log_text(path: Path, repo_root: Path | None = None, *, max_lines: int 
                 loc_pfx = "tail+L"
             fh.seek(tail_start)
         raw_bytes_read = fh.read()
-    lines = raw_bytes_read.decode("utf-8", errors="replace").splitlines()
+    lines = raw_bytes_read.decode("utf-8", errors="replace").replace("\x00", "").splitlines()
     q_terms = [t.lower() for t in _extract_query_terms(query, exclude_file=rel) if len(t) >= 4]
     flagged, q_hits, steps, shapes, samples, ctx_left = [], [], [], Counter(), {}, 0
     for idx, ln in enumerate(lines, start=1):
@@ -730,23 +740,6 @@ def sieve_log_text(path: Path, repo_root: Path | None = None, *, max_lines: int 
     }
 
 
-def extract_surgical_hunk(path: Path, start_line: int, end_line: int, *, max_lines: int = 30) -> str:
-    """Deterministically stream verbatim `N: <line>` snippet (<=max_lines) for zero-zoom return."""
-    if start_line < 1 or end_line < start_line or (end_line - start_line + 1) > max_lines:
-        return ""
-    out: list[str] = []
-    try:
-        with path.open("r", encoding="utf-8", errors="replace") as fh:
-            for idx, ln in enumerate(fh, start=1):
-                if idx > end_line:
-                    break
-                if idx >= start_line:
-                    out.append(f"{idx}: {ln.rstrip(chr(10)).rstrip(chr(13))}")
-    except OSError:
-        return ""
-    return "\n".join(out) if len(out) == (end_line - start_line + 1) else ""
-
-
 def slice_files(
     context_items: list[tuple[Path, tuple[int, int] | None]], *, repo_root: Path | None = None,
     max_total_chars: int = 12000, unsliced_cap_lines: int = 120, max_file_bytes: int | None = None,
@@ -756,22 +749,25 @@ def slice_files(
     slices_out, total_raw, used_chars, any_partial = [], 0, 0, False
     for p, lslice in context_items:
         rel, st_size = _rel_label(p, repo_root), p.stat().st_size
+        enc = detect_text_encoding(p)
+        if enc is None:
+            raise ValueError(f"[BINARY_FILE] {rel} is binary and cannot be sliced as text.")
         if lslice is None and st_size > cap:
             raise ValueError(f"[FILE_TOO_LARGE] {rel} ({st_size:,} bytes > {cap:,} limit); pass #L slices.")
         if lslice is not None and st_size > cap:
             sl, el = lslice
             sel, tot = [], 0
-            with p.open("r", encoding="utf-8", errors="replace") as fh:
+            with p.open("r", encoding=enc, errors="replace") as fh:
                 for idx, ln in enumerate(fh, start=1):
                     tot = idx
                     if idx < sl:
                         continue
                     if idx > el:
                         break
-                    sel.append(f"{idx}: {ln.rstrip(chr(10)).rstrip(chr(13))}")
+                    sel.append(f"{idx}: {redact_secrets(ln.rstrip(chr(10)).rstrip(chr(13)))}")
             e_eff, raw_b, partial = (sl + len(sel) - 1 if sel else sl), sum(len(x.encode("utf-8", errors="ignore")) + 1 for x in sel), False
         else:
-            all_lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+            all_lines = p.read_text(encoding=enc, errors="replace").splitlines()
             tot = len(all_lines)
             if lslice is not None:
                 sl, el, partial = max(1, lslice[0]), (min(tot, lslice[1]) if tot > 0 else lslice[0]), False
@@ -779,10 +775,10 @@ def slice_files(
                 sl, el, partial = 1, tot, False
             else:
                 sl, el, partial = 1, min(tot, unsliced_cap_lines), tot > unsliced_cap_lines
-            sel = [f"{idx}: {all_lines[idx - 1]}" for idx in range(sl, el + 1)] if tot > 0 and el >= sl else []
+            sel = [f"{idx}: {redact_secrets(all_lines[idx - 1])}" for idx in range(sl, el + 1)] if tot > 0 and el >= sl else []
             e_eff, raw_b = el, st_size
         total_raw += raw_b
-        txt = redact_secrets("\n".join(sel))
+        txt = "\n".join(sel)
         if used_chars + len(txt) > max_total_chars:
             txt, partial = txt[: max(0, max_total_chars - used_chars)] + "\n... [wire cap reached; narrow #L range]", True
         used_chars += len(txt); any_partial = any_partial or partial

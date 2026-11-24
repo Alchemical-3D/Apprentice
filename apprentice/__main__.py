@@ -38,7 +38,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_rd = sub.add_parser("read", help="Extract, outline, sieve, or slice files deterministically (0-GPU Wave 0).")
     p_rd.add_argument("--task", default="")
-    p_rd.add_argument("--mode", default="extract", choices=["outline", "extract", "sieve", "slice", "auto", "answer", "map"])
+    p_rd.add_argument("--mode", default=None, choices=["outline", "extract", "sieve", "slice", "auto", "answer", "map"])
     p_rd.add_argument("--file", dest="files", action="append", default=[])
     p_rd.add_argument("--repo", default=None)
     p_rd.add_argument("--include-git-diff", action="store_true")

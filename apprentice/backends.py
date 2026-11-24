@@ -86,7 +86,6 @@ class ModelProfile:
     runtime_sig: str = ""
     bytes_per_token: float = 3.1
     kv_is_unified: bool = True
-    model_size_bytes: int = 0
     vram_regime: str = "full_vram"  # full_vram | degraded_offload
 
     def base_cache_key(self) -> str:
@@ -313,7 +312,6 @@ def _probe_single_endpoint(backend: str, api_url: str, timeout_s: float) -> dict
                     q_obj = row.get("quantization")
                     q_name = str(q_obj.get("name") or "") if isinstance(q_obj, dict) else str(q_obj or "")
                     p_str = str(row.get("params_string") or "").strip()
-                    sz_bytes = int(row["size_bytes"]) if isinstance(row.get("size_bytes"), (int, float)) and row["size_bytes"] > 0 else 0
                     caps, has_r = row.get("capabilities"), None
                     if isinstance(caps, dict):
                         rcap = caps.get("reasoning")
@@ -325,7 +323,7 @@ def _probe_single_endpoint(backend: str, api_url: str, timeout_s: float) -> dict
                         icfg = inst.get("config") if isinstance(inst.get("config"), dict) else {}
                         ctx = icfg.get("context_length") or row.get("max_context_length")
                         loaded.append((mid, int(ctx) if ctx else None))
-                        m_info: dict[str, Any] = {"kv_is_unified": True, **{k: v for k, v in (("quantization", q_name), ("params_string", p_str), ("size_bytes", sz_bytes)) if v}}
+                        m_info: dict[str, Any] = {"kv_is_unified": True, **{k: v for k, v in (("quantization", q_name), ("params_string", p_str)) if v}}
                         if isinstance(icfg.get("parallel"), int) and icfg["parallel"] > 0:
                             m_info["server_slots"] = int(icfg["parallel"])
                         if isinstance(icfg.get("offload_kv_cache_to_gpu"), bool):
@@ -359,10 +357,8 @@ def _probe_single_endpoint(backend: str, api_url: str, timeout_s: float) -> dict
                     loaded.append((mid, int(ctx) if ctx else None))
                     m_info = {"kv_is_unified": False}
                     sz, sv = row.get("size"), row.get("size_vram")
-                    if isinstance(sz, (int, float)) and sz > 0:
-                        m_info["size_bytes"] = int(sz)
-                        if isinstance(sv, (int, float)) and sv >= 0:
-                            m_info["vram_pct"] = int(round((100.0 * float(sv) / float(sz)) / 10.0) * 10)
+                    if isinstance(sz, (int, float)) and sz > 0 and isinstance(sv, (int, float)) and sv >= 0:
+                        m_info["vram_pct"] = int(round((100.0 * float(sv) / float(sz)) / 10.0) * 10)
                     if isinstance(det := row.get("details"), dict):
                         if det.get("quantization_level"):
                             m_info["quantization"] = str(det["quantization_level"])
@@ -478,7 +474,6 @@ def discover_backend(
             max_slots = min(max_slots, srv_slots)
     has_explicit_reasoning = isinstance(sel_meta.get("has_reasoning"), bool)
     is_think = bool(sel_meta["has_reasoning"]) if has_explicit_reasoning else bool(THINKING_HINT_RE.search(selected_id))
-    size_bytes = int(sel_meta.get("size_bytes") or 0)
 
     runtime_sig = _build_runtime_sig(max_slots, sel_meta)
     prof = ModelProfile(
@@ -488,7 +483,7 @@ def discover_backend(
         tg_tok_s=float(seeds["tg_tok_s"]), max_slots=max_slots,
         allow_deep=bool(seeds["allow_deep"]), loaded_models=loaded_ids,
         effective_slots=max_slots, runtime_sig=runtime_sig,
-        kv_is_unified=kv_unified, model_size_bytes=size_bytes,
+        kv_is_unified=kv_unified,
     )
 
     cached = _load_cached_profiles().get(prof.cache_key())

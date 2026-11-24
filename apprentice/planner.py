@@ -6,25 +6,43 @@ rolling EMA speed — zero hardcoded single-model constants.
 """
 from __future__ import annotations
 
+import ast
 import math
 import re
 import subprocess
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
 
 from .backends import ModelProfile, ctx_safety_margin, get_effective_slots, unified_slot_cap
-from .extractors import LOG_EXTENSIONS, MAX_FILE_READ_BYTES, OUTLINE_EXTENSIONS, _rel_label, build_code_outline, extract_surgical_hunk, sieve_log_text
-from .safety import inspect_path_security, is_path_within, load_forbidden_segments, safe_subprocess_cwd
+from .extractors import (
+    MAX_FILE_READ_BYTES,
+    _GENERIC_SYM_RE, _INI_SEC_RE, _MD_HDR_RE, _MD_TABLE_SEP_RE, _SHELL_FN_RE,
+    _rel_label,
+)
+from .grounding import redact_secrets
+from .safety import (
+    detect_text_encoding, inspect_path_security, is_binary_file, is_path_within,
+    load_forbidden_segments, safe_subprocess_cwd,
+)
 
 __all__ = [
-    "ContextChunk", "ExecutionPlan", "LOG_EXTENSIONS", "MAX_FILE_READ_BYTES", "OUTLINE_EXTENSIONS",
-    "build_code_outline", "build_execution_plan", "capture_git_diff", "compute_context_budgets",
+    "ContextChunk", "ExecutionPlan", "MAX_FILE_READ_BYTES",
+    "build_execution_plan", "capture_git_diff", "compute_context_budgets",
     "compute_effective_chunk_cap", "discover_changed_files", "discover_untracked_files",
-    "estimate_tokens", "extract_surgical_hunk", "format_diff_with_real_lines",
-    "format_line_numbered_block", "sieve_log_text",
+    "estimate_tokens", "format_diff_with_real_lines",
+    "format_line_numbered_block", "split_structural_units",
 ]
+
+_LINE_NUM_RE = re.compile(r"^(\d+): (.*)$")
+_JSON_TOP_KEY_RE = re.compile(r'^\s{1,4}"[^"]+"\s*:')
+_DIFF_HUNK_RE = re.compile(r"^# @@ ")
+_PY_HDR_RE = re.compile(r"^\s*(?:async\s+)?(?:def|class)\s+[A-Za-z_]")
+_BPE_ATOM_RE = re.compile(r"[A-Za-z_]{1,8}|[0-9]|[^\sA-Za-z0-9_]|\n| {2,4}")
+_FILE_HDR_LINES_RE = re.compile(r"^(=== FILE: .+? )\(lines \d+-\d+ of ([^)]+)\)( ===)$")
+_CODE_SUFFIXES = frozenset({".py", ".js", ".ts", ".tsx", ".jsx", ".rs", ".go", ".sh", ".bash", ".zsh", ".ps1", ".c", ".cc", ".cpp", ".h", ".hpp", ".java"})
+_MD_SUFFIXES = frozenset({".md", ".mdx", ".rst"})
+_CFG_SUFFIXES = frozenset({".toml", ".ini", ".cfg", ".conf"})
 
 
 @dataclass
@@ -99,9 +117,12 @@ def compute_effective_chunk_cap(
 def format_line_numbered_block(
     path: Path, *, repo_root: Path | None = None, line_slice: tuple[int, int] | None = None, max_file_bytes: int | None = None,
 ) -> tuple[str, list[str], int]:
-    """Read a file (or #L slice) with explicit `N: <line>` prefixes after stat() size guard."""
+    """Read a text file (or #L slice) with `N: <line>` prefixes and per-line secret redaction."""
     cap_bytes = max_file_bytes if max_file_bytes is not None else MAX_FILE_READ_BYTES
     rel_label = _rel_label(path, repo_root)
+    enc = detect_text_encoding(path)
+    if enc is None:
+        raise ValueError(f"[BINARY_FILE] {rel_label} is binary and cannot be sent to the local model.")
     st_size = path.stat().st_size
     if line_slice is None and st_size > cap_bytes:
         raise ValueError(f"[FILE_TOO_LARGE] {rel_label} is {st_size:,} bytes (limit {cap_bytes:,} bytes); pass #L slices.")
@@ -110,7 +131,7 @@ def format_line_numbered_block(
         s_line, e_line = max(1, line_slice[0]), max(1, line_slice[1])
         selected: list[str] = []
         sel_bytes = total = 0
-        with path.open("r", encoding="utf-8", errors="replace") as fh:
+        with path.open("r", encoding=enc, errors="replace") as fh:
             for idx, ln in enumerate(fh, start=1):
                 total = idx
                 if idx < s_line:
@@ -124,16 +145,17 @@ def format_line_numbered_block(
                 selected.append(clean)
         e_eff, tot_lbl = (s_line + len(selected) - 1 if selected else s_line), f">={total}"
     else:
-        all_lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        all_lines = path.read_text(encoding=enc, errors="replace").splitlines()
         total = len(all_lines)
         s_line = max(1, line_slice[0]) if line_slice is not None else 1
         e_eff = (min(total, line_slice[1]) if total > 0 else s_line) if line_slice is not None else total
         selected = all_lines[s_line - 1 : e_eff] if total > 0 else []
         tot_lbl = str(total)
 
-    numbered = [f"{idx}: {ln}" for idx, ln in enumerate(selected, start=s_line)]
+    redacted = [redact_secrets(ln) for ln in selected]
+    numbered = [f"{idx}: {ln}" for idx, ln in enumerate(redacted, start=s_line)]
     header = f"=== FILE: {rel_label} (lines {s_line}-{max(s_line, e_eff)} of {tot_lbl}) ==="
-    return rel_label, [header, *numbered], len("\n".join(selected).encode("utf-8", errors="ignore"))
+    return rel_label, [header, *numbered], len("\n".join(redacted).encode("utf-8", errors="ignore"))
 
 
 def _git_porcelain_lines(repo_root: Path) -> list[str]:
@@ -173,7 +195,7 @@ def discover_untracked_files(
             continue
         rel = ln[3:].strip().strip('"')
         p = (repo_root / rel).resolve(strict=False)
-        if not p.is_file() or not is_path_within(p, repo_root) or inspect_path_security(p, forbidden_segments=forbid) is not None:
+        if not p.is_file() or not is_path_within(p, repo_root) or inspect_path_security(p, forbidden_segments=forbid) is not None or is_binary_file(p):
             continue
         try:
             sz = p.stat().st_size
@@ -196,7 +218,7 @@ def discover_changed_files(repo_root: Path, *, max_files: int = 64) -> list[Path
             continue
         rel = ln[3:].strip().split(" -> ", 1)[-1].strip().strip('"')
         p = (repo_root / rel).resolve(strict=False)
-        if p.is_file() and is_path_within(p, repo_root) and inspect_path_security(p, forbidden_segments=forbid) is None:
+        if p.is_file() and is_path_within(p, repo_root) and inspect_path_security(p, forbidden_segments=forbid) is None and not is_binary_file(p):
             out.append(p)
             if len(out) >= max_files:
                 break
@@ -257,11 +279,287 @@ def format_diff_with_real_lines(diff_txt: str) -> list[tuple[str, list[str], int
             continue
         elif cur_file is not None and new_ln > 0:
             if ln.startswith("-"):
-                cur_lines.append(f"-: {ln}")
+                cur_lines.append(f"-: {redact_secrets(ln)}")
             else:
-                cur_lines.append(f"{new_ln}: {ln}"); new_ln += 1
+                cur_lines.append(f"{new_ln}: {redact_secrets(ln)}"); new_ln += 1
     _flush()
     return sections
+
+
+def _strip_line_prefix(ln: str) -> str:
+    return m.group(2) if (m := _LINE_NUM_RE.match(ln)) else ln
+
+
+def _line_range_bounds(part_lines: list[str]) -> tuple[int, int] | None:
+    nums = [int(m.group(1)) for ln in part_lines if (m := _LINE_NUM_RE.match(ln))]
+    return (nums[0], nums[-1]) if nums else None
+
+
+def _slice_label(label: str, part_lines: list[str]) -> str:
+    b = _line_range_bounds(part_lines)
+    return f"{label}#L{b[0]}-L{b[1]}" if b else f"{label}#L1-L{max(1, len(part_lines))}"
+
+
+def _chunk_header(header: str, part_lines: list[str]) -> str:
+    b = _line_range_bounds(part_lines)
+    m = _FILE_HDR_LINES_RE.match(header) if b else None
+    return f"{m.group(1)}(lines {b[0]}-{b[1]} of {m.group(2)}){m.group(3)}" if (b and m) else header
+
+
+def _utf8_line_bytes(lines: list[str]) -> int:
+    return sum(len(ln.encode("utf-8", errors="ignore")) + 1 for ln in lines)
+
+
+def _section_fit_bpt(base_fit_bpt: float, body_lines: list[str]) -> float:
+    """Lower B/tok conservatively on BPE-dense JSON, Unicode, or digit/pipe-heavy tables."""
+    sample = "\n".join(body_lines[:200])[:16000]
+    if len(sample) < 128:
+        return base_fit_bpt
+    bpt = base_fit_bpt
+    atoms = len(_BPE_ATOM_RE.findall(sample))
+    if atoms > 0:
+        atom_bpt = len(sample.encode("utf-8", errors="ignore")) / atoms
+        if atom_bpt < 2.18:
+            bpt = min(bpt, max(1.40, atom_bpt * 0.92))
+    if (sum(1 for ch in sample if ch.isdigit() or ch == "|") / len(sample)) >= 0.16:
+        bpt = min(bpt, 2.15)
+    return bpt
+
+
+def _cuts_to_units(cuts: list[int], total: int) -> list[tuple[int, int]]:
+    pts = sorted({0, total, *(c for c in cuts if 0 < c < total)})
+    return [(pts[i], pts[i + 1]) for i in range(len(pts) - 1) if pts[i + 1] > pts[i]]
+
+
+def _python_node_cuts(raw_lines: list[str], nodes: list[ast.AST], offset: int = 0) -> list[int]:
+    cuts: list[int] = []
+    for node in nodes:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            s0 = min([node.lineno, *(d.lineno for d in node.decorator_list)]) - 1 + offset
+            floor = cuts[-1] if cuts else offset
+            while s0 > floor and raw_lines[s0 - 1].lstrip().startswith("#"):
+                s0 -= 1
+            cuts.extend((s0, (node.end_lineno or node.lineno) + offset))
+    return cuts
+
+
+def split_structural_units(body_lines: list[str], *, suffix: str = "", is_diff: bool = False) -> list[tuple[int, int]]:
+    """Partition body_lines into contiguous, non-overlapping structural units (0 lines dropped)."""
+    n = len(body_lines)
+    if n == 0:
+        return []
+    if is_diff:
+        return _cuts_to_units([i for i in range(1, n) if _DIFF_HUNK_RE.match(body_lines[i])], n)
+
+    raw_lines = [_strip_line_prefix(ln) for ln in body_lines]
+    suf = (suffix or "").lower()
+
+    if suf == ".py":
+        try:
+            tree = ast.parse("\n".join(raw_lines))
+            if (cuts := _python_node_cuts(raw_lines, list(tree.body))):
+                return _cuts_to_units(cuts, n)
+        except SyntaxError:
+            pass
+    elif suf in _MD_SUFFIXES:
+        cuts, i, in_fence = [], 0, False
+        while i < n:
+            ln = raw_lines[i]
+            if ln.strip().startswith(("```", "~~~")):
+                cuts.append(i if not in_fence else i + 1)
+                in_fence = not in_fence
+            elif not in_fence:
+                if _MD_HDR_RE.match(ln):
+                    cuts.append(i)
+                elif "|" in ln and (i + 1) < n and _MD_TABLE_SEP_RE.match(raw_lines[i + 1]):
+                    cuts.append(i)
+                    j = i + 2
+                    while j < n and "|" in raw_lines[j] and raw_lines[j].strip():
+                        j += 1
+                    cuts.append(j)
+                    i = j
+                    continue
+            i += 1
+        if cuts:
+            return _cuts_to_units(cuts, n)
+    elif suf in _CFG_SUFFIXES:
+        if (cuts := [i for i, ln in enumerate(raw_lines) if not ln.lstrip().startswith(("#", ";")) and _INI_SEC_RE.match(ln.strip())]):
+            return _cuts_to_units(cuts, n)
+    elif suf == ".json":
+        if (cuts := [i for i, ln in enumerate(raw_lines) if _JSON_TOP_KEY_RE.match(ln)]):
+            return _cuts_to_units(cuts, n)
+
+    is_shell = suf in {".sh", ".bash", ".zsh"}
+    if (sym_cuts := [i for i, ln in enumerate(raw_lines) if _GENERIC_SYM_RE.match(ln) or (is_shell and _SHELL_FN_RE.match(ln))]):
+        return _cuts_to_units(sym_cuts, n)
+    blank_cuts = [i + 1 for i in range(n - 1) if not raw_lines[i].strip() and raw_lines[i + 1].strip()]
+    return _cuts_to_units(blank_cuts, n) if blank_cuts else [(0, n)]
+
+
+def _subsplit_oversized_unit(
+    body_lines: list[str], raw_lines: list[str], s: int, e: int, *, suffix: str, cap_bytes: int,
+) -> list[tuple[int, int]]:
+    """Refine one unit exceeding cap_bytes (class->methods -> blank lines -> lines; fail-closed on giant lines)."""
+    if _utf8_line_bytes(body_lines[s:e]) <= cap_bytes:
+        return [(s, e)]
+    if suffix.lower() == ".py":
+        try:
+            tree = ast.parse("\n".join(raw_lines[s:e]))
+            if len(tree.body) == 1 and isinstance(tree.body[0], ast.ClassDef):
+                pts = sorted({s, e, *(c for c in _python_node_cuts(raw_lines, list(tree.body[0].body), offset=s) if s < c < e)})
+                if len(pts) > 2:
+                    out: list[tuple[int, int]] = []
+                    for k in range(len(pts) - 1):
+                        out.extend(_subsplit_oversized_unit(body_lines, raw_lines, pts[k], pts[k + 1], suffix="", cap_bytes=cap_bytes))
+                    return out
+        except SyntaxError:
+            pass
+
+    blank_pts = [s, *(i + 1 for i in range(s, e - 1) if not raw_lines[i].strip() and raw_lines[i + 1].strip()), e]
+    pieces = [(blank_pts[k], blank_pts[k + 1]) for k in range(len(blank_pts) - 1) if blank_pts[k + 1] > blank_pts[k]] or [(s, e)]
+    refined: list[tuple[int, int]] = []
+    sub_cap = max(512, cap_bytes // 4)
+    for ps, pe in pieces:
+        if _utf8_line_bytes(body_lines[ps:pe]) <= cap_bytes:
+            refined.append((ps, pe))
+            continue
+        cur, acc = ps, 0
+        for i in range(ps, pe):
+            lb = len(body_lines[i].encode("utf-8", errors="ignore")) + 1
+            if lb > cap_bytes:
+                raise ValueError(f"[UNSPLITTABLE_LINE] Single line exceeds chunk cap ({lb:,}B > {cap_bytes:,}B); use Wave 0 extract or handle natively.")
+            if acc + lb > sub_cap and i > cur:
+                refined.append((cur, i))
+                cur, acc = i, lb
+            else:
+                acc += lb
+        if cur < pe:
+            refined.append((cur, pe))
+    return refined
+
+
+def _enclosing_scope_banner(
+    raw_lines: list[str], eff_start: int, p_start: int, *, suffix: str, is_diff: bool = False,
+) -> str:
+    """Stateless upward scan on Chunk 2+: return non-numbered `# [in: ...]` only when primary line is mid-scope."""
+    if is_diff or eff_start <= 0 or p_start >= len(raw_lines):
+        return ""
+    probe = next((k for k in range(p_start, len(raw_lines)) if raw_lines[k].strip()), len(raw_lines))
+    if probe >= len(raw_lines):
+        return ""
+    suf = (suffix or "").lower()
+
+    if suf in _MD_SUFFIXES:
+        in_fence, last_h = False, None
+        for k in range(probe):
+            if raw_lines[k].strip().startswith(("```", "~~~")):
+                in_fence = not in_fence
+            elif not in_fence and (mh := _MD_HDR_RE.match(raw_lines[k])):
+                last_h = (k, f"{mh.group(1)} {mh.group(2).strip()[:64]}")
+        if in_fence:
+            return "# [in: code fence]"
+        parts: list[str] = []
+        if not _MD_HDR_RE.match(raw_lines[probe]):
+            if last_h and last_h[0] < eff_start:
+                parts.append(last_h[1])
+            if "|" in raw_lines[probe]:
+                t_idx = probe
+                while t_idx > 0 and "|" in raw_lines[t_idx - 1] and raw_lines[t_idx - 1].strip():
+                    t_idx -= 1
+                if t_idx < eff_start and (t_idx + 1) < len(raw_lines) and _MD_TABLE_SEP_RE.match(raw_lines[t_idx + 1]):
+                    parts.append(f"table cols: {raw_lines[t_idx].strip()[:80]}")
+        return f"# [in: {' | '.join(parts)[:130]}]" if parts else ""
+
+    if suf in _CFG_SUFFIXES:
+        if _INI_SEC_RE.match(raw_lines[probe].strip()):
+            return ""
+        for k in range(probe - 1, -1, -1):
+            if not raw_lines[k].lstrip().startswith(("#", ";")) and (ms := _INI_SEC_RE.match(raw_lines[k].strip())):
+                return f"# [in: [{ms.group(1).strip()[:120]}]]" if k < eff_start else ""
+        return ""
+
+    if suf in _CODE_SUFFIXES:
+        min_ind = len(raw_lines[probe]) - len(raw_lines[probe].lstrip(" \t"))
+        if min_ind <= 0:
+            return ""
+        hdr_re = _PY_HDR_RE if suf == ".py" else _GENERIC_SYM_RE
+        is_sh = suf in {".sh", ".bash", ".zsh"}
+        parents: list[str] = []
+        for k in range(probe - 1, -1, -1):
+            s_ln = raw_lines[k]
+            if not s_ln.strip() or s_ln.lstrip().startswith("#"):
+                continue
+            ind = len(s_ln) - len(s_ln.lstrip(" \t"))
+            if ind < min_ind and (hdr_re.match(s_ln) or (is_sh and _SHELL_FN_RE.match(s_ln))):
+                min_ind = ind
+                if k < eff_start:
+                    parents.append(s_ln.strip().rstrip(":")[:72])
+                    if len(parents) >= 2:
+                        break
+                if min_ind == 0:
+                    break
+        if parents:
+            return f"# [in: {' > '.join(reversed(parents))[:130]}]"
+    return ""
+
+
+def _pack_section_chunks(
+    label: str, header: str, body_lines: list[str], *, suffix: str, is_diff: bool,
+    chunk_tok_cap: int, fit_bpt: float, prompt_tok: int, overlap_lines: int = 6,
+) -> list[ContextChunk]:
+    """Pack one oversized section into structural chunks with same-file overlap & scope breadcrumbs."""
+    if not body_lines:
+        return []
+    raw_lines = [_strip_line_prefix(ln) for ln in body_lines]
+    cap_bytes_total = max(512, int(chunk_tok_cap * fit_bpt))
+    hdr_bytes = len(header.encode("utf-8", errors="ignore")) + 1
+    banner_reserve = 148 if not is_diff else 0
+    body_cap_bytes = max(256, cap_bytes_total - hdr_bytes - banner_reserve)
+
+    units = split_structural_units(body_lines, suffix=suffix, is_diff=is_diff)
+    flat: list[tuple[int, int]] = []
+    for s, e in units:
+        flat.extend(_subsplit_oversized_unit(body_lines, raw_lines, s, e, suffix=suffix, cap_bytes=body_cap_bytes))
+
+    out: list[ContextChunk] = []
+    idx, prev_p_start = 0, -1
+    max_ov_bytes = int(body_cap_bytes * 0.15)
+    while idx < len(flat):
+        p_start = flat[idx][0]
+        eff_start = max(prev_p_start + 1, p_start - max(0, int(overlap_lines))) if out else p_start
+        ov_bytes = _utf8_line_bytes(body_lines[eff_start:p_start])
+        while eff_start < p_start and ov_bytes > max_ov_bytes:
+            eff_start += 1
+            ov_bytes = _utf8_line_bytes(body_lines[eff_start:p_start])
+
+        banner = _enclosing_scope_banner(raw_lines, eff_start, p_start, suffix=suffix, is_diff=is_diff) if out else ""
+        ban_bytes = (len(banner.encode("utf-8", errors="ignore")) + 1) if banner else 0
+        eff_body_cap = max(256, cap_bytes_total - hdr_bytes - ban_bytes)
+
+        cur_end = flat[idx][1]
+        cur_bytes = ov_bytes + _utf8_line_bytes(body_lines[p_start:cur_end])
+        while eff_start < p_start and cur_bytes > eff_body_cap:
+            eff_start += 1
+            cur_bytes = _utf8_line_bytes(body_lines[eff_start:cur_end])
+        idx += 1
+        while idx < len(flat):
+            ns, ne = flat[idx]
+            nb = _utf8_line_bytes(body_lines[ns:ne])
+            if cur_bytes + nb <= eff_body_cap:
+                cur_end = ne
+                cur_bytes += nb
+                idx += 1
+            else:
+                break
+
+        part_body = body_lines[eff_start:cur_end]
+        c_hdr = _chunk_header(header, part_body)
+        chunk_lines = [c_hdr, *([banner] if banner else []), *part_body]
+        c_text = "\n".join(chunk_lines)
+        c_tok = prompt_tok + max(1, math.ceil(_utf8_line_bytes(chunk_lines) / fit_bpt))
+        out.append(ContextChunk(0, 0, c_text, c_tok, _utf8_line_bytes(part_body), [_slice_label(label, part_body)]))
+        prev_p_start = p_start
+    return out
 
 
 def build_execution_plan(
@@ -269,10 +567,14 @@ def build_execution_plan(
     repo_root: Path | None = None, include_git_diff: bool = False, deep: bool = False,
     system_prompt_tokens: int = 320, precomputed_diff: str | None = None, multi_slot: bool = False,
     single_shot: bool = False, max_output_tokens: int | None = None,
+    overlap_lines: int = 6, max_chunks: int = 32,
 ) -> ExecutionPlan:
-    """Build a dynamically sized, Tier-governed execution plan with prefill-aware chunking."""
+    """Build a dynamically sized, Tier-governed execution plan with structural-boundary chunking."""
     def _reject(reason: str, *, max_out: int = 0, in_b: int = 0, est_in: int = 0, chs: list[ContextChunk] | None = None, raw_b: int = 0) -> ExecutionPlan:
         return ExecutionPlan(False, reason, deep, profile.tier, max_out, in_b, est_in, 0.0, chs or [], raw_b)
+
+    if profile.state != "ONLINE_READY":
+        return _reject(f"Local backend '{profile.backend}' is {profile.state}; use Wave 0 0-GPU tools or handle natively.")
 
     if deep and not profile.allow_deep:
         return _reject(
@@ -285,18 +587,25 @@ def build_execution_plan(
         input_budget += max_out - int(max_output_tokens)
         max_out = int(max_output_tokens)
     prompt_tok = estimate_tokens(prompt)
-    payload_budget = max(768, input_budget - prompt_tok - 128)
+    raw_payload_budget = input_budget - prompt_tok - 128
+    if raw_payload_budget < 512:
+        return _reject(
+            f"[PROMPT_TOO_LARGE] Prompt ({prompt_tok} tok) leaves <512 payload tokens in input_budget={input_budget}; shorten prompt or handle natively.",
+            max_out=max_out, in_b=input_budget, est_in=prompt_tok,
+        )
+    payload_budget = max(768, raw_payload_budget) if raw_payload_budget >= 768 else raw_payload_budget
 
-    sections: list[tuple[str, list[str], int]] = []
+    # Each section tuple: (label, lines, raw_bytes, suffix, is_diff)
+    sections: list[tuple[str, list[str], int, str, bool]] = []
     total_raw_bytes = 0
     for fpath, lslice in context_items:
         try:
             label, lines, rbytes = format_line_numbered_block(fpath, repo_root=repo_root, line_slice=lslice)
         except ValueError as exc:
-            if "[FILE_TOO_LARGE]" in str(exc):
+            if "[FILE_TOO_LARGE]" in str(exc) or "[BINARY_FILE]" in str(exc):
                 return _reject(str(exc), max_out=max_out, in_b=input_budget)
             raise
-        sections.append((label, lines, rbytes))
+        sections.append((label, lines, rbytes, fpath.suffix.lower(), False))
         total_raw_bytes += rbytes
 
     if include_git_diff and repo_root is not None:
@@ -305,17 +614,19 @@ def build_execution_plan(
             diff_secs = format_diff_with_real_lines(diff_txt)
             if diff_secs:
                 for ds in diff_secs:
-                    sections.append(ds)
+                    sections.append((ds[0], ds[1], ds[2], Path(ds[0]).suffix.lower(), True))
                     total_raw_bytes += ds[2]
             else:
-                d_lines = [f"{i}: {ln}" for i, ln in enumerate(diff_txt.splitlines(), start=1)]
+                d_lines = [f"{i}: {redact_secrets(ln)}" for i, ln in enumerate(diff_txt.splitlines(), start=1)]
                 d_bytes = len(diff_txt.encode("utf-8", errors="ignore"))
-                sections.append(("working_tree.patch", [f"=== FILE: working_tree.patch (lines 1-{len(d_lines)}) ===", *d_lines], d_bytes))
+                sections.append(("working_tree.patch", [f"=== FILE: working_tree.patch (lines 1-{len(d_lines)}) ===", *d_lines], d_bytes, ".patch", True))
                 total_raw_bytes += d_bytes
 
-    full_text = "\n\n".join("\n".join(lines) for _, lines, _ in sections)
+    full_text = "\n\n".join("\n".join(lines) for _, lines, _, _, _ in sections)
     fit_bpt = max(2.4, min(3.4, float(getattr(profile, "bytes_per_token", 3.1) or 3.1) * 0.90))
-    est_in_tok = prompt_tok + estimate_tokens(full_text, code_heavy=True, bytes_per_token=fit_bpt)
+    sec_bpts = [_section_fit_bpt(fit_bpt, lns[1:]) for _, lns, _, _, _ in sections]
+    eff_full_bpt = min(sec_bpts) if sec_bpts else fit_bpt
+    est_in_tok = prompt_tok + estimate_tokens(full_text, code_heavy=True, bytes_per_token=eff_full_bpt)
     base_cap = compute_effective_chunk_cap(
         profile, input_budget=payload_budget, deep=deep, multi_slot=(multi_slot and not single_shot),
         single_shot=single_shot, max_output_tokens=max_out,
@@ -329,11 +640,13 @@ def build_execution_plan(
 
     chunks: list[ContextChunk] = []
     if not will_split:
-        all_slices = [f"{lbl}#L1-L{max(1, len(lns) - 1)}" for lbl, lns, _ in sections]
+        all_slices = [_slice_label(lbl, lns[1:]) for lbl, lns, _, _, _ in sections]
         chunks.append(ContextChunk(1, 1, full_text, est_in_tok, total_raw_bytes, all_slices))
     else:
-        chunk_tok_cap = max(768, min(int(payload_budget * 0.85), eff_cap) if deep else eff_cap)
-        cur_blocks, cur_slices, cur_tok, cur_bytes = [], [], 0, 0
+        chunk_tok_cap = max(512, min(int(payload_budget * 0.85), eff_cap) if deep else min(payload_budget, eff_cap))
+        cur_blocks: list[str] = []
+        cur_slices: list[str] = []
+        cur_tok = cur_bytes = 0
 
         def _flush() -> None:
             nonlocal cur_blocks, cur_slices, cur_tok, cur_bytes
@@ -342,43 +655,41 @@ def build_execution_plan(
             chunks.append(ContextChunk(len(chunks) + 1, 0, "\n\n".join(cur_blocks), prompt_tok + cur_tok, cur_bytes, list(cur_slices)))
             cur_blocks, cur_slices, cur_tok, cur_bytes = [], [], 0, 0
 
-        for label, lines, rbytes in sections:
+        for (label, lines, rbytes, suf, is_diff), sec_bpt in zip(sections, sec_bpts):
             header, body_lines = lines[0], lines[1:]
             sec_text = "\n".join(lines)
-            sec_tok = estimate_tokens(sec_text, code_heavy=True, bytes_per_token=fit_bpt)
+            sec_tok = estimate_tokens(sec_text, code_heavy=True, bytes_per_token=sec_bpt)
             if sec_tok <= chunk_tok_cap:
                 if cur_tok + sec_tok > chunk_tok_cap and cur_blocks:
                     _flush()
                 cur_blocks.append(sec_text)
-                cur_slices.append(f"{label}#L1-L{max(1, len(body_lines))}")
+                cur_slices.append(_slice_label(label, body_lines))
                 cur_tok, cur_bytes = cur_tok + sec_tok, cur_bytes + rbytes
                 continue
 
             _flush()
-            hdr_tok = estimate_tokens(header, code_heavy=True, bytes_per_token=fit_bpt)
-            part_lines, part_tok, part_bytes, part_start = [header], hdr_tok, 0, 1
-            for idx_ln, ln in enumerate(body_lines, start=1):
-                ln_tok = estimate_tokens(ln + "\n", code_heavy=True, bytes_per_token=fit_bpt)
-                if part_tok + ln_tok > chunk_tok_cap and len(part_lines) > 1:
-                    cur_blocks.append("\n".join(part_lines))
-                    cur_slices.append(f"{label}#L{part_start}-L{idx_ln - 1}")
-                    cur_tok, cur_bytes = cur_tok + part_tok, cur_bytes + part_bytes
-                    _flush()
-                    part_lines, part_tok, part_bytes, part_start = [header], hdr_tok, 0, idx_ln
-                part_lines.append(ln)
-                part_tok += ln_tok
-                part_bytes += len(ln.encode("utf-8", errors="ignore")) + 1
-            if len(part_lines) > 1:
-                cur_blocks.append("\n".join(part_lines))
-                cur_slices.append(f"{label}#L{part_start}-L{max(part_start, len(body_lines))}")
-                cur_tok, cur_bytes = cur_tok + part_tok, cur_bytes + part_bytes
-                _flush()
+            try:
+                sec_chunks = _pack_section_chunks(
+                    label, header, body_lines, suffix=suf, is_diff=is_diff,
+                    chunk_tok_cap=chunk_tok_cap, fit_bpt=sec_bpt, prompt_tok=prompt_tok,
+                    overlap_lines=overlap_lines,
+                )
+            except ValueError as exc:
+                if "[UNSPLITTABLE_LINE]" in str(exc):
+                    return _reject(str(exc), max_out=max_out, in_b=input_budget, est_in=est_in_tok, raw_b=total_raw_bytes)
+                raise
+            chunks.extend(sec_chunks)
         _flush()
-        for c in chunks:
+        for ci, c in enumerate(chunks, start=1):
+            c.chunk_index = ci
             c.total_chunks = len(chunks)
 
-    if len(chunks) > 32:
-        return _reject(f"Payload requires {len(chunks)} chunks (sanity cap=32). Narrow `files` or pass #L slices.", max_out=max_out, in_b=input_budget, est_in=est_in_tok, chs=chunks, raw_b=total_raw_bytes)
+    eff_max_chunks = max(1, int(max_chunks))
+    if len(chunks) > eff_max_chunks:
+        return _reject(
+            f"Payload requires {len(chunks)} chunks (cap={eff_max_chunks}). Narrow `files` or pass #L slices.",
+            max_out=max_out, in_b=input_budget, est_in=est_in_tok, chs=chunks, raw_b=total_raw_bytes,
+        )
     est_out = min(max_out, 2400 if deep else 500)
     conc = 1 if deep else max(1, min(get_effective_slots(profile, deep=deep), len(chunks)))
     predicted_eta = round((sum(c.est_tokens for c in chunks) / max(50.0, profile.pp_tok_s)) + ((est_out * len(chunks)) / max(5.0, profile.tg_tok_s)) / (1.0 + 0.5 * (conc - 1)) + 0.5, 2)

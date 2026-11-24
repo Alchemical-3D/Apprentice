@@ -28,6 +28,14 @@ FORBIDDEN_CAD_EXTENSIONS = frozenset(
     {".step", ".stp", ".stl", ".3mf", ".iges", ".igs", ".fcstd"}
 )
 
+BINARY_EXTENSIONS = frozenset({
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp", ".tif", ".tiff", ".psd",
+    ".pdf", ".zip", ".tar", ".gz", ".bz2", ".xz", ".7z", ".rar", ".whl", ".jar", ".class",
+    ".pyc", ".pyo", ".so", ".dll", ".dylib", ".exe", ".o", ".a", ".lib", ".wasm",
+    ".sqlite", ".sqlite3", ".db", ".bin", ".dat", ".gguf", ".onnx", ".pt", ".pth", ".safetensors",
+    ".mp3", ".mp4", ".wav", ".flac", ".avi", ".mov", ".mkv", ".ttf", ".otf", ".woff", ".woff2",
+})
+
 DEFAULT_FORBIDDEN_DIRS = frozenset({".ssh", ".gnupg", ".aws", "credentials"})
 
 PRIVATE_KEY_PREFIXES = ("id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "id_xmss")
@@ -170,6 +178,31 @@ def inspect_path_security(
             return f"Forbidden path segment {sorted(hit)} in {raw_path}"
 
     return None
+
+
+def detect_text_encoding(path: Path, *, sample_bytes: int = 8192) -> str | None:
+    """Return text encoding ('utf-8', 'utf-8-sig', 'utf-16', 'utf-32') or None if binary."""
+    if path.suffix.lower() in BINARY_EXTENSIONS:
+        return None
+    try:
+        with path.open("rb") as fh:
+            sample = fh.read(sample_bytes)
+    except OSError:
+        return None
+    if not sample:
+        return "utf-8"
+    if sample.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+        return "utf-32"
+    if sample.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return "utf-16"
+    if b"\x00" in sample:
+        return None
+    return "utf-8-sig" if sample.startswith(b"\xef\xbb\xbf") else "utf-8"
+
+
+def is_binary_file(path: Path, *, sample_bytes: int = 8192) -> bool:
+    """Return True when path has a known binary extension or NUL bytes (non-UTF-16/32)."""
+    return detect_text_encoding(path, sample_bytes=sample_bytes) is None
 
 
 def parse_context_spec(spec: str) -> tuple[str, tuple[int, int] | None]:
