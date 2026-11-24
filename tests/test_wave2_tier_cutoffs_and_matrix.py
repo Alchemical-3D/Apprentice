@@ -309,6 +309,7 @@ class TestWave2TierCutoffsAndMatrix(unittest.TestCase):
         big_py = repo / "big_mod.py"
         big_py.write_text(
             "def alpha_entry(x: int) -> int:\n    return x + 1\n\n"
+            + "def architecture_note() -> str:\n    return 'note'\n\n"
             + "".join(f"def filler_fn_{i:04d}(v: int) -> int:\n    return v + {i}\n\n" for i in range(1800))
             + "def omega_exit(y: int) -> int:\n    return y * 2\n",
             encoding="utf-8",
@@ -364,11 +365,22 @@ class TestWave2TierCutoffsAndMatrix(unittest.TestCase):
                 self.assertEqual((r_ov_t["status"], r_ov_t["mode"], r_ov_t["fallback_from"], r_ov_t["route_reason"]), ("ok", "extract", "answer", "fallback_tier_s_chunk_cap"))
                 r_ov_u = run_read(task="Summarize the overall architecture", mode="auto", files=["big_mod.py"], repo=str(repo))
                 self.assertEqual((r_ov_u["status"], r_ov_u["mode"], r_ov_u["fallback_from"], r_ov_u["route_reason"]), ("ok", "outline", "answer", "fallback_tier_s_chunk_cap"))
+                # E4B-exposed fix: untargeted outline fallback must return FULL AST symbols (not prose-filtered to architecture_note only!)
+                self.assertIn("1803 symbols", r_ov_u.get("summary") or "")
+                self.assertTrue(any("alpha_entry" in str(x) for x in (r_ov_u.get("items") or [])))
+                self.assertTrue(any("omega_exit" in str(x) for x in (r_ov_u.get("items") or [])))
                 s_ov_a = run_read(task="Summarize the overall architecture", mode="auto", files=["big_mod.py"], repo=str(repo), async_job=True)
                 self.assertEqual((s_ov_a["status"], s_ov_a["cpu_instant"], s_ov_a["mode"]), ("submitted", True, "outline"))
                 c_ov_a = run_runtime(action="collect", job_ids=[s_ov_a["job_id"]], wait_seconds=2.0)["results"][s_ov_a["job_id"]]
                 self.assertEqual((c_ov_a["status"], c_ov_a["mode"]), ("ok", "outline"))
                 m_chat.assert_not_called()
+
+        # E4B-exposed fix: 2-char engineering tokens (M3, 5V, J1) preserved in _extract_recall_terms while skipping 2x/8k units
+        from apprentice.grounding import _extract_recall_terms
+        terms = _extract_recall_terms("Extract M3 inserts, 5V rail, J1 header, and 2x speed", exclude_files=set())
+        for tok in ("M3", "5V", "J1"):
+            self.assertIn(tok, terms)
+        self.assertNotIn("2x", terms)
 
 
 if __name__ == "__main__":

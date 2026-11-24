@@ -401,10 +401,11 @@ def _extract_recall_terms(task: str, *, exclude_files: set[str]) -> list[str]:
         if len(raw) >= 2 and any(ch.isalpha() for ch in raw):
             _add(raw)
 
-    # 2) Structural technical tokens (dotfiles, dotted files/attrs, snake_case, camelCase, CLI flags, mixed alnum, caps)
+    # 2) Structural technical tokens (dotfiles, dotted files/attrs, snake_case, camelCase, CLI flags, mixed alnum incl. 2-char M3/5V, caps)
     for m in _RECALL_TOKEN_RE.finditer(task):
         tok = m.group(0).rstrip(".,:;()[]{}\"'?!")
-        if len(tok) < 3 or _RECALL_SKIP_UNITS_RE.match(tok):
+        is_2char_alnum = len(tok) == 2 and any(c.isalpha() for c in tok) and any(c.isdigit() for c in tok)
+        if (len(tok) < 3 and not is_2char_alnum) or _RECALL_SKIP_UNITS_RE.match(tok):
             continue
         if tok.lower() in excl:
             continue

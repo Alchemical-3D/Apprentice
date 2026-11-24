@@ -259,6 +259,30 @@ class TestWave2Brick2CReview(unittest.TestCase):
             self.assertIn("cpu_checks", r_m)
             m_chat.assert_not_called()
 
+    def test_diff_removed_line_grounding_and_end_line_shrink_clamp(self) -> None:
+        # Verifies E4B-exposed root cause: quoting a real removed `-:` diff line + <=4L shrink overshoot grounds deterministically,
+        # while a hallucinated quote STILL fails closed!
+        self._edit_buggy_and_other()
+        fake_rem = {
+            "content": json.dumps({
+                "summary": "Removed safe return.",
+                "items": [
+                    {"start_line": 4, "end_line": 5, "quote": "-    return x + 2", "finding": "Removed valid addition", "severity": "error"},
+                    {"start_line": 4, "end_line": 5, "quote": "-    never_existed_in_diff()", "finding": "Hallucinated removal", "severity": "error"},
+                ],
+            }),
+            "finish_reason": "stop", "prompt_tokens": 180, "completion_tokens": 70, "elapsed_s": 0.2, "context_truncated_by_server": False,
+        }
+        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "2"}), \
+             mock.patch("apprentice.core.get_sprint_manager", return_value=SprintManager()), \
+             mock.patch("apprentice.core.discover_backend", return_value=_prof(tier="M")), \
+             mock.patch("apprentice.core.chat_completion", return_value=fake_rem):
+            r = run_review(repo=str(self.repo), files=["buggy.py"], focus="gpu")
+            self.assertEqual((r["status"], r["all_passed"]), ("ok", False))
+            self.assertEqual(len(r["gpu_review"]["findings"]), 1)
+            self.assertEqual(r["gpu_review"]["findings"][0]["verify_note"], "EXACT_DIFF_REMOVED_QUOTE")
+            self.assertEqual((r["grounding"]["verified_count"], r["grounding"]["flagged_count"]), (1, 1))
+
 
 if __name__ == "__main__":
     unittest.main()
