@@ -1,120 +1,40 @@
-"""100% Pure-Stdlib JSON-RPC 2.0 MCP Stdio Server for Apprentice v4.0.
+"""100% Pure-Stdlib JSON-RPC 2.0 MCP Stdio Server for Apprentice v5.0.
 
 Zero third-party packages (`pip install mcp` NOT required) and zero external venvs.
 Supports both newline-delimited JSON-RPC (MCP 2024-11-05 / 2025-03-26) and
 `Content-Length` framed stdio streams automatically.
 
-Exposes 4 strictly orthogonal tools (26 parameters total):
-  1. `apprentice_read`
-  2. `apprentice_draft`
-  3. `apprentice_review`
-  4. `apprentice_runtime`
+Dynamically advertises ONLY tools, modes, and parameters enabled for the active
+`(ENABLED_WAVE, Tier)` from `apprentice.capabilities` (strict ceiling: <= 4 tools,
+<= 26 parameters across all waves; Wave 0 advertises 3 tools / 10 parameters).
 """
 from __future__ import annotations
 
 import json
+import re
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from . import __version__
+from .capabilities import (
+    active_tool_definitions,
+    check_allowed,
+    get_active_wave,
+    is_wave_enabled,
+    server_instructions,
+)
 from .core import run_draft, run_read, run_review, run_runtime
 from .sprint import _fmt_tool_counts, get_sprint_manager, summarize_goal_metrics
 
-SERVER_INSTRUCTIONS = (
-    "Apprentice v4 local sidecar (starts OFF per session; built for Mid-Deep models like Neon/Carbon/Opus/Fable — "
-    "skip proactively on fast models like Hydrogen/Haiku/Sonnet/Orchestrator unless user_confirmed=True). "
-    "Ask once on large tasks -> apprentice_runtime(action='on'). When ON (pass repo=<abs_path>): offload >=4KB "
-    "logs/structural files (0-GPU outline/sieve) & >=10KB single files or multi-file batches via apprentice_read(mode='auto'), "
-    ">=60L file-grounded tests/fixtures/templates/tools via apprentice_draft, and wrap-up review via apprentice_review(async_job=False)."
-)
+_WIRE_KEEP_METRIC_KEYS = frozenset({"elapsed_s", "net_tokens_saved", "cached"})
+_MIRROR_ITEM_RE = re.compile(r"^(?:[^#]+#)?L\d+(?:-\d+)?: \[[^\]]+\] ")
 
-_WIRE_DROP_METRIC_KEYS = frozenset({
-    "cloud_tokens_saved_est", "cloud_baseline_tokens_est", "offload_savings_pct",
-    "native_baseline_tokens", "wire_bytes", "saw_thinking", "deep", "chunks", "chunks_done",
-})
 
-TOOL_DEFINITIONS: list[dict[str, Any]] = [
-    {
-        "name": "apprentice_read",
-        "description": "Local file/log/diff/JSON reader with 0-GPU outline/sieve (>=4KB) and GPU answer/map (>=10KB or batches).",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "task": {"type": "string", "description": "Question or extraction focus."},
-                "mode": {
-                    "type": "string", "default": "auto", "enum": ["auto", "answer", "map", "outline", "sieve"],
-                    "description": "auto (default), answer, map, outline (0-GPU AST/JSON), sieve (0-GPU logs).",
-                },
-                "tasks": {
-                    "type": "array", "description": "Parallel sub-tasks (`<=max_slots` sync, else `async_job=True`).",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "task": {"type": "string"},
-                            "mode": {"type": "string", "enum": ["auto", "answer", "map", "outline", "sieve"]},
-                            "files": {"type": "array", "items": {"type": "string"}},
-                            "repo": {"type": "string"},
-                            "include_git_diff": {"type": "boolean"},
-                            "deep": {"type": "boolean"},
-                        },
-                    },
-                },
-                "files": {"type": "array", "items": {"type": "string"}, "description": "Paths or `path#Lstart-Lend` slices."},
-                "repo": {"type": "string", "description": "Absolute path to repository root (never '.')."},
-                "include_git_diff": {"type": "boolean", "default": False},
-                "deep": {"type": "boolean", "default": False},
-                "async_job": {"type": "boolean", "default": False},
-            },
-        },
-    },
-    {
-        "name": "apprentice_draft",
-        "description": "Stage & validate >=60L file-grounded tests/fixtures/templates/tools (`apply_on_ok=True` writes brand-new target inside repo; never overwrites).",
-        "inputSchema": {
-            "type": "object", "required": ["target_file", "prompt"],
-            "properties": {
-                "target_file": {"type": "string"},
-                "prompt": {"type": "string", "description": "Concise <=250w Mini-Contract (constraints + numbered cases)."},
-                "context_files": {"type": "array", "items": {"type": "string"}, "description": "`#L` interface slices."},
-                "repo": {"type": "string", "description": "Absolute path to repository root (never '.')."},
-                "smoke_cmd": {"type": "array", "items": {"type": "string"}, "description": "Allowlisted python flags (e.g. `['-m','unittest']`)."},
-                "async_job": {"type": "boolean", "default": True},
-                "apply_on_ok": {"type": "boolean", "default": True, "description": "Write validated ok draft to brand-new target inside repo."},
-            },
-        },
-    },
-    {
-        "name": "apprentice_review",
-        "description": "CPU truth checks (<250ms) + deduplicated warn/error Second-Eyes critic (`async_job=False` sync default).",
-        "inputSchema": {
-            "type": "object", "required": ["repo"],
-            "properties": {
-                "repo": {"type": "string", "description": "Absolute path to repository root (never '.')."},
-                "files": {"type": "array", "items": {"type": "string"}},
-                "include_git_diff": {"type": "boolean", "default": True},
-                "focus": {"type": "string", "default": ""},
-                "deep": {"type": "boolean", "default": False},
-                "async_job": {"type": "boolean", "default": False},
-            },
-        },
-    },
-    {
-        "name": "apprentice_runtime",
-        "description": "Session `on`/`off` engagement, async `collect`, `jobs`, `calibrate`, `status`, or confirmed lifecycle.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "action": {"type": "string", "default": "status", "enum": ["status", "on", "off", "collect", "jobs", "calibrate", "start", "load", "unload", "stop"]},
-                "job_ids": {"type": "array", "items": {"type": "string"}},
-                "wait_seconds": {"type": "number", "default": 50.0},
-                "profile": {"type": "string", "default": ""},
-                "user_confirmed": {"type": "boolean", "default": False},
-            },
-        },
-    },
-]
+def get_tool_definitions(wave: str | int | None = None, tier: str = "0-GPU") -> list[dict[str, Any]]:
+    """Return dynamic wave-filtered MCP tool definitions."""
+    return active_tool_definitions(wave=wave, tier=tier)
 
 
 def _req_str(args: dict[str, Any], key: str, tool: str) -> str:
@@ -125,20 +45,32 @@ def _req_str(args: dict[str, Any], key: str, tool: str) -> str:
 
 
 def _slim_wire_dict(obj: Any) -> Any:
-    """Return a shallow copy with redundant metric aliases trimmed & multi-task responses capped <8.5KB."""
+    """Slim MCP wire metadata without ever dropping verbatim blocks/slices/snippets or LLM grounding."""
     if not isinstance(obj, dict):
         return obj
     out = dict(obj)
     if isinstance(out.get("metrics"), dict):
-        out["metrics"] = {k: v for k, v in out["metrics"].items() if k not in _WIRE_DROP_METRIC_KEYS}
+        m = {k: v for k, v in out["metrics"].items() if k in _WIRE_KEEP_METRIC_KEYS}
+        if float(out["metrics"].get("gpu_elapsed_s") or 0.0) > 0.0:
+            m["gpu_elapsed_s"] = out["metrics"]["gpu_elapsed_s"]
+        out["metrics"] = m
+    if (
+        out.get("provenance") in {"disk_verbatim", "structural_ast"}
+        and isinstance(out.get("grounding"), dict)
+        and int(out["grounding"].get("flagged_count") or 0) == 0
+    ):
+        out.pop("grounding", None)
+    if isinstance(out.get("blocks"), list) and out["blocks"]:
+        if isinstance(out.get("items"), list) and out["items"] and all(isinstance(x, str) and _MIRROR_ITEM_RE.match(x) for x in out["items"]):
+            out.pop("items", None)
+        if top_f := out.get("file"):
+            out["blocks"] = [{k: v for k, v in b.items() if not (k == "file" and v == top_f)} if isinstance(b, dict) else b for b in out["blocks"]]
+    if isinstance(out.get("slices"), list) and (top_f := out.get("file")):
+        out["slices"] = [{k: v for k, v in s.items() if not (k == "file" and v == top_f)} if isinstance(s, dict) else s for s in out["slices"]]
     if isinstance(out.get("results"), list):
         out["results"] = [_slim_wire_dict(it) for it in out["results"]]
-        if len(out["results"]) >= 2 and len(json.dumps(out, separators=(",", ":"), ensure_ascii=False).encode("utf-8")) > 8500:
-            out["results"] = [{k: v for k, v in it.items() if k != "snippets"} if isinstance(it, dict) else it for it in out["results"]]
     elif isinstance(out.get("results"), dict):
         out["results"] = {k: _slim_wire_dict(v) for k, v in out["results"].items()}
-        if len(out["results"]) >= 2 and len(json.dumps(out, separators=(",", ":"), ensure_ascii=False).encode("utf-8")) > 8500:
-            out["results"] = {k: ({sk: sv for sk, sv in v.items() if sk != "snippets"} if isinstance(v, dict) else v) for k, v in out["results"].items()}
     return out
 
 
@@ -154,25 +86,69 @@ def _inline_conv_ledger(session_id: str) -> str:
 
 
 def dispatch_tool_call(name: str, arguments: dict[str, Any] | None) -> dict[str, Any]:
-    """Dispatch one MCP tool call cleanly to core functions."""
+    """Dispatch one MCP tool call cleanly with fail-closed wave gating."""
     args = dict(arguments or {})
-    if name == "apprentice_read":
-        res = run_read(task=str(args.get("task") or ""), tasks=args.get("tasks"), files=args.get("files"), repo=args.get("repo"), include_git_diff=bool(args.get("include_git_diff", False)), deep=bool(args.get("deep", False)), async_job=bool(args.get("async_job", False)), mode=str(args.get("mode") or "auto"))
-    elif name == "apprentice_draft":
-        res = run_draft(target_file=_req_str(args, "target_file", name), prompt=_req_str(args, "prompt", name), context_files=args.get("context_files"), repo=args.get("repo"), staging_dir=args.get("staging_dir"), smoke_cmd=args.get("smoke_cmd"), async_job=bool(args.get("async_job", True)), apply_on_ok=bool(args.get("apply_on_ok", True)))
+    wave = get_active_wave()
+    sid = get_sprint_manager().session_id
+
+    if name == "apprentice_draft":
+        if not is_wave_enabled("3B", wave=wave):
+            _, rej = check_allowed("draft.bounded", tier="0-GPU", wave=wave)
+            return {"session_id": sid, **(rej or {"status": "wave_disabled"}), "tool": name}
+        res = run_draft(
+            target_file=_req_str(args, "target_file", name),
+            prompt=_req_str(args, "prompt", name),
+            context_files=args.get("context_files"),
+            repo=args.get("repo"),
+            staging_dir=args.get("staging_dir"),
+            smoke_cmd=args.get("smoke_cmd"),
+            async_job=bool(args.get("async_job", False)),
+            apply_on_ok=bool(args.get("apply_on_ok", True)),
+        )
+    elif name == "apprentice_read":
+        default_mode = "auto" if is_wave_enabled("1", wave=wave) else "extract"
+        res = run_read(
+            task=str(args.get("task") or ""),
+            mode=str(args.get("mode") or default_mode),
+            tasks=args.get("tasks"),
+            files=args.get("files"),
+            repo=args.get("repo"),
+            include_git_diff=bool(args.get("include_git_diff", False)),
+            deep=bool(args.get("deep", False)),
+            async_job=bool(args.get("async_job", False)),
+        )
     elif name == "apprentice_review":
-        res = run_review(repo=_req_str(args, "repo", name), files=args.get("files"), include_git_diff=bool(args.get("include_git_diff", True)), focus=str(args.get("focus") or ""), deep=bool(args.get("deep", False)), async_job=bool(args.get("async_job", False)))
+        res = run_review(
+            repo=_req_str(args, "repo", name),
+            files=args.get("files"),
+            include_git_diff=bool(args.get("include_git_diff", True)),
+            focus=str(args.get("focus") or ""),
+            deep=bool(args.get("deep", False)),
+            async_job=bool(args.get("async_job", False)),
+        )
     elif name == "apprentice_runtime":
-        res = run_runtime(action=str(args.get("action") or "status"), job_ids=args.get("job_ids"), wait_seconds=min(50.0, float(args.get("wait_seconds", 50.0))), profile_name=str(args.get("profile") or ""), user_confirmed=bool(args.get("user_confirmed", False)))
+        res = run_runtime(
+            action=str(args.get("action") or "status"),
+            job_ids=args.get("job_ids"),
+            wait_seconds=min(50.0, float(args.get("wait_seconds", 50.0))),
+            profile_name=str(args.get("profile") or ""),
+            user_confirmed=bool(args.get("user_confirmed", False)),
+        )
     else:
         raise ValueError(f"Unknown MCP tool: {name}")
+
     if not isinstance(res, dict):
         return res
-    sid = get_sprint_manager().session_id
     act = str(args.get("action") or "status").strip().lower() if name == "apprentice_runtime" else ""
     out = res if (name == "apprentice_runtime" and act == "status") else _slim_wire_dict(res)
-    completed_work = (name in {"apprentice_read", "apprentice_draft", "apprentice_review"} and ("metrics" in out or "results" in out)) or (
-        name == "apprentice_runtime" and ((act == "collect" and int(out.get("completed_count") or 0) > 0) or act == "on")
+    completed_work = (
+        name in {"apprentice_read", "apprentice_draft", "apprentice_review"}
+        and out.get("status") != "wave_disabled"
+        and ("metrics" in out or "results" in out)
+    ) or (
+        name == "apprentice_runtime"
+        and out.get("status") != "wave_disabled"
+        and ((act == "collect" and int(out.get("completed_count") or 0) > 0) or act == "on")
     )
     if completed_work and "ledger" not in out:
         out["ledger"] = _inline_conv_ledger(sid)
@@ -188,11 +164,16 @@ def handle_jsonrpc_message(msg: dict[str, Any]) -> dict[str, Any] | None:
     _ok = lambda result: {"jsonrpc": "2.0", "id": req_id, "result": result}
     _err = lambda code, message: {"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}}
     if method == "initialize":
-        return _ok({"protocolVersion": str(params.get("protocolVersion") or "2024-11-05"), "capabilities": {"tools": {"listChanged": False}}, "serverInfo": {"name": "apprentice", "version": __version__}, "instructions": SERVER_INSTRUCTIONS})
+        return _ok({
+            "protocolVersion": str(params.get("protocolVersion") or "2024-11-05"),
+            "capabilities": {"tools": {"listChanged": False}},
+            "serverInfo": {"name": "apprentice", "version": __version__},
+            "instructions": server_instructions(),
+        })
     if method == "ping":
         return _ok({})
     if method == "tools/list":
-        return _ok({"tools": TOOL_DEFINITIONS})
+        return _ok({"tools": get_tool_definitions()})
     if method == "tools/call":
         tool_name = str(params.get("name") or "")
         tool_args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
@@ -216,9 +197,11 @@ def _write_reply(stdout: Any, reply: dict[str, Any], use_content_length: bool, w
 def serve_stdio() -> int:
     """Run the pure-stdlib MCP JSON-RPC stdio event loop with concurrent tools/call dispatch."""
     stdin, stdout, use_content_length, write_lock = sys.stdin.buffer, sys.stdout.buffer, False, threading.Lock()
+
     def _run_tool(request: dict[str, Any], framed: bool) -> None:
         if (res := handle_jsonrpc_message(request)) is not None:
             _write_reply(stdout, res, framed, write_lock)
+
     with ThreadPoolExecutor(max_workers=8, thread_name_prefix="apprentice-mcp") as pool:
         while first_line := stdin.readline():
             stripped = first_line.strip()
@@ -229,7 +212,8 @@ def serve_stdio() -> int:
                 try:
                     length = int(stripped.split(b":", 1)[1].strip())
                 except ValueError:
-                    sys.stderr.write("[apprentice-mcp] invalid Content-Length header\n"); sys.stderr.flush()
+                    sys.stderr.write("[apprentice-mcp] invalid Content-Length header\n")
+                    sys.stderr.flush()
                     continue
                 while (hdr := stdin.readline()) and hdr not in (b"\r\n", b"\n"):
                     pass
@@ -239,7 +223,8 @@ def serve_stdio() -> int:
             try:
                 msg = json.loads(raw_body.decode("utf-8"))
             except Exception as exc:
-                sys.stderr.write(f"[apprentice-mcp] invalid JSON: {exc}\n"); sys.stderr.flush()
+                sys.stderr.write(f"[apprentice-mcp] invalid JSON: {exc}\n")
+                sys.stderr.flush()
                 continue
             if not isinstance(msg, dict):
                 continue

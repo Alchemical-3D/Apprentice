@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Apprentice v4.0 Cross-Platform POSIX Installer (Linux / macOS)
+# Apprentice v5.0 Cross-Platform POSIX Installer (Linux / macOS)
 # Pure Python 3.10+ stdlib — 0 pip installs, 0 venvs, zero-churn parity.
 # Usage: bash install.sh [--client antigravity|claude|cursor|generic|all] [TARGET_DIR]
 
@@ -57,16 +57,16 @@ elif kind == 'claude':
     (dst / 'hooks.json').write_text(htpl.replace('{{APPRENTICE_REPO_ROOT}}', repo).replace('{{PYTHON_BIN}}', py), encoding='utf-8')
 elif kind == 'cursor':
     agents = (dst / 'rules' / 'AGENTS.md').read_text(encoding='utf-8')
-    (dst / 'rules' / 'apprentice.mdc').write_text('---\ndescription: Apprentice v4 local sidecar gate\nalwaysApply: true\n---\n\n' + agents, encoding='utf-8')
+    (dst / 'rules' / 'apprentice.mdc').write_text('---\ndescription: Apprentice v5 local sidecar gate\nalwaysApply: true\n---\n\n' + agents, encoding='utf-8')
 " "${REPO_ROOT}" "${PYTHON_BIN}" "${stage_dir}" "${kind}"
 
   if [[ -d "${target_dir}" ]] && diff -rq "${stage_dir}" "${target_dir}" >/dev/null 2>&1; then
-    echo "[OK] Apprentice v4.0 (${kind}) already in sync: ${target_dir}"
+    echo "[OK] Apprentice v5.0 (${kind}) already in sync: ${target_dir}"
   else
     mkdir -p "$(dirname "${target_dir}")"
     rm -rf "${target_dir}"
     cp -R "${stage_dir}" "${target_dir}"
-    echo "[OK] Installed Apprentice v4.0 (${kind}) to: ${target_dir}"
+    echo "[OK] Installed Apprentice v5.0 (${kind}) to: ${target_dir}"
   fi
   rm -rf "${stage_dir}"
 }

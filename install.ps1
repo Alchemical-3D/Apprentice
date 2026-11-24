@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Apprentice v4.0 Windows PowerShell Installer (Portable Pure Python Stdlib).
+Apprentice v5.0 Windows PowerShell Installer (Portable Pure Python Stdlib).
 #>
 param(
     [ValidateSet("antigravity", "claude", "cursor", "generic", "all")]
@@ -48,9 +48,9 @@ function Install-ApprenticeBundle([string]$Kind, [string]$Dst) {
         $HooksObj | ConvertTo-Json -Depth 6 | Set-Content -Path "$Dst\hooks.json" -Encoding UTF8
     } elseif ($Kind -eq "cursor") {
         $AgentsTxt = Get-Content "$Dst\rules\AGENTS.md" -Raw
-        Set-Content -Path "$Dst\rules\apprentice.mdc" -Value ("---`ndescription: Apprentice v4 local sidecar gate`nalwaysApply: true`n---`n`n" + $AgentsTxt) -Encoding UTF8
+        Set-Content -Path "$Dst\rules\apprentice.mdc" -Value ("---`ndescription: Apprentice v5 local sidecar gate`nalwaysApply: true`n---`n`n" + $AgentsTxt) -Encoding UTF8
     }
-    Write-Host "[OK] Installed Apprentice v4.0 ($Kind) to: $Dst"
+    Write-Host "[OK] Installed Apprentice v5.0 ($Kind) to: $Dst"
 }
 
 $Targets = @{

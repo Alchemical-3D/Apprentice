@@ -1,4 +1,4 @@
-"""Fail-closed safety firewalls for Apprentice v4.0.
+"""Fail-closed safety firewalls for Apprentice v5.0.
 
 Enforces:
   1. Loopback-only inference endpoints (127.0.0.1 / localhost / ::1).
@@ -7,6 +7,8 @@ Enforces:
   4. Single-repo containment & configurable workspace forbidden path segments
      (loaded from env or `.apprentice.json` — zero hardcoded private client names).
   5. Safe isolated staging directory resolution (rejecting bare TMPDIR or repo roots).
+  6. User-owned external validator registry (`~/.config/apprentice/validators.json`
+     ONLY — UID-owned, non-symlink, non-group/world-writable; NEVER loaded from repo).
 """
 from __future__ import annotations
 
@@ -18,7 +20,7 @@ import stat
 import tempfile
 import urllib.parse
 from pathlib import Path
-from typing import Iterable
+from typing import Any, Iterable
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
@@ -44,6 +46,7 @@ SECRET_TEXT_EXTENSIONS = frozenset(
 CONTEXT_SLICE_RE = re.compile(
     r"^(?P<path>.+?)#L(?P<start>\d+)(?:-L?(?P<end>\d+))?$", re.IGNORECASE
 )
+VALIDATOR_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$")
 
 
 def strip_dot_slash(path_str: str) -> str:
@@ -55,7 +58,7 @@ def strip_dot_slash(path_str: str) -> str:
 
 
 class SafetyFirewallError(ValueError):
-    """Raised when a URL, file path, or staging target violates a safety boundary."""
+    """Raised when a URL, file path, validator config, or staging target violates a safety boundary."""
 
 
 def validate_loopback_url(url: str) -> str:
@@ -84,17 +87,32 @@ def is_path_within(child: Path, parent: Path) -> bool:
 
 
 def load_apprentice_config(repo_root: Path | None = None) -> dict[str, object]:
-    """Load optional `.apprentice.json` workspace config (repo_root first, cwd fallback)."""
+    """Load optional `.apprentice.json` workspace config (strips any untrusted `validators` key)."""
     for base in [p for p in (repo_root, Path.cwd()) if p is not None]:
         cfg = base / ".apprentice.json"
         if cfg.is_file():
             try:
                 data = json.loads(cfg.read_text(encoding="utf-8"))
                 if isinstance(data, dict):
-                    return data
+                    # Repo-local files may NEVER declare executable validator commands
+                    return {k: v for k, v in data.items() if k != "validators"}
             except (OSError, json.JSONDecodeError):
                 pass
     return {}
+
+
+def has_untrusted_repo_validators(repo_root: Path | None) -> bool:
+    """Return True if a repo's `.apprentice.json` attempts to declare forbidden `validators`."""
+    if repo_root is None:
+        return False
+    cfg = repo_root / ".apprentice.json"
+    if not cfg.is_file():
+        return False
+    try:
+        data = json.loads(cfg.read_text(encoding="utf-8"))
+        return isinstance(data, dict) and "validators" in data
+    except (OSError, json.JSONDecodeError):
+        return False
 
 
 def load_forbidden_segments(repo_root: Path | None = None) -> frozenset[str]:
@@ -224,6 +242,96 @@ def _has_unsafe_symlink_component(path: Path) -> bool:
         if cand.is_symlink():
             return True
     return False
+
+
+def resolve_user_validators_path() -> Path:
+    """Return user-owned validator registry path (APPRENTICE_VALIDATORS_CONFIG or ~/.config/apprentice/validators.json)."""
+    env_p = os.environ.get("APPRENTICE_VALIDATORS_CONFIG", "").strip()
+    if env_p:
+        return Path(os.path.expanduser(env_p))
+    return Path.home() / ".config" / "apprentice" / "validators.json"
+
+
+def load_user_validators_config(*, config_path: Path | None = None) -> dict[str, dict[str, Any]]:
+    """Load user-owned external validators strictly fail-closed (UID, non-symlink, mode 0600/0644 non-group/world-writable).
+
+    Returns `{name: spec}` or `{}` if config file does not exist.
+    Raises `SafetyFirewallError` on symlink, foreign UID, group/world-writable file,
+    world-writable parent directory, or invalid schema.
+    """
+    raw_path = config_path if config_path is not None else resolve_user_validators_path()
+    # Check symlink on target and non-system ancestors BEFORE exists() so dangling symlinks are also rejected!
+    if raw_path.is_symlink() or _has_unsafe_symlink_component(raw_path):
+        raise SafetyFirewallError(
+            f"[VALIDATOR_CONFIG_UNSAFE] Refusing symlinked validators config or ancestor: {raw_path}"
+        )
+    if not raw_path.exists():
+        return {}
+
+    try:
+        st = os.lstat(raw_path)
+    except OSError as exc:
+        raise SafetyFirewallError(f"[VALIDATOR_CONFIG_UNSAFE] Cannot stat {raw_path}: {exc}") from exc
+
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        raise SafetyFirewallError(f"[VALIDATOR_CONFIG_UNSAFE] Validators config is not a regular file: {raw_path}")
+
+    if hasattr(os, "getuid"):
+        my_uid = os.getuid()
+        if st.st_uid != my_uid:
+            raise SafetyFirewallError(
+                f"[VALIDATOR_CONFIG_UNSAFE] Validators config owned by uid {st.st_uid} != {my_uid}: {raw_path}"
+            )
+        if (st.st_mode & 0o022) != 0:
+            raise SafetyFirewallError(
+                f"[VALIDATOR_CONFIG_UNSAFE] Validators config must not be group/world-writable (chmod 600): {raw_path}"
+            )
+        try:
+            pst = os.lstat(raw_path.parent)
+            if (pst.st_mode & 0o002) != 0:
+                raise SafetyFirewallError(
+                    f"[VALIDATOR_CONFIG_UNSAFE] Validators config parent dir is world-writable: {raw_path.parent}"
+                )
+        except OSError as exc:
+            raise SafetyFirewallError(f"[VALIDATOR_CONFIG_UNSAFE] Cannot stat parent dir: {exc}") from exc
+
+    try:
+        payload = json.loads(raw_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise SafetyFirewallError(f"[VALIDATOR_CONFIG_INVALID] Failed parsing {raw_path}: {exc}") from exc
+
+    if not isinstance(payload, dict):
+        raise SafetyFirewallError(f"[VALIDATOR_CONFIG_INVALID] Root must be JSON object: {raw_path}")
+
+    raw_map = payload.get("validators") if isinstance(payload.get("validators"), dict) else payload
+    if not isinstance(raw_map, dict):
+        raise SafetyFirewallError(f"[VALIDATOR_CONFIG_INVALID] 'validators' must be a JSON object: {raw_path}")
+
+    out: dict[str, dict[str, Any]] = {}
+    for name, spec in raw_map.items():
+        if not isinstance(name, str) or not VALIDATOR_NAME_RE.match(name):
+            raise SafetyFirewallError(f"[VALIDATOR_CONFIG_INVALID] Invalid validator name: {name!r}")
+        if not isinstance(spec, dict):
+            raise SafetyFirewallError(f"[VALIDATOR_CONFIG_INVALID] Validator '{name}' spec must be an object.")
+        cmd = spec.get("cmd")
+        if not isinstance(cmd, list) or not cmd or not all(isinstance(tok, str) and tok.strip() for tok in cmd):
+            raise SafetyFirewallError(f"[VALIDATOR_CONFIG_INVALID] Validator '{name}' requires non-empty string list `cmd`.")
+        raw_to = spec.get("timeout_s", 30.0)
+        try:
+            to_s = float(raw_to)
+            if not math.isfinite(to_s):
+                to_s = 30.0
+        except (TypeError, ValueError):
+            to_s = 30.0
+        exts = [str(e).lower() for e in (spec.get("file_extensions") or []) if isinstance(e, str) and e.startswith(".")]
+        out[name] = {
+            "cmd": list(cmd),
+            "timeout_s": max(1.0, min(120.0, to_s)),
+            "description": str(spec.get("description") or "")[:140],
+            "file_extensions": exts,
+            "pass_max_bytes": max(80, min(250, int(spec.get("pass_max_bytes") or 240))),
+        }
+    return out
 
 
 def resolve_staging_dir(

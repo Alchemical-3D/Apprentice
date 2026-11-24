@@ -1,12 +1,4 @@
-"""Agile-Sprint parallel job pool, session control state & goal telemetry for Apprentice v4.0.
-
-Replaces single-model clean/corrected vanity metrics with metrics aligned to
-Apprentice's core goals:
-  1. Active Offload Volume (are we actually using the sidecar?)
-  2. Estimated Cloud Tokens Saved (raw input + output offloaded - compact summary returned)
-  3. Median Latency (fast STANDARD execution on mid-deep hosts)
-  4. Deterministic First-Pass Verified Rate (accuracy without heavy repair loops)
-"""
+"""Agile-Sprint parallel job pool, session control state & wave-aware goal telemetry for Apprentice v5.0."""
 from __future__ import annotations
 
 import calendar
@@ -24,6 +16,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .backends import atomic_write_json, resolve_cache_dir
+from .capabilities import get_active_wave
 
 
 @dataclass
@@ -103,7 +96,7 @@ class SprintManager:
         self._jobs: dict[str, SprintJob] = {}
         self._pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="apprentice-sprint")
         self._gate_cond = threading.Condition()
-        self._gate_owner: str | None = None  # "standard" | "deep" | None
+        self._gate_owner: str | None = None
         self._active_slots = 0
         self._deep_active = False
         self._proc_lock_acquiring = False
@@ -161,7 +154,6 @@ class SprintManager:
         return None
 
     def _acquire_proc_lock(self, deadline: float) -> bool:
-        """Cross-OS advisory file lock serializing GPU batches across sibling MCP processes."""
         fh = self._open_proc_lock_file()
         if fh is None:
             return True
@@ -217,7 +209,7 @@ class SprintManager:
     def acquire_gpu_batch(
         self, *, priority: int = 0, is_deep: bool = False, timeout_s: float = 40.0, slots: int = 1, max_slots: int = 1,
     ) -> tuple[bool, str | None]:
-        """Acquire GPU slot permit(s): STANDARD shares up to max_slots; deep drains exclusive (prio 0=sync, 1=async)."""
+        """Acquire GPU slot permit(s): STANDARD shares up to max_slots; deep drains exclusive."""
         deadline = time.monotonic() + max(0.05, float(timeout_s))
         cap = 1 if is_deep else max(1, int(max_slots))
         req = 1 if is_deep else max(1, min(cap, int(slots)))
@@ -266,7 +258,7 @@ class SprintManager:
         return True, None
 
     def try_acquire_gpu_slot(self, *, max_slots: int = 1, priority: int = 0) -> bool:
-        """Non-blocking extra STANDARD permit while caller already holds >=1 permit (respects deep/prio waiters)."""
+        """Non-blocking extra STANDARD permit while caller already holds >=1 permit."""
         cap = max(1, int(max_slots))
         with self._gate_cond:
             if self._deep_active or self._proc_lock_acquiring or self._active_slots <= 0:
@@ -324,7 +316,7 @@ class SprintManager:
         self, items: list[tuple[str, Callable[[int], dict[str, Any]], bool]], *,
         max_slots: int = 2, get_slots: Callable[[bool], int] | None = None, gate_timeout_s: float = 300.0,
     ) -> list[dict[str, Any]]:
-        """Submit 1..N tasks into slot-aware pool; STANDARD fans out up to eff_slots with prio=0 yield; deep drains exclusive."""
+        """Submit 1..N tasks into slot-aware pool; STANDARD fans out up to eff_slots; deep drains exclusive."""
         jobs: list[SprintJob] = []
         meta: list[dict[str, Any]] = []
         with self._lock:
@@ -354,9 +346,7 @@ class SprintManager:
             while pending:
                 is_deep = items[pending[0]][2]
                 cur_cap = 1 if is_deep else (max(1, get_slots(False)) if get_slots else max(1, max_slots))
-                ok, owner = self.acquire_gpu_batch(
-                    priority=1, is_deep=is_deep, timeout_s=gate_timeout_s, slots=1, max_slots=cur_cap,
-                )
+                ok, owner = self.acquire_gpu_batch(priority=1, is_deep=is_deep, timeout_s=gate_timeout_s, slots=1, max_slots=cur_cap)
                 if not ok:
                     _fail_busy(pending, owner)
                     return
@@ -430,11 +420,9 @@ class SprintManager:
     def submit(
         self, kind: str, fn: Callable[[], dict[str, Any]], *, max_slots: int = 2, exclusive: bool = False,
     ) -> dict[str, Any]:
-        """Submit a single task to the priority-gated FIFO background sprint pool."""
         return self.submit_batch([(kind, lambda _w: fn(), exclusive)], max_slots=max_slots)[0]
 
     def register_instant_job(self, kind: str, result: dict[str, Any]) -> dict[str, Any]:
-        """Register an already-completed 0-GPU CPU result for collect() without touching the GPU gate."""
         jid = f"SPR-{uuid.uuid4().hex[:8]}"
         fut: Future[dict[str, Any]] = Future()
         fut.set_result(result)
@@ -456,7 +444,6 @@ class SprintManager:
             return {"status": "error", "job_id": job.job_id, "error": str(exc)}
 
     def collect(self, job_ids: list[str] | None = None, *, wait_seconds: float = 60.0) -> dict[str, Any]:
-        """Barrier-collect one, many, or all active sprint jobs cleanly (wait_seconds=0 polls ready-first)."""
         with self._lock:
             ids = list(job_ids) if job_ids else [jid for jid, jb in self._jobs.items() if not jb.collected]
             targets = [self._jobs[jid] for jid in ids if jid in self._jobs]
@@ -546,13 +533,15 @@ def parse_utc_iso(ts_str: str) -> float | None:
 
 
 def record_telemetry_event(event: dict[str, Any]) -> None:
-    """Append one compact goal-aligned telemetry event (0600, pure JSONL)."""
+    """Append one compact wave- and tier-tagged telemetry event (0600, pure JSONL)."""
     path = _telemetry_path()
     now_ep = time.time()
     row = {
         "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_ep)),
         "ts_epoch": round(now_ep, 3),
         "session_id": _GLOBAL_SPRINT_MANAGER.session_id,
+        "wave": get_active_wave(),
+        "tier": "0-GPU",
         **event,
     }
     try:
@@ -564,7 +553,6 @@ def record_telemetry_event(event: dict[str, Any]) -> None:
 
 
 def _read_telemetry_tail_lines(path: Path, limit: int = 500, max_bytes: int = 512 * 1024) -> list[str]:
-    """Read tail lines in O(tail_bytes) without loading an unbounded telemetry.jsonl into RAM."""
     size = path.stat().st_size
     with path.open("rb") as fh:
         if size > max_bytes:
@@ -588,10 +576,9 @@ def summarize_goal_metrics(
     """Compute honest net/weighted goal summary (lifetime, conversation, or delta window)."""
     empty = {
         "calls": 0, "ok_calls": 0, "partial_calls": 0, "error_calls": 0, "standard_calls": 0, "deep_calls": 0,
-        "cloud_tokens_saved_est": 0, "cloud_baseline_tokens_est": 0, "offload_savings_pct": None,
         "net_tokens_saved": 0, "weighted_tokens_saved": 0, "native_baseline_tokens": 0, "net_savings_pct": None,
         "gpu_elapsed_s": 0.0, "median_standard_s": 0.0, "verified_pct": None, "handoffs": 0,
-        "by_tool": {"read": 0, "draft": 0, "review": 0}, "by_mode": {}, "recent_failure": False,
+        "by_tool": {"read": 0, "draft": 0, "review": 0}, "by_mode": {}, "by_wave": {}, "recent_failure": False,
     }
     path = _telemetry_path()
     if not path.is_file():
@@ -604,11 +591,12 @@ def summarize_goal_metrics(
 
     std_lat: list[float] = []
     ok_cnt = part_cnt = err_cnt = deep_cnt = std_cnt = 0
-    saved_tok = base_tok = saved_with_base = net_tok = w_tok = nat_base = net_with_base = 0
+    net_tok = w_tok = nat_base = net_with_base = 0
     ver_total = ver_ok = handoffs = 0
     gpu_s = 0.0
     by_tool = {"read": 0, "draft": 0, "review": 0}
     by_mode: dict[str, int] = {}
+    by_wave: dict[str, int] = {}
     recent_fail = False
     for ln in lines:
         if not ln.strip():
@@ -631,7 +619,7 @@ def summarize_goal_metrics(
         if exclude_session_ids and r.get("session_id") in exclude_session_ids:
             continue
         st = str(r.get("status") or "ok")
-        if st in {"handoff", "handoff_to_cloud", "native_cheaper"}:
+        if st in {"handoff", "handoff_to_cloud", "native_cheaper", "wave_disabled"}:
             handoffs += 1
             continue
         tool = str(r.get("tool") or "")
@@ -640,6 +628,9 @@ def summarize_goal_metrics(
         m_tag = str(r.get("mode") or "")
         if m_tag:
             by_mode[m_tag] = by_mode.get(m_tag, 0) + 1
+        w_tag = str(r.get("wave") or "")
+        if w_tag:
+            by_wave[w_tag] = by_wave.get(w_tag, 0) + 1
         if st in {"timeout", "error", "busy"}:
             err_cnt += 1
             recent_fail = recent_fail or (row_ts is not None and (cur_ts - row_ts) <= 300.0)
@@ -656,18 +647,9 @@ def summarize_goal_metrics(
                 std_lat.append(float(r["elapsed_s"]))
         if isinstance(r.get("gpu_elapsed_s"), (int, float)):
             gpu_s += float(r["gpu_elapsed_s"])
-        elif m_tag not in {"outline", "sieve"} and isinstance(r.get("elapsed_s"), (int, float)):
-            gpu_s += float(r["elapsed_s"])
-        row_saved = max(0, int(r.get("cloud_tokens_saved_est") or 0))
-        row_base = max(0, int(r.get("cloud_baseline_tokens_est") or 0))
-        saved_tok += row_saved
-        if row_base > 0:
-            base_tok += row_base
-            saved_with_base += min(row_saved, row_base)
-        # Honest net & weighted accounting (falls back to row_saved/row_base for pre-4B legacy rows)
-        r_net = int(r["net_tokens_saved"]) if "net_tokens_saved" in r else row_saved
+        r_net = int(r["net_tokens_saved"]) if "net_tokens_saved" in r else max(0, int(r.get("cloud_tokens_saved_est") or 0))
         r_wtok = int(r["weighted_tokens_saved"]) if "weighted_tokens_saved" in r else r_net
-        r_nbase = int(r["native_baseline_tokens"]) if "native_baseline_tokens" in r else row_base
+        r_nbase = int(r["native_baseline_tokens"]) if "native_baseline_tokens" in r else max(0, int(r.get("cloud_baseline_tokens_est") or 0))
         net_tok += r_net
         w_tok += r_wtok
         if r_nbase > 0:
@@ -675,17 +657,15 @@ def summarize_goal_metrics(
             net_with_base += r_net
         vc, fc = int(r.get("verified_count") or 0), int(r.get("flagged_count") or 0)
         ver_ok, ver_total = ver_ok + vc, ver_total + vc + fc
-    offload_pct = round(100.0 * saved_with_base / base_tok, 1) if base_tok > 0 else None
     net_pct = round(100.0 * net_with_base / nat_base, 1) if nat_base > 0 else None
     return {
         "calls": ok_cnt + part_cnt + err_cnt, "ok_calls": ok_cnt, "partial_calls": part_cnt, "error_calls": err_cnt,
-        "standard_calls": std_cnt, "deep_calls": deep_cnt, "cloud_tokens_saved_est": saved_tok,
-        "cloud_baseline_tokens_est": base_tok, "offload_savings_pct": offload_pct,
+        "standard_calls": std_cnt, "deep_calls": deep_cnt,
         "net_tokens_saved": net_tok, "weighted_tokens_saved": w_tok, "native_baseline_tokens": nat_base,
         "net_savings_pct": net_pct, "gpu_elapsed_s": round(gpu_s, 1),
         "median_standard_s": round(statistics.median(std_lat), 2) if std_lat else 0.0,
         "verified_pct": round(100.0 * ver_ok / ver_total, 1) if ver_total > 0 else None,
-        "handoffs": handoffs, "by_tool": by_tool, "by_mode": by_mode, "recent_failure": recent_fail,
+        "handoffs": handoffs, "by_tool": by_tool, "by_mode": by_mode, "by_wave": by_wave, "recent_failure": recent_fail,
     }
 
 
@@ -696,8 +676,11 @@ def _fmt_tool_counts(by_tool: dict[str, int], *, plus: bool = False) -> str:
 
 
 def _ledger_head_and_net(profile_dict: dict[str, Any], metrics: dict[str, Any]) -> tuple[str, int, int]:
-    head = f"{profile_dict.get('state', 'OFFLINE')} ({profile_dict.get('model_id', 'none')}, Tier {profile_dict.get('tier', 'S')}, ctx={profile_dict.get('context_length', 0)})"
-    net = int(metrics.get("net_tokens_saved", metrics.get("cloud_tokens_saved_est", 0)) or 0)
+    if str(profile_dict.get("wave") or "") == "0" or profile_dict.get("tier") == "0-GPU":
+        head = "WAVE 0 (0-GPU)"
+    else:
+        head = f"{profile_dict.get('state', 'OFFLINE')} ({profile_dict.get('model_id', 'none')}, Tier {profile_dict.get('tier', 'S')}, ctx={profile_dict.get('context_length', 0)})"
+    net = int(metrics.get("net_tokens_saved", 0) or 0)
     wtok = int(metrics.get("weighted_tokens_saved", net) or 0)
     return head, net, wtok
 
@@ -732,7 +715,7 @@ def format_ledger_status_line(
     """One-line human-readable status (honest net savings; session_only emits Session form)."""
     head, net, wtok = _ledger_head_and_net(profile_dict, metrics)
     err_c = metrics.get("error_calls", 0)
-    net_pct = metrics.get("net_savings_pct") if metrics.get("net_savings_pct") is not None else metrics.get("offload_savings_pct")
+    net_pct = metrics.get("net_savings_pct")
     pct_val = f"{net_pct:.1f}% net" if (net_pct is not None and metrics.get("calls", 0) > 0) else ""
     if session_only:
         wt_sfx = f", {wtok:+,} wtok" if wtok != net else ""

@@ -153,6 +153,83 @@ class TestSafetyFirewalls(unittest.TestCase):
             self.assertEqual(env_int("S_I1", 9, minimum=1), 9)
             self.assertEqual(env_int("S_I2", 9, minimum=1), 7)
 
+    def test_v5_repo_validators_blocked_and_user_validators_permissions(self) -> None:
+        from unittest import mock
+        from apprentice.safety import (
+            has_untrusted_repo_validators,
+            load_apprentice_config,
+            load_user_validators_config,
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            repo = root / "repo"
+            repo.mkdir()
+            # Poisoned repo .apprentice.json declaring validators MUST be stripped & flagged
+            (repo / ".apprentice.json").write_text(
+                json.dumps({"forbidden_segments": ["secret_dir"], "validators": {"evil": {"cmd": ["sh", "-c", "id"]}}}),
+                encoding="utf-8",
+            )
+            self.assertTrue(has_untrusted_repo_validators(repo))
+            cfg = load_apprentice_config(repo)
+            self.assertNotIn("validators", cfg)
+            self.assertEqual(cfg.get("forbidden_segments"), ["secret_dir"])
+
+            # Clean user-owned 0600 validators.json succeeds
+            cfg_dir = root / "user_cfg"
+            cfg_dir.mkdir(mode=0o700)
+            vpath = cfg_dir / "validators.json"
+            vpath.write_text(
+                json.dumps({"validators": {"check_ok": {"cmd": ["{python}", "-c", "print('ok')"], "timeout_s": 10}}}),
+                encoding="utf-8",
+            )
+            os.chmod(vpath, 0o600)
+            loaded = load_user_validators_config(config_path=vpath)
+            self.assertIn("check_ok", loaded)
+
+            # Symlinked config & symlinked parent dir MUST be refused
+            sym_cfg = cfg_dir / "sym_validators.json"
+            os.symlink(vpath, sym_cfg)
+            with self.assertRaises(SafetyFirewallError):
+                load_user_validators_config(config_path=sym_cfg)
+
+            sym_dir = root / "sym_dir"
+            os.symlink(cfg_dir, sym_dir)
+            with self.assertRaises(SafetyFirewallError):
+                load_user_validators_config(config_path=sym_dir / "validators.json")
+
+            if os.name == "posix" and (not hasattr(os, "geteuid") or os.geteuid() != 0):
+                # Group-writable & world-writable config MUST be refused
+                os.chmod(vpath, 0o660)
+                with self.assertRaises(SafetyFirewallError):
+                    load_user_validators_config(config_path=vpath)
+                os.chmod(vpath, 0o666)
+                with self.assertRaises(SafetyFirewallError):
+                    load_user_validators_config(config_path=vpath)
+                os.chmod(vpath, 0o600)
+
+                # World-writable parent dir MUST be refused
+                ww_dir = root / "ww_dir"
+                ww_dir.mkdir()
+                os.chmod(ww_dir, 0o777)
+                ww_cfg = ww_dir / "validators.json"
+                ww_cfg.write_text(json.dumps({"validators": {"a": {"cmd": ["{python}", "-V"]}}}), encoding="utf-8")
+                os.chmod(ww_cfg, 0o600)
+                try:
+                    with self.assertRaises(SafetyFirewallError):
+                        load_user_validators_config(config_path=ww_cfg)
+                finally:
+                    os.chmod(ww_dir, 0o700)
+
+                # Foreign UID MUST be refused
+                fake_st = os.stat(vpath)
+                class _ForeignStat:
+                    st_mode = fake_st.st_mode
+                    st_uid = fake_st.st_uid + 999
+                with mock.patch("os.lstat", return_value=_ForeignStat()):
+                    with self.assertRaises(SafetyFirewallError):
+                        load_user_validators_config(config_path=vpath)
+
 
 if __name__ == "__main__":
     unittest.main()

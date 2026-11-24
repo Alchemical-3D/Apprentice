@@ -1,0 +1,231 @@
+"""Wave 0 `0-GPU` deterministic validators, test receipt distiller, and user validator registry."""
+from __future__ import annotations
+
+import os
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+from .grounding import _smoke_rlimits, redact_secrets, run_deterministic_review_checks
+from .planner import capture_git_diff, format_diff_with_real_lines
+from .safety import (
+    SafetyFirewallError,
+    inspect_path_security,
+    is_path_within,
+    load_forbidden_segments,
+    load_user_validators_config,
+    safe_subprocess_cwd,
+)
+
+_SAFE_TEST_FLAGS = frozenset({"-v", "--verbose", "-q", "--quiet", "-f", "--failfast", "-c", "--catch", "-b", "--buffer", "-x", "--exitfirst", "discover"})
+_SAFE_TEST_VAL_FLAGS = frozenset({"-k", "-s", "-p", "--pattern", "--start-directory", "--tb", "--maxfail"})
+_PY_MODULE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*$")
+_UNITTEST_RAN_RE = re.compile(r"Ran\s+(\d+)\s+tests?\s+in\s+([0-9.]+s)")
+_PYTEST_SUM_RE = re.compile(r"(\d+\s+(?:passed|failed|error|skipped)[^\n]{0,120})", re.I)
+_FAIL_HDR_RE = re.compile(r"^(?:={4,}\s*$|FAIL:|ERROR:|FAILED\b|Traceback\b|AssertionError\b|[A-Za-z_]*Error:|E\s{3,})")
+
+
+def _clean_env(repo_root: Path) -> dict[str, str]:
+    tmp = tempfile.gettempdir()
+    env: dict[str, str] = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.environ.get("HOME", tmp),
+        "TMPDIR": os.environ.get("TMPDIR", tmp), "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPATH": str(repo_root), "APPRENTICE_REPO_ROOT": str(repo_root),
+    }
+    for k in ("LANG", "LC_ALL", "SYSTEMROOT", "COMSPEC", "APPRENTICE_CACHE_DIR"):
+        if os.environ.get(k):
+            env[k] = os.environ[k]
+    return env
+
+
+def run_builtin_cpu_checks(
+    repo_root: Path, target_files: list[Path], *, include_git_diff: bool = True,
+    include_diff_preview: bool = True, max_diff_chars: int = 4000,
+) -> dict[str, Any]:
+    """Run <250 ms AST/JSON/secret checks plus optional real-line `@@ +new @@` git diff summary."""
+    base = run_deterministic_review_checks(repo_root, target_files)
+    if not include_git_diff:
+        return base
+    diff_txt = capture_git_diff(repo_root)
+    if not diff_txt.strip():
+        return {**base, "git_diff": {"has_changes": False, "files": [], "added_lines": 0, "removed_lines": 0}}
+    sections = format_diff_with_real_lines(diff_txt)
+    added = sum(1 for _, lns, _ in sections for ln in lns[1:] if re.match(r"^\d+:\s*\+", ln))
+    removed = sum(1 for _, lns, _ in sections for ln in lns[1:] if ln.startswith("-: -"))
+    if not include_diff_preview:
+        return {**base, "git_diff": {"has_changes": True, "files": [s[0] for s in sections], "added_lines": added, "removed_lines": removed}}
+    previews, used, truncated = [], 0, False
+    for fname, lns, rbytes in sections:
+        body = redact_secrets("\n".join(lns[1:]))
+        if used + len(body) > max_diff_chars:
+            if (room := max(0, max_diff_chars - used)) >= 120:
+                previews.append({"file": fname, "bytes": rbytes, "truncated": True, "diff": body[:room] + "\n... [diff preview truncated]"})
+            truncated = True; break
+        used += len(body)
+        previews.append({"file": fname, "bytes": rbytes, "truncated": False, "diff": body})
+    return {
+        **base,
+        "git_diff": {
+            "has_changes": True, "files": [s[0] for s in sections], "added_lines": added, "removed_lines": removed,
+            "truncated": truncated or ("\n... [diff truncated at " in diff_txt), "sections": previews,
+        },
+    }
+
+
+def _parse_test_focus(repo_root: Path, focus: str) -> tuple[str, list[str] | None, str | None]:
+    rest = focus.split(":", 1)[1].strip() if ":" in focus else ""
+    if not rest:
+        args = ["discover", "-s", "tests"] if (repo_root / "tests").is_dir() else ["discover"]
+        return "unittest", [sys.executable, "-B", "-m", "unittest", *args], None
+    try:
+        tokens = shlex.split(rest, posix=(os.name != "nt"))
+    except ValueError as exc:
+        return "unittest", None, f"[TEST_REJECTED] Invalid test focus syntax: {exc}"
+    runner = tokens.pop(0).lower() if (tokens and tokens[0].lower() in {"unittest", "pytest"}) else "unittest"
+    forbid, safe_args, expect_val = load_forbidden_segments(repo_root), [], False
+    for tok in tokens:
+        if expect_val:
+            if tok.startswith("-") or any(c in tok for c in (";", "|", "&", "`", "$")):
+                return runner, None, f"[TEST_REJECTED] Unsafe flag value: {tok!r}"
+            safe_args.append(tok); expect_val = False; continue
+        if tok in _SAFE_TEST_FLAGS or any(tok.startswith(f + "=") for f in _SAFE_TEST_VAL_FLAGS):
+            safe_args.append(tok); continue
+        if tok in _SAFE_TEST_VAL_FLAGS:
+            safe_args.append(tok); expect_val = True; continue
+        if tok.startswith("-"):
+            return runner, None, f"[TEST_REJECTED] Disallowed test flag: {tok!r}"
+        path_part = tok.split("::", 1)[0] if (runner == "pytest" and "::" in tok) else tok
+        cand = (repo_root / path_part).resolve(strict=False)
+        if cand.exists():
+            if not is_path_within(cand, repo_root):
+                return runner, None, f"[TEST_REJECTED] Test path escapes repo: {tok!r}"
+            if (sec := inspect_path_security(cand, forbidden_segments=forbid)) is not None:
+                return runner, None, f"[TEST_REJECTED] {sec}"
+            safe_args.append(tok)
+        elif _PY_MODULE_RE.match(tok):
+            safe_args.append(tok)
+        else:
+            return runner, None, f"[TEST_REJECTED] Unknown or out-of-repo test target: {tok!r}"
+    if expect_val:
+        return runner, None, "[TEST_REJECTED] Missing value after test flag."
+    if runner == "pytest" and "-q" not in safe_args and "-v" not in safe_args:
+        safe_args.insert(0, "-q")
+    return runner, [sys.executable, "-B", "-m", runner, *safe_args], None
+
+
+def _distill_test_output(runner: str, rc: int, stdout: str, stderr: str, elapsed_s: float) -> tuple[str, list[str]]:
+    combined = redact_secrets((stdout + "\n" + stderr).strip())
+    if rc == 0:
+        if (m_u := _UNITTEST_RAN_RE.search(combined)):
+            return f"PASS ({runner}): Ran {m_u.group(1)} test(s) in {m_u.group(2)} (rc=0)."[:250], []
+        if (m_p := _PYTEST_SUM_RE.search(combined)):
+            return f"PASS ({runner}): {m_p.group(1).strip()[:180]} (rc=0)."[:250], []
+        last = next((ln.strip() for ln in reversed(combined.splitlines()) if ln.strip()), "OK")
+        return f"PASS ({runner}): {last[:180]} ({elapsed_s:.2f}s, rc=0)."[:250], []
+    lines, failures, ctx = combined.splitlines(), [], 0
+    for ln in lines:
+        s = ln.rstrip()
+        if _FAIL_HDR_RE.match(s.strip()):
+            failures.append(s[:220]); ctx = 8
+        elif ctx > 0 and s.strip():
+            failures.append(s[:220]); ctx -= 1
+        elif not s.strip():
+            ctx = 0
+        if len(failures) >= 60:
+            break
+    failures = failures or [ln[:220] for ln in lines[-30:] if ln.strip()]
+    tail = "\n".join(failures)
+    if len(tail) > 2400:
+        tail = tail[:2360] + "\n... [truncated]"
+    return f"FAIL ({runner}, rc={rc}, {elapsed_s:.2f}s): {len(failures)} diagnostic line(s)."[:250], tail.splitlines()
+
+
+def run_test_distiller(repo_root: Path, *, focus: str = "tests", timeout_s: float = 60.0) -> dict[str, Any]:
+    """Run allowlisted unittest/pytest and distill into <=250 B pass receipt or surgical fail tracebacks."""
+    runner, argv, err = _parse_test_focus(repo_root, focus)
+    if err or not argv:
+        return {"ok": False, "runner": runner, "ran": False, "returncode": -1, "receipt": err or "[TEST_REJECTED]", "failures": []}
+    t0 = time.perf_counter()
+    try:
+        proc = subprocess.run(argv, cwd=safe_subprocess_cwd(repo_root), env=_clean_env(repo_root), capture_output=True, text=True, timeout=timeout_s, check=False, preexec_fn=_smoke_rlimits(timeout_s))
+        elapsed_s = round(time.perf_counter() - t0, 3)
+        raw_b = len((proc.stdout + proc.stderr).encode("utf-8", errors="ignore"))
+        receipt, failures = _distill_test_output(runner, proc.returncode, proc.stdout, proc.stderr, elapsed_s)
+        return {"ok": proc.returncode == 0, "runner": runner, "ran": True, "returncode": proc.returncode, "elapsed_s": elapsed_s, "raw_output_bytes": raw_b, "receipt": receipt, **({"failures": failures} if failures else {})}
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return {"ok": False, "runner": runner, "ran": True, "returncode": -1, "elapsed_s": round(time.perf_counter() - t0, 3), "receipt": f"FAIL ({runner}): {str(exc)[:200]}", "failures": [str(exc)[:400]]}
+
+
+def list_registered_validators(*, config_path: Path | None = None) -> tuple[list[str], str | None]:
+    try:
+        return sorted(load_user_validators_config(config_path=config_path).keys()), None
+    except SafetyFirewallError as exc:
+        return [], str(exc)
+
+
+def _expand_validator_argv(cmd: list[str], repo_root: Path, files: list[Path]) -> list[str]:
+    out: list[str] = []
+    for tok in cmd:
+        if tok == "{files}":
+            out.extend(str(f) for f in files)
+        elif tok == "{python}":
+            out.append(sys.executable)
+        elif tok == "{repo}":
+            out.append(str(repo_root))
+        else:
+            out.append(tok.replace("{python}", sys.executable).replace("{repo}", str(repo_root)))
+    return out
+
+
+def _distill_validator_pass(name: str, combined: str, elapsed_ms: float, max_bytes: int) -> str:
+    clean = redact_secrets(combined).strip()
+    if (m_vrf := re.search(r"(VRF-[0-9a-fA-F]{6,24}|SBX-[0-9A-Za-z_-]{8,32})", clean)):
+        return f"PASS [{name}] ({elapsed_ms:.1f}ms) {m_vrf.group(1)}"[:max_bytes]
+    tail = next((ln.strip() for ln in reversed(clean.splitlines()) if ln.strip()), "OK")
+    return f"PASS [{name}] ({elapsed_ms:.1f}ms): {tail}"[:max_bytes]
+
+
+def run_user_validators(
+    repo_root: Path, target_files: list[Path], *, focus: str = "validators", config_path: Path | None = None,
+) -> dict[str, Any]:
+    """Run user-owned allowlisted validators from ~/.config/apprentice/validators.json (0 repo-file trust)."""
+    try:
+        registry = load_user_validators_config(config_path=config_path)
+    except SafetyFirewallError as exc:
+        return {"ok": False, "error": str(exc), "results": []}
+    if not registry:
+        return {"ok": True, "configured": False, "message": "No user validators configured in ~/.config/apprentice/validators.json.", "results": []}
+
+    rest = focus.split(":", 1)[1].strip() if ":" in focus else ""
+    requested = [x.strip() for x in rest.split(",") if x.strip()] if rest else sorted(registry.keys())
+    if unknown := [n for n in requested if n not in registry]:
+        return {"ok": False, "configured": True, "error": f"Unknown validator(s): {unknown}. Registered: {sorted(registry.keys())}", "results": []}
+
+    results, all_ok = [], True
+    for name in requested:
+        spec = registry[name]
+        exts = spec["file_extensions"]
+        matched = [f for f in target_files if f.suffix.lower() in exts] if exts else list(target_files)
+        if exts and not matched:
+            results.append({"name": name, "ok": True, "skipped": True, "receipt": f"SKIP [{name}]: no matching {exts} files."})
+            continue
+        argv, t0 = _expand_validator_argv(spec["cmd"], repo_root, matched), time.perf_counter()
+        try:
+            proc = subprocess.run(argv, cwd=safe_subprocess_cwd(repo_root), env=_clean_env(repo_root), capture_output=True, text=True, timeout=spec["timeout_s"], check=False, preexec_fn=_smoke_rlimits(spec["timeout_s"]))
+            ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            comb = (proc.stdout + "\n" + proc.stderr).strip()
+            raw_b = len(comb.encode("utf-8", errors="ignore"))
+            if proc.returncode == 0:
+                results.append({"name": name, "ok": True, "returncode": 0, "elapsed_ms": ms, "raw_output_bytes": raw_b, "receipt": _distill_validator_pass(name, comb, ms, spec["pass_max_bytes"])})
+            else:
+                all_ok = False
+                results.append({"name": name, "ok": False, "returncode": proc.returncode, "elapsed_ms": ms, "raw_output_bytes": raw_b, "receipt": f"FAIL [{name}] (rc={proc.returncode}, {ms:.1f}ms)", "tail": redact_secrets(comb)[-1200:]})
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            all_ok = False
+            results.append({"name": name, "ok": False, "returncode": -1, "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2), "receipt": f"FAIL [{name}]: {str(exc)[:200]}"})
+    return {"ok": all_ok, "configured": True, "results": results}

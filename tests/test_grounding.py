@@ -260,28 +260,13 @@ class TestGroundingAndOracles(unittest.TestCase):
             ):
                 self.assertEqual(redact_secrets(sample), "[REDACTED:SECRET]")
 
-            # D-5 / v4: Sibling ../Homunculus is NOT probed unless HOMUNCULUS_ROOT env var is explicitly set
-            fake_hom = root / "Homunculus"
-            (fake_hom / "scripts").mkdir(parents=True)
-            (fake_hom / "scripts" / "audit_data_boundary.py").write_text("pass\n", encoding="utf-8")
-            from apprentice.grounding import _resolve_optional_homunculus_root
-            old_hom = os.environ.pop("HOMUNCULUS_ROOT", None)
-            try:
-                self.assertIsNone(_resolve_optional_homunculus_root(root / "sub"))
-                os.environ["HOMUNCULUS_ROOT"] = str(fake_hom)
-                self.assertEqual(_resolve_optional_homunculus_root(root / "sub"), fake_hom.resolve(strict=False))
-            finally:
-                os.environ.pop("HOMUNCULUS_ROOT", None)
-                if old_hom is not None:
-                    os.environ["HOMUNCULUS_ROOT"] = old_hom
-
-            # D-5: Homunculus oracle timeout does not crash or discard AST/secret checks
-            with mock.patch("apprentice.grounding._resolve_optional_homunculus_root", return_value=fake_hom), \
-                 mock.patch("subprocess.run", side_effect=subprocess.TimeoutExpired("audit", 20)):
-                chk = run_deterministic_review_checks(root, [u2])
-                self.assertFalse(chk["ok"])
-                self.assertEqual(len(chk["secret_hits"]), 1)
-                self.assertFalse(chk["homunculus_oracles"]["data_boundary"]["ok"])
+            # v5 portability: Homunculus special-casing is permanently deleted from grounding.py
+            import apprentice.grounding as gr_mod
+            self.assertFalse(hasattr(gr_mod, "_resolve_optional_homunculus_root"))
+            chk = run_deterministic_review_checks(root, [u2])
+            self.assertFalse(chk["ok"])
+            self.assertEqual(len(chk["secret_hits"]), 1)
+            self.assertNotIn("homunculus_oracles", chk)
 
             # D-5: Relative fp + resolved repo_root must not crash with ValueError
             old_cwd = os.getcwd()

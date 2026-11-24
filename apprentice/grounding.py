@@ -1,15 +1,7 @@
-"""Deterministic grounding, code checks, and optional Homunculus oracle bridge.
+"""Deterministic grounding, secret redaction, and portable syntax/smoke checks.
 
-Core Philosophy (#1 Accuracy & Truth without 500-line regex/LLM repair loops):
-  1. Ask local models for compact structured JSON items containing exact
-     `file`, `start_line`, `end_line`, `quote`, and `finding`.
-  2. Verify every line span and quote in <1 ms pure Python against the real
-     files (using longest-matching POSIX path suffix per PRIN-06, with ±2 line
-     auto-snap on exact quote matches).
-  3. Validate drafted code via `ast.parse`/`py_compile` + optional smoke command.
-  4. Plug in optional external review oracles (`audit_data_boundary.py`,
-     `audit_repo_docs.py`) ONLY when `HOMUNCULUS_ROOT` is explicitly set in env,
-     degrading cleanly to pure-stdlib AST + secret checks standalone.
+Zero Homunculus coupling: external validators live exclusively in the portable,
+user-owned `~/.config/apprentice/validators.json` registry (`apprentice/validators.py`).
 """
 from __future__ import annotations
 
@@ -139,8 +131,7 @@ def _build_source_index(
 
 
 def _normalize_ws(text: str) -> str:
-    # Collapse literal \n/\t escapes, Python adjacent string joins (`" "` / `' '`), Markdown backticks,
-    # and multi-line bracket padding (`(\n  arg,\n)` -> `(arg)`) without touching identifiers/numbers/operators.
+    """Normalize whitespace, escaped newlines, backticks, and PEP-8 multi-line bracket padding."""
     cleaned = (text or "").replace("\\n", " ").replace("\\t", " ")
     cleaned = re.sub(r'"\s+"|\'\s+\'', "", cleaned)
     cleaned = cleaned.replace("`", "")
@@ -164,7 +155,6 @@ def _quote_matches_in_order(
     if q_norm in window_norm:
         return True, False
     if "..." in q_norm or "…" in q_norm:
-        # Handle `( ... )` elided parameter lists & multi-line `...` joins strictly in order
         parts = [re.sub(r"^[):,\s]+", "", seg).strip(" (") for seg in re.split(r"\.{3,}|…", q_norm)]
         meaningful = [p for p in parts if len(p) >= 4]
         if meaningful:
@@ -249,7 +239,6 @@ def verify_grounded_items(
         elif canonical_rel.lower().endswith(".md") and _quote_matches_in_order(quote, window_text, strip_md_bold=True)[0]:
             entry["verified"], entry["verify_note"] = True, "EXACT_MD_EMPHASIS_NORMALIZED"
         else:
-            # Auto-snap within ±3 lines if the exact quote shifted slightly
             lo, hi = max(1, s_ln - 3), min(total, e_ln + 3)
             wide_text = _normalize_ws("\n".join(lines[lo - 1 : hi]))
             if _quote_matches_in_order(quote, wide_text)[0] or _quote_matches_in_order(quote, wide_text, normalize_quotes=True)[0]:
@@ -303,7 +292,6 @@ def _build_allowlisted_smoke_cmd(staged_path: Path, smoke_cmd: list[str] | str) 
     if not args:
         return [sys.executable, "-B", str(staged_path)], None
 
-    # Strip an explicit python/python3/sys.executable prefix and validate the remainder
     if Path(args[0]).name.lower() in ALLOWED_PYTHON_BINS or args[0] == sys.executable:
         args = args[1:]
         while args and args[0] in {"-B", "-u", "-I"}:
@@ -352,7 +340,7 @@ def _build_allowlisted_smoke_cmd(staged_path: Path, smoke_cmd: list[str] | str) 
 
 
 def _scrubbed_smoke_env(stage_dir: Path, repo_root: Path | None) -> dict[str, str]:
-    """Build a secret-free minimal environment for executing LLM-drafted smoke checks."""
+    """Build a secret-free minimal environment for executing Python checks/smoke commands."""
     sd = str(stage_dir)
     env: dict[str, str] = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": sd, "TMPDIR": sd, "TEMP": sd, "TMP": sd, "PYTHONDONTWRITEBYTECODE": "1"}
     for k in ("LANG", "LC_ALL", "SYSTEMROOT", "COMSPEC"):
@@ -369,12 +357,14 @@ def _smoke_rlimits(timeout_s: float) -> Any:
     if os.name != "posix":
         return None
     cpu_lim = max(5, int(timeout_s) + 5)
+
     def _apply() -> None:
         try:
             import resource
             resource.setrlimit(resource.RLIMIT_CPU, (cpu_lim, cpu_lim))
         except (ImportError, OSError, ValueError):
             pass
+
     return _apply
 
 
@@ -461,23 +451,14 @@ def validate_staged_file(
     return result
 
 
-def _resolve_optional_homunculus_root(repo_root: Path | None = None) -> Path | None:
-    """Locate optional external oracle root ONLY when HOMUNCULUS_ROOT is explicitly configured."""
-    del repo_root
-    env_h = os.environ.get("HOMUNCULUS_ROOT", "").strip()
-    if not env_h:
-        return None
-    cand = Path(os.path.expanduser(env_h))
-    return cand.resolve(strict=False) if (cand / "scripts" / "audit_data_boundary.py").is_file() else None
-
-
 def run_deterministic_review_checks(
     repo_root: Path,
     target_files: list[Path],
 ) -> dict[str, Any]:
-    """Run sub-second CPU checks (AST, secrets, + optional Homunculus oracles if present)."""
+    """Run portable sub-second CPU checks (Python AST, JSON syntax, and secret literal scan)."""
     t0 = time.perf_counter()
     py_errors: list[dict[str, Any]] = []
+    json_errors: list[dict[str, Any]] = []
     secret_hits: list[dict[str, Any]] = []
 
     for fp in target_files:
@@ -489,37 +470,28 @@ def run_deterministic_review_checks(
         except OSError:
             continue
 
-        if fp.suffix.lower() == ".py":
+        suf = fp.suffix.lower()
+        if suf == ".py":
             try:
                 ast.parse(text, filename=rel)
             except SyntaxError as exc:
                 py_errors.append({"file": rel, "line": exc.lineno, "error": exc.msg})
+        elif suf == ".json":
+            try:
+                json.loads(text)
+            except json.JSONDecodeError as exc:
+                json_errors.append({"file": rel, "line": exc.lineno, "error": exc.msg})
 
         for ln_no, ln in enumerate(text.splitlines(), start=1):
             if SECRET_PATTERN_RE.search(ln):
                 secret_hits.append({"file": rel, "line": ln_no, "type": "POTENTIAL_SECRET_LITERAL"})
 
-    hom_root = _resolve_optional_homunculus_root(repo_root)
-    hom_oracles: dict[str, Any] = {"available": hom_root is not None}
-
-    def _run_oracle(args: list[str]) -> dict[str, Any]:
-        try:
-            proc = subprocess.run(args, cwd=safe_subprocess_cwd(repo_root), capture_output=True, text=True, timeout=20, check=False)
-            lim = 240 if proc.returncode == 0 else 600
-            return {"ok": proc.returncode == 0, "returncode": proc.returncode, "tail": (proc.stdout + "\n" + proc.stderr).strip()[-lim:]}
-        except (subprocess.TimeoutExpired, OSError) as exc:
-            return {"ok": False, "error": str(exc)}
-
-    if hom_root is not None:
-        boundary_script = hom_root / "scripts" / "audit_data_boundary.py"
-        if boundary_script.is_file():
-            hom_oracles["data_boundary"] = _run_oracle([sys.executable, "-B", str(boundary_script), "--repo", str(repo_root), "--worktree"])
-        docs_script = hom_root / "skills" / "doc-and-card-studio" / "scripts" / "audit_repo_docs.py"
-        if docs_script.is_file() and any(fp.suffix.lower() == ".md" for fp in target_files):
-            hom_oracles["repo_docs"] = _run_oracle([sys.executable, "-B", str(docs_script), str(repo_root), "--skip-image-check"])
-
-    cpu_ok = not py_errors and not secret_hits and hom_oracles.get("data_boundary", {}).get("ok", True)
+    cpu_ok = not py_errors and not json_errors and not secret_hits
     return {
-        "ok": cpu_ok, "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
-        "py_syntax_errors": py_errors, "secret_hits": secret_hits, "homunculus_oracles": hom_oracles,
+        "ok": cpu_ok,
+        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        "checked_files": len(target_files),
+        "py_syntax_errors": py_errors,
+        "json_errors": json_errors,
+        "secret_hits": secret_hits,
     }
