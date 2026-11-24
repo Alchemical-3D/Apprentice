@@ -143,14 +143,13 @@ class TestWave2Brick2CReview(unittest.TestCase):
             self.assertIn("cpu_checks", r_all)
             self.assertEqual(m_chat.call_count, 1)
 
-    def test_zero_turn_loss_inline_cpu_checks_on_tier_s_offline_degraded_and_scoped_eval(self) -> None:
+    def test_zero_turn_loss_inline_cpu_checks_on_tier_s_overflow_offline_degraded_and_scoped_pass(self) -> None:
         self._edit_buggy_and_other()
         mgr = SprintManager()
         with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "2"}), \
              mock.patch("apprentice.core.get_sprint_manager", return_value=mgr):
-            # Tier S default, OFFLINE, and degraded_offload ALL return handoff_to_cloud WITH inline cpu_checks + diff!
+            # OFFLINE and degraded_offload ALWAYS return handoff_to_cloud WITH inline cpu_checks + diff!
             for bad_prof in (
-                _prof(tier="S", ctx=8192),
                 _prof(state="OFFLINE", tier="S", ctx=8192),
                 _prof(tier="M", vram_regime="degraded_offload"),
             ):
@@ -161,13 +160,12 @@ class TestWave2Brick2CReview(unittest.TestCase):
                     self.assertTrue(r["cpu_checks"]["ok"])
                     self.assertEqual(r["cpu_checks"]["git_diff"]["files"], ["buggy.py"])
                     self.assertTrue(r["cpu_checks"]["git_diff"]["sections"])
-                    # Async handoff never submits doomed job!
                     r_a = run_review(repo=str(self.repo), files=["buggy.py"], focus="gpu", async_job=True)
                     self.assertEqual(r_a["status"], "handoff_to_cloud")
                     self.assertEqual(mgr.list_jobs(), [])
                     m_chat.assert_not_called()
 
-            # Scoped Tier S R2 evaluation hook (_allow_tier_s_scoped + _error_only) drops warn & keeps error
+            # Brick 2E (D-1): Tier S review.gpu_1file PASSES within <=80L/<=8KB, and fails closed WITH inline cpu_checks above scope!
             fake_s = {
                 "content": json.dumps({
                     "summary": "1 error, 1 warn.",
@@ -180,9 +178,21 @@ class TestWave2Brick2CReview(unittest.TestCase):
             }
             with mock.patch("apprentice.core.discover_backend", return_value=_prof(tier="S", ctx=8192)), \
                  mock.patch("apprentice.core.chat_completion", return_value=fake_s):
-                r_se = run_review(repo=str(self.repo), files=["buggy.py"], focus="gpu", _allow_tier_s_scoped=True, _error_only=True)
+                r_sb = run_review(repo=str(self.repo), files=["buggy.py"], focus="gpu")
+                self.assertEqual((r_sb["status"], r_sb["tier"], len(r_sb["gpu_review"]["findings"])), ("ok", "S", 2))
+                r_se = run_review(repo=str(self.repo), files=["buggy.py"], focus="gpu", _error_only=True)
                 self.assertEqual((r_se["status"], r_se["tier"], len(r_se["gpu_review"]["findings"])), ("ok", "S", 1))
                 self.assertEqual(r_se["gpu_review"]["dropped_severity"], 1)
+
+            # Tier S diff >80 changed lines fails closed with zero-turn-loss inline cpu_checks + 0 GPU calls!
+            (self.repo / "buggy.py").write_text("".join(f"def f_{i}(x): return x + {i}\n" for i in range(95)), encoding="utf-8")
+            with mock.patch("apprentice.core.discover_backend", return_value=_prof(tier="S", ctx=8192)), \
+                 mock.patch("apprentice.core.chat_completion") as m_chat:
+                r_big = run_review(repo=str(self.repo), files=["buggy.py"], focus="gpu")
+                self.assertEqual(r_big["status"], "handoff_to_cloud")
+                self.assertTrue(r_big["cpu_checks"]["ok"])
+                self.assertGreater(r_big["changed_lines"], 80)
+                m_chat.assert_not_called()
 
     def test_p4_submit_cpu_runs_tests_concurrently_while_gpu_slot_held_and_async_gpu_critic(self) -> None:
         self._edit_buggy_and_other()

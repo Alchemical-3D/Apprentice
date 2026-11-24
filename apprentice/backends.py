@@ -31,6 +31,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from .capabilities import TIER_PROFILES
 from .grounding import redact_secrets
 from .safety import SafetyFirewallError, env_int, safe_subprocess_cwd, validate_loopback_url
 
@@ -40,12 +41,11 @@ DEFAULT_ENDPOINTS: tuple[tuple[str, str], ...] = (
     ("llamacpp", "http://127.0.0.1:8080/v1"),
 )
 
-# 100%-VRAM-resident seed speeds before EMA/calibration arrives (tok/s);
-# `allow_deep=True` is strictly locked to Tier L ONLY.
+# 100%-VRAM-resident seed speeds derived directly from declarative TIER_PROFILES (single source of truth).
 TIER_SEED_DEFAULTS: dict[str, dict[str, Any]] = {
-    "S": {"pp_tok_s": 1000.0, "tg_tok_s": 55.0, "max_slots": 1, "allow_deep": False},
-    "M": {"pp_tok_s": 1600.0, "tg_tok_s": 55.0, "max_slots": 2, "allow_deep": False},
-    "L": {"pp_tok_s": 1400.0, "tg_tok_s": 45.0, "max_slots": 3, "allow_deep": True},
+    t: {"pp_tok_s": s.pp_seed, "tg_tok_s": s.tg_seed, "max_slots": s.max_slots, "allow_deep": s.allow_deep}
+    for t, s in TIER_PROFILES.items()
+    if t != "0-GPU"
 }
 
 DEGRADED_TG_FLOOR = 25.0

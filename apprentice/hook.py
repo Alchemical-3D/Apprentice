@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .backends import ModelProfile, atomic_write_json, discover_backend, get_effective_slots, resolve_cache_dir
-from .capabilities import get_active_wave, is_wave_enabled
+from .capabilities import build_tier_routing_hint, get_active_wave, is_wave_enabled
 from .planner import compute_context_budgets, compute_effective_chunk_cap
 from .safety import load_apprentice_config, strip_dot_slash
 from .sprint import format_conversation_ledger, get_session_control, read_live_active_jobs, summarize_goal_metrics
@@ -306,34 +306,9 @@ def _single_chunk_hint_kb(prof: ModelProfile) -> int:
 def _build_routing_hint(prof: ModelProfile | None, *, wave: str | None = None) -> str:
     cur = get_active_wave() if wave is None else wave
     if cur == "0" or prof is None:
-        return (
-            "[APPRENTICE WAVE 0 — 0-GPU] Keep ALL <4KB single files native. For >=4KB files/logs/batches, use 1-call OR-matched "
-            "`apprentice_read(mode='extract'|'outline'|'sieve'|'slice')` (never pair outline+extract). Use `apprentice_review(repo, focus='tests:<a.py b.py>'|'validators:<a,b>')` for 1-call checks+receipts."
-        )
-    if prof.vram_regime == "degraded_offload":
-        return "[APPRENTICE DEGRADED OFFLOAD — 0-GPU PREFERRED] Slow offload detected; use Wave 0 `apprentice_read` & `apprentice_review` CPU receipts."
+        return build_tier_routing_hint(wave=cur, tier="0-GPU", kb=0, eff_slots=0)
     kb, eff_slots = _single_chunk_hint_kb(prof), max(1, get_effective_slots(prof, deep=False))
-    if cur == "1":
-        slot_lbl = "1-file <=1 chunk" if prof.tier == "S" else "1-file sync"
-        return f"[APPRENTICE TIER {prof.tier}] Wave 1 Tier {prof.tier} ({slot_lbl}, <~{kb}KB/chunk): use `apprentice_read` (auto/answer 1-file >=4KB; extract multi-file 0-GPU)."
-    if cur == "2":
-        if prof.tier == "S":
-            return (
-                f"[APPRENTICE TIER S] Wave 2 Tier S (1-slot async/sync, Prefilter-First <=2 targeted ch, <~{kb}KB/chunk): "
-                "overlap `apprentice_read(async_job=True)` with `0-GPU extract` or `apprentice_review(focus='tests', async_job=True)` (0 GPU slots); never solo async+collect."
-            )
-        return (
-            f"[APPRENTICE TIER {prof.tier}] Wave 2 Tier {prof.tier} (1-slot async/sync, <~{kb}KB/chunk): "
-            "overlap `apprentice_read(async_job=True)` with `0-GPU extract`/edits/`apprentice_review(focus='tests', async_job=True)`; "
-            "use 1-file `apprentice_review(files=[f], focus='gpu')` for code diffs (never solo async+collect)."
-        )
-    slot_lbl = f"{eff_slots} slots" if (is_wave_enabled("3A", wave=cur) and eff_slots > 1) else "1-file sync"
-    parts = [f"Wave {cur} Tier {prof.tier} ({slot_lbl}, <~{kb}KB/chunk): use `apprentice_read`"]
-    if is_wave_enabled("3A", wave=cur) and prof.tier in {"M", "L"}:
-        parts.append(f"`tasks=[<= {eff_slots} sync]` & diff-only `apprentice_review`")
-    if is_wave_enabled("3B", wave=cur) and prof.tier in {"M", "L"}:
-        parts.append("bounded 30-80L `apprentice_draft`")
-    return f"[APPRENTICE TIER {prof.tier}] " + "; ".join(parts) + "."
+    return build_tier_routing_hint(wave=cur, tier=prof.tier, kb=kb, eff_slots=eff_slots, vram_regime=prof.vram_regime)
 
 
 def _normalize_hook_payload(payload: dict[str, Any]) -> dict[str, Any]:

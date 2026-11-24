@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .backends import ModelProfile, ctx_safety_margin, get_effective_slots, unified_slot_cap
+from .capabilities import TIER_PROFILES, get_tier_profile
 from .extractors import (
     MAX_FILE_READ_BYTES,
     _GENERIC_SYM_RE, _INI_SEC_RE, _MD_HDR_RE, _MD_TABLE_SEP_RE, _SHELL_FN_RE,
@@ -173,9 +174,9 @@ def _git_porcelain_lines(repo_root: Path) -> list[str]:
 
 
 _TIER_REVIEW_BUDGETS: dict[str, tuple[int, int, int]] = {
-    "S": (16_384, 49_152, 65_536),
-    "M": (32_768, 131_072, 163_840),
-    "L": (65_536, 262_144, 327_680),
+    t: (s.review_untracked_file_bytes, s.review_untracked_total_bytes, s.review_diff_bytes)
+    for t, s in TIER_PROFILES.items()
+    if t != "0-GPU"
 }
 
 

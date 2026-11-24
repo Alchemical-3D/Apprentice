@@ -69,7 +69,7 @@ class TestWave2Brick2DSurfaceAndLocks(unittest.TestCase):
         )
         self.assertIn("Wave 2", capabilities.server_instructions("2"))
 
-        # 2) Tier-aware inline contract: Tier S & 0-GPU OMIT focus='gpu', while Tier M & L INCLUDE it!
+        # 2) Tier-aware inline contract: 0-GPU OMITS focus='gpu'; Tier S includes scoped <=80L/8KB focus='gpu'; M/L include <=160KB/320KB!
         c_0 = capabilities.build_inline_contract("2", "0-GPU")
         c_s = capabilities.build_inline_contract("2", "S")
         c_m = capabilities.build_inline_contract("2", "M")
@@ -77,19 +77,21 @@ class TestWave2Brick2DSurfaceAndLocks(unittest.TestCase):
         self.assertFalse(c_0["gpu_calls"])
         self.assertTrue(c_s["gpu_calls"] and c_m["gpu_calls"] and c_l["gpu_calls"])
         self.assertNotIn("gpu", c_0["tools"]["apprentice_review"])
-        self.assertNotIn("gpu", c_s["tools"]["apprentice_review"])
+        self.assertIn("'gpu'", c_s["tools"]["apprentice_review"])
+        self.assertTrue(any("<=80L/8KB" in r for r in c_s["rules"]))
         self.assertIn("'gpu'", c_m["tools"]["apprentice_review"])
         self.assertIn("'gpu'", c_l["tools"]["apprentice_review"])
         for c_obj in (c_0, c_s, c_m, c_l):
             self.assertTrue(any("NEVER solo async" in r for r in c_obj["rules"]))
-            self.assertLessEqual(len(json.dumps(c_obj)), 1350)
+            self.assertLessEqual(len(json.dumps(c_obj)), 1450)
 
         # 3) Live runtime(action='on') under APPRENTICE_WAVE_OVERRIDE=2 delivers Tier-specific contract
         with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "2"}):
             with mock.patch("apprentice.core.discover_backend", return_value=_prof(tier="S", ctx=8192, max_slots=1)):
                 on_s = run_runtime(action="on")
                 self.assertEqual((on_s["wave"], on_s["tier"]), ("2", "S"))
-                self.assertNotIn("gpu", on_s["contract"]["tools"]["apprentice_review"])
+                self.assertIn("'gpu'", on_s["contract"]["tools"]["apprentice_review"])
+                self.assertTrue(any("<=80L/8KB" in r for r in on_s["contract"]["rules"]))
             with mock.patch("apprentice.core.discover_backend", return_value=_prof(tier="M")):
                 on_m = run_runtime(action="on")
                 self.assertEqual((on_m["wave"], on_m["tier"]), ("2", "M"))
@@ -105,7 +107,7 @@ class TestWave2Brick2DSurfaceAndLocks(unittest.TestCase):
         hd = hook._build_routing_hint(p_deg, wave="2")
         self.assertIn("Wave 2 Tier S", hs)
         self.assertIn("Prefilter-First <=2 targeted", hs)
-        self.assertNotIn("focus='gpu'", hs)
+        self.assertIn("<=80L/8KB", hs)
         self.assertIn("Wave 2 Tier M", hm)
         self.assertIn("focus='gpu'", hm)
         self.assertIn("DEGRADED OFFLOAD", hd)

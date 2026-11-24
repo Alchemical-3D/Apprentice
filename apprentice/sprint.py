@@ -99,6 +99,7 @@ class SprintManager:
         self._gate_cond = threading.Condition()
         self._gate_owner: str | None = None
         self._active_slots = 0
+        self._running_gpu_jobs = 0
         self._deep_active = False
         self._proc_lock_acquiring = False
         self._gate_waiters: list[tuple[int, int, int, bool]] = []
@@ -191,6 +192,37 @@ class SprintManager:
     def active_slots(self) -> int:
         with self._gate_cond:
             return 1 if self._deep_active else self._active_slots
+
+    def has_running_gpu_jobs(self) -> bool:
+        """True while any sync/async GPU job is in-flight (even between per-chunk gate holds)."""
+        with self._gate_cond:
+            return self._running_gpu_jobs > 0 or self._active_slots > 0 or self._deep_active
+
+    @contextlib.contextmanager
+    def track_gpu_job(self) -> Any:
+        """Mark an active GPU job across its full multi-chunk lifecycle (blocks mid-job unload/stop)."""
+        with self._gate_cond:
+            self._running_gpu_jobs += 1
+        try:
+            yield
+        finally:
+            with self._gate_cond:
+                self._running_gpu_jobs = max(0, self._running_gpu_jobs - 1)
+                self._gate_cond.notify_all()
+
+    @contextlib.contextmanager
+    def gpu_slot(
+        self, *, priority: int = 0, is_deep: bool = False, timeout_s: float = 40.0, max_slots: int = 1,
+    ) -> Any:
+        """Inference-unit (per-chunk) GPU slot permit; guarantees leak-free release on exit."""
+        acquired, owner = self.acquire_gpu_batch(
+            priority=priority, is_deep=is_deep, timeout_s=timeout_s, slots=1, max_slots=max_slots,
+        )
+        try:
+            yield acquired, owner
+        finally:
+            if acquired:
+                self.release_gpu_batch(slots=1, is_deep=is_deep)
 
     def _can_grant_locked(self, ticket: tuple[int, int, int, bool], max_slots: int) -> bool:
         prio, seq, req_slots, is_deep = ticket
@@ -422,6 +454,28 @@ class SprintManager:
         self, kind: str, fn: Callable[[], dict[str, Any]], *, max_slots: int = 2, exclusive: bool = False,
     ) -> dict[str, Any]:
         return self.submit_batch([(kind, lambda _w: fn(), exclusive)], max_slots=max_slots)[0]
+
+    def submit_gpu_managed(
+        self, kind: str, fn: Callable[[], dict[str, Any]], *, max_slots: int = 1,
+    ) -> dict[str, Any]:
+        """Submit an async GPU job whose body acquires `gpu_slot()` per chunk while tracked for lifecycle safety."""
+        jid = f"SPR-{uuid.uuid4().hex[:8]}"
+        jb = SprintJob(job_id=jid, kind=kind, submitted_at=time.time(), future=Future(), status="queued")
+        with self._lock:
+            self._jobs[jid] = jb
+        self._sync_active_jobs_file()
+
+        def _worker() -> None:
+            with self.track_gpu_job():
+                jb.status = "running"
+                self._sync_active_jobs_file()
+                res = self._run_body(jb, fn)
+                self._sync_active_jobs_file()
+            if jb.future is not None and not jb.future.done():
+                jb.future.set_result(res)
+
+        self._pool.submit(_worker)
+        return {"status": "submitted", "job_id": jid, "kind": kind, "exclusive": False, "max_slots": max(1, int(max_slots))}
 
     def submit_cpu(self, kind: str, fn: Callable[[], dict[str, Any]]) -> dict[str, Any]:
         """Submit a 0-GPU CPU background job (tests/validators/checks) with 0 GPU slot contention."""
