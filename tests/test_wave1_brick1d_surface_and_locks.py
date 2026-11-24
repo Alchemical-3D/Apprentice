@@ -99,7 +99,7 @@ class TestWave1Brick1DSurfaceAndLocks(unittest.TestCase):
         for hidden in ("job_ids", "wait_seconds", "profile"):
             self.assertNotIn(hidden, rt_props)
 
-        # 2) Wave-1 action="on" inline contract matches live backend tier (online vs offline)
+        # 2) Wave-1 action="on" inline contract matches live backend tier (online vs offline) & omits 24-field profile bloat
         with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "1"}):
             with mock.patch("apprentice.core.discover_backend", return_value=_prof(tier="M")):
                 on_m = mcp_stdio.dispatch_tool_call("apprentice_runtime", {"action": "on"})
@@ -108,9 +108,12 @@ class TestWave1Brick1DSurfaceAndLocks(unittest.TestCase):
                 self.assertTrue(on_m["contract"]["gpu_calls"])
                 self.assertIn("default=auto", on_m["contract"]["tools"]["apprentice_read"])
                 self.assertIn("calibrate", on_m["contract"]["tools"]["apprentice_runtime"])
-                self.assertIn("1-file sync", " ".join(on_m["contract"]["rules"]))
+                rules_txt = " ".join(on_m["contract"]["rules"])
+                self.assertIn("1-file sync", rules_txt)
+                self.assertIn("NEVER run ls/stat/wc", rules_txt)
                 self.assertIn("ledger", on_m)
                 self.assertNotIn("conversation_ledger", on_m)
+                self.assertNotIn("profile", on_m)
 
             with mock.patch("apprentice.core.discover_backend", return_value=_prof(tier="S", state="OFFLINE", ctx=8192, max_slots=1)):
                 on_off = mcp_stdio.dispatch_tool_call("apprentice_runtime", {"action": "on"})
@@ -270,6 +273,60 @@ class TestWave1Brick1DSurfaceAndLocks(unittest.TestCase):
             self.assertIn(req, txt, f"SKILL.md missing {req!r}")
         for forbidden in ("apprentice_draft", "async_job", "tasks=", "collect", "second-eyes"):
             self.assertNotIn(forbidden, txt.lower(), f"SKILL.md leaked Wave 2..4 term {forbidden!r}")
+
+    def test_ll16_chunk_prefilter_and_empty_chunk_summary_isolation(self) -> None:
+        from types import SimpleNamespace
+        from apprentice.core import _prefilter_chunks_for_targets
+
+        ch1 = SimpleNamespace(text="=== FILE: big.py#L1-L50 ===\n1: # Nav map: def enforce_seal (#L120)\n2: # Note: ensure_fresh (#L220)", slices=["big.py#L1-L50"])
+        ch2 = SimpleNamespace(text="=== FILE: big.py#L100-L150 ===\n120: def enforce_seal(x):\n121:     return x", slices=["big.py#L100-L150"])
+        ch3 = SimpleNamespace(text="=== FILE: big.py#L200-L250 ===\n220: def ensure_fresh(y):\n221:     return y", slices=["big.py#L200-L250"])
+        ch4 = SimpleNamespace(text="=== FILE: big.py#L300-L350 ===\n310: res = ensure_fresh(1)", slices=["big.py#L300-L350"])
+
+        # Targeted non-callsite query skips comment-only nav map (ch1) and caller-only chunk (ch4)!
+        kept, skipped = _prefilter_chunks_for_targets([ch1, ch2, ch3, ch4], "Where are enforce_seal and ensure_fresh defined?", ["big.py"])
+        self.assertEqual((len(kept), skipped), (2, 2))
+        self.assertEqual([c.slices[0] for c in kept], ["big.py#L100-L150", "big.py#L200-L250"])
+
+        # Callsite query keeps caller chunk (ch4) too while still skipping comment-only nav map (ch1)
+        kept_cs, skipped_cs = _prefilter_chunks_for_targets([ch1, ch2, ch3, ch4], "Find all callers of ensure_fresh", ["big.py"])
+        self.assertEqual((len(kept_cs), skipped_cs), (2, 2))
+        self.assertEqual([c.slices[0] for c in kept_cs], ["big.py#L200-L250", "big.py#L300-L350"])
+
+        # Missing target falls back cleanly to all chunks (0 recall loss)
+        kept_fb, skipped_fb = _prefilter_chunks_for_targets([ch1, ch2, ch3, ch4], "Find missing_symbol_xyz", ["big.py"])
+        self.assertEqual((len(kept_fb), skipped_fb), (4, 0))
+
+        # Multi-chunk empty summary NEVER poisons summary when another chunk returned verified items!
+        big = self.repo / "multi_sum.py"
+        big.write_text(
+            "# Header comment\n"
+            + "".join(f"def filler_{i:04d}(v): return v + {i}\n" for i in range(600))
+            + "def target_real(v):\n    return v * 99\n",
+            encoding="utf-8",
+        )
+        pm_small = _prof(tier="M", ctx=8192)
+        call_i = {"n": 0}
+        def _fake_chat(_prof, *, user_prompt, **_kw):
+            call_i["n"] += 1
+            if "def target_real" in user_prompt:
+                return {
+                    "content": json.dumps({"summary": "Found real target_real.", "items": [{"start_line": 602, "end_line": 603, "quote": "def target_real(v):", "finding": "Real target"}]}),
+                    "finish_reason": "stop", "prompt_tokens": 1000, "completion_tokens": 50, "elapsed_s": 0.3,
+                    "saw_thinking": False, "context_truncated_by_server": False,
+                }
+            return {
+                "content": json.dumps({"summary": "NOT PRESENT in this segment.", "items": []}),
+                "finish_reason": "stop", "prompt_tokens": 1000, "completion_tokens": 25, "elapsed_s": 0.2,
+                "saw_thinking": False, "context_truncated_by_server": False,
+            }
+        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "1"}), \
+             mock.patch("apprentice.core.discover_backend", return_value=pm_small), \
+             mock.patch("apprentice.core.chat_completion", side_effect=_fake_chat):
+            r = run_read(task="Summarize what this file calculates", mode="answer", files=["multi_sum.py"], repo=str(self.repo))
+            self.assertEqual(r["status"], "ok")
+            self.assertIn("Found real target_real", r["summary"])
+            self.assertNotIn("NOT PRESENT", r["summary"])
 
 
 if __name__ == "__main__":

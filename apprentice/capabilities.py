@@ -254,13 +254,13 @@ def build_inline_contract(wave: int | str | None = None, tier: str = "0-GPU", *,
     read_sig = f"mode={'|'.join(active_read_modes(cur, norm))}" + ("; default=auto" if has_w1 else "") + "; args=(task,mode,files,repo)"
     rules = (
         [
-            "Pass repo=<abs_path> (never '.'). Read ALL <4KB single files natively with read_file; use Wave 0 for >=4KB files/logs/batches.",
+            "Pass repo=<abs_path> (never '.'). Read known <4KB single files natively with read_file; NEVER run ls/stat/wc just to check file size — use Wave 0 for >=4KB or unknown-size files/logs/batches.",
             "extract OR-matches ALL query terms & files=[...] in 1 single call with verbatim Lstart-Lend blocks; NEVER pair outline+extract on the same file.",
             "Never re-read returned verbatim blocks/slices/sieves natively. Use apprentice_review(repo, include_git_diff=False, focus='tests:a.py b.py') for 1-call AST/secrets+tests.",
         ]
         if not has_w1
         else [
-            "Pass repo=<abs_path> (never '.'). Read ALL <4KB single files natively with read_file; use Apprentice for >=4KB files/logs/batches.",
+            "Pass repo=<abs_path> (never '.'). Read known <4KB single files natively with read_file; NEVER run ls/stat/wc just to check file size — if size is unknown, call apprentice_read(mode='auto') directly (<=4KB returns verbatim in 1ms on 0-GPU).",
             "Wave 1 GPU (mode='auto'|'answer') is strictly 1-file sync (Tier S <=1 chunk; offline/unloaded/degraded auto falls back to 0-GPU extract). Batch multi-file reads via mode='extract' (0-GPU); NEVER pair outline+extract on the same file.",
             "Never re-read returned verbatim hunks/blocks/slices/sieves natively. Use apprentice_review(repo, include_git_diff=False, focus='tests:a.py b.py') for 1-call AST/secrets+tests.",
         ]

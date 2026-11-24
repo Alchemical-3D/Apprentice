@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 import threading
 import time
 from dataclasses import asdict
@@ -13,7 +14,10 @@ from typing import Any
 from .backends import calibrate_profile, chat_completion, discover_backend, record_profile_timeout, run_lifecycle_action
 from .capabilities import CAPABILITY_MATRIX, MIN_READ_FLOOR_BYTES, active_runtime_actions, build_inline_contract, check_allowed, get_active_wave, is_wave_enabled
 from .extractors import LOG_EXTENSIONS, MAX_FILE_READ_BYTES, _MARKER_QUERY_RE, build_code_outline, extract_from_file, scan_markers, sieve_log_text, slice_files
-from .grounding import _extract_recall_terms, _term_pattern, build_verbatim_hunks, parse_structured_response, redact_secrets, verify_grounded_items
+from .grounding import (
+    _RECALL_CALLSITE_RE, _extract_recall_terms, _is_definition_line, _term_pattern,
+    build_verbatim_hunks, parse_structured_response, redact_secrets, verify_grounded_items,
+)
 from .planner import build_execution_plan, discover_changed_files
 from .safety import SafetyFirewallError, detect_text_encoding, env_float, has_untrusted_repo_validators, inspect_path_security, resolve_context_items
 from .sprint import (
@@ -265,6 +269,51 @@ def _chunk_required_targets(task: str, chunk_text: str, file_labels: list[str]) 
     return [t for t in terms if _term_pattern(t).search(chunk_text)][:10]
 
 
+_LINE_NUM_PFX_RE = re.compile(r"^\s*\d+:\s?")
+
+
+def _prefilter_chunks_for_targets(chunks: list[Any], task: str, exclude_files: list[str]) -> tuple[list[Any], int]:
+    """0-GPU chunk prefilter on >=3-chunk targeted reads (LL-16); falls back to all chunks if 0 match."""
+    if len(chunks) < 3 or not (task or "").strip():
+        return chunks, 0
+    terms = _extract_recall_terms(task, exclude_files=set(exclude_files))
+    if not terms:
+        return chunks, 0
+    want_callsites = bool(_RECALL_CALLSITE_RE.search(task))
+    keep_idxs: set[int] = set()
+    chunk_lines = [
+        [_LINE_NUM_PFX_RE.sub("", ln, count=1) for ln in ch.text.splitlines() if not ln.startswith(("=== FILE:", "# [in:"))]
+        for ch in chunks
+    ]
+    for term in terms:
+        pat = _term_pattern(term)
+        def_idxs: list[int] = []
+        code_idxs: list[int] = []
+        any_idxs: list[int] = []
+        for idx, lines in enumerate(chunk_lines):
+            has_def = has_code = has_any = False
+            for src in lines:
+                if not pat.search(src):
+                    continue
+                has_any = True
+                if not src.lstrip().startswith(("#", "//", "/*", "*")):
+                    has_code = True
+                    if _is_definition_line(src, term):
+                        has_def = True
+            if has_def:
+                def_idxs.append(idx)
+            if has_code:
+                code_idxs.append(idx)
+            if has_any:
+                any_idxs.append(idx)
+        chosen = (def_idxs if (not want_callsites and def_idxs) else (code_idxs or any_idxs))
+        keep_idxs.update(chosen)
+    if not keep_idxs or len(keep_idxs) >= len(chunks):
+        return chunks, 0
+    kept = [ch for i, ch in enumerate(chunks) if i in keep_idxs]
+    return kept, len(chunks) - len(kept)
+
+
 def _execute_wave1_arch_c_read(
     *, task: str, context_items: list[tuple[Path, tuple[int, int] | None]], repo_root: Path | None,
     wave: str, api_url: str | None, routed_from: str | None, route_reason: str,
@@ -356,20 +405,24 @@ def _execute_wave1_arch_c_read(
             "reason": f"Local GPU gate busy ({owner}); retry shortly or read natively.",
         }
 
+    exclude_names = [s.split("#", 1)[0] for ch in plan.chunks for s in ch.slices] + [p.name for p, _ in context_items]
+    active_chunks, chunks_prefiltered = _prefilter_chunks_for_targets(list(plan.chunks), task, exclude_names)
+
     turn_deadline = time.monotonic() + SYNC_TURN_BUDGET_S
     raw_items: list[dict[str, Any]] = []
-    summaries: list[str] = []
+    hit_summaries: list[str] = []
+    empty_summaries: list[str] = []
     gpu_elapsed_s = 0.0
     prompt_tok = comp_tok = chunks_done = chunks_failed = 0
     all_parsed_json = True
     last_err = ""
     had_timeout = False
     try:
-        for idx, ch in enumerate(plan.chunks):
+        for idx, ch in enumerate(active_chunks):
             rem_s = turn_deadline - time.monotonic()
             if idx > 0 and rem_s < 8.0:
-                chunks_failed += len(plan.chunks) - idx
-                last_err = f"Sync turn budget ({SYNC_TURN_BUDGET_S:.0f}s) reached after {idx}/{len(plan.chunks)} chunk(s)."
+                chunks_failed += len(active_chunks) - idx
+                last_err = f"Sync turn budget ({SYNC_TURN_BUDGET_S:.0f}s) reached after {idx}/{len(active_chunks)} chunk(s)."
                 break
             ch_files = sorted({s.split("#", 1)[0] for s in ch.slices}) or [context_items[0][0].name]
             req_t = _chunk_required_targets(task, ch.text, ch_files)
@@ -392,7 +445,7 @@ def _execute_wave1_arch_c_read(
                     had_timeout = True
                     record_profile_timeout(prof, prompt_tokens=ch.est_tokens, elapsed_s=ch_dt, workers=1)
                 if "connection failed" in err_s.lower() and not had_timeout:
-                    chunks_failed += max(0, len(plan.chunks) - idx - 1)
+                    chunks_failed += max(0, len(active_chunks) - idx - 1)
                     break
                 continue
 
@@ -405,13 +458,14 @@ def _execute_wave1_arch_c_read(
             parsed = parse_structured_response(str(res.get("content") or ""))
             if not parsed.get("parsed_json"):
                 all_parsed_json = False
+            ch_items = [it for it in (parsed.get("items") or []) if isinstance(it, dict)]
             if parsed.get("summary"):
-                summaries.append(redact_secrets(str(parsed["summary"])))
-            for it in parsed.get("items") or []:
-                if isinstance(it, dict):
-                    if len(ch_files) == 1 and not it.get("file"):
-                        it = {**it, "file": ch_files[0]}
-                    raw_items.append(it)
+                red_s = redact_secrets(str(parsed["summary"]))
+                (hit_summaries if ch_items else empty_summaries).append(red_s)
+            for it in ch_items:
+                if len(ch_files) == 1 and not it.get("file"):
+                    it = {**it, "file": ch_files[0]}
+                raw_items.append(it)
     finally:
         mgr.release_gpu_batch(slots=1, is_deep=False)
 
@@ -451,7 +505,8 @@ def _execute_wave1_arch_c_read(
     is_partial_fault = (chunks_failed > 0) or (not all_parsed_json) or (flag_c > 0 and ver_c == 0)
     status = "partial" if is_partial_fault else "ok"
     single_file = plan.chunks[0].slices[0].split("#", 1)[0] if (len(context_items) == 1 and plan.chunks and plan.chunks[0].slices) else None
-    summary_txt = " ".join(dict.fromkeys(s for s in summaries if s))[:320] or f"Arch-C span-locator read across {len(plan.chunks)} chunk(s)."
+    use_summaries = hit_summaries or empty_summaries
+    summary_txt = " ".join(dict.fromkeys(s for s in use_summaries if s))[:320] or f"Arch-C span-locator read across {len(active_chunks)} chunk(s)."
 
     resp: dict[str, Any] = {
         "status": status, "mode": "answer", "wave": wave, "tier": prof.tier, "model_id": prof.model_id,
@@ -472,8 +527,9 @@ def _execute_wave1_arch_c_read(
     quota = _compute_wave0_metrics(plan.raw_input_bytes, resp)
     resp["metrics"] = {
         "elapsed_s": elapsed_s, "gpu_elapsed_s": gpu_elapsed_s, "raw_input_bytes": plan.raw_input_bytes,
-        "prompt_tokens": prompt_tok, "completion_tokens": comp_tok, "chunks": len(plan.chunks),
+        "prompt_tokens": prompt_tok, "completion_tokens": comp_tok, "chunks": len(active_chunks),
         "chunks_done": chunks_done, "chunks_failed": chunks_failed,
+        **({"chunks_prefiltered": chunks_prefiltered} if chunks_prefiltered else {}),
         "mode": "answer", "wave": wave, "tier": prof.tier, **quota,
     }
     record_telemetry_event({
@@ -660,7 +716,6 @@ def run_runtime(
             "session_id": target_sid, "status": "ok", "wave": wave, "tier": tier_eff,
             "enabled": True, "forced": bool(ctrl.get("forced")),
             "contract": build_inline_contract(wave, tier_eff, validators=reg_vals),
-            **({"profile": p_dict} if is_wave_enabled("1", wave=wave) else {}),
             **({"validator_config_error": val_err} if val_err else {}),
             "ledger": format_conversation_ledger(p_dict, sess_metrics),
         }

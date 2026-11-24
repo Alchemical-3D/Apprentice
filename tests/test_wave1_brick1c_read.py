@@ -355,11 +355,11 @@ class TestWave1Brick1CRead(unittest.TestCase):
             raise RuntimeError("Connection failed: timed out")
 
         with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "1"}):
-            # 1) Chunk 2 timeout calls record_profile_timeout(), preserves chunk 1 as partial, and does NOT cache!
+            # 1) Chunk 2 timeout on whole-file multi-chunk read calls record_profile_timeout(), preserves chunk 1 as partial, and does NOT cache!
             with mock.patch("apprentice.core.discover_backend", return_value=pm), \
                  mock.patch("apprentice.core.chat_completion", side_effect=_chunk1_ok_chunk2_timeout), \
                  mock.patch("apprentice.core.record_profile_timeout") as m_to:
-                r_part = run_read(task="Inspect first_target", mode="answer", files=["multi.py"], repo=str(self.repo))
+                r_part = run_read(task="Summarize all helper functions in this file", mode="answer", files=["multi.py"], repo=str(self.repo))
                 self.assertEqual((r_part["status"], r_part["coverage"]), ("partial", "partial"))
                 self.assertIn("chunks_failed", r_part["partial_reasons"])
                 self.assertEqual(len(r_part["blocks"]), 1)
@@ -368,7 +368,7 @@ class TestWave1Brick1CRead(unittest.TestCase):
             # Retry MUST NOT return cached partial fault
             with mock.patch("apprentice.core.discover_backend", return_value=pm), \
                  mock.patch("apprentice.core.chat_completion", side_effect=RuntimeError("timed out")) as m_fail:
-                r_to = run_read(task="Inspect first_target", mode="answer", files=["multi.py"], repo=str(self.repo))
+                r_to = run_read(task="Summarize all helper functions in this file", mode="answer", files=["multi.py"], repo=str(self.repo))
                 self.assertEqual(r_to["status"], "timeout")
                 self.assertGreaterEqual(m_fail.call_count, 1)
 
