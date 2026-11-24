@@ -36,6 +36,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_cal = sub.add_parser("calibrate", help="Run 2-phase salted micro-probe to calibrate live decode, prefill, and bpt (Wave 1+).")
     p_cal.add_argument("--api-url", default=None)
 
+    p_lc = sub.add_parser("lifecycle", help="Run user-confirmed backend lifecycle command (start|load|unload|stop; Wave 2+).")
+    p_lc.add_argument("action", choices=["start", "load", "unload", "stop"])
+    p_lc.add_argument("--profile", default="")
+    p_lc.add_argument("--confirm", action="store_true", help="Required explicit user confirmation.")
+    p_lc.add_argument("--api-url", default=None)
+
     p_rd = sub.add_parser("read", help="Read files via 0-GPU extract/outline/sieve/slice (Wave 0) or 1-file grounded auto/answer (Wave 1+).")
     p_rd.add_argument("--task", default="")
     p_rd.add_argument("--mode", default=None, choices=["outline", "extract", "sieve", "slice", "auto", "answer", "map"])
@@ -104,6 +110,8 @@ def main(argv: list[str] | None = None) -> int:
         res = run_runtime(action="status", api_url=args.api_url)
     elif args.cmd == "calibrate":
         res = run_runtime(action="calibrate", api_url=args.api_url)
+    elif args.cmd == "lifecycle":
+        res = run_runtime(action=args.action, profile_name=args.profile, user_confirmed=args.confirm, api_url=args.api_url)
     elif args.cmd == "read":
         default_m = args.mode if args.mode else ("auto" if is_wave_enabled("1") else "extract")
         res = run_read(

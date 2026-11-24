@@ -11,7 +11,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from .backends import calibrate_profile, chat_completion, discover_backend, record_profile_timeout, run_lifecycle_action
+from .backends import calibrate_profile, chat_completion, discover_backend, record_profile_timeout, run_lifecycle_action, validate_lifecycle_request
 from .capabilities import CAPABILITY_MATRIX, MIN_READ_FLOOR_BYTES, active_runtime_actions, build_inline_contract, check_allowed, get_active_wave, is_wave_enabled
 from .extractors import LOG_EXTENSIONS, MAX_FILE_READ_BYTES, _MARKER_QUERY_RE, build_code_outline, extract_from_file, scan_markers, sieve_log_text, slice_files
 from .grounding import (
@@ -738,8 +738,29 @@ def run_runtime(
         ok, rej = check_allowed("runtime.lifecycle", tier="0-GPU", wave=wave)
         if not ok:
             return rej  # type: ignore[return-value]
-        res = run_lifecycle_action(act, profile_name=profile_name, user_confirmed=user_confirmed)
-        return {**res, "profile": asdict(discover_backend(api_url=api_url))}
+        cmd_args, err_res = validate_lifecycle_request(act, profile_name=profile_name, user_confirmed=user_confirmed)
+        if err_res is not None or not cmd_args:
+            return {**(err_res or {"status": "error", "ok": False}), "wave": wave}
+        acquired, owner = mgr.acquire_gpu_batch(priority=0, is_deep=True, timeout_s=0.1, slots=1, max_slots=1)
+        if not acquired:
+            return {
+                "status": "busy", "ok": False, "action": act, "wave": wave, "owner": owner,
+                "active_jobs": mgr.list_jobs(),
+                "reason": f"Local GPU gate busy ({owner}); collect or wait for active jobs before '{act}'.",
+            }
+        try:
+            res = run_lifecycle_action(act, profile_name=profile_name, user_confirmed=user_confirmed, prevalidated_argv=cmd_args)
+        finally:
+            mgr.release_gpu_batch(slots=1, is_deep=True)
+        prof = discover_backend(api_url=api_url)
+        return {
+            **res, "wave": wave,
+            "backend": {
+                "state": prof.state, "backend": prof.backend, "model_id": prof.model_id,
+                "tier": prof.tier if prof.state == "ONLINE_READY" else "0-GPU",
+                "context_length": prof.context_length, "max_slots": prof.max_slots, "vram_regime": prof.vram_regime,
+            },
+        }
     if act == "off":
         ctrl = set_session_control(target_sid, enabled=False, forced=False)
         return {"session_id": target_sid, "status": "ok", "wave": wave, "enabled": False, "control": ctrl, "message": "Apprentice disabled for this session. Work natively."}

@@ -30,7 +30,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from .safety import SafetyFirewallError, env_int, validate_loopback_url
+from .grounding import redact_secrets
+from .safety import SafetyFirewallError, env_int, safe_subprocess_cwd, validate_loopback_url
 
 DEFAULT_ENDPOINTS: tuple[tuple[str, str], ...] = (
     ("lmstudio", "http://127.0.0.1:1234/v1"),
@@ -822,27 +823,57 @@ def calibrate_profile(profile: ModelProfile) -> dict[str, Any]:
     }
 
 
-def run_lifecycle_action(action: str, *, profile_name: str = "", user_confirmed: bool = False) -> dict[str, Any]:
-    """Optional, user-confirmed lifecycle hook for backends with a configured CLI command."""
+def validate_lifecycle_request(
+    action: str, *, profile_name: str = "", user_confirmed: bool = False,
+) -> tuple[list[str] | None, dict[str, Any] | None]:
+    """Validate lifecycle action, explicit confirmation, safe profile alias, and user env command."""
     act = (action or "").strip().lower()
     if act not in {"start", "load", "unload", "stop"}:
-        return {"ok": False, "error": f"Unsupported lifecycle action: {action}"}
+        return None, {"status": "error", "ok": False, "error": f"Unsupported lifecycle action: {action}"}
     if not user_confirmed:
-        return {"ok": False, "confirmation_required": True, "message": f"Lifecycle action '{act}' requires explicit user_confirmed=True."}
+        return None, {
+            "status": "confirmation_required", "ok": False, "confirmation_required": True, "action": act,
+            "message": f"Lifecycle action '{act}' requires explicit user_confirmed=True.",
+        }
     safe_prof = (profile_name or "default").strip()
-    if not _PROFILE_NAME_RE.match(safe_prof):
-        return {"ok": False, "error": f"[INVALID_PROFILE] Unsafe profile name: {profile_name!r}"}
-    cmd_env = os.environ.get(f"APPRENTICE_CMD_{act.upper()}", "").strip()
+    if not _PROFILE_NAME_RE.match(safe_prof) or ".." in safe_prof:
+        return None, {"status": "error", "ok": False, "error": f"[INVALID_PROFILE] Unsafe profile name: {profile_name!r}"}
+    env_key = f"APPRENTICE_CMD_{act.upper()}"
+    cmd_env = os.environ.get(env_key, "").strip()
     if not cmd_env:
-        return {"ok": False, "message": f"No lifecycle command configured for '{act}'. Set APPRENTICE_CMD_{act.upper()} or start/load in LM Studio/Ollama/llama.cpp."}
+        return None, {
+            "status": "not_configured", "ok": False, "action": act, "env_var": env_key,
+            "message": f"No lifecycle command configured for '{act}'. Set {env_key} or start/load in LM Studio/Ollama/llama.cpp.",
+        }
     try:
         cmd_args = [tok.replace("{profile}", safe_prof) for tok in shlex.split(cmd_env, posix=(os.name != "nt"))]
     except ValueError as exc:
-        return {"ok": False, "error": f"Invalid lifecycle command syntax for '{act}': {exc}"}
+        return None, {"status": "error", "ok": False, "error": f"Invalid lifecycle command syntax for '{act}': {exc}"}
     if not cmd_args:
-        return {"ok": False, "error": f"Empty lifecycle command for '{act}'."}
+        return None, {"status": "error", "ok": False, "error": f"Empty lifecycle command for '{act}'."}
+    return cmd_args, None
+
+
+def run_lifecycle_action(
+    action: str, *, profile_name: str = "", user_confirmed: bool = False, prevalidated_argv: list[str] | None = None,
+) -> dict[str, Any]:
+    """Optional, user-confirmed lifecycle hook for backends with a configured CLI command."""
+    act = (action or "").strip().lower()
+    if prevalidated_argv is None:
+        cmd_args, err_res = validate_lifecycle_request(act, profile_name=profile_name, user_confirmed=user_confirmed)
+        if err_res is not None or not cmd_args:
+            return err_res or {"status": "error", "ok": False, "error": f"Invalid lifecycle request for '{act}'."}
+    else:
+        cmd_args = list(prevalidated_argv)
     try:
-        proc = subprocess.run(cmd_args, capture_output=True, text=True, timeout=60, check=False)
+        proc = subprocess.run(
+            cmd_args, cwd=safe_subprocess_cwd(), stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, timeout=60, check=False,
+        )
     except (subprocess.TimeoutExpired, OSError) as exc:
-        return {"ok": False, "error": f"Lifecycle command '{act}' failed: {exc}"}
-    return {"ok": proc.returncode == 0, "returncode": proc.returncode, "stdout": proc.stdout.strip()[-600:], "stderr": proc.stderr.strip()[-600:]}
+        return {"status": "error", "ok": False, "action": act, "error": redact_secrets(f"Lifecycle command '{act}' failed: {exc}")}
+    ok = proc.returncode == 0
+    return {
+        "status": "ok" if ok else "error", "ok": ok, "action": act, "returncode": proc.returncode,
+        "stdout": redact_secrets(proc.stdout.strip())[-600:], "stderr": redact_secrets(proc.stderr.strip())[-600:],
+    }
