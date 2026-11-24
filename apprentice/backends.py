@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import math
 import os
 import platform
 import re
@@ -50,8 +51,10 @@ TIER_SEED_DEFAULTS: dict[str, dict[str, Any]] = {
 DEGRADED_TG_FLOOR = 25.0
 DEGRADED_PP_FLOOR = 400.0
 DEGRADED_MIN_SAMPLES = 2
+DEGRADED_VRAM_PCT_FLOOR = 85.0
 
 PARAM_SIZE_RE = re.compile(r"(?:^|[-_/:@])(e)?(\d+(?:\.\d+)?)b(?=$|[-_/:@.]|[-_]a\d)", re.IGNORECASE)
+ACTIVE_PARAM_RE = re.compile(r"(?:^|[-_/:@])a(\d+(?:\.\d+)?)b(?=$|[-_/:@.])", re.IGNORECASE)
 THINKING_HINT_RE = re.compile(
     r"(?:qwen3|gemma-?4|glm-?4\.[567]|nemotron-?3|gpt-?oss|deepseek-r1|\bqwq\b|\br1\b|thinking|reasoner)",
     re.IGNORECASE,
@@ -215,6 +218,15 @@ def parse_param_billions(model_id: str, *, params_string: str | None = None) -> 
     return None
 
 
+def parse_active_param_billions(model_id: str, *, params_string: str | None = None) -> float | None:
+    """Extract MoE active parameter size in billions (e.g. '26B-A4B' -> 4.0), else None."""
+    for src in (params_string or "", model_id or ""):
+        m = ACTIVE_PARAM_RE.search(src)
+        if m:
+            return float(m.group(1))
+    return None
+
+
 def classify_capability_tier(
     model_id: str,
     context_length: int,
@@ -228,14 +240,16 @@ def classify_capability_tier(
         return ov
 
     total_b = parse_param_billions(model_id, params_string=params_string)
+    active_b = parse_active_param_billions(model_id, params_string=params_string)
+    is_small_active_moe = active_b is not None and active_b <= 6.0
     ctx = max(2048, int(context_length))
 
     # Tier S (Compact 8 GB): <= 9B models, tight ctx <= 12K, or unknown models <= 16K ctx
     if ctx <= 12288 or (total_b is not None and total_b <= 9.0) or (total_b is None and ctx <= 16384):
         return "S"
 
-    # Tier L (Powerhouse 24-32 GB+): >= 30B @ >= 49K ctx OR >= 24B @ >= 65K ctx
-    if total_b is not None and ((ctx >= 49152 and total_b >= 30.0) or (ctx >= 65536 and total_b >= 24.0)):
+    # Tier L (Powerhouse 24-32 GB+): >= 30B @ >= 49K ctx OR >= 27B dense/large-active @ >= 65K ctx
+    if total_b is not None and ((ctx >= 49152 and total_b >= 30.0) or (ctx >= 65536 and total_b >= 27.0 and not is_small_active_moe)):
         return "L"
 
     return "M"
@@ -358,8 +372,16 @@ def _probe_single_endpoint(backend: str, api_url: str, timeout_s: float) -> dict
                     loaded.append((mid, int(ctx) if ctx else None))
                     m_info = {"kv_is_unified": False}
                     sz, sv = row.get("size"), row.get("size_vram")
-                    if isinstance(sz, (int, float)) and sz > 0 and isinstance(sv, (int, float)) and sv >= 0:
-                        m_info["vram_pct"] = int(round((100.0 * float(sv) / float(sz)) / 10.0) * 10)
+                    if (
+                        isinstance(sz, (int, float)) and not isinstance(sz, bool)
+                        and isinstance(sv, (int, float)) and not isinstance(sv, bool)
+                        and math.isfinite(float(sz)) and math.isfinite(float(sv))
+                        and float(sz) > 0.0 and float(sv) >= 0.0
+                    ):
+                        raw_vram_pct = min(100.0, max(0.0, 100.0 * float(sv) / float(sz)))
+                        m_info["vram_pct"] = int(round(raw_vram_pct / 10.0) * 10)
+                        if raw_vram_pct < DEGRADED_VRAM_PCT_FLOOR:
+                            m_info["partial_vram_offload"] = True
                     if isinstance(det := row.get("details"), dict):
                         if det.get("quantization_level"):
                             m_info["quantization"] = str(det["quantization_level"])
@@ -466,13 +488,11 @@ def discover_backend(
     env_slots = env_int("APPRENTICE_SLOTS", 0, minimum=0)
     max_slots = max(1, min(4, env_slots)) if env_slots > 0 else int(seeds["max_slots"])
     srv_slots = sel_meta.get("server_slots")
-    if isinstance(srv_slots, int) and srv_slots > 0:
-        if tier == "S" and env_slots <= 0:
-            max_slots = 1
-        elif env_slots <= 0 and srv_slots > max_slots and (not kv_unified or (live_ctx // min(4, srv_slots)) >= 12288):
-            max_slots = min(4, srv_slots)
-        else:
-            max_slots = min(max_slots, srv_slots)
+    if isinstance(srv_slots, int) and not isinstance(srv_slots, bool) and srv_slots > 0:
+        max_slots = min(max_slots, srv_slots)
+    if kv_unified and env_slots <= 0:
+        while max_slots > 1 and (live_ctx // max_slots) < 12288:
+            max_slots -= 1
     has_explicit_reasoning = isinstance(sel_meta.get("has_reasoning"), bool)
     is_think = bool(sel_meta["has_reasoning"]) if has_explicit_reasoning else bool(THINKING_HINT_RE.search(selected_id))
 
@@ -506,6 +526,9 @@ def discover_backend(
         if cached.get("vram_regime") in {"full_vram", "degraded_offload"}:
             prof.vram_regime = str(cached["vram_regime"])
         evaluate_vram_regime(prof)
+    if prof.samples < DEGRADED_MIN_SAMPLES and bool(sel_meta.get("partial_vram_offload")):
+        prof.vram_regime = "degraded_offload"
+        prof.effective_slots = 1
     return prof
 
 
@@ -772,11 +795,12 @@ def calibrate_profile(profile: ModelProfile) -> dict[str, Any]:
     """2-phase micro-calibration: (1) decode probe -> exact tg_tok_s, (2) salted prefill probe -> exact pp_tok_s + bpt."""
     if profile.state != "ONLINE_READY":
         return {"ok": False, "error": f"Backend is {profile.state}", "profile": asdict(profile)}
+    prev_regime = profile.vram_regime
     seeds = TIER_SEED_DEFAULTS.get(profile.tier, TIER_SEED_DEFAULTS["M"])
     profile.pp_tok_s, profile.tg_tok_s, profile.samples = float(seeds["pp_tok_s"]), float(seeds["tg_tok_s"]), 0
     profile.safe_chunk_tokens, profile.timeout_ceiling, profile.timeout_ceiling_at = 0, 0, 0.0
     profile.fast_streak, profile.effective_slots, profile.slot_stepdown_at = 0, profile.max_slots, 0.0
-    profile.vram_regime = "full_vram"
+    profile.vram_regime = prev_regime
 
     res_dec = chat_completion(
         profile,
@@ -790,6 +814,8 @@ def calibrate_profile(profile: ModelProfile) -> dict[str, Any]:
     pf_elapsed_s = 0.0
     pf_prompt_tok = 0
     pf_error: str | None = None
+    pf_measured = False
+    pf_truncated = False
     try:
         res_pf = chat_completion(
             profile,
@@ -800,7 +826,8 @@ def calibrate_profile(profile: ModelProfile) -> dict[str, Any]:
         pf_elapsed_s = float(res_pf.get("elapsed_s") or 0.0)
         pf_prompt_tok = int(res_pf.get("prompt_tokens") or 0)
         pf_comp_tok = int(res_pf.get("completion_tokens") or 0)
-        if not res_pf.get("context_truncated_by_server") and pf_prompt_tok >= 500 and pf_elapsed_s > 0.05:
+        pf_truncated = bool(res_pf.get("context_truncated_by_server"))
+        if not pf_truncated and pf_prompt_tok >= 500 and pf_elapsed_s > 0.05:
             obs_pp_dir = res_pf.get("obs_pp_direct")
             if isinstance(obs_pp_dir, (int, float)) and obs_pp_dir > 0:
                 measured_pp = float(obs_pp_dir)
@@ -810,10 +837,24 @@ def calibrate_profile(profile: ModelProfile) -> dict[str, Any]:
                 measured_pp = pf_prompt_tok / pure_pf_s
             profile.pp_tok_s = round(max(50.0, min(12000.0, measured_pp)), 1)
             profile.samples = max(profile.samples, DEGRADED_MIN_SAMPLES)
-            evaluate_vram_regime(profile)
-            _persist_profile(profile)
+            pf_measured = True
     except (RuntimeError, ValueError, OSError) as exc:
         pf_error = str(exc)[:200]
+
+    if pf_error or profile.tg_tok_s < DEGRADED_TG_FLOOR or (pf_measured and profile.pp_tok_s < DEGRADED_PP_FLOOR):
+        profile.vram_regime = "degraded_offload"
+        profile.effective_slots = 1
+        profile.samples = max(profile.samples, DEGRADED_MIN_SAMPLES)
+    elif pf_measured:
+        evaluate_vram_regime(profile)
+    elif not pf_truncated and profile.tg_tok_s >= (DEGRADED_TG_FLOOR + 3.0) and profile.pp_tok_s >= (DEGRADED_PP_FLOOR + 50.0):
+        profile.vram_regime = "full_vram"
+        profile.effective_slots = profile.max_slots
+    else:
+        profile.vram_regime = prev_regime
+        if prev_regime == "degraded_offload":
+            profile.effective_slots = 1
+    _persist_profile(profile)
 
     return {
         "ok": True, "elapsed_s": round(float(res_dec["elapsed_s"]) + pf_elapsed_s, 3),

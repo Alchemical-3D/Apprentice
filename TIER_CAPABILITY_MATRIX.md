@@ -1,0 +1,66 @@
+# Apprentice v5.0 — Tier Capability & Gate Matrix (`0-GPU` / `S` / `M` / `L`)
+
+> **Governing Priority Law**: `1. Accuracy & Truth > 2. Efficiency > 3. Data Safety > 4. Simplicity = Portability`
+> **4 Core Goals**: `1. Reduce Quota Usage -> 2. Provide Accuracy Support -> 3. Help With Simple Tasks -> 4. Agile-Sprint Parallelism`
+> **Authoritative Code Owners**: `apprentice/capabilities.py`, `apprentice/backends.py`, `apprentice/planner.py`, `apprentice/core.py`, `apprentice/hook.py`
+
+This parallel architecture document defines **exact model-sizing cutoffs**, **hard resource bounds**, and **what does and does not pass through every tier gate** across Waves `0` through `4`. Unit tests in `tests/test_wave2_tier_cutoffs_and_matrix.py` enforce parity between this specification and runtime code so neither can silently drift.
+
+---
+
+## 1. Model Sizing Cutoffs & Tier Resource Ceilings
+
+Apprentice classifies any 100%-VRAM-resident local model portably from live backend metadata (`params_string`, `context_length`, `kv_is_unified`, `size_vram/size`, and EMA speed) without hardcoded GPU or vendor tables (`classify_capability_tier()` in `apprentice/backends.py`):
+
+| Dimension | `0-GPU` *(Offline / Unloaded)* | `Tier S` *(Compact `8 GB` VRAM)* | `Tier M` *(Workhorse `12–16 GB` VRAM)* | `Tier L` *(Powerhouse `24–32 GB+` VRAM)* | `degraded_offload` *(CPU Layer Offload)* |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Classification Cutoff** | No reachable loopback backend, or no loaded model | `ctx <= 12,288` **OR** `total_b <= 9.0` **OR** (`total_b is None` and `ctx <= 16,384`) | Default when `total_b > 9.0` and `ctx > 12,288`, below `Tier L` bar (includes small-active MoEs `< 30B` such as `26B-A4B` even at `65K+` ctx) | `total_b >= 30.0` @ `ctx >= 49,152` **OR** (`total_b >= 27.0` and **not** small-active MoE `<= 6B` active) @ `ctx >= 65,536` | **Call 0**: explicit backend `size_vram / size < 85%` (overridable by live `calibrate`/EMA speed proof on unified-memory APUs)<br>**Live EMA (`>= 2` samples)**: `tg < 25.0 tok/s` **OR** `pp < 400.0 tok/s` (recovers only when `tg >= 28.0` and `pp >= 450.0`) |
+| **Example 100%-VRAM Models** | Pure Python `3.10+` stdlib | `4B–8B` Q4 (`gemma-4-E4B`, `Qwen3-4B`, `Qwen3-8B`, `Llama-3.1-8B`), or any model capped `<= 12K` ctx | `12B–26B` (`gemma-4-12B`, `gpt-oss-20B`, `gemma-4-26B-A4B`, `Qwen3.8-27B @ <=49K`) | `>= 30B @ >= 49K` (`Qwen3-Coder-30B-A3B`, `Nemotron-3-Nano-30B-A3B`, `GLM-4.7-Flash`, `Qwen3.6-35B-A3B @ 24GB+`) or `>= 27B` dense @ `>= 65K` (`Qwen3.8-27B @ 65K+`, `Qwen3-32B`) | Any model spilling layers into host RAM (e.g., `35B` Q4 on `16 GB` GPU) |
+| **Auto-Discovered `max_slots`** | `0` GPU *(CPU pool)* | **`1`** *(hard tier cap)* | **`<= 2`** *(hard tier cap; never auto-promoted past `2`)* | **`<= 3`** *(hard tier cap; explicit `APPRENTICE_SLOTS` still allowed up to `4`)* | **`1`** *(hard-locked)* |
+| **Read Entry Floor** | **`>= 4,096 B`** *(uniform)* | **`>= 4,096 B`** *(uniform)* | **`>= 4,096 B`** *(uniform)* | **`>= 4,096 B`** *(uniform)* | **`>= 4,096 B`** *(`0-GPU` only)* |
+| **Max Read Chunks (`Arch-C`)** | N/A (`0-GPU`) | **Prefilter-First (`>=2` ch)**: `<= 2` targeted (`<= 25s` sync / `<= 45s` async ETA) · `<= 1` untargeted · `mode="auto"` overflow degrades to `0-GPU` (`0` wasted turns) | `<= 32` chunks *(Prefilter-First `>=2` ch)* | `<= 32` chunks *(Prefilter-First `>=2` ch)* | Blocked (`auto` $\rightarrow$ `0-GPU extract`) |
+| **Review Diff / Untracked Caps** | Diff preview `4,000` chars (`0-GPU`) | Diff `64 KB` · Untracked `16 KB` file / `48 KB` total | Diff `160 KB` · Untracked `32 KB` file / `128 KB` total | Diff `320 KB` · Untracked `64 KB` file / `256 KB` total | `0-GPU` CPU checks only |
+| **Local `deep=True` (`allow_deep`)** | `False` | `False` (`handoff_to_cloud`) | `False` (`handoff_to_cloud`) | `True` *(Wave 4 ONLY)* | `False` (`handoff_to_cloud`) |
+| **Hook Second-Eyes Nudges** | OFF | **OFF** | ON *(Wave `3A+`)* | ON *(Wave `3A+`)* | OFF |
+
+---
+
+## 2. Capability Pass-Through Matrix (`23` Capabilities Across Waves `0`–`4`)
+
+Every capability is gated fail-closed in two steps: **Wave Gate (`cur_wave >= min_wave`, else `status="wave_disabled"` with `0` backend probes)** $\rightarrow$ **Tier & VRAM Gate (`status="handoff_to_cloud"`, except `read.auto` which degrades loudly to `0-GPU extract`)**.
+
+| Capability | Wave | Tool / Mode | `0-GPU` | `Tier S` | `Tier M` | `Tier L` | `degraded` | Notes & Guardrails |
+| :--- | :-: | :--- | :-: | :-: | :-: | :-: | :-: | :--- |
+| `read.outline` | `0` | `apprentice_read(mode="outline")` | PASS | PASS | PASS | PASS | PASS | Deterministic AST/heading/JSON map (`0` GPU); never pair with `extract` on same file |
+| `read.extract` | `0` | `apprentice_read(mode="extract")` | PASS | PASS | PASS | PASS | PASS | Verbatim disk blocks, IDF stopword pruning, 1-call multi-file batching (`>= 4 KB`) |
+| `read.sieve` | `0` | `apprentice_read(mode="sieve")` | PASS | PASS | PASS | PASS | PASS | High-recall log/traceback distiller (`>= 4 KB`) |
+| `read.slice` | `0` | `apprentice_read(mode="slice")` | PASS | PASS | PASS | PASS | PASS | Exact `#Lstart-Lend` & `<= 4 KB` verbatim passthrough (`1 ms`) |
+| `review.cpu` | `0` | `apprentice_review(focus="")` | PASS | PASS | PASS | PASS | PASS | `< 250 ms` AST/JSON syntax, secret scan, and real-line `@@ +new @@` diff preview |
+| `review.tests` | `0` | `apprentice_review(focus="tests[:...]")` | PASS | PASS | PASS | PASS | PASS | Allowlisted `unittest`/`pytest` distilled to `<= 250 B` PASS receipt or surgical tracebacks |
+| `review.validators` | `0` | `apprentice_review(focus="validators[:...]")` | PASS | PASS | PASS | PASS | PASS | Strictly user-owned `0600` `~/.config/apprentice/validators.json` (`0` repo `.apprentice.json` RCE) |
+| `runtime.control` | `0` | `apprentice_runtime(on\|off\|status)` | PASS | PASS | PASS | PASS | PASS | `OFF`-by-default Mid-Deep gate; `action="on"` returns compact inline contract (`0` raw `ModelProfile` dump) |
+| `read.answer` | `1` | `apprentice_read(mode="answer")` *(1-file)* | BLOCK | PASS (`<=2` PF targeted / `<=1` untargeted) | PASS | PASS | BLOCK | Grounded Arch-C span-locator (Class-1 Oracle); `0-GPU` Prefilter-First (`>=2` ch, multi-part safe) runs BEFORE Tier S cap + ETA guard |
+| `read.auto` | `1` | `apprentice_read(mode="auto")` *(1-file)* | PASS (`0-GPU` FB) | PASS (`0-GPU` overflow FB) | PASS | PASS | PASS (`0-GPU` FB) | 25L structural Arch-B router (`<=4KB/#L->slice`, `.log->sieve`, empty task->`outline`, else `answer` w/ zero-turn-loss `0-GPU extract`/`outline` fallback) |
+| `runtime.calibrate` | `1` | `apprentice_runtime(action="calibrate")` | BLOCK | PASS | PASS | PASS | PASS | Salted 2-phase decode+prefill probe; allowed on `degraded_offload` to verify recovery (fail-closed on timeout/slow decode) |
+| `read.async` | `2` | `apprentice_read(..., async_job=True)` | PASS (`0-GPU` instant) | PASS (`<=2` PF targeted, 1-slot) | PASS (1-slot) | PASS (1-slot) | BLOCK* | Wave 2 strictly 1-slot FIFO (`priority=1`, sync preempts); overlap other work before `collect` (`*auto` degrades to `0-GPU` instant) |
+| `runtime.async_pool` | `2` | `apprentice_runtime(collect\|jobs)` | PASS | PASS | PASS | PASS | PASS | Session-scoped `active_jobs/<session_id>.json` + `submit_cpu` (`0` GPU slot contention for `tests`/`validators`) + `[APPRENTICE READY]` wakeup |
+| `runtime.lifecycle` | `2` | `apprentice_runtime(start\|load\|unload\|stop)` | PASS | PASS | PASS | PASS | PASS | Opt-in `APPRENTICE_CMD_*` env-only (`user_confirmed=True`, redacted output, `stdin=DEVNULL`, exclusive `gpu_gate.lock`) |
+| `review.gpu_1file` | `2` | `apprentice_review(focus="gpu"\|"critic")` *(1-file diff)* | BLOCK* | BLOCK* *(R2 gate: `<=80L & <=8KB`)* | PASS | PASS | BLOCK* | Target-file diff scoping + Stage-1 `0-GPU` Risk-Triage + `±3L` Hunk-Proximity Filter (`*`always returns inline `<250ms` `cpu_checks` + diff, `0` wasted turns; Tier S promoted ONLY on physical `4B–8B` `>=80%` rec / `>=90%` VRF / `0%` clean FP) |
+| `read.tasks` | `3A` | `apprentice_read(tasks=[...])` | BLOCK | BLOCK | PASS (`<=2` slots) | PASS (`<=3` slots) | BLOCK | Multi-slot parallel fan-out; requires `>= 2` slots (`Tier M`/`L` only) |
+| `read.multi_file_gpu` | `3A` | `apprentice_read(files=[2+], mode="auto"\|"answer")` | BLOCK | BLOCK (`auto->extract`) | PASS | PASS | BLOCK | Semantic multi-file GPU reads (`Tier S` `auto` degrades to `0-GPU extract` in `2.5 ms`) |
+| `read.git_diff` | `3A` | `apprentice_read(include_git_diff=True)` | BLOCK | BLOCK | PASS | PASS | BLOCK | Combined file + git diff GPU reads (`Tier M`/`L` only) |
+| `review.gpu` | `3A` | `apprentice_review(focus="gpu")` *(2+ file diff)* | BLOCK | BLOCK | PASS | PASS | BLOCK | Multi-file diff critique (`Tier M`/`L` only) |
+| `draft.bounded` | `3B` | `apprentice_draft` *(file-grounded `30–80L`)* | BLOCK | BLOCK *(W3B R2: `<=45L` `smoke_cmd` lane)* | PASS (`30–60L` sweet spot; `60–80L` async) | PASS (`<=80L`) | BLOCK | Strictly file-grounded tests/fixtures/templates/tools (Class-1 `ast.parse + smoke_cmd` Oracle; `Tier S` `<=45L` micro-draft lane empirically tested in W3B against `>=80%` pass / `<=6s` gate) |
+| `read.map` | `4` | `apprentice_read(mode="map")` | BLOCK | BLOCK | BLOCK | PASS | BLOCK | Full semantic repo mapping (`Tier L` only; must prove ROI over `0-GPU outline`) |
+| `draft.large` | `4` | `apprentice_draft` *(`80–130L`)* | BLOCK | BLOCK | BLOCK | PASS | BLOCK | Large bounded drafts (`Tier L` only; empirical `Tier M` pass rate at `100–130L` is `0%`) |
+| `deep` | `4` | `deep=True` (`read` / `review`) | BLOCK | BLOCK | BLOCK | PASS | BLOCK | Exclusive reasoning mode (`Tier L` only; cloud Mid-Deep host handles deep reasoning on `Tier S`/`M`) |
+
+---
+
+## 3. Architectural Invariants (Non-Negotiable Across All Waves)
+
+1. **Uniform `4 KB` Entry Floor (`MIN_READ_FLOOR_BYTES = 4096`)**: Never introduce sweeping `> 4 KB` GPU walls. Per-function floor adjustments require item-by-item empirical justification.
+2. **Strict `Add -> Verify -> Test -> Expand -> Repeat`**: Every wave stays sealed behind `ENABLED_WAVE` until unit (`R1`), local multi-tier (`R2`), adversarial, and live paired cloud (`R3`) validation pass.
+3. **Zero Unvalidated Tier Promotion**: Auto-discovered concurrency never exceeds tier caps (`S <= 1`, `M <= 2`, `L <= 3`); small-active MoEs `< 30B` (`<= 6B` active) stay `Tier M` regardless of context window; partial CPU layer offload (`size_vram / size < 85%`) fails closed on Call 0 unless live `calibrate`/EMA proves full-VRAM speed.
+4. **Hard Cloud-Surface Ceilings & Simplicity (`4` Tiers Only)**: `plugin/rules/AGENTS.md <= 800 B` (permanent), `<= 4` MCP tools / `<= 26` total parameters (permanent), `plugin/skills/apprentice/SKILL.md <= 1,800 B` (Wave `0–1`) / `<= 2,300 B` (Wave `2`, hard cap `3,500 B` Waves `2–4`), pure Python `3.10+` stdlib only. Never split into brittle `S1`/`S2` sub-tiers or redundant `focus="auto"` modes.
+5. **Mandatory Per-Stage Oracle-Class & Function Cross-Cutting Deep Dive**: At the end of every development stage where workload routing depends on model size (Waves `2`, `3A`, `3B`, `4`), separate every duty by **Oracle Class** (`0-GPU Deterministic` vs `Class-1 Hard-Oracled GPU` vs `Class-2 Un-Oracled Semantic Judgment`) and **individual function**, benchmark quota & latency across tiers individually, and never apply blanket tier patch-outs that leave verified performance or efficiency on the table.

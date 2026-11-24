@@ -147,7 +147,8 @@ class TestBackendsAndPlanner(unittest.TestCase):
         self.assertEqual(classify_capability_tier("qwen2.5-14b-instruct", 32768), "M")
         self.assertEqual(classify_capability_tier("gemma-4-26b-a4b-it", 49152), "M")
         self.assertEqual(classify_capability_tier("qwen3-32b-q4", 49152), "L")
-        self.assertEqual(classify_capability_tier("gemma-4-26b-a4b-it", 65536), "L")
+        self.assertEqual(classify_capability_tier("gemma-4-26b-a4b-it", 65536), "M")
+        self.assertEqual(classify_capability_tier("qwen3.8-27b-q4", 65536), "L")
         self.assertEqual(classify_capability_tier("llama-3.3-70b-instruct", 65536), "L")
 
         # allow_deep=True is strictly locked to Tier L ONLY
@@ -360,7 +361,8 @@ class TestBackendsAndPlanner(unittest.TestCase):
                 length = int(self.headers.get("Content-Length") or 0)
                 self.rfile.read(length)
                 time.sleep(0.15)
-                self._send({"choices": [{"message": {"content": "[1,2]"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 30, "completion_tokens": 25}})
+                p_tok = max(30, length // 3)
+                self._send({"choices": [{"message": {"content": "[1,2]"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": p_tok, "completion_tokens": 25}})
 
         srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -395,8 +397,8 @@ class TestBackendsAndPlanner(unittest.TestCase):
             p_cal.safe_chunk_tokens, p_cal.timeout_ceiling, p_cal.vram_regime = 2048, 3000, "degraded_offload"
             cal_res = calibrate_profile(p_cal)
             self.assertTrue(cal_res["ok"])
-            self.assertEqual(p_cal.pp_tok_s, 1600.0)
-            self.assertEqual(p_cal.samples, 1)
+            self.assertGreater(p_cal.pp_tok_s, 1000.0)
+            self.assertGreaterEqual(p_cal.samples, 2)
             self.assertEqual(p_cal.vram_regime, "full_vram")
             self.assertEqual(p_cal.safe_chunk_tokens, 0)
         finally:
@@ -738,7 +740,8 @@ class TestBackendsAndPlanner(unittest.TestCase):
             ("qwen3-32b-q4", 49152, "32B", "L"),
             ("gemma-4-31b-it", 49152, "31B", "L"),
             ("qwen3.6-35b-a3b", 49152, "35B-A3B", "L"),
-            ("gemma-4-26b-a4b-it", 65536, "26B-A4B", "L"),
+            ("gemma-4-26b-a4b-it", 65536, "26B-A4B", "M"),
+            ("qwen3.8-27b-q4", 65536, "27B", "L"),
             ("glm-4.7-flash", 65536, "30B-A3B", "L"),
             ("qwen3-32b-q6", 131072, "32B", "L"),
         ]
@@ -782,7 +785,7 @@ class TestBackendsAndPlanner(unittest.TestCase):
         url = f"http://127.0.0.1:{srv.server_address[1]}/v1"
         try:
             p_lm = discover_backend(api_url=url, backend="lmstudio")
-            self.assertEqual((p_lm.tier, p_lm.max_slots, p_lm.kv_is_unified, p_lm.allow_deep), ("L", 4, True, True))
+            self.assertEqual((p_lm.tier, p_lm.max_slots, p_lm.kv_is_unified, p_lm.allow_deep), ("L", 3, True, True))
             self.assertIn("kvgpu=1", p_lm.runtime_sig)
 
             state["kv_gpu"] = False
@@ -796,7 +799,7 @@ class TestBackendsAndPlanner(unittest.TestCase):
             self.assertEqual((p_ol.tier, p_ol.kv_is_unified), ("M", False))
 
             p_ll = discover_backend(api_url=url, backend="llamacpp")
-            self.assertEqual((p_ll.kv_is_unified, p_ll.max_slots), (False, 3))
+            self.assertEqual((p_ll.kv_is_unified, p_ll.max_slots), (False, 2))
         finally:
             srv.shutdown()
             srv.server_close()

@@ -31,7 +31,7 @@ CAPABILITY_MATRIX: dict[str, dict[str, Any]] = {
     "runtime.calibrate":   {"min_wave": "1",  "tiers": GPU_TIERS,         "gpu": True},
     # Wave 2 — Tier S Specialization, Async Hiding, Lifecycle & Tight 1-File Diff
     "read.async":          {"min_wave": "2",  "tiers": GPU_TIERS,         "gpu": True},
-    "review.gpu_1file":    {"min_wave": "2",  "tiers": GPU_TIERS,         "gpu": True},
+    "review.gpu_1file":    {"min_wave": "2",  "tiers": MEDIUM_PLUS_TIERS, "gpu": True},
     "runtime.async_pool":  {"min_wave": "2",  "tiers": ALL_TIERS,         "gpu": False},
     "runtime.lifecycle":   {"min_wave": "2",  "tiers": ALL_TIERS,         "gpu": False},
     # Wave 3A — Tier M/L: 2-Slot Parallel Fan-Out, Multi-File GPU & Diff Review

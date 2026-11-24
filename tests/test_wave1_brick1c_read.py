@@ -311,12 +311,20 @@ class TestWave1Brick1CRead(unittest.TestCase):
         huge_py.write_text("".join(f"def fn_{i:04d}(x: int) -> int:\n    return x + {i}\n\n" for i in range(1800)), encoding="utf-8")
 
         with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "1"}):
-            # 1) Tier S >1-chunk file returns handoff_to_cloud BEFORE any GPU call!
+            # 1a) Tier S untargeted >1-chunk explicit answer returns handoff_to_cloud BEFORE any GPU call!
             with mock.patch("apprentice.core.discover_backend", return_value=ps), \
                  mock.patch("apprentice.core.chat_completion") as m_chat:
-                r_big = run_read(task="Summarize fn_0001 and fn_1799", mode="answer", files=["huge.py"], repo=str(self.repo))
+                r_big = run_read(task="Summarize the overall architecture", mode="answer", files=["huge.py"], repo=str(self.repo))
                 self.assertEqual((r_big["status"], r_big["tier"], r_big["max_chunks"]), ("handoff_to_cloud", "S", 1))
                 self.assertGreater(r_big["chunks_needed"], 1)
+                m_chat.assert_not_called()
+
+            # 1b) Tier S targeted >2 post-prefilter chunks returns handoff_to_cloud (cap=2) BEFORE any GPU call!
+            with mock.patch("apprentice.core.discover_backend", return_value=ps), \
+                 mock.patch("apprentice.core.chat_completion") as m_chat:
+                r_big3 = run_read(task="Summarize fn_0001, fn_0900, and fn_1799", mode="answer", files=["huge.py"], repo=str(self.repo))
+                self.assertEqual((r_big3["status"], r_big3["tier"], r_big3["max_chunks"]), ("handoff_to_cloud", "S", 2))
+                self.assertGreater(r_big3["chunks_needed"], 2)
                 m_chat.assert_not_called()
 
             # 2) Contended GPU gate returns busy + records error telemetry

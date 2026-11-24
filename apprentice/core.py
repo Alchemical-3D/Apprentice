@@ -271,13 +271,27 @@ def _chunk_required_targets(task: str, chunk_text: str, file_labels: list[str]) 
 
 
 _LINE_NUM_PFX_RE = re.compile(r"^\s*\d+:\s?")
+_MULTI_PART_SPLIT_RE = re.compile(r"(?:^|\n|\s+)(?:\d+[.)]|[-*])\s+")
 
 
-def _prefilter_chunks_for_targets(chunks: list[Any], task: str, exclude_files: list[str]) -> tuple[list[Any], int]:
-    """0-GPU chunk prefilter on >=3-chunk targeted reads (LL-16); falls back to all chunks if 0 match."""
-    if len(chunks) < 3 or not (task or "").strip():
+def _has_untargeted_subtask(task: str, exclude_files: set[str]) -> bool:
+    """Return True when a multi-part numbered/bulleted prompt has a conceptual part lacking recall terms."""
+    parts = [seg.strip() for seg in _MULTI_PART_SPLIT_RE.split(task or "") if seg.strip()]
+    if len(parts) < 2:
+        return False
+    return any(len(seg) >= 8 and not _extract_recall_terms(seg, exclude_files=exclude_files) for seg in parts)
+
+
+def _prefilter_chunks_for_targets(
+    chunks: list[Any], task: str, exclude_files: list[str], *, min_chunks: int = 2,
+) -> tuple[list[Any], int]:
+    """0-GPU chunk prefilter on >=min_chunks targeted reads (LL-16 / P-1); falls back to all chunks safely."""
+    if len(chunks) < max(2, int(min_chunks)) or not (task or "").strip():
         return chunks, 0
-    terms = _extract_recall_terms(task, exclude_files=set(exclude_files))
+    excl = set(exclude_files)
+    if _has_untargeted_subtask(task, excl):
+        return chunks, 0
+    terms = _extract_recall_terms(task, exclude_files=excl)
     if not terms:
         return chunks, 0
     want_callsites = bool(_RECALL_CALLSITE_RE.search(task))
@@ -319,10 +333,14 @@ def _run_arch_c_chunks(
     *, prof: Any, plan: Any, task: str, context_items: list[tuple[Path, tuple[int, int] | None]],
     repo_root: Path | None, wave: str, cache_key: str | None, routed_from: str | None,
     route_reason: str, turn_budget_s: float, is_async: bool, t0: float,
+    pre_chunks: list[Any] | None = None, chunks_prefiltered: int = 0,
 ) -> dict[str, Any]:
     """Execute planned Arch-C chunks (caller owns GPU gate), verify grounding, and build verbatim hunks."""
-    exclude_names = [s.split("#", 1)[0] for ch in plan.chunks for s in ch.slices] + [p.name for p, _ in context_items]
-    active_chunks, chunks_prefiltered = _prefilter_chunks_for_targets(list(plan.chunks), task, exclude_names)
+    if pre_chunks is not None:
+        active_chunks = list(pre_chunks)
+    else:
+        exclude_names = [s.split("#", 1)[0] for ch in plan.chunks for s in ch.slices] + [p.name for p, _ in context_items]
+        active_chunks, chunks_prefiltered = _prefilter_chunks_for_targets(list(plan.chunks), task, exclude_names)
 
     turn_deadline = time.monotonic() + turn_budget_s
     per_chunk_cap = 60.0 if is_async else 45.0
@@ -523,6 +541,10 @@ def _execute_wave1_arch_c_read(
     if len(context_items) > 1:
         ok_mf, rej_mf = check_allowed("read.multi_file_gpu", tier=prof.tier, wave=wave, vram_regime=prof.vram_regime)
         if not ok_mf:
+            if routed_from == "auto" and prof.tier == "S":
+                fb_resp = _execute_wave0_read(eff_mode="extract", task=task, context_items=context_items, repo_root=repo_root)
+                fb_resp.update({"routed_from": "auto", "fallback_from": "answer", "route_reason": "fallback_tier_s_multi_file", "tier_attempted": "S"})
+                return {**mgr.register_instant_job("read", fb_resp), "wave": wave, "mode": "extract", "routed_from": "auto", "fallback_from": "answer"} if async_job else fb_resp
             return rej_mf  # type: ignore[return-value]
 
     bkey = f"ONLINE:{prof.tier}:{prof.model_id}:{prof.context_length}"
@@ -538,16 +560,63 @@ def _execute_wave1_arch_c_read(
             return {**mgr.register_instant_job("read", cached), "wave": wave, "mode": "answer", "cached": True}
         return cached
 
-    max_ch = 1 if prof.tier == "S" else 32
+    # P-1: Plan raw chunks first, run 0-GPU prefilter (>=2 chunks) BEFORE enforcing Tier S post-prefilter cap!
+    raw_cap = 64 if prof.tier == "S" else 32
     plan = build_execution_plan(
         prof, prompt=task, context_items=context_items, repo_root=repo_root,
-        include_git_diff=False, deep=False, max_output_tokens=ARCH_C_MAX_OUTPUT_TOKENS, max_chunks=max_ch,
+        include_git_diff=False, deep=False, max_output_tokens=ARCH_C_MAX_OUTPUT_TOKENS, max_chunks=raw_cap,
     )
     if not plan.allowed:
         return {
             "status": "handoff_to_cloud", "mode": "answer", "wave": wave, "tier": prof.tier,
             "reason": plan.handoff_reason or "Payload exceeds local execution plan bounds.",
-            **({"chunks_needed": len(plan.chunks), "max_chunks": max_ch} if plan.chunks else {}),
+            **({"chunks_needed": len(plan.chunks), "max_chunks": raw_cap} if plan.chunks else {}),
+        }
+
+    exclude_names = [s.split("#", 1)[0] for ch in plan.chunks for s in ch.slices] + [p.name for p, _ in context_items]
+    has_targets = bool(_extract_recall_terms(task, exclude_files=set(exclude_names)))
+    active_chunks, chunks_prefiltered = _prefilter_chunks_for_targets(list(plan.chunks), task, exclude_names, min_chunks=2)
+    max_ch_post = (2 if has_targets else 1) if prof.tier == "S" else 32
+    est_post_s = (
+        sum(c.est_tokens for c in active_chunks) / max(50.0, prof.pp_tok_s)
+        + (350.0 * len(active_chunks)) / max(5.0, prof.tg_tok_s)
+        + 0.35 * len(active_chunks)
+    )
+    eta_limit_s = 45.0 if async_job else 25.0
+    over_chunks = len(active_chunks) > max_ch_post
+    eta_exceeded = (not over_chunks) and (prof.tier == "S" and len(active_chunks) > 1 and est_post_s > eta_limit_s)
+
+    if over_chunks or eta_exceeded:
+        fb_reason = "fallback_tier_s_eta_cap" if eta_exceeded else "fallback_tier_s_chunk_cap"
+        # P-2: Zero-Turn-Loss mode='auto' fallback -> 0-GPU extract (targeted) or outline (untargeted) in ~2.5 ms!
+        if routed_from == "auto":
+            fb_mode = "extract" if has_targets else "outline"
+            fb_key = _read_cache_key(wave, fb_mode, task, context_items, repo_root, backend_key=f"{bkey}:{fb_reason}:0-GPU")
+            if (fb_hit := _cache_get(fb_key)) is not None:
+                fb_hit["cached"] = True
+                if isinstance(fb_hit.get("metrics"), dict):
+                    fb_hit["metrics"].update({"elapsed_s": 0.0, "gpu_elapsed_s": 0.0, "cached": True})
+                fb_resp = fb_hit
+            else:
+                fb_resp = _execute_wave0_read(eff_mode=fb_mode, task=task, context_items=context_items, repo_root=repo_root)
+                fb_resp.update({
+                    "routed_from": "auto", "fallback_from": "answer", "route_reason": fb_reason,
+                    "tier_attempted": prof.tier, "chunks_needed": len(active_chunks), "max_chunks": max_ch_post,
+                })
+                if fb_resp.get("status") == "ok":
+                    _cache_put(fb_key, fb_resp)
+            if async_job:
+                return {**mgr.register_instant_job("read", fb_resp), "wave": wave, "mode": fb_mode, "routed_from": "auto", "fallback_from": "answer"}
+            return fb_resp
+        reason_txt = (
+            f"Tier S predicted GPU ETA ({est_post_s:.1f}s) exceeds {eta_limit_s:.0f}s bound across {len(active_chunks)} chunks."
+            if eta_exceeded
+            else f"Payload requires {len(active_chunks)} post-prefilter chunk(s) (Tier S cap={max_ch_post}; raw={len(plan.chunks)}). Narrow `files`, pass #L slices, or use mode='auto'|'extract'."
+        )
+        return {
+            "status": "handoff_to_cloud", "mode": "answer", "wave": wave, "tier": prof.tier,
+            "reason": reason_txt, "chunks_needed": len(active_chunks), "max_chunks": max_ch_post,
+            **({"chunks_prefiltered": chunks_prefiltered} if chunks_prefiltered else {}),
         }
 
     if async_job:
@@ -558,6 +627,7 @@ def _execute_wave1_arch_c_read(
                 prof=prof, plan=plan, task=task, context_items=context_items, repo_root=repo_root,
                 wave=wave, cache_key=cache_key, routed_from=routed_from, route_reason=route_reason,
                 turn_budget_s=ASYNC_JOB_BUDGET_S, is_async=True, t0=time.perf_counter(),
+                pre_chunks=active_chunks, chunks_prefiltered=chunks_prefiltered,
             ),
             max_slots=1, exclusive=False,
         )
@@ -581,6 +651,7 @@ def _execute_wave1_arch_c_read(
             prof=prof, plan=plan, task=task, context_items=context_items, repo_root=repo_root,
             wave=wave, cache_key=cache_key, routed_from=routed_from, route_reason=route_reason,
             turn_budget_s=SYNC_TURN_BUDGET_S, is_async=False, t0=t0,
+            pre_chunks=active_chunks, chunks_prefiltered=chunks_prefiltered,
         )
     finally:
         mgr.release_gpu_batch(slots=1, is_deep=False)
