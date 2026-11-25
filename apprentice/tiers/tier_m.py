@@ -39,9 +39,16 @@ class TierMStrategy(BaseTierStrategy):
         return "[APPRENTICE TIER M] " + "; ".join(parts) + "."
 
     def build_contract_rule(self, *, wave: str) -> str:
+        cap_kb = self.spec.review_1file_max_bytes // 1024
+        if wave in {"3A", "3B", "4"}:
+            return (
+                f"Wave {wave} Tier M: {self.spec.max_slots}-slot parallel tasks=[<={self.spec.max_slots} sync], multi-file GPU reads, include_git_diff, "
+                f"and multi-file code diff critic focus='gpu' (<={cap_kb}KB total; non-code auto-skips). "
+                "Use mode='outline' (2ms) for module maps, mode='extract' for fast 0-GPU keyword batches; NEVER pair outline+extract."
+            )
         return (
             f"Wave {wave} Tier M: 1-file GPU reads (Prefilter-First; offline/degraded auto falls back to 0-GPU extract) & opt-in 1-file code diff critic "
-            f"focus='gpu' (pass files=[1_file], <={self.spec.review_1file_max_bytes // 1024}KB; non-code auto-skips). "
+            f"focus='gpu' (pass files=[1_file], <={cap_kb}KB; non-code auto-skips). "
             "Use mode='outline' (2ms, 100% symbols) for whole-file architecture maps, mode='extract' for multi-file batches; NEVER pair outline+extract."
         )
 
