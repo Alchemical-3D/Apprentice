@@ -303,6 +303,37 @@ class Wave3BBoundedDraftTests(unittest.TestCase):
         self.assertEqual(col["results"][sub["job_id"]]["status"], "ok")
         self.assertTrue((self.repo / "async_fixture.json").is_file())
 
+    def test_wave3b_live_cutover_surface_and_wave4_negative_locks(self) -> None:
+        import subprocess
+        import sys
+        repo_root = Path(__file__).resolve().parent.parent
+        env_live = {k: v for k, v in os.environ.items() if k != "APPRENTICE_WAVE_OVERRIDE"}
+        env_live["PYTHONPATH"] = str(repo_root)
+        reqs = "\n".join([
+            json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+            json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
+        ]) + "\n"
+        proc = subprocess.run([sys.executable, "-B", "-m", "apprentice", "mcp"], input=reqs, capture_output=True, text=True, env=env_live, timeout=10, check=False)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        replies = [json.loads(ln) for ln in proc.stdout.strip().splitlines() if ln.strip()]
+        self.assertIn("Wave 3B", replies[0]["result"]["instructions"])
+        tools = replies[1]["result"]["tools"]
+        self.assertEqual([t["name"] for t in tools], ["apprentice_read", "apprentice_draft", "apprentice_review", "apprentice_runtime"])
+        self.assertEqual(sum(len(t["inputSchema"]["properties"]) for t in tools), 24)
+
+        # Live default ENABLED_WAVE="3B" (NO override) still blocks Wave 4 (map, deep) with 0 backend probes!
+        with mock.patch.dict(os.environ, {}, clear=False), mock.patch("apprentice.core.discover_backend") as md:
+            os.environ.pop("APPRENTICE_WAVE_OVERRIDE", None)
+            self.assertEqual(caps.ENABLED_WAVE, "3B")
+            self.assertEqual(caps.get_active_wave(), "3B")
+            for res in (
+                core.run_read(task="map", mode="map", files=["calc.py"], repo=str(self.repo)),
+                core.run_read(task="q", mode="answer", files=["calc.py"], repo=str(self.repo), deep=True),
+                core.run_review(repo=str(self.repo), deep=True),
+            ):
+                self.assertEqual(res["status"], "wave_disabled")
+            self.assertEqual(md.call_count, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

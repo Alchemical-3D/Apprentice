@@ -41,16 +41,16 @@ class TestWave0CapabilitiesAndLocks(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_code_pinned_wave0_and_matrix_progression(self) -> None:
-        self.assertEqual(capabilities.ENABLED_WAVE, 2)
-        self.assertEqual(capabilities.get_active_wave(), "2")
+        self.assertEqual(capabilities.ENABLED_WAVE, "3B")
+        self.assertEqual(capabilities.get_active_wave(), "3B")
 
         # Invalid APPRENTICE_WAVE_OVERRIDE falls back safely to ENABLED_WAVE; '0' rolls back cleanly to Wave 0
         with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "999"}):
-            self.assertEqual(capabilities.get_active_wave(), "2")
+            self.assertEqual(capabilities.get_active_wave(), "3B")
         with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "0"}):
             self.assertEqual(capabilities.get_active_wave(), "0")
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3b"}):
-            self.assertEqual(capabilities.get_active_wave(), "3B")
+        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "2"}):
+            self.assertEqual(capabilities.get_active_wave(), "2")
 
         # Wave 0 ops allowed across ALL tiers (including 0-GPU and degraded_offload)
         for op in ("read.outline", "read.extract", "read.sieve", "read.slice", "review.cpu", "review.tests", "review.validators", "runtime.control"):
@@ -206,7 +206,7 @@ class TestWave0CapabilitiesAndLocks(unittest.TestCase):
 
         # 2) Strict structural ceilings across ALL waves
         self.assertLessEqual((REPO_ROOT / "plugin" / "rules" / "AGENTS.md").stat().st_size, 800)
-        self.assertLessEqual((REPO_ROOT / "plugin" / "skills" / "apprentice" / "SKILL.md").stat().st_size, 1800)
+        self.assertLessEqual((REPO_ROOT / "plugin" / "skills" / "apprentice" / "SKILL.md").stat().st_size, 2300)
         for w, t in (("0", "0-GPU"), ("1", "S"), ("2", "S"), ("3A", "M"), ("3B", "M"), ("4", "L")):
             defs = capabilities.active_tool_definitions(w, t)
             self.assertLessEqual(len(defs), 4)

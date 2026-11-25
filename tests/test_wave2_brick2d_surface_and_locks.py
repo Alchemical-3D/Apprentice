@@ -53,16 +53,15 @@ class TestWave2Brick2DSurfaceAndLocks(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_wave2_dynamic_mcp_surface_and_tier_aware_inline_contract(self) -> None:
-        # 0) Live subprocess MCP handshake + tools/list under default live ENABLED_WAVE=2 (NO override required!)
-        self.assertEqual(capabilities.ENABLED_WAVE, 2)
-        self.assertEqual(capabilities.get_active_wave(), "2")
+        # 0) Live default cutover is Wave 3B; Wave-2 rollback subprocess MCP handshake + tools/list stays 100% intact!
+        self.assertEqual(capabilities.ENABLED_WAVE, "3B")
+        self.assertEqual(capabilities.get_active_wave(), "3B")
         reqs = "\n".join([
             json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
             json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
         ]) + "\n"
-        env_live = {k: v for k, v in os.environ.items() if k != "APPRENTICE_WAVE_OVERRIDE"}
-        env_live["PYTHONPATH"] = str(REPO_ROOT)
-        proc = subprocess.run([sys.executable, "-B", "-m", "apprentice", "mcp"], input=reqs, capture_output=True, text=True, env=env_live, timeout=10, check=False)
+        env_w2 = {**os.environ, "APPRENTICE_WAVE_OVERRIDE": "2", "PYTHONPATH": str(REPO_ROOT)}
+        proc = subprocess.run([sys.executable, "-B", "-m", "apprentice", "mcp"], input=reqs, capture_output=True, text=True, env=env_w2, timeout=10, check=False)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         replies = [json.loads(ln) for ln in proc.stdout.strip().splitlines() if ln.strip()]
         instr_live = replies[0]["result"]["instructions"]
@@ -102,9 +101,8 @@ class TestWave2Brick2DSurfaceAndLocks(unittest.TestCase):
             self.assertTrue(any("NEVER solo async" in r for r in c_obj["rules"]))
             self.assertLessEqual(len(json.dumps(c_obj)), 1450)
 
-        # 3) Live runtime(action='on') under default ENABLED_WAVE=2 (NO override) delivers Tier-specific contract
-        with mock.patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("APPRENTICE_WAVE_OVERRIDE", None)
+        # 3) runtime(action='on') under Wave-2 rollback delivers Tier-specific contract
+        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "2"}, clear=False):
             with mock.patch("apprentice.core.discover_backend", return_value=_prof(tier="S", ctx=8192, max_slots=1)):
                 on_s = run_runtime(action="on")
                 self.assertEqual((on_s["wave"], on_s["tier"]), ("2", "S"))
@@ -182,9 +180,8 @@ class TestWave2Brick2DSurfaceAndLocks(unittest.TestCase):
             self.assertEqual(r1, {}, f"Wave 2 hook leaked Wave 3A/3B nudge: {r1}")
 
     def test_negative_wave3a_to_4_locks_under_wave2_direct_rpc_and_cli(self) -> None:
-        # Live default ENABLED_WAVE=2 (NO APPRENTICE_WAVE_OVERRIDE!) must reject ALL Wave 3A..4 ops fail-closed!
-        old_ov = os.environ.pop("APPRENTICE_WAVE_OVERRIDE", None)
-        try:
+        # Wave-2 rollback (APPRENTICE_WAVE_OVERRIDE=2) must reject ALL Wave 3A..4 ops fail-closed across Direct, RPC & CLI!
+        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "2"}):
             with mock.patch("apprentice.core.discover_backend") as m_disc:
                 # 1) Direct Python API: ALL Wave 3A..4 ops rejected fail-closed with 0 backend probes!
                 direct_cases = [
@@ -219,9 +216,8 @@ class TestWave2Brick2DSurfaceAndLocks(unittest.TestCase):
                     self.assertEqual(body.get("status"), "wave_disabled", f"RPC {tname}({targs}) escaped Wave 2: {body}")
                 m_disc.assert_not_called()
 
-            # 3) Live CLI subprocess under default ENABLED_WAVE=2 (NO override)
-            env = {k: v for k, v in os.environ.items() if k != "APPRENTICE_WAVE_OVERRIDE"}
-            env["PYTHONPATH"] = str(REPO_ROOT)
+            # 3) Live CLI subprocess under Wave-2 rollback
+            env = {**os.environ, "APPRENTICE_WAVE_OVERRIDE": "2", "PYTHONPATH": str(REPO_ROOT)}
             cli_cases = [
                 ["draft", "--target-file", "new.py", "--prompt", "hi", "--repo", str(self.repo)],
                 ["read", "--mode", "map", "--file", "alpha.py", "--repo", str(self.repo)],
@@ -236,9 +232,6 @@ class TestWave2Brick2DSurfaceAndLocks(unittest.TestCase):
                 self.assertEqual(p.returncode, 0, p.stderr)
                 body = json.loads(p.stdout)
                 self.assertEqual(body.get("status"), "wave_disabled", f"CLI {argv} escaped Wave 2: {body}")
-        finally:
-            if old_ov is not None:
-                os.environ["APPRENTICE_WAVE_OVERRIDE"] = old_ov
 
 
 if __name__ == "__main__":

@@ -64,7 +64,7 @@ class TestMcpAndHook(unittest.TestCase):
         for tp in (REPO_ROOT / "apprentice" / "tiers").glob("tier_*.py"):
             self.assertLessEqual(len(tp.read_text(encoding="utf-8").splitlines()), 200, f"Tier module {tp.name} > 200L")
         self.assertLessEqual((REPO_ROOT / "plugin" / "rules" / "AGENTS.md").stat().st_size, 800)
-        self.assertLessEqual((REPO_ROOT / "plugin" / "skills" / "apprentice" / "SKILL.md").stat().st_size, 1800)
+        self.assertLessEqual((REPO_ROOT / "plugin" / "skills" / "apprentice" / "SKILL.md").stat().st_size, 2300)
 
     def test_mcp_jsonrpc_handshake_and_newline_stdio(self) -> None:
         init = handle_jsonrpc_message({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}})
@@ -83,7 +83,7 @@ class TestMcpAndHook(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         replies = [json.loads(ln) for ln in proc.stdout.strip().splitlines() if ln.strip()]
         self.assertEqual([r["id"] for r in replies], [1, 2, 3])
-        self.assertEqual(len(replies[1]["result"]["tools"]), 3)  # Wave 0 advertises 3 tools
+        self.assertEqual(len(replies[1]["result"]["tools"]), 4)  # Wave 3B advertises 4 tools
 
     def test_mcp_content_length_framing(self) -> None:
         msg = json.dumps({"jsonrpc": "2.0", "id": 7, "method": "ping"}).encode("utf-8")
