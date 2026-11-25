@@ -231,6 +231,57 @@ class TestSafetyFirewalls(unittest.TestCase):
                     with self.assertRaises(SafetyFirewallError):
                         load_user_validators_config(config_path=vpath)
 
+    def test_deleted_cwd_resilience_and_install_sh_preserves_target_inode(self) -> None:
+        import shutil
+        import subprocess
+        from apprentice.core import run_read
+        from apprentice.safety import load_apprentice_config, safe_cwd
+
+        orig_cwd = os.getcwd()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            repo = root / "repo"
+            repo.mkdir()
+            sample = repo / "mod.py"
+            sample.write_text("MAGIC_VAL = 123\ndef check_val():\n    return MAGIC_VAL\n", encoding="utf-8")
+
+            # 1) Simulate live install.sh unlinking the MCP process's cwd inode
+            dead_cwd = root / "dead_plugin_dir"
+            dead_cwd.mkdir()
+            try:
+                os.chdir(dead_cwd)
+                shutil.rmtree(dead_cwd)
+                if os.name == "posix":
+                    self.assertIsNone(safe_cwd())
+                self.assertEqual(load_apprentice_config(repo), {})
+                resolved = resolve_context_items(["mod.py"], repo_root=repo)
+                self.assertEqual(resolved, [(sample.resolve(), None)])
+                res = run_read(task="MAGIC_VAL", mode="extract", files=["mod.py"], repo=str(repo))
+                self.assertEqual(res["status"], "ok")
+                self.assertIn("MAGIC_VAL", json.dumps(res))
+                # Relative path without explicit repo fails cleanly with SafetyFirewallError (never raw ENOENT!)
+                if os.name == "posix":
+                    with self.assertRaises(SafetyFirewallError):
+                        resolve_context_items(["mod.py"], repo_root=None)
+            finally:
+                os.chdir(orig_cwd)
+
+            # 2) Verify install.sh updates an existing target dir in-place WITHOUT changing its directory inode
+            if os.name == "posix":
+                repo_root = Path(__file__).resolve().parent.parent
+                dst = root / "plugin_install_target"
+                r1 = subprocess.run(["bash", str(repo_root / "install.sh"), "--client", "antigravity", str(dst)], capture_output=True, text=True, check=False)
+                self.assertEqual(r1.returncode, 0, r1.stderr)
+                ino_before = dst.stat().st_ino
+                # Mutate installed SKILL.md + plant a stale file to force an actual upgrade sync
+                (dst / "skills" / "apprentice" / "SKILL.md").write_text("# stale\n", encoding="utf-8")
+                stale_f = dst / "obsolete.txt"
+                stale_f.write_text("old\n", encoding="utf-8")
+                r2 = subprocess.run(["bash", str(repo_root / "install.sh"), "--client", "antigravity", str(dst)], capture_output=True, text=True, check=False)
+                self.assertEqual(r2.returncode, 0, r2.stderr)
+                self.assertEqual(dst.stat().st_ino, ino_before, "install.sh broke target_dir inode!")
+                self.assertFalse(stale_f.exists(), "install.sh failed to clean stale file inside target_dir")
+
 
 if __name__ == "__main__":
     unittest.main()

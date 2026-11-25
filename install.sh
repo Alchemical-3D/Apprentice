@@ -63,9 +63,9 @@ elif kind == 'cursor':
   if [[ -d "${target_dir}" ]] && diff -rq "${stage_dir}" "${target_dir}" >/dev/null 2>&1; then
     echo "[OK] Apprentice v5.0 (${kind}) already in sync: ${target_dir}"
   else
-    mkdir -p "$(dirname "${target_dir}")"
-    rm -rf "${target_dir}"
-    cp -R "${stage_dir}" "${target_dir}"
+    mkdir -p "${target_dir}"
+    find "${target_dir}" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+    cp -R "${stage_dir}/." "${target_dir}/"
     echo "[OK] Installed Apprentice v5.0 (${kind}) to: ${target_dir}"
   fi
   rm -rf "${stage_dir}"

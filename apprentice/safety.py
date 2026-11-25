@@ -94,9 +94,17 @@ def is_path_within(child: Path, parent: Path) -> bool:
         return False
 
 
+def safe_cwd() -> Path | None:
+    """Return current working directory, or None if the process cwd inode was unlinked."""
+    try:
+        return Path.cwd()
+    except OSError:
+        return None
+
+
 def load_apprentice_config(repo_root: Path | None = None) -> dict[str, object]:
     """Load optional `.apprentice.json` workspace config (strips any untrusted `validators` key)."""
-    for base in [p for p in (repo_root, Path.cwd()) if p is not None]:
+    for base in [p for p in (repo_root, safe_cwd()) if p is not None]:
         cfg = base / ".apprentice.json"
         if cfg.is_file():
             try:
@@ -232,7 +240,8 @@ def resolve_context_items(
         for p in os.environ.get("APPRENTICE_ALLOW_PATHS", "").split(os.pathsep)
         if p.strip()
     ]
-    cwd_res = Path.cwd().resolve(strict=False)
+    raw_cwd = safe_cwd()
+    cwd_res = raw_cwd.resolve(strict=False) if raw_cwd is not None else None
     forbid = load_forbidden_segments(repo_res)
     items: list[tuple[Path, tuple[int, int] | None]] = []
 
@@ -242,7 +251,12 @@ def resolve_context_items(
             continue
         p = Path(os.path.expanduser(path_part))
         if not p.is_absolute():
-            p = (repo_res if repo_res is not None else cwd_res) / p
+            base_dir = repo_res if repo_res is not None else cwd_res
+            if base_dir is None:
+                raise SafetyFirewallError(
+                    f"[MISSING_REPO] Relative path {raw!r} requires explicit `repo` (process cwd unavailable)."
+                )
+            p = base_dir / p
         res = p.resolve(strict=False)
 
         reason = inspect_path_security(res, forbidden_segments=forbid)
@@ -254,9 +268,9 @@ def resolve_context_items(
                 raise SafetyFirewallError(
                     f"[REPO_BOUNDARY] Path escapes target repo {repo_res}: {raw}"
                 )
-        elif not allow_outside and not is_path_within(res, cwd_res) and not any(is_path_within(res, r) for r in extra_roots):
+        elif not allow_outside and not (cwd_res is not None and is_path_within(res, cwd_res)) and not any(is_path_within(res, r) for r in extra_roots):
             raise SafetyFirewallError(
-                f"[REPO_BOUNDARY] Path outside cwd {cwd_res} without `repo` or APPRENTICE_ALLOW_PATHS: {raw}"
+                f"[REPO_BOUNDARY] Path outside cwd {cwd_res or '<unavailable>'} without `repo` or APPRENTICE_ALLOW_PATHS: {raw}"
             )
         if require_exists and not res.is_file():
             raise SafetyFirewallError(f"[MISSING_FILE] File not found: {res}")
@@ -267,7 +281,11 @@ def resolve_context_items(
 
 def _has_unsafe_symlink_component(path: Path) -> bool:
     """Reject symlinks on path or its non-system ancestors (preserving OS /var -> /private/var)."""
-    cur = path if path.is_absolute() else (Path.cwd() / path)
+    if path.is_absolute():
+        cur = path
+    else:
+        base_cwd = safe_cwd()
+        cur = (base_cwd / path) if base_cwd is not None else path
     os_roots = {Path("/"), Path("/var"), Path("/tmp"), Path("/etc")}
     for cand in (cur, *cur.parents):
         if cand in os_roots:
