@@ -18,9 +18,10 @@ class TierMStrategy(BaseTierStrategy):
     def arch_c_task_rules(self) -> str:
         return (
             "1. Cover EVERY numbered item, sub-question, and listed Required target present in this chunk (up to 6 concise, non-overlapping spans per chunk; "
-            "size each span to match the task—header/definition lines for lookups, relevant function/section body when asked to explain; never emit redundant spans for the same symbol).\n"
+            "keep each span tight—<=16 lines on the exact enforcement/guard/config/table/definition lines, preferring real logic/tables over doc/help strings; "
+            "never emit whole multi-branch bodies, bare import lines, tangential helpers, or redundant sub-spans).\n"
             "2. For any named function, class, constant, or heading, set start_line on its `def`/`class`/assignment/heading header line. "
-            "When an answer depends on module constants/enums referenced by a function, include their definition lines too."
+            "When an answer depends on module constants/enums/tables referenced by a function, include their definition lines too."
         )
 
     def build_routing_hint(self, *, wave: str, kb: int, eff_slots: int) -> str:

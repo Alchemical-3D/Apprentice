@@ -21,7 +21,7 @@ from .capabilities import (
 from .extractors import LOG_EXTENSIONS, MAX_FILE_READ_BYTES, _MARKER_QUERY_RE, build_code_outline, extract_from_file, scan_markers, sieve_log_text, slice_files
 from .grounding import (
     _RECALL_CALLSITE_RE, _extract_recall_terms, _is_definition_line, _term_pattern,
-    build_verbatim_hunks, parse_structured_response, redact_secrets, verify_grounded_items,
+    build_verbatim_hunks, parse_structured_response, redact_secrets, slim_wire_dict, verify_grounded_items,
 )
 from .planner import (
     ContextChunk, _pack_section_chunks, _section_fit_bpt, build_execution_plan, capture_git_diff,
@@ -128,8 +128,9 @@ def _resolve_repo(repo: str | None, files: list[str] | None = None) -> Path | No
 
 def _compute_wave0_metrics(raw_bytes: int, resp_wire_obj: dict[str, Any]) -> dict[str, Any]:
     native_base = int(raw_bytes / 3.5) + 45 if raw_bytes > 0 else 0
-    wire_bytes = len(json.dumps(resp_wire_obj, separators=(",", ":"), ensure_ascii=False).encode("utf-8")) + 240
-    net_tok = (native_base - (math.ceil(wire_bytes / 3.4) + 60)) if native_base > 0 else 0
+    slim_obj = slim_wire_dict(resp_wire_obj)
+    wire_bytes = len(json.dumps(slim_obj, separators=(",", ":"), ensure_ascii=False).encode("utf-8")) + 130
+    net_tok = (native_base - (math.ceil(wire_bytes / 3.4) + 40)) if native_base > 0 else 0
     return {
         "native_baseline_tokens": native_base, "wire_bytes": wire_bytes, "net_tokens_saved": net_tok,
         "weighted_tokens_saved": net_tok, "net_savings_pct": round(100.0 * net_tok / native_base, 1) if native_base > 0 else None,
@@ -629,7 +630,8 @@ def _run_arch_c_chunks(
     min_b = min(2400, int(plan.raw_input_bytes * 0.55)) if plan.raw_input_bytes < 8192 else 1500
     hunks = build_verbatim_hunks(
         vrf, source_paths=source_paths, repo_root=repo_root, raw_source_bytes=plan.raw_input_bytes,
-        task=task, allowed_ranges=allowed_ranges or None, min_budget=min_b,
+        task=task, allowed_ranges=allowed_ranges or None, diff_blocks=diff_blocks or None,
+        min_budget=min_b, max_budget=4800,
         chunks_failed=chunks_failed, chunks_skipped=0, all_parsed_json=all_parsed_json,
     )
     ver_c, flag_c = int(vrf["verified_count"]), int(vrf["flagged_count"])
@@ -638,12 +640,13 @@ def _run_arch_c_chunks(
     all_file_labels = sorted({s.split("#", 1)[0] for ch in plan.chunks for s in ch.slices if s})
     single_file = all_file_labels[0] if (len(context_items) == 1 and len(all_file_labels) == 1) else None
     scope_lbl = single_file or f"{len(context_items)} file(s)"
+    blk_cnt = len(hunks["blocks"]) + len(diff_blocks)
     summary_txt = (
-        f"Located {ver_c} verified span(s) across {len(hunks['blocks'])} verbatim block(s) in {scope_lbl} ({hunks['coverage']})."
+        f"Located {ver_c} verified span(s) across {blk_cnt} verbatim block(s) in {scope_lbl} ({hunks['coverage']})."
         if ver_c > 0 else f"No matching spans located in {scope_lbl} across {len(active_chunks)} chunk(s) ({hunks['coverage']})."
     )
 
-    # D-3 (3D): Zero-cost (<2ms) AST outline_anchors ONLY when untargeted code Arch-C is partial or >=24KB!
+    # D-3 (3D): Zero-cost (<2ms) AST outline_anchors ONLY when untargeted code Arch-C is partial or >=24KB (public-only when complete)!
     outline_anchors: list[str] = []
     if (
         not has_targets and len(context_items) == 1
@@ -651,7 +654,11 @@ def _run_arch_c_chunks(
         and (hunks.get("coverage") != "complete" or plan.raw_input_bytes >= 24_576)
     ):
         try:
-            ol = build_code_outline(context_items[0][0], repo_root=repo_root, include_doc=False, line_slice=context_items[0][1], query="")
+            ol = build_code_outline(
+                context_items[0][0], repo_root=repo_root, include_doc=False,
+                line_slice=context_items[0][1], query="",
+                public_only=(hunks.get("coverage") == "complete"),
+            )
             outline_anchors = list(ol.get("items") or [])
         except ValueError:
             outline_anchors = []

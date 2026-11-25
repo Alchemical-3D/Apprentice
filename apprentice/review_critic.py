@@ -16,7 +16,7 @@ from typing import Any
 
 from .backends import chat_completion, record_profile_timeout
 from .capabilities import TIER_PROFILES, build_review_1file_system, get_tier_profile, get_tier_strategy
-from .grounding import _quote_matches_in_order, _normalize_ws, parse_structured_response, redact_secrets, sanitize_untrusted_label, verify_grounded_items
+from .grounding import _quote_matches_in_order, _normalize_ws, parse_structured_response, redact_secrets, sanitize_untrusted_label, slim_wire_dict, verify_grounded_items
 from .sprint import record_telemetry_event
 from .validators import compact_cpu_checks_diff
 
@@ -96,8 +96,9 @@ def filter_hunk_proximity(
 
 def _review_quota_metrics(raw_bytes: int, resp_wire_obj: dict[str, Any]) -> dict[str, Any]:
     native_base = int(raw_bytes / 3.5) + 45 if raw_bytes > 0 else 0
-    wire_bytes = len(json.dumps(resp_wire_obj, separators=(",", ":"), ensure_ascii=False).encode("utf-8")) + 240
-    net_tok = (native_base - (math.ceil(wire_bytes / 3.4) + 60)) if native_base > 0 else 0
+    slim_obj = slim_wire_dict(resp_wire_obj)
+    wire_bytes = len(json.dumps(slim_obj, separators=(",", ":"), ensure_ascii=False).encode("utf-8")) + 130
+    net_tok = (native_base - (math.ceil(wire_bytes / 3.4) + 40)) if native_base > 0 else 0
     return {
         "native_baseline_tokens": native_base, "wire_bytes": wire_bytes, "net_tokens_saved": net_tok,
         "weighted_tokens_saved": net_tok, "net_savings_pct": round(100.0 * net_tok / native_base, 1) if native_base > 0 else None,
@@ -379,9 +380,10 @@ def run_gpu_1file_critic(
         **({"security_alerts": alerts} if alerts else {}),
     }
     quota = _review_quota_metrics(raw_b, resp) if emit_telemetry else {}
+    sk_chg_lns = sum(int(s.get("changed_lines") or 0) for s in (skipped_files or []))
     resp["metrics"] = {
         "elapsed_s": elapsed_s, "gpu_elapsed_s": gpu_s, "raw_input_bytes": raw_b,
-        **({"files_skipped": len(skipped_files)} if skipped_files else {}),
+        **({"files_skipped": len(skipped_files), "skipped_changed_lines": sk_chg_lns} if skipped_files else {}),
         "prompt_tokens": int(res.get("prompt_tokens") or 0), "completion_tokens": int(res.get("completion_tokens") or 0),
         "wave": wave, "tier": prof.tier, **({"async_job": True} if is_async else {}), **quota,
     }
@@ -490,9 +492,11 @@ def run_gpu_multifile_critic(
         **({"security_alerts": alerts} if alerts else {}),
     }
     quota = _review_quota_metrics(raw_b, resp)
+    sk_chg_lns = sum(int(s.get("changed_lines") or 0) for s in (skipped_files or []))
     resp["metrics"] = {
         "elapsed_s": elapsed_s, "gpu_elapsed_s": min(wall_gpu_s, elapsed_s), "slots_used": slots,
         "files_reviewed": len(risky_items), "files_skipped": len(skipped_files),
+        **({"skipped_changed_lines": sk_chg_lns} if skipped_files else {}),
         "raw_input_bytes": raw_b, "prompt_tokens": prompt_tok, "completion_tokens": comp_tok,
         "wave": wave, "tier": prof.tier, **({"async_job": True} if is_async else {}), **quota,
     }

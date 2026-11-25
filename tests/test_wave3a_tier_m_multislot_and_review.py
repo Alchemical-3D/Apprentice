@@ -1076,6 +1076,145 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
             self.assertNotIn("tier", slim_tk["results"][1])  # matches parent 'M' -> deduped!
             self.assertNotIn("model_id", slim_tk["results"][1])  # matches parent model_id -> deduped!
 
+    def test_wp01_to_wp04_foundational_efficiency_root_fixes(self) -> None:
+        """Exhaustive regression suite for Dossiers WP-01..WP-04: public-only complete outline_anchors, cross-file recall, 0-GPU mirror items, diff_blocks dedup & recall, compact skipped_files, universal wire envelope diet, and honest post-slim metrics."""
+        from apprentice.extractors import build_code_outline, extract_from_file
+        from apprentice.grounding import audit_task_term_recall, build_verbatim_hunks, slim_wire_dict, verify_grounded_items
+
+        # 1) WP-01b: build_code_outline public_only strips _private helpers & constants while keeping public def/class!
+        mod_f = self.root / "big_mod.py"
+        mod_f.write_text(
+            "_PRIV_RE = 1\n"
+            "def _internal_helper(x): return x\n"
+            "def public_entry(y): return _internal_helper(y)\n"
+            "class PublicEngine:\n    pass\n",
+            encoding="utf-8",
+        )
+        ol_full = build_code_outline(mod_f, repo_root=self.root, include_doc=False, public_only=False)
+        ol_pub = build_code_outline(mod_f, repo_root=self.root, include_doc=False, public_only=True)
+        self.assertTrue(any("_internal_helper" in x for x in ol_full["items"]))
+        self.assertFalse(any("_internal_helper" in x for x in ol_pub["items"]))
+        self.assertTrue(any("public_entry" in x for x in ol_pub["items"]))
+        self.assertTrue(any("PublicEngine" in x for x in ol_pub["items"]))
+
+        # 2) WP-01c: Cross-file Markdown casual mention no longer triggers false missed_task_terms when covered in sibling file, while uncovered code definitions STILL trigger!
+        bom_lns = ["| M3 Heat-Set | 4 |", "| O-Ring 9x2 | 2 | Seals air path |"]
+        ps_lns = ["Do not print PLA near the O-ring pocket."]
+        self.assertEqual(
+            audit_task_term_recall(
+                "Extract O-rings and M3 inserts",
+                [{"file": "BOM.md", "start_line": 1, "end_line": 2}],
+                indexed_files={"BOM.md": bom_lns, "Print_Settings.md": ps_lns},
+            ),
+            [],
+        )
+        # Uncovered code def in sibling file MUST still be caught!
+        c_def = ["def validate_token(t):", "    return bool(t)"]
+        c_call = ["ok = validate_token(x)"]
+        missed_def = audit_task_term_recall(
+            "Explain validate_token",
+            [{"file": "caller.py", "start_line": 1, "end_line": 1}],
+            indexed_files={"auth.py": c_def, "caller.py": c_call},
+        )
+        self.assertEqual(missed_def, [{"file": "auth.py", "term": "validate_token", "lines": ["L1"]}])
+
+        # 3) WP-01d: 0-GPU _extract_python literal_hits items use [literal_hit] tag so slim_wire_dict strips 100%-duplicate mirror items!
+        py_lit = self.root / "lit_mod.py"
+        py_lit.write_text("def alpha():\n    return 1\n\n# unique_magic_needle_xyz\n", encoding="utf-8")
+        ex_res = extract_from_file(py_lit, repo_root=self.root, task="alpha unique_magic_needle_xyz")
+        self.assertTrue(any("[literal_hit]" in x for x in ex_res["items"]))
+        slim_ex = slim_wire_dict({"status": "ok", "mode": "extract", "tier": "0-GPU", "provenance": "disk_verbatim", "file": "lit_mod.py", "blocks": ex_res["blocks"], "items": ex_res["items"]})
+        self.assertNotIn("items", slim_ex)
+
+        # 4) WP-02a & WP-02b: diff_blocks suppresses duplicate blocks, transfers labels, satisfies task-term recall (OV10b), preserves distant blocks (EXT-04), and slims diff_blocks on wire!
+        svc_f = self.root / "svc.py"
+        svc_f.write_text(
+            "def caller_top(x):\n    return compute_limit(x)\n\n"
+            + "".join(f"def pad_{i}(): return {i}\n" for i in range(40))
+            + "def compute_limit(n):\n    return n * 2\n",
+            encoding="utf-8",
+        )
+        v_diff = verify_grounded_items([
+            {"file": "svc.py", "start_line": 1, "end_line": 2, "quote": "def caller_top(x):", "finding": "top caller"},
+            {"file": "svc.py", "start_line": 44, "end_line": 45, "quote": "return n * 2", "finding": "removed guard in compute_limit"},
+        ], source_paths=[svc_f], repo_root=self.root)
+        dblocks = [{"file": "svc.py", "text": "# @@ -44,4 +44,2 @@\n44:  def compute_limit(n):\n-: -    if n <= 0: raise ValueError()\n45:      return n * 2", "truncated": False}]
+        hk = build_verbatim_hunks(v_diff, source_paths=[svc_f], repo_root=self.root, task="Check caller_top and compute_limit", diff_blocks=dblocks)
+        self.assertEqual(hk["coverage"], "complete")
+        self.assertEqual(hk["missed_task_terms"], [])
+        self.assertEqual(len(hk["blocks"]), 1)  # distant caller_top kept; duplicate L44-45 suppressed!
+        self.assertEqual(hk["blocks"][0]["start_line"], 1)
+        self.assertEqual(dblocks[0]["labels"], ["removed guard in compute_limit"])
+
+        # When ONLY diff_blocks covers the answer, slim_wire_dict drops empty blocks=[], redundant file & truncated=False, and tautological answer summary!
+        slim_diff = slim_wire_dict({
+            "status": "ok", "mode": "answer", "wave": "3A", "tier": "M", "model_id": "gemma-4-26b-a4b-it",
+            "provenance": "disk_verbatim", "coverage": "complete",
+            "summary": "Located 1 verified span(s) across 1 verbatim block(s) in svc.py (complete).",
+            "file": "svc.py", "blocks": [], "diff_blocks": dblocks,
+            "routed_from": "auto", "route_reason": "in:arch_c_git_diff",
+            "grounding": {"verified_count": 1, "flagged_count": 0, "verified_pct": 100.0, "verify_ms": 0.9},
+            "metrics": {"elapsed_s": 1.2, "gpu_elapsed_s": 1.1, "net_tokens_saved": 500},
+        })
+        self.assertNotIn("blocks", slim_diff)
+        self.assertNotIn("summary", slim_diff)
+        self.assertNotIn("coverage", slim_diff)
+        self.assertNotIn("provenance", slim_diff)
+        self.assertNotIn("routed_from", slim_diff)
+        self.assertNotIn("route_reason", slim_diff)
+        self.assertNotIn("file", slim_diff["diff_blocks"][0])
+        self.assertNotIn("truncated", slim_diff["diff_blocks"][0])
+        self.assertEqual(slim_diff["grounding"], {"verified_count": 1, "verified_pct": 100.0})
+
+        # Fallback/partial responses MUST keep fallback_from, route_reason, coverage='partial', and flagged grounding!
+        slim_fb = slim_wire_dict({
+            "status": "ok", "mode": "extract", "tier": "0-GPU", "coverage": "partial",
+            "routed_from": "auto", "fallback_from": "answer", "route_reason": "fallback_tier_s_chunk_cap",
+            "grounding": {"verified_count": 1, "flagged_count": 1, "verified_pct": 50.0, "verify_ms": 0.4},
+        })
+        self.assertEqual(slim_fb["coverage"], "partial")
+        self.assertEqual(slim_fb["route_reason"], "fallback_tier_s_chunk_cap")
+        self.assertEqual(slim_fb["grounding"]["flagged_count"], 1)
+
+        # 5) WP-02c: skipped_files compacts on wire to terse strings and caps to 5 samples when skipped_summary is present!
+        big_sk = [{"file": f"doc_{i:03d}.md", "reason": "non_code_diff:doc_only", "changed_lines": 2} for i in range(20)]
+        slim_rv = slim_wire_dict({
+            "status": "ok", "gpu_review": {
+                "status": "ok", "file": "z.py", "findings": [],
+                "skipped_files": big_sk, "skipped_files_more": 480,
+                "skipped_summary": {"non_code_diff:doc_only": 500},
+            },
+        })
+        self.assertEqual(len(slim_rv["gpu_review"]["skipped_files"]), 5)
+        self.assertEqual(slim_rv["gpu_review"]["skipped_files_more"], 495)
+        self.assertEqual(slim_rv["gpu_review"]["skipped_files"][0], "doc_000.md (doc_only, 2L)")
+
+        # 6) WP-03 tasks=[] sub-task envelope dedup: clean ok sub-tasks drop redundant status/metrics/grounding while preserving error sub-tasks!
+        slim_t = slim_wire_dict({
+            "status": "ok", "mode": "tasks", "wave": "3A", "tier": "M", "model_id": "m",
+            "results": [
+                {"status": "ok", "mode": "answer", "wave": "3A", "tier": "M", "model_id": "m", "file": "a.py", "blocks": [{"file": "a.py", "lines": "L1-L2", "text": "1: x"}], "grounding": {"verified_count": 1, "flagged_count": 0, "verified_pct": 100.0}, "metrics": {"elapsed_s": 1.0, "net_tokens_saved": 100}},
+                {"status": "ok", "mode": "extract", "wave": "3A", "tier": "0-GPU", "file": "b.py", "blocks": [{"file": "b.py", "lines": "L1-L2", "text": "1: y"}], "metrics": {"elapsed_s": 0.01, "net_tokens_saved": 50}},
+            ],
+            "grounding": {"verified_count": 2, "flagged_count": 0, "verified_pct": 100.0},
+            "metrics": {"elapsed_s": 1.1, "net_tokens_saved": 150},
+        })
+        self.assertNotIn("status", slim_t["results"][0])
+        self.assertNotIn("metrics", slim_t["results"][0])
+        self.assertNotIn("grounding", slim_t["results"][0])
+        self.assertEqual(slim_t["results"][1].get("tier"), "0-GPU")
+
+        # 7) Symmetric Markdown emphasis normalization inside +-3 line snap verification
+        md_f = self.root / "guide.md"
+        md_f.write_text("# Header\nIntro line\n| **Material** | ABS, ASA, or PC |\nFooter\n", encoding="utf-8")
+        v_md = verify_grounded_items(
+            [{"file": "guide.md", "start_line": 2, "end_line": 2, "quote": "| Material | ABS, ASA, or PC |", "finding": "materials"}],
+            source_paths=[md_f], repo_root=self.root,
+        )
+        self.assertEqual(v_md["verified_count"], 1)
+        self.assertEqual(v_md["items"][0]["start_line"], 3)
+        self.assertIn("SNAPPED_QUOTE:3-3", v_md["items"][0]["verify_note"])
+
 
 if __name__ == "__main__":
     unittest.main()

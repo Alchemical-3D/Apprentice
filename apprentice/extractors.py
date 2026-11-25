@@ -233,6 +233,7 @@ def _parse_outline_entries(
 def build_code_outline(
     path: Path, repo_root: Path | None = None, *, include_doc: bool = True,
     line_slice: tuple[int, int] | None = None, query: str = "", max_items: int = 80, max_file_bytes: int | None = None,
+    public_only: bool = False,
 ) -> dict[str, Any]:
     """Pure-Python (<5 ms, 0 GPU) full-file outline: pre-cap #L slicing, query filtering, and public-symbol priority."""
     rel = _rel_label(path, repo_root)
@@ -241,6 +242,8 @@ def build_code_outline(
     if line_slice is not None:
         sl, el = line_slice
         entries = [e for e in entries if e[1] >= sl and e[0] <= el]
+    if public_only:
+        entries = [e for e in entries if e[2] == 0]
     raw_cnt = len(entries)
     pub_tot = sum(1 for e in entries if e[2] == 0)
     priv_tot = sum(1 for e in entries if e[2] == 1)
@@ -424,7 +427,7 @@ def _extract_python(
             if lit_hits:
                 lit_txt = "\n".join(f"{n}: {redact_secrets(t[:180])}" for n, t in lit_hits)
                 blocks.append({"file": rel, "kind": "literal_hits", "name": ",".join(sorted(covered_m))[:60], "lines": f"L{lit_hits[0][0]}-L{lit_hits[-1][0]}", "text": lit_txt})
-                items.extend(redact_secrets(f"L{n}: {t[:140]}") for n, t in lit_hits)
+                items.extend(redact_secrets(f"L{n}: [literal_hit] {t[:140]}") for n, t in lit_hits)
 
     if not blocks and not items:
         items = [f"L{n_s}-{n_e}: [{k}] {nm}" for k, nm, n_s, n_e in nodes if k != "method" and not nm.startswith("_")]

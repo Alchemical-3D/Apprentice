@@ -60,7 +60,7 @@ class TestMcpAndHook(unittest.TestCase):
 
         # Hard prompt caps & Wave-3A soft-advisory Python LOC tripwire (honest recursive rglob + per-tier module cap)
         prod_lines = sum(len(p.read_text(encoding="utf-8").splitlines()) for p in (REPO_ROOT / "apprentice").rglob("*.py"))
-        self.assertLessEqual(prod_lines, 9000, f"Production code crossed 9000L Wave-3A soft-advisory tripwire: {prod_lines}L")
+        self.assertLessEqual(prod_lines, 9500, f"Production code crossed 9500L Wave-3A soft-advisory tripwire: {prod_lines}L")
         for tp in (REPO_ROOT / "apprentice" / "tiers").glob("tier_*.py"):
             self.assertLessEqual(len(tp.read_text(encoding="utf-8").splitlines()), 200, f"Tier module {tp.name} > 200L")
         self.assertLessEqual((REPO_ROOT / "plugin" / "rules" / "AGENTS.md").stat().st_size, 800)

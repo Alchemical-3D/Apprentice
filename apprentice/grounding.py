@@ -310,11 +310,22 @@ def verify_grounded_items(
         else:
             lo, hi = max(1, s_ln - 3), min(total, e_ln + 3)
             wide_text = _normalize_ws("\n".join(lines[lo - 1 : hi]))
-            if _quote_matches_in_order(red_quote, wide_text)[0] or _quote_matches_in_order(red_quote, wide_text, normalize_quotes=True)[0]:
-                anchor_frag = _normalize_ws(re.split(r"\.{3,}|…", q_clean)[0]).replace("'", '"')[:24]
+            is_md = canonical_rel.lower().endswith(".md")
+            if (
+                _quote_matches_in_order(red_quote, wide_text)[0]
+                or _quote_matches_in_order(red_quote, wide_text, normalize_quotes=True)[0]
+                or (is_md and _quote_matches_in_order(red_quote, wide_text, strip_md_bold=True)[0])
+            ):
+                anchor_frag = _normalize_ws(re.split(r"\.{3,}|…", q_clean)[0]).replace("'", '"')
+                if is_md:
+                    anchor_frag = re.sub(r"[*_`]+", "", anchor_frag)
+                anchor_frag = anchor_frag[:24]
                 snapped_s, snapped_e = s_ln, e_ln
                 for idx in range(lo, hi + 1):
-                    if anchor_frag and anchor_frag in _normalize_ws(lines[idx - 1]).replace("'", '"'):
+                    cand_ln = _normalize_ws(lines[idx - 1]).replace("'", '"')
+                    if is_md:
+                        cand_ln = re.sub(r"[*_`]+", "", cand_ln)
+                    if anchor_frag and anchor_frag in cand_ln:
                         snapped_s, snapped_e = idx, min(total, idx + (e_ln - s_ln))
                         break
                 entry["start_line"], entry["end_line"] = snapped_s, snapped_e
@@ -375,11 +386,11 @@ def merge_verified_spans(verified_items: list[Any], *, max_gap: int = 4) -> list
         seen_labels: set[str] = set()
         for it in grp_sorted:
             s_ln, e_ln = int(it["start_line"]), int(it["end_line"])
-            lbl = sanitize_untrusted_label(str(it.get("finding") or ""), max_chars=100)
+            lbl = sanitize_untrusted_label(str(it.get("finding") or ""), max_chars=80)
             lbl_key = lbl.lower()
             if cur is not None and s_ln <= int(cur["end_line"]) + gap + 1:
                 cur["end_line"] = max(int(cur["end_line"]), e_ln)
-                if lbl and lbl_key not in seen_labels and len(cur["labels"]) < 4:
+                if lbl and lbl_key not in seen_labels and len(cur["labels"]) < 3:
                     seen_labels.add(lbl_key)
                     cur["labels"].append(lbl)
                 cur["source_items"].append(it)
@@ -518,10 +529,11 @@ def audit_task_term_recall(
     *,
     indexed_files: dict[str, list[str]],
     allowed_ranges: dict[str, list[tuple[int, int]]] | None = None,
+    extra_covered: dict[str, set[int]] | None = None,
     max_df: int = 8,
     max_terms: int = 6,
 ) -> list[dict[str, Any]]:
-    """<0.5 ms deterministic check for explicit task technical terms on disk outside returned blocks."""
+    """<0.5 ms deterministic check for explicit task technical terms on disk outside returned blocks/diff_blocks."""
     if not task or not task.strip() or not indexed_files:
         return []
     terms = _extract_recall_terms(task, exclude_files=set(indexed_files.keys()))
@@ -535,6 +547,9 @@ def audit_task_term_recall(
         s_ln, e_ln = int(blk.get("start_line") or 0), int(blk.get("end_line") or 0)
         if rel and s_ln >= 1 and e_ln >= s_ln:
             covered.setdefault(rel, set()).update(range(s_ln, e_ln + 1))
+    for rel, extra_lns in (extra_covered or {}).items():
+        if rel and extra_lns:
+            covered.setdefault(rel, set()).update(extra_lns)
 
     norm_allowed: dict[str, list[tuple[int, int]]] = {}
     for k, rngs in (allowed_ranges or {}).items():
@@ -544,6 +559,7 @@ def audit_task_term_recall(
     missed: list[dict[str, Any]] = []
     for term in terms:
         pat = _term_pattern(term)
+        per_file_hits: list[tuple[str, list[str], list[int], list[int], list[int]]] = []
         for rel, lines in indexed_files.items():
             ranges = norm_allowed.get(rel.lower())
             if ranges:
@@ -565,14 +581,18 @@ def audit_task_term_recall(
             cov_set = covered.get(rel, set())
             cov_hits = [ln_no for ln_no in eff_hits if ln_no in cov_set]
             uncov_hits = [ln_no for ln_no in eff_hits if ln_no not in cov_set]
+            per_file_hits.append((rel, lines, eff_hits, cov_hits, uncov_hits))
+
+        # Check coverage across the full multi-file batch so a casual sibling-doc mention never false-alarms
+        covered_anywhere = any(cov_hits for _, _, _, cov_hits, _ in per_file_hits)
+        for rel, lines, eff_hits, cov_hits, uncov_hits in per_file_hits:
             if not uncov_hits:
                 continue
-
-            if not cov_hits:
-                # Rule 1: Complete miss — explicit task term exists on disk, 0 hits in returned blocks
+            if not covered_anywhere:
+                # Rule 1: Complete miss across all files — explicit task term exists on disk, 0 hits returned
                 report_lines = uncov_hits
             else:
-                # Rule 2: Already covered -> flag ONLY uncovered definitions (or call-sites when explicitly asked)
+                # Rule 2: Covered in returned blocks -> flag ONLY uncovered definitions (or call-sites when explicitly asked)
                 def_misses = [ln_no for ln_no in uncov_hits if _is_definition_line(lines[ln_no - 1], term)]
                 if def_misses:
                     report_lines = def_misses
@@ -614,6 +634,7 @@ def build_verbatim_hunks(
     task: str = "",
     virtual_sources: dict[str, list[str]] | None = None,
     allowed_ranges: dict[str, list[tuple[int, int]]] | None = None,
+    diff_blocks: list[dict[str, Any]] | None = None,
     max_gap: int = 4,
     max_ratio: float = 0.35,
     min_budget: int = 1500,
@@ -628,6 +649,25 @@ def build_verbatim_hunks(
     for cands in by_basename.values():
         for rel, lines in cands:
             indexed_files.setdefault(rel, lines)
+
+    # Index exact numbered lines already returned verbatim inside diff_blocks (fail-closed if truncated)
+    diff_covered_by_file: dict[str, set[int]] = {}
+    diff_entries_by_file: dict[str, list[tuple[set[int], dict[str, Any]]]] = {}
+    for db in diff_blocks or []:
+        if not isinstance(db, dict):
+            continue
+        db_f = str(db.get("file") or "").strip()
+        resolved_db = _resolve_indexed_entry(db_f, by_suffix, by_basename)
+        canon_f = resolved_db[0] if resolved_db is not None else db_f
+        db_lns: set[int] = set()
+        for ln in str(db.get("text") or "").splitlines():
+            if ":" in ln:
+                pfx = ln.split(":", 1)[0].strip()
+                if pfx.isdigit():
+                    db_lns.add(int(pfx))
+        if canon_f and db_lns:
+            diff_covered_by_file.setdefault(canon_f, set()).update(db_lns)
+            diff_entries_by_file.setdefault(canon_f, []).append((db_lns, db))
 
     eff_raw = int(raw_source_bytes)
     if eff_raw <= 0:
@@ -682,6 +722,20 @@ def build_verbatim_hunks(
             continue
         s_ln = max(1, min(len(lines), int(sp["start_line"])))
         e_ln = max(s_ln, min(len(lines), int(sp["end_line"])))
+        # Suppress duplicate verbatim block when 100% of its lines are already emitted verbatim inside a diff_block
+        if rel in diff_entries_by_file:
+            span_lns = set(range(s_ln, e_ln + 1))
+            matched_db = next((db for db_lns, db in diff_entries_by_file[rel] if span_lns.issubset(db_lns)), None)
+            if matched_db is not None:
+                existing_lbls = list(matched_db.get("labels") or [])
+                seen_l = {x.lower() for x in existing_lbls}
+                for lb in sp["labels"]:
+                    if lb and lb.lower() not in seen_l and len(existing_lbls) < 3:
+                        seen_l.add(lb.lower())
+                        existing_lbls.append(lb)
+                if existing_lbls:
+                    matched_db["labels"] = existing_lbls
+                continue
         numbered = [f"{ln_no}: {lines[ln_no - 1]}" for ln_no in range(s_ln, e_ln + 1)]
         txt = "\n".join(numbered)
         resolved_spans.append((sp, rel, s_ln, e_ln, numbered, txt, len(txt.encode("utf-8", errors="ignore"))))
@@ -732,10 +786,12 @@ def build_verbatim_hunks(
 
     blocks.sort(key=lambda b: (file_order.get(b["file"], 9999), b["file"], int(b["start_line"])))
 
-    # Check whether any flagged (unverified) items lie outside the delivered verbatim blocks
+    # Check whether any flagged (unverified) items lie outside the delivered verbatim blocks / diff_blocks
     covered_by_file: dict[str, set[int]] = {}
     for blk in blocks:
         covered_by_file.setdefault(blk["file"], set()).update(range(int(blk["start_line"]), int(blk["end_line"]) + 1))
+    for df_rel, df_lns in diff_covered_by_file.items():
+        covered_by_file.setdefault(df_rel, set()).update(df_lns)
 
     uncovered_flagged = 0
     for it in raw_items or []:
@@ -752,6 +808,7 @@ def build_verbatim_hunks(
 
     missed_terms = audit_task_term_recall(
         task, blocks, indexed_files=indexed_files, allowed_ranges=allowed_ranges,
+        extra_covered=diff_covered_by_file or None,
     ) if task and task.strip() else []
 
     partial_reasons: list[str] = []
@@ -1023,3 +1080,158 @@ def run_deterministic_review_checks(
         "json_errors": json_errors,
         "secret_hits": secret_hits,
     }
+
+
+_WIRE_KEEP_METRIC_KEYS = frozenset({"elapsed_s", "net_tokens_saved", "cached"})
+_MIRROR_ITEM_RE = re.compile(r"^(?:[^#]+#)?L\d+(?:-\d+)?: \[[^\]]+\] ")
+_WIRE_SKIPPED_SAMPLE_CAP = 5
+
+
+def _compact_skipped_entry(item: Any) -> Any:
+    """Format a skipped-file metadata dict as a concise wire string preserving path, reason, and line count."""
+    if not isinstance(item, dict):
+        return item
+    fname = str(item.get("file") or "")
+    reason = str(item.get("reason") or "skipped").removeprefix("non_code_diff:")
+    chg = int(item.get("changed_lines") or 0)
+    return f"{fname} ({reason}, {chg}L)" if chg > 0 else f"{fname} ({reason})"
+
+
+def slim_wire_dict(obj: Any) -> Any:
+    """Lossless MCP wire slimmer: removes boilerplate/tautologies while preserving all verbatim blocks, diffs, errors & fallbacks."""
+    if not isinstance(obj, dict):
+        return obj
+    out = dict(obj)
+    orig_prov = out.get("provenance")
+    is_clean_ok = out.get("status") == "ok"
+
+    if isinstance(out.get("metrics"), dict):
+        m = {k: v for k, v in out["metrics"].items() if k in _WIRE_KEEP_METRIC_KEYS}
+        if float(out["metrics"].get("gpu_elapsed_s") or 0.0) > 0.0:
+            m["gpu_elapsed_s"] = out["metrics"]["gpu_elapsed_s"]
+        out["metrics"] = m
+
+    if isinstance(out.get("grounding"), dict):
+        grd = out["grounding"]
+        flag_c = int(grd.get("flagged_count") or 0)
+        if out.get("tier") == "0-GPU" and orig_prov in {"disk_verbatim", "structural_ast"} and flag_c == 0:
+            out.pop("grounding", None)
+        elif flag_c == 0:
+            out["grounding"] = {k: v for k, v in grd.items() if k not in {"flagged_count", "verify_ms"}}
+
+    top_f = out.get("file")
+    if isinstance(out.get("blocks"), list) and out["blocks"]:
+        if isinstance(out.get("items"), list) and out["items"] and all(isinstance(x, str) and _MIRROR_ITEM_RE.match(x) for x in out["items"]):
+            out.pop("items", None)
+        slim_blocks = []
+        for b in out["blocks"]:
+            if not isinstance(b, dict):
+                slim_blocks.append(b)
+                continue
+            has_lines = bool(b.get("lines"))
+            slim_blocks.append({
+                k: v for k, v in b.items()
+                if not (top_f and k == "file" and v == top_f)
+                and not (has_lines and k in {"start_line", "end_line"})
+                and not (k == "truncated" and v is False)
+            })
+        out["blocks"] = slim_blocks
+
+    if isinstance(out.get("diff_blocks"), list) and out["diff_blocks"]:
+        slim_diffs = []
+        for db in out["diff_blocks"]:
+            if not isinstance(db, dict):
+                slim_diffs.append(db)
+                continue
+            slim_diffs.append({
+                k: v for k, v in db.items()
+                if not (top_f and k == "file" and v == top_f)
+                and not (k == "truncated" and v is False)
+            })
+        out["diff_blocks"] = slim_diffs
+        if out.get("blocks") == []:
+            out.pop("blocks", None)
+
+    if isinstance(out.get("slices"), list) and top_f:
+        out["slices"] = [{k: v for k, v in s.items() if not (k == "file" and v == top_f)} if isinstance(s, dict) else s for s in out["slices"]]
+
+    has_verbatim = bool(out.get("blocks") or out.get("diff_blocks") or out.get("slices"))
+    if is_clean_ok:
+        if out.get("mode") == "answer" and (out.get("blocks") or out.get("diff_blocks")):
+            out.pop("summary", None)
+        if out.get("coverage") == "complete":
+            out.pop("coverage", None)
+        if orig_prov == "disk_verbatim" and has_verbatim:
+            out.pop("provenance", None)
+        if "fallback_from" not in out:
+            out.pop("routed_from", None)
+            out.pop("route_reason", None)
+
+    gpu_rev_st = out["gpu_review"].get("status") if isinstance(out.get("gpu_review"), dict) else None
+    if isinstance(out.get("cpu_checks"), dict):
+        cc = dict(out["cpu_checks"])
+        if cc.get("ok") is True:
+            for empty_k in ("py_syntax_errors", "json_errors", "secret_hits"):
+                if cc.get(empty_k) == []:
+                    cc.pop(empty_k, None)
+        if gpu_rev_st in {"ok", "skipped"} and isinstance(cc.get("git_diff"), dict):
+            cc["git_diff"] = {k: v for k, v in cc["git_diff"].items() if k not in {"sections", "truncated"}}
+        out["cpu_checks"] = cc
+
+    if isinstance(out.get("gpu_review"), dict):
+        gr = dict(out["gpu_review"])
+        if gr.get("dropped_out_of_hunk") == 0:
+            gr.pop("dropped_out_of_hunk", None)
+        if (
+            gr.get("status") == "ok"
+            and isinstance(gr.get("file_results"), list)
+            and all(isinstance(fr, dict) and fr.get("status") == "ok" for fr in gr["file_results"])
+        ):
+            gr.pop("file_results", None)
+        if isinstance(gr.get("findings"), list):
+            slim_findings = []
+            for f in gr["findings"]:
+                if not isinstance(f, dict):
+                    slim_findings.append(f)
+                    continue
+                slim_findings.append({
+                    k: v for k, v in f.items()
+                    if not (k == "verified" and v is True)
+                    and not (k == "verify_note" and v in {"", "EXACT_ANCHOR_AND_QUOTE"})
+                })
+            gr["findings"] = slim_findings
+        if isinstance(gr.get("skipped_files"), list) and gr["skipped_files"]:
+            sk_raw = gr["skipped_files"]
+            if isinstance(gr.get("skipped_summary"), dict) and len(sk_raw) > _WIRE_SKIPPED_SAMPLE_CAP:
+                total_sk = len(sk_raw) + int(gr.get("skipped_files_more") or 0)
+                gr["skipped_files"] = [_compact_skipped_entry(x) for x in sk_raw[:_WIRE_SKIPPED_SAMPLE_CAP]]
+                gr["skipped_files_more"] = max(0, total_sk - _WIRE_SKIPPED_SAMPLE_CAP)
+            else:
+                gr["skipped_files"] = [_compact_skipped_entry(x) for x in sk_raw]
+        out["gpu_review"] = gr
+
+    if isinstance(out.get("results"), list):
+        parent_wave, parent_tier, parent_model = out.get("wave"), out.get("tier"), out.get("model_id")
+        is_tasks = out.get("mode") == "tasks"
+        slim_res = []
+        for it in out["results"]:
+            sub = slim_wire_dict(it)
+            if is_tasks and isinstance(sub, dict):
+                if parent_wave is not None and sub.get("wave") == parent_wave:
+                    sub.pop("wave", None)
+                if parent_tier is not None and sub.get("tier") == parent_tier:
+                    sub.pop("tier", None)
+                if parent_model is not None and sub.get("model_id") == parent_model:
+                    sub.pop("model_id", None)
+                if sub.get("status") == "ok":
+                    if is_clean_ok:
+                        sub.pop("status", None)
+                    sub.pop("metrics", None)
+                    sub_g = sub.get("grounding")
+                    if isinstance(sub_g, dict) and int(sub_g.get("flagged_count") or 0) == 0:
+                        sub.pop("grounding", None)
+            slim_res.append(sub)
+        out["results"] = slim_res
+    elif isinstance(out.get("results"), dict):
+        out["results"] = {k: slim_wire_dict(v) for k, v in out["results"].items()}
+    return out
