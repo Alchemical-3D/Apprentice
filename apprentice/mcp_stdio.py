@@ -32,8 +32,8 @@ _WIRE_KEEP_METRIC_KEYS = frozenset({"elapsed_s", "net_tokens_saved", "cached"})
 _MIRROR_ITEM_RE = re.compile(r"^(?:[^#]+#)?L\d+(?:-\d+)?: \[[^\]]+\] ")
 
 
-def get_tool_definitions(wave: str | int | None = None, tier: str = "0-GPU") -> list[dict[str, Any]]:
-    """Return dynamic wave-filtered MCP tool definitions."""
+def get_tool_definitions(wave: str | int | None = None, tier: str | None = None) -> list[dict[str, Any]]:
+    """Return dynamic wave-filtered MCP tool definitions (0-probe at startup; tier rules flow via inline contract)."""
     return active_tool_definitions(wave=wave, tier=tier)
 
 
@@ -80,8 +80,57 @@ def _slim_wire_dict(obj: Any) -> Any:
         out["blocks"] = slim_blocks
     if isinstance(out.get("slices"), list) and (top_f := out.get("file")):
         out["slices"] = [{k: v for k, v in s.items() if not (k == "file" and v == top_f)} if isinstance(s, dict) else s for s in out["slices"]]
+
+    gpu_rev_st = out["gpu_review"].get("status") if isinstance(out.get("gpu_review"), dict) else None
+    if isinstance(out.get("cpu_checks"), dict):
+        cc = dict(out["cpu_checks"])
+        if cc.get("ok") is True:
+            for empty_k in ("py_syntax_errors", "json_errors", "secret_hits"):
+                if cc.get(empty_k) == []:
+                    cc.pop(empty_k, None)
+        if gpu_rev_st in {"ok", "skipped"} and isinstance(cc.get("git_diff"), dict):
+            cc["git_diff"] = {k: v for k, v in cc["git_diff"].items() if k not in {"sections", "truncated"}}
+        out["cpu_checks"] = cc
+
+    if isinstance(out.get("gpu_review"), dict):
+        gr = dict(out["gpu_review"])
+        if gr.get("dropped_out_of_hunk") == 0:
+            gr.pop("dropped_out_of_hunk", None)
+        if (
+            gr.get("status") == "ok"
+            and isinstance(gr.get("file_results"), list)
+            and all(isinstance(fr, dict) and fr.get("status") == "ok" for fr in gr["file_results"])
+        ):
+            gr.pop("file_results", None)
+        if isinstance(gr.get("findings"), list):
+            slim_findings = []
+            for f in gr["findings"]:
+                if not isinstance(f, dict):
+                    slim_findings.append(f)
+                    continue
+                slim_findings.append({
+                    k: v for k, v in f.items()
+                    if not (k == "verified" and v is True)
+                    and not (k == "verify_note" and v in {"", "EXACT_ANCHOR_AND_QUOTE"})
+                })
+            gr["findings"] = slim_findings
+        out["gpu_review"] = gr
+
     if isinstance(out.get("results"), list):
-        out["results"] = [_slim_wire_dict(it) for it in out["results"]]
+        parent_wave, parent_tier, parent_model = out.get("wave"), out.get("tier"), out.get("model_id")
+        is_tasks = out.get("mode") == "tasks"
+        slim_res = []
+        for it in out["results"]:
+            sub = _slim_wire_dict(it)
+            if is_tasks and isinstance(sub, dict):
+                if parent_wave is not None and sub.get("wave") == parent_wave:
+                    sub.pop("wave", None)
+                if parent_tier is not None and sub.get("tier") == parent_tier:
+                    sub.pop("tier", None)
+                if parent_model is not None and sub.get("model_id") == parent_model:
+                    sub.pop("model_id", None)
+            slim_res.append(sub)
+        out["results"] = slim_res
     elif isinstance(out.get("results"), dict):
         out["results"] = {k: _slim_wire_dict(v) for k, v in out["results"].items()}
     return out

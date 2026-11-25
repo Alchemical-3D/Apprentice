@@ -30,7 +30,7 @@ from .safety import (
 __all__ = [
     "ContextChunk", "ExecutionPlan", "MAX_FILE_READ_BYTES",
     "build_execution_plan", "capture_git_diff", "compute_context_budgets",
-    "compute_effective_chunk_cap", "discover_changed_files", "discover_untracked_files",
+    "compute_effective_chunk_cap", "discover_changed_files", "discover_diff_manifest", "discover_untracked_files",
     "estimate_tokens", "format_diff_with_real_lines",
     "format_line_numbered_block", "split_structural_units",
 ]
@@ -223,6 +223,61 @@ def discover_changed_files(repo_root: Path, *, max_files: int = 64) -> list[Path
             out.append(p)
             if len(out) >= max_files:
                 break
+    return out
+
+
+def discover_diff_manifest(
+    repo_root: Path, *, paths: list[Path] | None = None,
+) -> list[dict[str, Any]]:
+    """Fast (<3 ms) NUL-safe `git diff -z --numstat --no-renames` manifest with line counts, binary & existence flags."""
+    if not (repo_root / ".git").exists():
+        return []
+    forbid = load_forbidden_segments(repo_root)
+    r_res = repo_root.resolve(strict=False)
+    path_args: list[str] = []
+    if paths:
+        rels: list[str] = []
+        for p in paths:
+            p_res = p.resolve(strict=False)
+            if is_path_within(p_res, r_res) and inspect_path_security(p_res, forbidden_segments=forbid) is None:
+                rels.append(p_res.relative_to(r_res).as_posix())
+        if not rels:
+            return []
+        path_args = ["--", *rels]
+    raw = ""
+    for git_args in (
+        ["diff", "HEAD", "-z", "--numstat", "--no-renames", *path_args],
+        ["diff", "--cached", "-z", "--numstat", "--no-renames", *path_args],
+        ["diff", "-z", "--numstat", "--no-renames", *path_args],
+    ):
+        try:
+            proc = subprocess.run(
+                ["git", "--no-optional-locks", "-C", str(repo_root), *git_args],
+                cwd=safe_subprocess_cwd(repo_root), capture_output=True, text=True, timeout=10, check=False,
+            )
+            if proc.returncode == 0 and proc.stdout:
+                raw = proc.stdout
+                break
+        except Exception:
+            continue
+    if not raw:
+        return []
+    out: list[dict[str, Any]] = []
+    for rec in raw.split("\0"):
+        if not rec or "\t" not in rec:
+            continue
+        parts = rec.split("\t", 2)
+        if len(parts) != 3:
+            continue
+        add_s, del_s, rel = parts[0].strip(), parts[1].strip(), parts[2].strip()
+        if not rel:
+            continue
+        cand = (repo_root / rel).resolve(strict=False)
+        if not is_path_within(cand, r_res) or inspect_path_security(cand, forbidden_segments=forbid) is not None:
+            continue
+        is_bin = (add_s == "-" or del_s == "-")
+        chg_lines = 0 if is_bin else ((int(add_s) if add_s.isdigit() else 0) + (int(del_s) if del_s.isdigit() else 0))
+        out.append({"file": rel, "path": cand, "changed_lines": chg_lines, "is_binary": is_bin, "exists": cand.is_file()})
     return out
 
 

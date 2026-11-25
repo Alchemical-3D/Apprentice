@@ -501,6 +501,581 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
         self.assertTrue(r.get("diff_blocks"))
         self.assertIn("if den == 0:", r["diff_blocks"][0]["text"])
 
+    def test_decision1_foundational_fixes_pr07_pr01_pr02_pr03(self) -> None:
+        """Decision 1 (1A-1D) multi-angle regression suite: PR-07 slot recovery/race, PR-01 fail-closed degraded, PR-02 schema/hook parity, PR-03 overlap & async priority."""
+        import time as _time
+        import apprentice.backends as backends
+
+        # --- 1A (PR-07): Stale effective_slots=1 + slot_stepdown_at=0.0 auto-heals, mismatched slots= sig never poisons, concurrent EMA+timeout stays thread-safe ---
+        p_m = _prof(tier="M", max_slots=2)
+        p_m.runtime_sig = "hw=test|slots=2|sslots=2"
+        # Poison disk cache directly with stale effective_slots=1 & slot_stepdown_at=0.0
+        backends._save_cached_profiles({
+            p_m.cache_key(): {
+                "backend": "lmstudio", "model_id": p_m.model_id, "context_length": 49152, "tier": "M",
+                "runtime_sig": p_m.runtime_sig, "pp_tok_s": 2600.0, "tg_tok_s": 88.0, "samples": 4,
+                "effective_slots": 1, "slot_stepdown_at": 0.0, "vram_regime": "full_vram",
+            }
+        })
+        # Stale in-memory effective_slots=1 with slot_stepdown_at=0.0 heals immediately in get_effective_slots()
+        p_stale = backends.ModelProfile(**{**p_m.__dict__, "effective_slots": 1, "slot_stepdown_at": 0.0})
+        self.assertEqual(backends.get_effective_slots(p_stale, deep=False), 2)
+        # Active timeout stepdown (<900s) IS still respected, and expires cleanly after 900s!
+        now_t = _time.time()
+        p_step = backends.ModelProfile(**{**p_m.__dict__, "effective_slots": 1, "slot_stepdown_at": now_t - 60.0})
+        self.assertEqual(backends.get_effective_slots(p_step, deep=False, now=now_t), 1)
+        self.assertEqual(backends.get_effective_slots(p_step, deep=False, now=now_t + 900.0), 2)
+        # Narrowed clone (max_slots=1 carrying old slots=2 runtime_sig) writes to slots=1 key, NEVER overwriting slots=2!
+        p_clone1 = backends.ModelProfile(**{**p_m.__dict__, "max_slots": 1, "effective_slots": 1})
+        backends._persist_profile(p_clone1)
+        cached_all = backends._load_cached_profiles()
+        self.assertIn(f"{p_m.base_cache_key()}|hw=test|slots=1|sslots=2", cached_all)
+        self.assertEqual(cached_all[p_m.cache_key()]["effective_slots"], 1)  # untouched by clone1
+        # discover_backend() heals stale effective_slots=1 on reload when vram_regime=full_vram & stepdown=0.0!
+        fake_probe = {"reachable": True, "loaded": [(p_m.model_id, 49152)], "meta": {p_m.model_id: {"kv_is_unified": True, "server_slots": 2}}, "api_url": p_m.api_url, "error": None}
+        with mock.patch("apprentice.backends._probe_single_endpoint", return_value=fake_probe), \
+             mock.patch("apprentice.backends._detect_hw_fingerprint", return_value="test"):
+            p_disc = backends.discover_backend()
+        self.assertEqual((p_disc.max_slots, p_disc.effective_slots, p_disc.vram_regime), (2, 2, "full_vram"))
+        # Concurrent 2-slot EMA + timeout race under _PROFILE_CACHE_LOCK never crashes or corrupts profiles.json
+        errs_race: list[Exception] = []
+        p_race = backends.ModelProfile(**{**p_m.__dict__})
+
+        def _w_ema():
+            try:
+                for _ in range(10):
+                    backends.update_profile_ema(p_race, prompt_tokens=6000, completion_tokens=150, elapsed_s=2.5, workers=2)
+            except Exception as exc:
+                errs_race.append(exc)
+
+        def _w_to():
+            try:
+                for _ in range(5):
+                    backends.record_profile_timeout(p_race, prompt_tokens=4000, elapsed_s=50.0, workers=2)
+            except Exception as exc:
+                errs_race.append(exc)
+
+        t1, t2 = threading.Thread(target=_w_ema), threading.Thread(target=_w_to)
+        t1.start(); t2.start(); t1.join(5.0); t2.join(5.0)
+        self.assertEqual(errs_race, [])
+        self.assertIsInstance(backends._load_cached_profiles(), dict)
+
+        # --- 1B (PR-01): Fail-closed default for ALL GPU ops under degraded_offload except explicit allow_degraded ---
+        for op, meta in capabilities.CAPABILITY_MATRIX.items():
+            if not meta["gpu"]:
+                continue
+            tier_t = "L" if ("L" in meta["tiers"] and "M" not in meta["tiers"]) else "M"
+            ok_d, _ = capabilities.check_allowed(op, tier=tier_t, wave=str(meta["min_wave"]), vram_regime="degraded_offload")
+            if op in {"read.auto", "runtime.calibrate"}:
+                self.assertTrue(ok_d, f"{op} should remain allow_degraded=True")
+            else:
+                self.assertFalse(ok_d, f"{op} MUST fail closed under degraded_offload!")
+
+        # --- 1C (PR-02 + hook.py#L463 + Wave-gated tools/list): Wave 3A schema complete, Wave 2 byte-parity, hook Second-Eyes includes focus='gpu' ---
+        w3a_defs = {d["name"]: d for d in mcp_stdio.get_tool_definitions("3A")}
+        tasks_item_props = w3a_defs["apprentice_read"]["inputSchema"]["properties"]["tasks"]["items"]["properties"]
+        self.assertIn("include_git_diff", tasks_item_props)
+        self.assertNotIn("1-file", w3a_defs["apprentice_review"]["description"])
+        self.assertNotIn("Wave-2", w3a_defs["apprentice_review"]["inputSchema"]["properties"]["files"]["description"])
+        # Wave 4 default get_tool_definitions("4") (tier=None) advertises map & deep without probing GPU!
+        w4_defs = {d["name"]: d for d in mcp_stdio.get_tool_definitions("4")}
+        self.assertIn("map", w4_defs["apprentice_read"]["inputSchema"]["properties"]["mode"]["enum"])
+        self.assertIn("deep", w4_defs["apprentice_read"]["inputSchema"]["properties"])
+        self.assertIn("deep", w4_defs["apprentice_review"]["inputSchema"]["properties"])
+        # Hook Second-Eyes message explicitly instructs focus='gpu'
+        tr_se = self.root / "tr_d1_se.jsonl"
+        sid_se = "SES-d1second"
+        set_session_control(sid_se, enabled=True)
+        tr_se.write_text(json.dumps({"step_index": 0, "type": "GENERIC", "content": json.dumps({"session_id": sid_se, "status": "ok", "enabled": True, "wave": "3A", "contract": {"gpu_calls": True}})}) + "\n", encoding="utf-8")
+        step_e = json.dumps({"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "edit_file", "args": {"Path": "/repo/apprentice/core.py"}}, {"name": "read_file", "args": {"Path": "/repo/skills/pre-commit-gate/SKILL.md"}}]}) + "\n"
+        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3A"}), mock.patch("apprentice.hook.discover_backend", return_value=p_m):
+            hook.evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_d1_se", "modelName": "gemini-4-neon-high", "initialNumSteps": 1, "transcriptPath": str(tr_se)}, now_override=3000.0)
+            with tr_se.open("a", encoding="utf-8") as fh:
+                fh.write(step_e)
+            h_se = hook.evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_d1_se", "modelName": "gemini-4-neon-high", "initialNumSteps": 2, "transcriptPath": str(tr_se)}, now_override=3010.0)
+        self.assertIn("focus='gpu'", h_se["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+        # --- 1D (PR-03 + core.py#L969): Mixed tasks=[] truly overlaps CPU & GPU, bills pure GPU time, and async tasks=[] uses priority=1 & 300s/180s async budgets ---
+        big_py = self.repo / "d1_big.py"
+        big_py.write_text("\n".join(f"def fn_{i}(x: int) -> int:\n    return x + {i}" for i in range(250)) + "\n", encoding="utf-8")
+        mgr = SprintManager()
+        seen_slot_args: list[dict] = []
+        orig_gpu_slot = mgr.gpu_slot
+
+        def _spy_slot(**kw):
+            seen_slot_args.append(dict(kw))
+            return orig_gpu_slot(**kw)
+
+        mgr.gpu_slot = _spy_slot  # type: ignore[method-assign]
+        orig_w0 = __import__("apprentice.core", fromlist=["_execute_wave0_read"])._execute_wave0_read
+
+        def _sleep_cpu(**kw):
+            _time.sleep(0.20)
+            return orig_w0(**kw)
+
+        def _sleep_chat(_prof, **_kw):
+            _time.sleep(0.20)
+            return {"content": json.dumps({"items": [{"file": "d1_big.py", "start_line": 1, "end_line": 2, "quote": "def fn_0(x: int) -> int:", "finding": "fn_0"}]}), "elapsed_s": 0.20, "prompt_tokens": 200, "completion_tokens": 30, "context_truncated_by_server": False}
+
+        clear_read_cache()
+        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3A"}), \
+             mock.patch("apprentice.core.discover_backend", return_value=p_m), \
+             mock.patch("apprentice.core.get_sprint_manager", return_value=mgr), \
+             mock.patch("apprentice.core._execute_wave0_read", side_effect=_sleep_cpu), \
+             mock.patch("apprentice.core.chat_completion", side_effect=_sleep_chat):
+            t0 = _time.perf_counter()
+            r_mix = run_read(repo=str(self.repo), tasks=[
+                {"task": "fn_0", "mode": "extract", "files": ["d1_big.py"]},
+                {"task": "Explain fn_0", "mode": "auto", "files": ["d1_big.py"]},
+            ])
+            wall_mix = _time.perf_counter() - t0
+            self.assertEqual(r_mix["status"], "ok")
+            # True overlap: 0.20s CPU || 0.20s GPU completes in < 0.34s (not ~0.40s serialized!) and gpu_elapsed_s ~0.20s!
+            self.assertLess(wall_mix, 0.34, f"CPU & GPU did not overlap: wall={wall_mix:.3f}s")
+            self.assertLess(float(r_mix["metrics"]["gpu_elapsed_s"]), 0.32)
+            # Sync tasks= used priority=0
+            self.assertEqual(seen_slot_args[-1]["priority"], 0)
+
+            # Async tasks= MUST use priority=1 and async timeout (>=150s, not 15-30s sync cap)!
+            clear_read_cache()
+            seen_slot_args.clear()
+            sub = run_read(repo=str(self.repo), async_job=True, tasks=[{"task": "Explain fn_0", "mode": "auto", "files": ["d1_big.py"]}])
+            col = run_runtime(action="collect", job_ids=[sub["job_id"]], wait_seconds=5.0)["results"][sub["job_id"]]
+            self.assertEqual(col["status"], "ok")
+            self.assertEqual(seen_slot_args[-1]["priority"], 1)
+            self.assertGreaterEqual(float(seen_slot_args[-1]["timeout_s"]), 150.0)
+
+    def test_decision2_pr04_pre_diff_manifest_lockfiles_deleted_70docs_and_caps(self) -> None:
+        """Decision 2 (PR-04 Option B + Option A observability): pre-diff numstat skips 600KB lockfiles/docs/binaries/deleted/70+ docs, enforces pure code caps & single diff spawn."""
+        from apprentice.validators import classify_path_diff_skip
+
+        # 1) Single-source-of-truth path triage check
+        self.assertEqual(classify_path_diff_skip("README.md"), "doc_only")
+        self.assertEqual(classify_path_diff_skip("package-lock.json"), "lockfile_or_generated")
+        self.assertEqual(classify_path_diff_skip("uv.lock"), "lockfile_or_generated")
+        self.assertEqual(classify_path_diff_skip("assets/diagram.svg"), "lockfile_or_generated")
+        self.assertEqual(classify_path_diff_skip("dist/app.min.js"), "lockfile_or_generated")
+        self.assertIsNone(classify_path_diff_skip("config/settings.json"))  # regular JSON config stays eligible!
+        self.assertIsNone(classify_path_diff_skip("app/service.py"))
+
+        # 2A) Diverse non-code PR (<=20 skipped -> verbatim skipped_files with zero extra cap keys): 600KB lockfile + 180KB doc + spaced doc + deleted .py + binary .png + comment-only .py + .env + z_bug.py
+        grepo = self.root / "pr04_nightmare"
+        grepo.mkdir()
+        _git(grepo, "init")
+        (grepo / "package-lock.json").write_text('{"lock": 1}\n', encoding="utf-8")
+        (grepo / "big_doc.md").write_text("# Old\n", encoding="utf-8")
+        (grepo / "my spaced doc.md").write_text("# Spaced\n", encoding="utf-8")
+        (grepo / "old_deleted.py").write_text("def gone():\n    return 1\n", encoding="utf-8")
+        (grepo / "icon.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + b"\x00" * 32)
+        (grepo / "cmt_only.py").write_text("def clean(x):\n    return x\n", encoding="utf-8")
+        (grepo / "z_bug.py").write_text("def divide(a: float, b: float) -> float:\n    if b == 0:\n        return 0.0\n    return a / b\n", encoding="utf-8")
+        _git(grepo, "add", "-A")
+        _git(grepo, "commit", "-m", "init")
+
+        (grepo / "package-lock.json").write_text('{"entries": [\n' + ('  "pkg_entry_1234567890abcdef1234567890abcdef",\n' * 13000) + '  "end"\n]}\n', encoding="utf-8")
+        (grepo / "big_doc.md").write_text("# Updated\n" + ("Documentation line 1234567890abcdefghij.\n" * 4500), encoding="utf-8")
+        (grepo / "my spaced doc.md").write_text("# Spaced updated\nAdded line.\n", encoding="utf-8")
+        (grepo / "old_deleted.py").unlink()
+        (grepo / "icon.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + b"\xff" * 64)
+        (grepo / "cmt_only.py").write_text("# harmless comment\ndef clean(x):\n    return x\n", encoding="utf-8")
+        (grepo / ".env").write_text("API_SECRET=topsecret\n", encoding="utf-8")
+        (grepo / "z_bug.py").write_text("def divide(a: float, b: float) -> float:\n    return a / b\n", encoding="utf-8")
+
+        pm = _prof(tier="M", max_slots=2)
+        ps = _prof(tier="S", ctx=8192, max_slots=1)
+        mgr = SprintManager()
+        cap_calls: list[list[str]] = []
+        orig_cap = __import__("apprentice.core", fromlist=["capture_git_diff"]).capture_git_diff
+
+        def _spy_cap(repo_r, **kw):
+            cap_calls.append([p.name for p in (kw.get("paths") or [])])
+            return orig_cap(repo_r, **kw)
+
+        def _fake_chat(_prof, **kw):
+            return {
+                "content": json.dumps({"items": [{"start_line": 2, "end_line": 2, "quote": "return a / b", "finding": "ZeroDivisionError: removed b == 0 guard", "severity": "error"}]}),
+                "elapsed_s": 0.05, "prompt_tokens": 120, "completion_tokens": 35, "context_truncated_by_server": False,
+            }
+
+        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3A"}), \
+             mock.patch("apprentice.core.capture_git_diff", side_effect=_spy_cap), \
+             mock.patch("apprentice.core.discover_backend", return_value=pm), \
+             mock.patch("apprentice.core.chat_completion", side_effect=_fake_chat), \
+             mock.patch("apprentice.core.get_sprint_manager", return_value=mgr):
+            rv = run_review(repo=str(grepo), focus="gpu")
+        # Only 1 capture_git_diff call strictly on [cmt_only.py, z_bug.py] — zero lockfiles/docs/binaries/deleted/.env!
+        self.assertEqual(len(cap_calls), 1)
+        self.assertEqual(sorted(cap_calls[0]), ["cmt_only.py", "z_bug.py"])
+        self.assertEqual((rv["status"], rv["all_passed"]), ("ok", False))
+        self.assertEqual(rv["gpu_review"]["file"], "z_bug.py")
+        self.assertEqual(len(rv["gpu_review"]["findings"]), 1)
+        self.assertNotIn("skipped_files_more", rv["gpu_review"])  # <=20 skipped -> zero extra keys!
+        self.assertNotIn("skipped_summary", rv["gpu_review"])
+        sk_by_f = {s["file"]: s for s in rv["gpu_review"]["skipped_files"]}
+        self.assertEqual(sk_by_f["package-lock.json"]["reason"], "non_code_diff:lockfile_or_generated")
+        self.assertGreater(sk_by_f["package-lock.json"]["changed_lines"], 10000)
+        self.assertEqual(sk_by_f["my spaced doc.md"]["reason"], "non_code_diff:doc_only")
+        self.assertEqual(sk_by_f["old_deleted.py"]["reason"], "deleted_file")
+        self.assertEqual(sk_by_f["icon.png"]["reason"], "non_code_diff:binary")
+        self.assertEqual(sk_by_f["cmt_only.py"]["reason"], "non_code_diff:comment_only")
+        self.assertNotIn(".env", sk_by_f)  # secret file never leaked!
+        self.assertIn("z_bug.py", rv["cpu_checks"]["git_diff"]["files"])
+
+        # 2B) >64-file & >20-skip cap test: add 70 modified docs so z_bug.py sits past discover_changed_files 64-file cap and skipped_files caps cleanly at 20 + skipped_files_more + skipped_summary!
+        for i in range(70):
+            (grepo / f"doc_{i:02d}.md").write_text(f"# Doc {i}\n", encoding="utf-8")
+        _git(grepo, "add", *[f"doc_{i:02d}.md" for i in range(70)])
+        _git(grepo, "commit", "-m", "add 70 docs")
+        for i in range(70):
+            (grepo / f"doc_{i:02d}.md").write_text(f"# Doc {i}\nUpdated.\n", encoding="utf-8")
+        cap_calls.clear()
+        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3A"}), \
+             mock.patch("apprentice.core.capture_git_diff", side_effect=_spy_cap), \
+             mock.patch("apprentice.core.discover_backend", return_value=pm), \
+             mock.patch("apprentice.core.chat_completion", side_effect=_fake_chat), \
+             mock.patch("apprentice.core.get_sprint_manager", return_value=mgr):
+            rv_70 = run_review(repo=str(grepo), focus="gpu")
+        self.assertEqual(len(cap_calls), 1)
+        self.assertEqual(sorted(cap_calls[0]), ["cmt_only.py", "z_bug.py"])
+        self.assertEqual(rv_70["gpu_review"]["file"], "z_bug.py")
+        self.assertEqual(len(rv_70["gpu_review"]["skipped_files"]), 20)
+        self.assertEqual(rv_70["gpu_review"]["skipped_files_more"], 56)
+        self.assertEqual(rv_70["metrics"]["files_skipped"], 76)
+        self.assertEqual(rv_70["gpu_review"]["skipped_summary"], {
+            "non_code_diff:doc_only": 72,
+            "non_code_diff:binary": 1,
+            "deleted_file": 1,
+            "non_code_diff:lockfile_or_generated": 1,
+            "non_code_diff:comment_only": 1,
+        })
+        # Also verify all-skipped >20 docs caps cleanly on the wire with 0 diff captures & 0 GPU probes!
+        cap_calls.clear()
+        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3A"}), \
+             mock.patch("apprentice.core.capture_git_diff", side_effect=_spy_cap), \
+             mock.patch("apprentice.core.discover_backend") as m_disc:
+            rv_all70 = run_review(repo=str(grepo), files=[f"doc_{i:02d}.md" for i in range(30)], focus="gpu")
+        self.assertEqual((rv_all70["status"], rv_all70["gpu_review"]["status"]), ("ok", "skipped"))
+        self.assertEqual(len(rv_all70["gpu_review"]["skipped_files"]), 20)
+        self.assertEqual(rv_all70["gpu_review"]["skipped_files_more"], 10)
+        self.assertEqual(rv_all70["gpu_review"]["skipped_summary"], {"non_code_diff:doc_only": 30})
+        self.assertEqual(len(cap_calls), 0)
+        m_disc.assert_not_called()
+
+        # 3) Tier S with explicit ["z_bug.py", "big_doc.md"] -> only 1 risky code file (wants_multifile=False) -> PASSES Tier S 1-file critic!
+        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3A"}), \
+             mock.patch("apprentice.core.discover_backend", return_value=ps), \
+             mock.patch("apprentice.core.chat_completion", side_effect=_fake_chat), \
+             mock.patch("apprentice.core.get_sprint_manager", return_value=mgr):
+            rv_s = run_review(repo=str(grepo), files=["z_bug.py", "big_doc.md"], focus="gpu")
+        self.assertEqual((rv_s["status"], rv_s["tier"], len(rv_s["gpu_review"]["findings"])), ("ok", "S", 1))
+
+        # 4) Pure 165KB code diff STILL blocked fail-closed by Tier M 160KB ceiling (0 LLM calls)!
+        big_code = grepo / "huge_code.py"
+        big_code.write_text("X = 0\n", encoding="utf-8")
+        _git(grepo, "add", "huge_code.py")
+        _git(grepo, "commit", "-m", "add huge_code")
+        big_code.write_text("".join(f"def fn_{i:04d}(x: int) -> int:\n    return x + {i}\n" for i in range(3600)), encoding="utf-8")
+        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3A"}), \
+             mock.patch("apprentice.core.discover_backend", return_value=pm), \
+             mock.patch("apprentice.core.chat_completion") as m_chat, \
+             mock.patch("apprentice.core.get_sprint_manager", return_value=mgr):
+            rv_cap = run_review(repo=str(grepo), files=["huge_code.py"], focus="gpu")
+        self.assertEqual((rv_cap["status"], rv_cap["tier_diff_cap"]), ("handoff_to_cloud", 163_840))
+        self.assertGreater(rv_cap["diff_bytes"], 163_840)
+        m_chat.assert_not_called()
+
+        # 5) All-non-code mega PR (600KB lockfile + 180KB doc) -> skipped with 0 capture_git_diff body spawns & 0 GPU probes!
+        cap_calls.clear()
+        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3A"}), \
+             mock.patch("apprentice.core.capture_git_diff", side_effect=_spy_cap), \
+             mock.patch("apprentice.core.discover_backend") as m_disc:
+            rv_nc = run_review(repo=str(grepo), files=["package-lock.json", "big_doc.md"], focus="gpu")
+        self.assertEqual((rv_nc["status"], rv_nc["gpu_review"]["status"]), ("ok", "skipped"))
+        self.assertEqual(len(cap_calls), 0)
+        m_disc.assert_not_called()
+
+    def test_decision3_pr05_pure_cpu_tasks_telemetry_isolation_and_guards(self) -> None:
+        """Decision 3 (PR-05 Option A + PR-05b/c/d): pure 0-GPU tasks bypass backend probes, emit 1 telemetry event (no 2x count), isolate CPU faults, and preserve GPU fail-closed."""
+        from apprentice.sprint import summarize_goal_metrics
+
+        log_f = self.repo / "build.log"
+        log_f.write_text("INFO start\nERROR failed to connect to socket 1234\nWARN retry\n" * 200, encoding="utf-8")
+        pm = _prof(tier="M", max_slots=2)
+        ps = _prof(tier="S", ctx=8192, max_slots=1)
+        mgr = SprintManager()
+
+        # 1) Pure 0-GPU tasks (extract + outline + sieve + auto<=4KB slice): 0 backend probes, tier='0-GPU', works offline/Tier S, sync & async, EXACTLY 1 telemetry event!
+        pure_tasks = [
+            {"task": "ALPHA_CONST", "mode": "extract", "files": ["alpha.py"]},
+            {"task": "", "mode": "outline", "files": ["beta.py"]},
+            {"task": "ERROR", "mode": "sieve", "files": ["build.log"]},
+            {"task": "TINY_VAL", "mode": "auto", "files": ["tiny.py"]},
+        ]
+        clear_read_cache()
+        m_before = summarize_goal_metrics()
+        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3A"}), \
+             mock.patch("apprentice.core.discover_backend") as m_disc, \
+             mock.patch("apprentice.core.get_sprint_manager", return_value=mgr):
+            r_cpu = run_read(repo=str(self.repo), tasks=pure_tasks)
+        m_after = summarize_goal_metrics()
+        m_disc.assert_not_called()
+        self.assertEqual((r_cpu["status"], r_cpu["tier"], r_cpu["model_id"]), ("ok", "0-GPU", "0-gpu-python"))
+        self.assertEqual((r_cpu["task_count"], r_cpu["ok_count"], r_cpu["metrics"]["slots_used"]), (4, 4, 0))
+        self.assertEqual(r_cpu["metrics"]["gpu_elapsed_s"], 0.0)
+        self.assertEqual([x["mode"] for x in r_cpu["results"]], ["extract", "outline", "sieve", "slice"])
+        # PR-05b: Exactly +1 telemetry call (NOT 5 = 4 sub-tasks + 1 batch!)
+        self.assertEqual(m_after["calls"] - m_before["calls"], 1)
+
+        # Pure 0-GPU async_job=True also makes 0 backend probes and registers instant 0-GPU job!
+        clear_read_cache()
+        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3A"}), \
+             mock.patch("apprentice.core.discover_backend") as m_disc, \
+             mock.patch("apprentice.core.get_sprint_manager", return_value=mgr):
+            sub_cpu = run_read(repo=str(self.repo), async_job=True, tasks=pure_tasks[:2])
+            col_cpu = run_runtime(action="collect", job_ids=[sub_cpu["job_id"]], wait_seconds=5.0)["results"][sub_cpu["job_id"]]
+        m_disc.assert_not_called()
+        self.assertEqual((sub_cpu["status"], sub_cpu["tier"]), ("submitted", "0-GPU"))
+        self.assertEqual((col_cpu["status"], col_cpu["tier"], col_cpu["ok_count"]), ("ok", "0-GPU", 2))
+
+        # 2) Zero V2.6 GPU-avoidance: mixed [0-GPU tiny.py, >=4KB semantic auto alpha.py] STILL probes & fails closed on offline/Tier S/degraded!
+        mixed_tasks = [
+            {"task": "TINY_VAL", "mode": "auto", "files": ["tiny.py"]},
+            {"task": "Explain alpha_entry", "mode": "auto", "files": ["alpha.py"]},
+        ]
+        for bad_prof in (
+            _prof(tier="0-GPU", state="OFFLINE", max_slots=0),
+            ps,
+            _prof(tier="M", vram_regime="degraded_offload"),
+        ):
+            with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3A"}), \
+                 mock.patch("apprentice.core.discover_backend", return_value=bad_prof) as m_disc, \
+                 mock.patch("apprentice.core.chat_completion") as m_chat:
+                r_bad = run_read(repo=str(self.repo), tasks=mixed_tasks)
+            m_disc.assert_called_once()
+            m_chat.assert_not_called()
+            self.assertEqual(r_bad["status"], "handoff_to_cloud")
+
+        # 3) PR-05b (mixed batch = 1 telemetry event) + PR-05c (1 CPU sub-task crash isolates cleanly -> status='partial', preserving sibling CPU & GPU results!)
+        clear_read_cache()
+        orig_w0 = __import__("apprentice.core", fromlist=["_execute_wave0_read"])._execute_wave0_read
+
+        def _flaky_w0(**kw):
+            if kw["eff_mode"] == "outline":
+                raise OSError("simulated mid-batch file vanish")
+            return orig_w0(**kw)
+
+        def _ok_chat(_prof, **_kw):
+            return {"content": json.dumps({"items": [{"start_line": 422, "end_line": 423, "quote": "def alpha_entry(v: int) -> int:", "finding": "alpha"}]}), "finish_reason": "stop", "prompt_tokens": 400, "completion_tokens": 40, "elapsed_s": 0.05, "context_truncated_by_server": False}
+
+        m_b2 = summarize_goal_metrics()
+        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3A"}), \
+             mock.patch("apprentice.core.discover_backend", return_value=pm), \
+             mock.patch("apprentice.core._execute_wave0_read", side_effect=_flaky_w0), \
+             mock.patch("apprentice.core.chat_completion", side_effect=_ok_chat), \
+             mock.patch("apprentice.core.get_sprint_manager", return_value=mgr):
+            r_part = run_read(repo=str(self.repo), tasks=[
+                {"task": "", "mode": "outline", "files": ["beta.py"]},
+                {"task": "TINY_VAL", "mode": "auto", "files": ["tiny.py"]},
+                {"task": "Explain alpha_entry", "mode": "auto", "files": ["alpha.py"]},
+            ])
+        m_a2 = summarize_goal_metrics()
+        self.assertEqual((r_part["status"], r_part["ok_count"], r_part["failed_count"]), ("partial", 2, 1))
+        self.assertEqual(r_part["results"][0]["status"], "error")
+        self.assertIn("simulated mid-batch file vanish", r_part["results"][0]["error"])
+        self.assertEqual(r_part["results"][1]["status"], "ok")
+        self.assertEqual(r_part["results"][2]["status"], "ok")
+        self.assertEqual(m_a2["calls"] - m_b2["calls"], 1)  # Still exactly 1 telemetry event!
+
+        # 4) PR-05d: Unimplemented GPU mode ('map') under Wave 4 returns wave_disabled and NEVER leaks into 0-GPU extract!
+        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "4"}):
+            r_map = run_read(repo=str(self.repo), tasks=[{"task": "map", "mode": "map", "files": ["alpha.py"]}])
+        self.assertEqual(r_map["status"], "wave_disabled")
+
+    def test_decision4_pr06_git_diff_pin_truncation_and_scheduler_fixes(self) -> None:
+        """Decision 4 (PR-06 Option A + PR-06a/b + SCH-01/02): diff chunk pinned on large files, fail-closed >160KB diff, 1-file review Slot-2 concurrency, & req_workers."""
+        import time as _time
+        from apprentice.core import _prefilter_chunks_for_targets
+        from apprentice.planner import ContextChunk
+
+        # 1) PR-06a: _prefilter_chunks_for_targets prunes untouched middle chunks AND ALWAYS pins (git diff) chunk even when `def` is in Chunk 0!
+        chs = [
+            ContextChunk(1, 4, "=== FILE: big.py (lines 1-600) ===\n10: def caller_fn(x):\n11:     return helper(x)", 3000, 9000, ["big.py#L1-L600"]),
+            ContextChunk(2, 4, "=== FILE: big.py (lines 601-1200) ===\n700: def unrelated_pad():\n701:     return 0", 3000, 9000, ["big.py#L601-L1200"]),
+            ContextChunk(3, 4, "=== FILE: big.py (lines 1201-1800) ===\n1400: def other_pad():\n1401:     return 1", 3000, 9000, ["big.py#L1201-L1800"]),
+            ContextChunk(4, 4, "=== FILE: big.py (git diff) ===\n# @@ -1795,4 +1795,2 @@\n-: -    if x == 0:\n1796:     return 100 / x", 300, 900, ["big.py#L1795-L1796"]),
+        ]
+        kept, pf = _prefilter_chunks_for_targets(chs, "Check if the git diff affects caller_fn", ["big.py"])
+        self.assertEqual(pf, 2)
+        self.assertEqual(len(kept), 2)
+        self.assertIn("def caller_fn", kept[0].text)
+        self.assertIn("(git diff) ===", kept[1].text)
+
+        # 2) PR-06b: >160KB git diff on read(include_git_diff=True) fails closed handoff_to_cloud (0 LLM calls)!
+        grepo = self.root / "d4_repo"
+        grepo.mkdir()
+        _git(grepo, "init")
+        big_f = grepo / "giant.py"
+        big_f.write_text("X = 0\n", encoding="utf-8")
+        bug_f = grepo / "calc.py"
+        bug_f.write_text("def div(a, b):\n    if b == 0:\n        return 0\n    return a / b\n", encoding="utf-8")
+        _git(grepo, "add", "-A")
+        _git(grepo, "commit", "-m", "init")
+        big_f.write_text("".join(f"def fn_{i:04d}(x: int) -> int:\n    return x + {i}\n" for i in range(4000)), encoding="utf-8")
+        bug_f.write_text("def div(a, b):\n    return a / b\n", encoding="utf-8")
+
+        pm = _prof(tier="M", max_slots=2)
+        mgr = SprintManager()
+        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3A"}), \
+             mock.patch("apprentice.core.discover_backend", return_value=pm), \
+             mock.patch("apprentice.core.chat_completion") as m_chat, \
+             mock.patch("apprentice.core.get_sprint_manager", return_value=mgr):
+            r_trunc = run_read(task="What changed in giant.py?", mode="auto", files=["giant.py"], repo=str(grepo), include_git_diff=True)
+        self.assertEqual((r_trunc["status"], r_trunc["capability"], r_trunc["tier_diff_cap"]), ("handoff_to_cloud", "read.git_diff", 163_840))
+        m_chat.assert_not_called()
+
+        # 3) SCH-01: 1-file review(focus='gpu') on Wave 3A Tier M runs concurrently on Slot 2 while Slot 1 is held busy!
+        ok_hold, _ = mgr.acquire_gpu_batch(priority=0, is_deep=False, timeout_s=2.0, slots=1, max_slots=2)
+        self.assertTrue(ok_hold)
+        seen_active_in_rev: list[int] = []
+
+        def _rev_chat(_prof, **_kw):
+            seen_active_in_rev.append(mgr.active_slots())
+            return {"content": json.dumps({"items": [{"start_line": 2, "end_line": 2, "quote": "return a / b", "finding": "ZeroDivisionError", "severity": "error"}]}), "elapsed_s": 0.05, "prompt_tokens": 120, "completion_tokens": 35, "context_truncated_by_server": False}
+
+        try:
+            with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3A"}), \
+                 mock.patch("apprentice.core.discover_backend", return_value=pm), \
+                 mock.patch("apprentice.core.chat_completion", side_effect=_rev_chat), \
+                 mock.patch("apprentice.core.get_sprint_manager", return_value=mgr):
+                t0 = _time.perf_counter()
+                rv_conc = run_review(repo=str(grepo), files=["calc.py"], focus="gpu")
+                dt_rev = _time.perf_counter() - t0
+        finally:
+            mgr.release_gpu_batch(slots=1, is_deep=False)
+        self.assertEqual((rv_conc["status"], len(rv_conc["gpu_review"]["findings"])), ("ok", 1))
+        self.assertEqual(seen_active_in_rev, [2])  # Proves Slot 2 ran concurrently with held Slot 1!
+        self.assertLess(dt_rev, 2.0)
+
+        # 4) SCH-02: 1 multi-chunk GPU sub-task inside tasks=[] passes workers=2 (not workers=1!) & respects post-wait deadline!
+        svc_f = grepo / "svc_big.py"
+        svc_f.write_text(
+            "def top_caller(v: int) -> int:\n    return bot_target(v)\n"
+            + "".join(f"def pad_{i:04d}(x: int) -> int:\n    return x * {i} + {i + 1}\n" for i in range(1350))
+            + "def bot_target(v: int) -> int:\n    return v + 1\n",
+            encoding="utf-8",
+        )
+        _git(grepo, "add", "svc_big.py")
+        _git(grepo, "commit", "-m", "add svc_big")
+        seen_workers: list[int] = []
+
+        def _wk_chat(_prof, *, workers: int = 1, **_kw):
+            seen_workers.append(workers)
+            return {"content": json.dumps({"items": [{"start_line": 1, "end_line": 2, "quote": "def top_caller(v: int) -> int:", "finding": "caller"}]}), "elapsed_s": 0.05, "prompt_tokens": 800, "completion_tokens": 35, "context_truncated_by_server": False}
+
+        clear_read_cache()
+        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3A"}), \
+             mock.patch("apprentice.core.discover_backend", return_value=pm), \
+             mock.patch("apprentice.core.chat_completion", side_effect=_wk_chat), \
+             mock.patch("apprentice.core.get_sprint_manager", return_value=mgr):
+            r_tk = run_read(repo=str(grepo), tasks=[{"task": "Summarize architecture across all sections", "mode": "answer", "files": ["svc_big.py"]}])
+        self.assertEqual(r_tk["status"], "ok")
+        self.assertTrue(len(seen_workers) >= 2 and all(w == 2 for w in seen_workers), f"Expected workers=2 on 2-chunk single task, got {seen_workers}")
+
+    def test_qe01_review_and_tasks_wire_quota_efficiency_and_fallback_preservation(self) -> None:
+        """QE-01 exhaustive regression suite: strips redundant git_diff.sections & MCP boilerplate on ok/skipped reviews, preserves ALL fallback/partial/error diagnostics, and dedups tasks envelopes."""
+        grepo = self.root / "qe01_repo"
+        grepo.mkdir()
+        _git(grepo, "init")
+        (grepo / "a.py").write_text("def div(a, b):\n    if b == 0:\n        return 0\n    return a / b\n", encoding="utf-8")
+        (grepo / "b.py").write_text("def auth(r):\n    if r == 'admin':\n        return True\n    return False\n", encoding="utf-8")
+        (grepo / "cmt.py").write_text("def noop(x):\n    return x\n", encoding="utf-8")
+        _git(grepo, "add", "-A")
+        _git(grepo, "commit", "-m", "init")
+        (grepo / "a.py").write_text("def div(a, b):\n    return a / b\n", encoding="utf-8")
+        (grepo / "b.py").write_text("def auth(r):\n    if r != 'admin':\n        return True\n    return False\n", encoding="utf-8")
+        (grepo / "cmt.py").write_text("# comment only\ndef noop(x):\n    return x\n", encoding="utf-8")
+
+        pm = _prof(tier="M", max_slots=2)
+        mgr = SprintManager()
+
+        def _ok_chat(_prof, *, user_prompt: str, **_kw):
+            if "a.py" in user_prompt:
+                return {"content": json.dumps({"items": [{"start_line": 2, "end_line": 2, "quote": "-    if b == 0:", "finding": "Removed zero check", "severity": "error"}]}), "elapsed_s": 0.05, "prompt_tokens": 100, "completion_tokens": 30, "context_truncated_by_server": False}
+            return {"content": json.dumps({"items": [{"start_line": 2, "end_line": 2, "quote": "if r != 'admin':", "finding": "Inverted auth check", "severity": "error"}]}), "elapsed_s": 0.05, "prompt_tokens": 100, "completion_tokens": 30, "context_truncated_by_server": False}
+
+        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3A"}), \
+             mock.patch("apprentice.core.get_sprint_manager", return_value=mgr):
+            # 1) Multi-file ok: cpu_checks.git_diff strips sections at root; MCP wire drops all-ok file_results, empty cpu error arrays, dropped_out_of_hunk=0, routine verify_note, while KEEPING EXACT_DIFF_REMOVED_QUOTE!
+            with mock.patch("apprentice.core.discover_backend", return_value=pm), \
+                 mock.patch("apprentice.core.chat_completion", side_effect=_ok_chat):
+                rv_ok = run_review(repo=str(grepo), files=["a.py", "b.py"], focus="gpu")
+            self.assertEqual(rv_ok["status"], "ok")
+            self.assertNotIn("sections", rv_ok["cpu_checks"]["git_diff"])
+            self.assertEqual(rv_ok["cpu_checks"]["git_diff"]["files"], ["a.py", "b.py"])
+            self.assertIn("file_results", rv_ok["gpu_review"])  # Python API keeps file_results
+            slim_ok = mcp_stdio._slim_wire_dict(rv_ok)
+            self.assertNotIn("sections", slim_ok["cpu_checks"]["git_diff"])
+            self.assertNotIn("py_syntax_errors", slim_ok["cpu_checks"])
+            self.assertNotIn("file_results", slim_ok["gpu_review"])
+            self.assertNotIn("dropped_out_of_hunk", slim_ok["gpu_review"])
+            by_f = {f["file"]: f for f in slim_ok["gpu_review"]["findings"]}
+            self.assertNotIn("verified", by_f["b.py"])
+            self.assertNotIn("verify_note", by_f["b.py"])  # routine EXACT_ANCHOR_AND_QUOTE slimmed
+            self.assertEqual(by_f["a.py"].get("verify_note"), "EXACT_DIFF_REMOVED_QUOTE")  # non-routine preserved!
+
+            # 2) All-skipped comment-only review(focus='gpu') strips sections too!
+            rv_skip = run_review(repo=str(grepo), files=["cmt.py"], focus="gpu")
+            self.assertEqual((rv_skip["status"], rv_skip["gpu_review"]["status"]), ("ok", "skipped"))
+            self.assertNotIn("sections", rv_skip["cpu_checks"]["git_diff"])
+
+            # 3) Partial multi-file failure (a.py ok, b.py RuntimeError): MUST NOT mutate shared cpu_checks -> keeps sections AND keeps file_results on wire!
+            def _partial_chat(_prof, *, user_prompt: str, **_kw):
+                if "b.py" in user_prompt:
+                    raise RuntimeError("simulated backend error on b.py")
+                return _ok_chat(_prof, user_prompt=user_prompt)
+
+            with mock.patch("apprentice.core.discover_backend", return_value=pm), \
+                 mock.patch("apprentice.core.chat_completion", side_effect=_partial_chat):
+                rv_part = run_review(repo=str(grepo), files=["a.py", "b.py"], focus="gpu")
+            self.assertEqual(rv_part["status"], "partial")
+            self.assertTrue(rv_part["cpu_checks"]["git_diff"].get("sections"))
+            slim_part = mcp_stdio._slim_wire_dict(rv_part)
+            self.assertTrue(slim_part["cpu_checks"]["git_diff"].get("sections"))
+            self.assertTrue(slim_part["gpu_review"].get("file_results"))
+
+            # 4) Offline handoff_to_cloud & focus='' 0-GPU review BOTH preserve full git_diff.sections!
+            with mock.patch("apprentice.core.discover_backend", return_value=_prof(tier="0-GPU", state="OFFLINE", max_slots=0)):
+                rv_off = run_review(repo=str(grepo), files=["a.py"], focus="gpu")
+            self.assertEqual(rv_off["status"], "handoff_to_cloud")
+            self.assertTrue(mcp_stdio._slim_wire_dict(rv_off)["cpu_checks"]["git_diff"].get("sections"))
+            rv_0gpu = run_review(repo=str(grepo), files=["a.py"], focus="")
+            self.assertTrue(mcp_stdio._slim_wire_dict(rv_0gpu)["cpu_checks"]["git_diff"].get("sections"))
+
+            # 5) cpu_checks.ok == False (syntax error in a.py) -> py_syntax_errors MUST survive _slim_wire_dict even when gpu_review succeeds!
+            (grepo / "a.py").write_text("def div(a, b)\n    return a / b\n", encoding="utf-8")
+            with mock.patch("apprentice.core.discover_backend", return_value=pm), \
+                 mock.patch("apprentice.core.chat_completion", side_effect=_ok_chat):
+                rv_syn = run_review(repo=str(grepo), files=["a.py"], focus="gpu")
+            slim_syn = mcp_stdio._slim_wire_dict(rv_syn)
+            self.assertFalse(slim_syn["cpu_checks"]["ok"])
+            self.assertEqual(len(slim_syn["cpu_checks"]["py_syntax_errors"]), 1)
+            self.assertNotIn("sections", slim_syn["cpu_checks"]["git_diff"])
+
+            # 6) tasks=[] wire envelope dedup: strips matching wave/tier/model_id, preserves divergent sub-task tier ('0-GPU' inside Tier M batch)!
+            clear_read_cache()
+            with mock.patch("apprentice.core.discover_backend", return_value=pm), \
+                 mock.patch("apprentice.core.chat_completion", return_value={"content": json.dumps({"items": [{"start_line": 422, "end_line": 423, "quote": "def alpha_entry(v: int) -> int:", "finding": "alpha"}]}), "elapsed_s": 0.05, "prompt_tokens": 200, "completion_tokens": 30, "context_truncated_by_server": False}):
+                r_tk = run_read(repo=str(self.repo), tasks=[
+                    {"task": "TINY_VAL", "mode": "auto", "files": ["tiny.py"]},
+                    {"task": "Explain alpha_entry", "mode": "auto", "files": ["alpha.py"]},
+                ])
+            slim_tk = mcp_stdio._slim_wire_dict(r_tk)
+            self.assertNotIn("wave", slim_tk["results"][0])
+            self.assertEqual(slim_tk["results"][0].get("tier"), "0-GPU")  # divergent tier preserved!
+            self.assertNotIn("wave", slim_tk["results"][1])
+            self.assertNotIn("tier", slim_tk["results"][1])  # matches parent 'M' -> deduped!
+            self.assertNotIn("model_id", slim_tk["results"][1])  # matches parent model_id -> deduped!
+
 
 if __name__ == "__main__":
     unittest.main()

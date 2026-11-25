@@ -113,17 +113,26 @@ def evaluate_vram_regime(profile: ModelProfile) -> str:
     return profile.vram_regime
 
 
-def get_effective_slots(profile: ModelProfile, *, deep: bool = False, now: float | None = None) -> int:
-    """Return active slot count (1 for deep or degraded_offload; auto-recovers after 15 min)."""
-    if deep or profile.vram_regime == "degraded_offload":
+def _reconcile_effective_slots(profile: ModelProfile, *, now: float | None = None) -> int:
+    """Derive/reconcile effective_slots strictly from (max_slots, vram_regime, active slot_stepdown_at)."""
+    if profile.vram_regime == "degraded_offload":
+        profile.effective_slots = 1
         return 1
     ts = now if now is not None else time.time()
     eff = profile.effective_slots if profile.effective_slots > 0 else profile.max_slots
-    if eff < profile.max_slots and profile.slot_stepdown_at > 0 and (ts - profile.slot_stepdown_at) >= 900.0:
-        profile.effective_slots = profile.max_slots
+    if profile.slot_stepdown_at > 0.0 and (ts - profile.slot_stepdown_at) < 900.0:
+        profile.effective_slots = max(1, min(profile.max_slots, eff))
+    else:
         profile.slot_stepdown_at = 0.0
-        eff = profile.max_slots
-    return max(1, min(profile.max_slots, eff))
+        profile.effective_slots = profile.max_slots
+    return profile.effective_slots
+
+
+def get_effective_slots(profile: ModelProfile, *, deep: bool = False, now: float | None = None) -> int:
+    """Return active slot count (1 for deep or degraded_offload; auto-recovers stale or expired stepdowns)."""
+    if deep or profile.vram_regime == "degraded_offload":
+        return 1
+    return max(1, _reconcile_effective_slots(profile, now=now))
 
 
 def resolve_cache_dir() -> Path:
@@ -521,10 +530,11 @@ def discover_backend(
         if prof.timeout_ceiling_at > 0.0 and (time.time() - prof.timeout_ceiling_at) >= 900.0:
             prof.timeout_ceiling, prof.timeout_ceiling_at, prof.safe_chunk_tokens = 0, 0.0, 0
         prof.fast_streak, prof.slot_stepdown_at = int(cached.get("fast_streak") or 0), float(cached.get("slot_stepdown_at") or 0.0)
-        if cached.get("effective_slots"):
-            prof.effective_slots = max(1, min(prof.max_slots, int(cached["effective_slots"])))
         if cached.get("vram_regime") in {"full_vram", "degraded_offload"}:
             prof.vram_regime = str(cached["vram_regime"])
+        if cached.get("effective_slots"):
+            prof.effective_slots = max(1, min(prof.max_slots, int(cached["effective_slots"])))
+        _reconcile_effective_slots(prof)
         evaluate_vram_regime(prof)
     if prof.samples < DEGRADED_MIN_SAMPLES and bool(sel_meta.get("partial_vram_offload")):
         prof.vram_regime = "degraded_offload"
@@ -532,15 +542,21 @@ def discover_backend(
     return prof
 
 
-_PROFILE_CACHE_LOCK = threading.Lock()
+_PROFILE_CACHE_LOCK = threading.RLock()
+_SIG_SLOTS_RE = re.compile(r"(^|\|)slots=\d+(?=$|\|)")
 
 
-def _persist_profile(profile: ModelProfile) -> None:
+def _persist_profile(profile: ModelProfile, *, now: float | None = None) -> None:
     with _PROFILE_CACHE_LOCK:
+        _reconcile_effective_slots(profile, now=now)
+        write_sig = profile.runtime_sig
+        if write_sig and _SIG_SLOTS_RE.search(write_sig):
+            write_sig = _SIG_SLOTS_RE.sub(rf"\1slots={profile.max_slots}", write_sig, count=1)
+        write_key = f"{profile.base_cache_key()}|{write_sig}" if write_sig else profile.base_cache_key()
         all_cached = _load_cached_profiles()
-        all_cached[profile.cache_key()] = {
+        all_cached[write_key] = {
             "backend": profile.backend, "model_id": profile.model_id, "context_length": profile.context_length,
-            "tier": profile.tier, "runtime_sig": profile.runtime_sig, "bytes_per_token": profile.bytes_per_token,
+            "tier": profile.tier, "runtime_sig": write_sig, "bytes_per_token": profile.bytes_per_token,
             "pp_tok_s": profile.pp_tok_s, "tg_tok_s": profile.tg_tok_s, "is_thinking_model": profile.is_thinking_model,
             "samples": profile.samples, "safe_chunk_tokens": profile.safe_chunk_tokens,
             "timeout_ceiling": profile.timeout_ceiling, "timeout_ceiling_at": profile.timeout_ceiling_at,
@@ -583,9 +599,22 @@ def update_profile_ema(
     saw_thinking: bool = False, workers: int = 1, deep: bool = False,
     obs_pp_direct: float | None = None, obs_tg_direct: float | None = None, now: float | None = None,
 ) -> ModelProfile:
-    """Streamlined VRAM-resident EMA calibration + passive degraded-offload speed guard."""
+    """Streamlined VRAM-resident EMA calibration + passive degraded-offload speed guard (thread-safe)."""
     if elapsed_s <= 0.1:
         return profile
+    with _PROFILE_CACHE_LOCK:
+        return _update_profile_ema_locked(
+            profile, prompt_tokens=prompt_tokens, completion_tokens=completion_tokens, elapsed_s=elapsed_s,
+            saw_thinking=saw_thinking, workers=workers, deep=deep, obs_pp_direct=obs_pp_direct,
+            obs_tg_direct=obs_tg_direct, now=now,
+        )
+
+
+def _update_profile_ema_locked(
+    profile: ModelProfile, *, prompt_tokens: int, completion_tokens: int, elapsed_s: float,
+    saw_thinking: bool = False, workers: int = 1, deep: bool = False,
+    obs_pp_direct: float | None = None, obs_tg_direct: float | None = None, now: float | None = None,
+) -> ModelProfile:
     ts = now if now is not None else time.time()
     if saw_thinking:
         profile.is_thinking_model = True
@@ -602,7 +631,7 @@ def update_profile_ema(
                 ceil = 12000.0 if (obs_pp_direct and obs_pp_direct > 0) else min(12000.0, max(250.0, profile.pp_tok_s * 2.5))
                 profile.pp_tok_s = round(0.70 * profile.pp_tok_s + 0.30 * min(ceil, raw_pp), 1)
         evaluate_vram_regime(profile)
-        _persist_profile(profile)
+        _persist_profile(profile, now=ts)
         return profile
 
     if obs_tg_direct and obs_tg_direct > 0:
@@ -662,14 +691,21 @@ def update_profile_ema(
                 profile.safe_chunk_tokens = 0 if grown >= default_cap else max(2048, min(in_budget, grown))
 
     evaluate_vram_regime(profile)
-    _persist_profile(profile)
+    _persist_profile(profile, now=ts)
     return profile
 
 
 def record_profile_timeout(
     profile: ModelProfile, *, prompt_tokens: int, elapsed_s: float = 60.0, workers: int = 1, now: float | None = None,
 ) -> ModelProfile:
-    """Staged timeout backoff: compares multi-slot chunks against 2-Law cap & steps down slots gradually."""
+    """Staged timeout backoff: compares multi-slot chunks against 2-Law cap & steps down slots gradually (thread-safe)."""
+    with _PROFILE_CACHE_LOCK:
+        return _record_profile_timeout_locked(profile, prompt_tokens=prompt_tokens, elapsed_s=elapsed_s, workers=workers, now=now)
+
+
+def _record_profile_timeout_locked(
+    profile: ModelProfile, *, prompt_tokens: int, elapsed_s: float = 60.0, workers: int = 1, now: float | None = None,
+) -> ModelProfile:
     ts = now if now is not None else time.time()
     profile.fast_streak = 0
     _in_budget, default_1s = _std_chunk_bounds(profile, workers=1)
@@ -689,7 +725,7 @@ def record_profile_timeout(
             profile.effective_slots = max(1, min(profile.max_slots, cur_eff) - 1)
             profile.slot_stepdown_at = ts
             if is_small_contention:
-                _persist_profile(profile)
+                _persist_profile(profile, now=ts)
                 return profile
 
     ceil_tok = max(2048, int(prompt_tokens * 0.85))
@@ -697,7 +733,7 @@ def record_profile_timeout(
     profile.timeout_ceiling_at = ts
     implied_25s = max(2048, int(prompt_tokens * slot_div * (25.0 / max(30.0, elapsed_s))))
     profile.safe_chunk_tokens = max(2048, min(profile.timeout_ceiling, int(cur_1s * 0.50), implied_25s))
-    _persist_profile(profile)
+    _persist_profile(profile, now=ts)
     return profile
 
 

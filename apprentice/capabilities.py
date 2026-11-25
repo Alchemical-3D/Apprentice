@@ -39,8 +39,8 @@ CAPABILITY_MATRIX: dict[str, dict[str, Any]] = {
     "runtime.control":     {"min_wave": "0",  "tiers": ALL_TIERS,         "gpu": False},
     # Wave 1 — All GPU Tiers (S/M/L): Single-File Architecture C Span-Locator Read
     "read.answer":         {"min_wave": "1",  "tiers": GPU_TIERS,         "gpu": True},
-    "read.auto":           {"min_wave": "1",  "tiers": GPU_TIERS,         "gpu": True},
-    "runtime.calibrate":   {"min_wave": "1",  "tiers": GPU_TIERS,         "gpu": True},
+    "read.auto":           {"min_wave": "1",  "tiers": GPU_TIERS,         "gpu": True, "allow_degraded": True},
+    "runtime.calibrate":   {"min_wave": "1",  "tiers": GPU_TIERS,         "gpu": True, "allow_degraded": True},
     # Wave 2 — Tier S Specialization, Async Hiding, Lifecycle & Tight 1-File Diff
     "read.async":          {"min_wave": "2",  "tiers": GPU_TIERS,         "gpu": True},
     "review.gpu_1file":    {"min_wave": "2",  "tiers": GPU_TIERS,         "gpu": True},
@@ -59,7 +59,10 @@ CAPABILITY_MATRIX: dict[str, dict[str, Any]] = {
     "deep":                {"min_wave": "4",  "tiers": LARGE_ONLY_TIERS,  "gpu": True},
 }
 
-_DEGRADED_BLOCKED_OPS = frozenset({"read.answer", "read.async", "read.tasks", "review.gpu_1file", "review.gpu", "draft.bounded", "draft.large", "deep"})
+# Fail-closed default: every GPU capability blocks under degraded_offload unless explicitly opted in via allow_degraded=True.
+_DEGRADED_BLOCKED_OPS = frozenset(
+    op for op, meta in CAPABILITY_MATRIX.items() if meta["gpu"] and not meta.get("allow_degraded", False)
+)
 MIN_READ_FLOOR_BYTES = 4096
 
 
@@ -114,7 +117,7 @@ def check_allowed(
             "status": "handoff_to_cloud", "capability": op, "active_wave": cur_wave, "tier": norm_tier, "allowed_tiers": allowed,
             "reason": f"Capability '{op}' requires Tier {'/'.join(allowed)} (active: {norm_tier}); handle natively on cloud.",
         }
-    if spec["gpu"] and vram_regime == "degraded_offload" and op in _DEGRADED_BLOCKED_OPS:
+    if spec["gpu"] and vram_regime == "degraded_offload" and not spec.get("allow_degraded", False):
         return False, {
             "status": "handoff_to_cloud", "capability": op, "active_wave": cur_wave, "tier": norm_tier, "vram_regime": "degraded_offload",
             "reason": "Local backend in degraded CPU-offload regime; use Wave 0 0-GPU tools or handle natively on cloud.",
@@ -122,12 +125,12 @@ def check_allowed(
     return True, None
 
 
-def active_read_modes(wave: int | str | None = None, tier: str = "0-GPU") -> list[str]:
+def active_read_modes(wave: int | str | None = None, tier: str | None = "0-GPU") -> list[str]:
     cur = get_active_wave() if wave is None else normalize_wave(wave)
     modes = ["outline", "extract", "sieve", "slice"]
     if is_wave_enabled("1", wave=cur):
         modes = ["auto", "answer", *modes]
-    if is_wave_enabled("4", wave=cur) and normalize_tier(tier) == "L":
+    if is_wave_enabled("4", wave=cur) and (tier is None or normalize_tier(tier) == "L"):
         modes.append("map")
     return modes
 
@@ -142,27 +145,32 @@ def active_runtime_actions(wave: int | str | None = None) -> list[str]:
     return actions
 
 
-def active_tool_definitions(wave: int | str | None = None, tier: str = "0-GPU") -> list[dict[str, Any]]:
+def active_tool_definitions(wave: int | str | None = None, tier: str | None = None) -> list[dict[str, Any]]:
     """Build wave-filtered MCP tool schemas (<= 4 tools, <= 26 params; tier specifics flow via inline contract)."""
-    cur, norm = (get_active_wave() if wave is None else normalize_wave(wave)), normalize_tier(tier)
+    cur = get_active_wave() if wave is None else normalize_wave(wave)
+    norm = None if tier is None else normalize_tier(tier)
     r_modes, rt_actions = active_read_modes(cur, norm), active_runtime_actions(cur)
     has_w1, has_w2 = is_wave_enabled("1", wave=cur), is_wave_enabled("2", wave=cur)
     has_w3a, has_w3b = is_wave_enabled("3A", wave=cur), is_wave_enabled("3B", wave=cur)
-    has_w4_l = is_wave_enabled("4", wave=cur) and get_tier_profile(norm).allow_deep
+    has_w4_l = is_wave_enabled("4", wave=cur) and (norm is None or get_tier_profile(norm).allow_deep)
 
-    rd_mode_desc = (
-        "extract (default; 1-call verbatim blocks, do NOT pair with outline), outline (AST/heading map >=4KB), sieve (logs >=4KB), slice (#L ranges)."
-        if not has_w1
-        else (
+    if not has_w1:
+        rd_mode_desc = "extract (default; 1-call verbatim blocks, do NOT pair with outline), outline (AST/heading map >=4KB), sieve (logs >=4KB), slice (#L ranges)."
+    elif not has_w3a:
+        rd_mode_desc = (
             "auto (default; <=4KB/#L->slice, .log->sieve, empty task->outline, >=4KB 1-file->grounded GPU answer w/ 0-GPU fallback), "
-            "answer (1-file GPU), extract (0-GPU multi-file/fast), outline (0-GPU module/architecture map), sieve, slice"
+            "answer (1-file GPU), extract (0-GPU multi-file/fast), outline (0-GPU module/architecture map), sieve, slice."
+        )
+    else:
+        rd_mode_desc = (
+            "auto (default; <=4KB/#L->slice, .log->sieve, empty->outline, >=4KB/diff->GPU w/ 0-GPU fallback), "
+            "answer (GPU), extract, outline, sieve, slice"
             + (", map." if has_w4_l else ".")
         )
-    )
     rd_files_desc = (
         "1 path for auto/answer (GPU), or 1+ paths for 0-GPU extract/outline/sieve/slice (`path#Lstart-Lend` supported)."
         if (has_w1 and not has_w3a)
-        else "One or more paths / `path#Lstart-Lend` slices (batch multiple files in 1 call)."
+        else "Paths or `path#Lstart-Lend` slices (batch in 1 call)."
     )
     rd_props: dict[str, Any] = {
         "task": {"type": "string", "description": "ALL targets/keywords in ONE string (OR-matched in 1 call: symbols, BOM/table terms, keys, or TBD/CONFLICT markers)."},
@@ -173,9 +181,29 @@ def active_tool_definitions(wave: int | str | None = None, tier: str = "0-GPU") 
     if has_w3a:
         rd_props["include_git_diff"] = {"type": "boolean", "default": False}
     if has_w2:
-        rd_props["async_job"] = {"type": "boolean", "default": False, "description": "Overlap 1-slot async read with other work before runtime(action='collect'); NEVER solo async+collect."}
+        rd_props["async_job"] = {
+            "type": "boolean", "default": False,
+            "description": (
+                "Overlap 1-slot async read with other work before runtime(action='collect'); NEVER solo async+collect."
+                if not has_w3a
+                else "Background GPU read/tasks; overlap before runtime(action='collect'), never solo async+collect."
+            ),
+        }
     if has_w3a:
-        rd_props["tasks"] = {"type": "array", "description": "Parallel sub-tasks (`<=max_slots` sync).", "items": {"type": "object", "properties": {"task": {"type": "string"}, "mode": {"type": "string", "enum": r_modes}, "files": {"type": "array", "items": {"type": "string"}}, "repo": {"type": "string"}}}}
+        rd_props["tasks"] = {
+            "type": "array",
+            "description": "Parallel sub-tasks (tier limits via runtime on).",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "task": {"type": "string"},
+                    "mode": {"type": "string", "enum": r_modes},
+                    "files": {"type": "array", "items": {"type": "string"}},
+                    "repo": {"type": "string"},
+                    "include_git_diff": {"type": "boolean"},
+                },
+            },
+        }
     if has_w4_l:
         rd_props["deep"] = {"type": "boolean", "default": False}
 
@@ -185,7 +213,7 @@ def active_tool_definitions(wave: int | str | None = None, tier: str = "0-GPU") 
         else (
             "0-GPU deterministic extractor + 1-file grounded local GPU span-locator reader (uniform >=4KB floor; auto falls back to 0-GPU offline)."
             if not has_w3a
-            else "0-GPU deterministic extractor + multi-file grounded local GPU span-locator reader."
+            else "0-GPU deterministic extractor + grounded local GPU span-locator reader."
         )
     )
     tools: list[dict[str, Any]] = [{
@@ -215,17 +243,31 @@ def active_tool_definitions(wave: int | str | None = None, tier: str = "0-GPU") 
         else (
             "'' (AST+secrets+diff), 'tests[:a.py b.py]', 'validators[:a,b]', or 'gpu' (1-file code diff critic; S<=80L/8KB, M<=160KB, L<=320KB)."
             if not has_w3a
-            else "'' (AST+secrets+diff), 'tests[:a.py b.py]', 'validators[:a,b]', or 'gpu' (diff critic)."
+            else "'' (AST+secrets+diff), 'tests[:a.py b.py]', 'validators[:a,b]', or 'gpu' (code diff critic; non-code auto-skips)."
         )
     )
     rv_props: dict[str, Any] = {
         "repo": {"type": "string", "description": "Absolute path to repository root (never '.')."},
-        "files": {"type": "array", "items": {"type": "string"}, "description": "Optional paths (pass 1 file for Wave-2 focus='gpu'; defaults to git-changed files for CPU checks)."},
+        "files": {
+            "type": "array", "items": {"type": "string"},
+            "description": (
+                "Optional paths (pass 1 file for Wave-2 focus='gpu'; defaults to git-changed files for CPU checks)."
+                if not has_w3a
+                else "Optional paths (defaults to git-changed files)."
+            ),
+        },
         "include_git_diff": {"type": "boolean", "default": True, "description": "Include git diff (pass False if only syntax/secrets/tests needed)."},
         "focus": {"type": "string", "default": "", "description": rv_focus_desc},
     }
     if has_w2:
-        rv_props["async_job"] = {"type": "boolean", "default": False, "description": "Run CPU checks/tests/validators (0 GPU slots) or 1-file GPU critic in background; collect via runtime(action='collect')."}
+        rv_props["async_job"] = {
+            "type": "boolean", "default": False,
+            "description": (
+                "Run CPU checks/tests/validators (0 GPU slots) or 1-file GPU critic in background; collect via runtime(action='collect')."
+                if not has_w3a
+                else "Run CPU checks/tests/validators (0 GPU slots) or GPU critic in background; collect via runtime(action='collect')."
+            ),
+        }
     if has_w4_l:
         rv_props["deep"] = {"type": "boolean", "default": False}
     tools.append({
@@ -233,7 +275,11 @@ def active_tool_definitions(wave: int | str | None = None, tier: str = "0-GPU") 
         "description": (
             "0-GPU checks (<250ms AST, secrets, real-line diff), distilled unittest/pytest (focus='tests'), or user-owned validators (focus='validators:<name>')."
             if not has_w2
-            else "0-GPU checks/tests/validators (0-GPU async supported) + opt-in 1-file code diff GPU critic (focus='gpu')."
+            else (
+                "0-GPU checks/tests/validators (0-GPU async supported) + opt-in 1-file code diff GPU critic (focus='gpu')."
+                if not has_w3a
+                else "0-GPU checks/tests/validators (0-GPU async) + opt-in code diff GPU critic (focus='gpu')."
+            )
         ),
         "inputSchema": {"type": "object", "required": ["repo"], "properties": rv_props},
     })

@@ -460,7 +460,7 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
             out_msg = f"{f'APPRENTICE={ledger_line}\n' if drift_due else ''}[APPRENTICE READY] Uncollected sprint job(s) finished: {done_txt}. Call `apprentice_runtime(action='collect')` to retrieve."
         elif nudge_due and not drift_due:
             if second_eyes_due:
-                out_msg = f"[APPRENTICE SECOND-EYES] {len(code_files)} modified code file(s) with 0 reviews. Launch `apprentice_review(repo=...)` before committing."
+                out_msg = f"[APPRENTICE SECOND-EYES] {len(code_files)} modified code file(s) with 0 reviews. Launch `apprentice_review(repo=..., focus='gpu')` before committing."
                 code_files.clear()
             else:
                 r_hint = "offload via Wave 0 `apprentice_read(mode='outline'|'extract'|'sieve')`" if wave == "0" else "offload via `apprentice_read`"

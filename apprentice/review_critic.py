@@ -18,14 +18,33 @@ from .backends import chat_completion, record_profile_timeout
 from .capabilities import TIER_PROFILES, build_review_1file_system, get_tier_profile, get_tier_strategy
 from .grounding import _quote_matches_in_order, _normalize_ws, parse_structured_response, redact_secrets, sanitize_untrusted_label, verify_grounded_items
 from .sprint import record_telemetry_event
+from .validators import compact_cpu_checks_diff
 
 REVIEW_CRITIC_MAX_OUTPUT_TOKENS = TIER_PROFILES["M"].review_max_out
 REVIEW_HUNK_PROXIMITY_LINES = 3
 MAX_REVIEW_GPU_FILES = 8
+MAX_SKIPPED_FILES_WIRE = 20
 TIER_S_REVIEW_MAX_CHANGED_LINES = TIER_PROFILES["S"].review_1file_max_lines
 TIER_S_REVIEW_MAX_DIFF_BYTES = TIER_PROFILES["S"].review_1file_max_bytes
 MAX_DIFF_CAPTURE_BYTES = TIER_PROFILES["L"].review_diff_bytes  # 327,680 B (Tier L max pre-triage capture)
 REVIEW_1FILE_SYSTEM = build_review_1file_system("M")
+
+
+def _pack_skipped_files(skipped_files: list[dict[str, Any]] | None) -> dict[str, Any]:
+    """Bound skipped_files on the wire (<=20 verbatim; >20 adds skipped_files_more + reason counts)."""
+    if not skipped_files:
+        return {}
+    if len(skipped_files) <= MAX_SKIPPED_FILES_WIRE:
+        return {"skipped_files": skipped_files}
+    summary: dict[str, int] = {}
+    for s in skipped_files:
+        r = str(s.get("reason") or "skipped")
+        summary[r] = summary.get(r, 0) + 1
+    return {
+        "skipped_files": skipped_files[:MAX_SKIPPED_FILES_WIRE],
+        "skipped_files_more": len(skipped_files) - MAX_SKIPPED_FILES_WIRE,
+        "skipped_summary": summary,
+    }
 
 
 def check_tier_diff_ceiling(tier: str, diff_bytes: int) -> tuple[bool, int]:
@@ -267,7 +286,6 @@ def run_gpu_1file_critic(
     eff_error_only = bool(error_only or spec.review_error_only)
     sys_p = strat.build_review_1file_system()
     max_out = spec.review_max_out or REVIEW_CRITIC_MAX_OUTPUT_TOKENS
-    ch_t0 = time.perf_counter()
     _chat = chat_fn if chat_fn is not None else chat_completion
     if mgr is not None:
         slot_cm = mgr.gpu_slot(priority=(1 if is_async else 0), is_deep=False, timeout_s=(300.0 if is_async else gate_wait_s), max_slots=max(1, int(max_slots)))
@@ -283,6 +301,7 @@ def run_gpu_1file_critic(
                 "reason": f"Local GPU gate busy ({owner}); retry shortly or inspect inline cpu_checks/git_diff.",
                 **({"security_alerts": alerts} if alerts else {}),
             }
+        ch_t0 = time.perf_counter()
         try:
             res = _chat(
                 prof, system_prompt=sys_p, user_prompt=user_p, max_tokens=max_out,
@@ -344,13 +363,14 @@ def run_gpu_1file_critic(
     elapsed_s = round(time.perf_counter() - t0, 4)
     gpu_s = round(float(res.get("elapsed_s") or 0.0), 3)
     raw_b = (target_path.stat().st_size if target_path.is_file() else 0) + diff_bytes
+    out_cpu_checks = compact_cpu_checks_diff(cpu_checks) if status == "ok" else cpu_checks
     resp: dict[str, Any] = {
         "status": status, "wave": wave, "tier": prof.tier, "model_id": prof.model_id,
-        "all_passed": all_passed, "cpu_checks": cpu_checks,
+        "all_passed": all_passed, "cpu_checks": out_cpu_checks,
         "gpu_review": {
             "status": status, "file": target_rel, "summary": summary_txt, "findings": kept,
             "dropped_out_of_hunk": dropped_hunk, **({"dropped_severity": dropped_sev} if dropped_sev else {}),
-            **({"skipped_files": skipped_files} if skipped_files else {}),
+            **_pack_skipped_files(skipped_files),
         },
         "grounding": {
             "verified_count": ver_c, "flagged_count": flag_c,
@@ -358,9 +378,10 @@ def run_gpu_1file_critic(
         },
         **({"security_alerts": alerts} if alerts else {}),
     }
-    quota = _review_quota_metrics(raw_b, resp)
+    quota = _review_quota_metrics(raw_b, resp) if emit_telemetry else {}
     resp["metrics"] = {
         "elapsed_s": elapsed_s, "gpu_elapsed_s": gpu_s, "raw_input_bytes": raw_b,
+        **({"files_skipped": len(skipped_files)} if skipped_files else {}),
         "prompt_tokens": int(res.get("prompt_tokens") or 0), "completion_tokens": int(res.get("completion_tokens") or 0),
         "wave": wave, "tier": prof.tier, **({"async_job": True} if is_async else {}), **quota,
     }
@@ -451,14 +472,15 @@ def run_gpu_multifile_critic(
     all_passed = bool(cpu_checks.get("ok")) and err_c == 0
     elapsed_s = round(time.perf_counter() - t0, 4)
     tot_v = ver_c + flag_c
+    out_cpu_checks = compact_cpu_checks_diff(cpu_checks) if agg_status == "ok" else cpu_checks
     resp: dict[str, Any] = {
         "status": agg_status, "wave": wave, "tier": prof.tier, "model_id": prof.model_id,
-        "all_passed": all_passed, "cpu_checks": cpu_checks,
+        "all_passed": all_passed, "cpu_checks": out_cpu_checks,
         "gpu_review": {
             "status": agg_status, "files": [it[0] for it in risky_items], "summary": summary_txt,
             "findings": findings, "file_results": file_results,
             "dropped_out_of_hunk": dropped_hunk, **({"dropped_severity": dropped_sev} if dropped_sev else {}),
-            **({"skipped_files": skipped_files} if skipped_files else {}),
+            **_pack_skipped_files(skipped_files),
         },
         "grounding": {
             "verified_count": ver_c, "flagged_count": flag_c,

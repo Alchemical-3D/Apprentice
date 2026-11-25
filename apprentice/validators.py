@@ -44,14 +44,33 @@ def _clean_env(repo_root: Path) -> dict[str, str]:
 
 
 _DOC_ONLY_SUFFIXES = frozenset({".md", ".mdx", ".txt", ".rst"})
+_LOCKFILE_NAMES = frozenset({
+    "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock",
+    "cargo.lock", "uv.lock", "gemfile.lock", "composer.lock", "pipfile.lock",
+    "go.sum", "flake.lock",
+})
+_GENERATED_SUFFIXES = frozenset({".lock", ".svg", ".map"})
+_MINIFIED_ENDINGS = (".min.js", ".min.css")
 _HASH_COMMENT_SUFFIXES = frozenset({".py", ".sh", ".bash", ".zsh", ".cfg", ".ini", ".toml", ".yaml", ".yml"})
 _SLASH_COMMENT_SUFFIXES = frozenset({".js", ".ts", ".tsx", ".jsx", ".c", ".cc", ".cpp", ".h", ".hpp", ".go", ".rs", ".java"})
 _ADDED_DIFF_LINE_RE = re.compile(r"^(\d+):\s*\+(.*)$")
 _NUMBERED_DIFF_LINE_RE = re.compile(r"^(\d+):\s?(.*)$")
 
 
+def classify_path_diff_skip(fname: str) -> str | None:
+    """Single-source-of-truth path triage (<0.05 ms): return skip reason for docs/lockfiles/generated assets, else None."""
+    p = Path(fname)
+    low_name = p.name.lower()
+    suf = p.suffix.lower()
+    if suf in _DOC_ONLY_SUFFIXES:
+        return "doc_only"
+    if low_name in _LOCKFILE_NAMES or suf in _GENERATED_SUFFIXES or low_name.endswith(_MINIFIED_ENDINGS):
+        return "lockfile_or_generated"
+    return None
+
+
 def classify_diff_risk(fname: str, diff_section_lines: list[str]) -> tuple[bool, str, int, set[int]]:
-    """Stage-1 0-GPU Risk-Triage (<1 ms): skip GPU on empty/doc/whitespace/comment diffs & extract changed line anchors."""
+    """Stage-1 0-GPU Risk-Triage (<1 ms): skip GPU on empty/doc/lockfile/whitespace/comment diffs & extract changed line anchors."""
     body = diff_section_lines[1:] if (diff_section_lines and diff_section_lines[0].startswith("=== FILE:")) else list(diff_section_lines)
     changed_texts: list[str] = []
     changed_lines: set[int] = set()
@@ -85,9 +104,9 @@ def classify_diff_risk(fname: str, diff_section_lines: list[str]) -> tuple[bool,
     chg_cnt = len(changed_texts)
     if chg_cnt == 0:
         return False, "empty_diff", 0, set()
+    if (path_skip := classify_path_diff_skip(fname)) is not None:
+        return False, path_skip, chg_cnt, changed_lines
     suf = Path(fname).suffix.lower()
-    if suf in _DOC_ONLY_SUFFIXES:
-        return False, "doc_only", chg_cnt, changed_lines
     non_blank = [t.strip() for t in changed_texts if t.strip()]
     if not non_blank:
         return False, "whitespace_only", chg_cnt, changed_lines
@@ -101,12 +120,13 @@ def classify_diff_risk(fname: str, diff_section_lines: list[str]) -> tuple[bool,
 def run_builtin_cpu_checks(
     repo_root: Path, target_files: list[Path], *, include_git_diff: bool = True,
     include_diff_preview: bool = True, max_diff_chars: int = 4000, scope_diff_to_targets: bool = False,
+    precomputed_diff: str | None = None,
 ) -> dict[str, Any]:
     """Run <250 ms AST/JSON/secret checks plus optional real-line `@@ +new @@` git diff summary."""
     base = run_deterministic_review_checks(repo_root, target_files)
     if not include_git_diff:
         return base
-    diff_txt = capture_git_diff(repo_root, paths=(target_files if (scope_diff_to_targets and target_files) else None))
+    diff_txt = precomputed_diff if precomputed_diff is not None else capture_git_diff(repo_root, paths=(target_files if (scope_diff_to_targets and target_files) else None))
     if not diff_txt.strip():
         return {**base, "git_diff": {"has_changes": False, "files": [], "added_lines": 0, "removed_lines": 0}}
     sections = format_diff_with_real_lines(diff_txt)
@@ -130,6 +150,17 @@ def run_builtin_cpu_checks(
             "truncated": truncated or ("\n... [diff truncated at " in diff_txt), "sections": previews,
         },
     }
+
+
+def compact_cpu_checks_diff(cpu_checks: dict[str, Any]) -> dict[str, Any]:
+    """Return non-mutating copy of `cpu_checks` with `git_diff` reduced to compact summary (no raw `sections`)."""
+    if not isinstance(cpu_checks, dict):
+        return cpu_checks
+    gd = cpu_checks.get("git_diff")
+    if not isinstance(gd, dict) or ("sections" not in gd and "truncated" not in gd):
+        return cpu_checks
+    compact_gd = {k: v for k, v in gd.items() if k not in {"sections", "truncated"}}
+    return {**cpu_checks, "git_diff": compact_gd}
 
 
 def _parse_test_focus(repo_root: Path, focus: str) -> tuple[str, list[str] | None, str | None]:
