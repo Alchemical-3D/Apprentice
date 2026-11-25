@@ -53,8 +53,25 @@ class TestWave2Brick2DSurfaceAndLocks(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_wave2_dynamic_mcp_surface_and_tier_aware_inline_contract(self) -> None:
-        # 1) Wave 2 advertises exactly 3 tools / 15 params (<= 4 tools, <= 26 params); omits draft & Wave 3A/4 params!
-        w2_defs = mcp_stdio.get_tool_definitions("2", "M")
+        # 0) Live subprocess MCP handshake + tools/list under default live ENABLED_WAVE=2 (NO override required!)
+        self.assertEqual(capabilities.ENABLED_WAVE, 2)
+        self.assertEqual(capabilities.get_active_wave(), "2")
+        reqs = "\n".join([
+            json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+            json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
+        ]) + "\n"
+        env_live = {k: v for k, v in os.environ.items() if k != "APPRENTICE_WAVE_OVERRIDE"}
+        env_live["PYTHONPATH"] = str(REPO_ROOT)
+        proc = subprocess.run([sys.executable, "-B", "-m", "apprentice", "mcp"], input=reqs, capture_output=True, text=True, env=env_live, timeout=10, check=False)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        replies = [json.loads(ln) for ln in proc.stdout.strip().splitlines() if ln.strip()]
+        instr_live = replies[0]["result"]["instructions"]
+        self.assertIn("Wave 2", instr_live)
+        for leaked in ("apprentice_draft", "tasks=", "deep=true", "mode='map'"):
+            self.assertNotIn(leaked, instr_live.lower())
+        w2_defs = replies[1]["result"]["tools"]
+
+        # 1) Live Wave 2 advertises exactly 3 tools / 15 params (<= 4 tools, <= 26 params); omits draft & Wave 3A/4 params!
         self.assertEqual([t["name"] for t in w2_defs], ["apprentice_read", "apprentice_review", "apprentice_runtime"])
         by_name = {t["name"]: t["inputSchema"]["properties"] for t in w2_defs}
         self.assertEqual(sum(len(p) for p in by_name.values()), 15)
@@ -85,8 +102,9 @@ class TestWave2Brick2DSurfaceAndLocks(unittest.TestCase):
             self.assertTrue(any("NEVER solo async" in r for r in c_obj["rules"]))
             self.assertLessEqual(len(json.dumps(c_obj)), 1450)
 
-        # 3) Live runtime(action='on') under APPRENTICE_WAVE_OVERRIDE=2 delivers Tier-specific contract
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "2"}):
+        # 3) Live runtime(action='on') under default ENABLED_WAVE=2 (NO override) delivers Tier-specific contract
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("APPRENTICE_WAVE_OVERRIDE", None)
             with mock.patch("apprentice.core.discover_backend", return_value=_prof(tier="S", ctx=8192, max_slots=1)):
                 on_s = run_runtime(action="on")
                 self.assertEqual((on_s["wave"], on_s["tier"]), ("2", "S"))
@@ -164,57 +182,63 @@ class TestWave2Brick2DSurfaceAndLocks(unittest.TestCase):
             self.assertEqual(r1, {}, f"Wave 2 hook leaked Wave 3A/3B nudge: {r1}")
 
     def test_negative_wave3a_to_4_locks_under_wave2_direct_rpc_and_cli(self) -> None:
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "2"}), \
-             mock.patch("apprentice.core.discover_backend") as m_disc:
-            # 1) Direct Python API: ALL Wave 3A..4 ops rejected fail-closed with 0 backend probes!
-            direct_cases = [
-                run_draft(target_file="new.py", prompt="write helper", repo=str(self.repo)),
-                run_read(task="map all", mode="map", files=["alpha.py"], repo=str(self.repo)),
-                run_read(tasks=[{"task": "q", "files": ["alpha.py"]}], repo=str(self.repo)),
-                run_read(task="compare", mode="auto", files=["alpha.py", "beta.py"], repo=str(self.repo)),
-                run_read(task="compare", mode="answer", files=["alpha.py", "beta.py"], repo=str(self.repo)),
-                run_read(task="diff", mode="auto", files=["alpha.py"], repo=str(self.repo), include_git_diff=True),
-                run_read(task="q", mode="answer", files=["alpha.py"], repo=str(self.repo), deep=True),
-                run_review(repo=str(self.repo), files=["alpha.py", "beta.py"], focus="gpu"),
-                run_review(repo=str(self.repo), deep=True),
-            ]
-            for idx, res in enumerate(direct_cases):
-                self.assertEqual(res.get("status"), "wave_disabled", f"Direct Wave-3+ case #{idx} escaped Wave 2: {res}")
+        # Live default ENABLED_WAVE=2 (NO APPRENTICE_WAVE_OVERRIDE!) must reject ALL Wave 3A..4 ops fail-closed!
+        old_ov = os.environ.pop("APPRENTICE_WAVE_OVERRIDE", None)
+        try:
+            with mock.patch("apprentice.core.discover_backend") as m_disc:
+                # 1) Direct Python API: ALL Wave 3A..4 ops rejected fail-closed with 0 backend probes!
+                direct_cases = [
+                    run_draft(target_file="new.py", prompt="write helper", repo=str(self.repo)),
+                    run_read(task="map all", mode="map", files=["alpha.py"], repo=str(self.repo)),
+                    run_read(tasks=[{"task": "q", "files": ["alpha.py"]}], repo=str(self.repo)),
+                    run_read(task="compare", mode="auto", files=["alpha.py", "beta.py"], repo=str(self.repo)),
+                    run_read(task="compare", mode="answer", files=["alpha.py", "beta.py"], repo=str(self.repo)),
+                    run_read(task="diff", mode="auto", files=["alpha.py"], repo=str(self.repo), include_git_diff=True),
+                    run_read(task="q", mode="answer", files=["alpha.py"], repo=str(self.repo), deep=True),
+                    run_review(repo=str(self.repo), files=["alpha.py", "beta.py"], focus="gpu"),
+                    run_review(repo=str(self.repo), deep=True),
+                ]
+                for idx, res in enumerate(direct_cases):
+                    self.assertEqual(res.get("status"), "wave_disabled", f"Direct Wave-3+ case #{idx} escaped Wave 2: {res}")
 
-            # 2) MCP JSON-RPC tools/call: ALL Wave 3A..4 ops fail closed!
-            rpc_cases = [
-                ("apprentice_draft", {"target_file": "new.py", "prompt": "hi"}),
-                ("apprentice_read", {"mode": "map", "files": ["alpha.py"], "repo": str(self.repo)}),
-                ("apprentice_read", {"tasks": [{"files": ["alpha.py"]}], "repo": str(self.repo)}),
-                ("apprentice_read", {"task": "compare", "mode": "auto", "files": ["alpha.py", "beta.py"], "repo": str(self.repo)}),
-                ("apprentice_read", {"task": "diff", "mode": "auto", "files": ["alpha.py"], "repo": str(self.repo), "include_git_diff": True}),
-                ("apprentice_read", {"task": "q", "mode": "answer", "files": ["alpha.py"], "repo": str(self.repo), "deep": True}),
-                ("apprentice_review", {"repo": str(self.repo), "files": ["alpha.py", "beta.py"], "focus": "gpu"}),
-                ("apprentice_review", {"repo": str(self.repo), "deep": True}),
-            ]
-            for tname, targs in rpc_cases:
-                rep = mcp_stdio.handle_jsonrpc_message({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tname, "arguments": targs}})
-                assert rep is not None
-                body = json.loads(rep["result"]["content"][0]["text"])
-                self.assertEqual(body.get("status"), "wave_disabled", f"RPC {tname}({targs}) escaped Wave 2: {body}")
-            m_disc.assert_not_called()
+                # 2) MCP JSON-RPC tools/call: ALL Wave 3A..4 ops fail closed!
+                rpc_cases = [
+                    ("apprentice_draft", {"target_file": "new.py", "prompt": "hi"}),
+                    ("apprentice_read", {"mode": "map", "files": ["alpha.py"], "repo": str(self.repo)}),
+                    ("apprentice_read", {"tasks": [{"files": ["alpha.py"]}], "repo": str(self.repo)}),
+                    ("apprentice_read", {"task": "compare", "mode": "auto", "files": ["alpha.py", "beta.py"], "repo": str(self.repo)}),
+                    ("apprentice_read", {"task": "diff", "mode": "auto", "files": ["alpha.py"], "repo": str(self.repo), "include_git_diff": True}),
+                    ("apprentice_read", {"task": "q", "mode": "answer", "files": ["alpha.py"], "repo": str(self.repo), "deep": True}),
+                    ("apprentice_review", {"repo": str(self.repo), "files": ["alpha.py", "beta.py"], "focus": "gpu"}),
+                    ("apprentice_review", {"repo": str(self.repo), "deep": True}),
+                ]
+                for tname, targs in rpc_cases:
+                    rep = mcp_stdio.handle_jsonrpc_message({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tname, "arguments": targs}})
+                    assert rep is not None
+                    body = json.loads(rep["result"]["content"][0]["text"])
+                    self.assertEqual(body.get("status"), "wave_disabled", f"RPC {tname}({targs}) escaped Wave 2: {body}")
+                m_disc.assert_not_called()
 
-        # 3) Live CLI subprocess under APPRENTICE_WAVE_OVERRIDE=2
-        env = {**os.environ, "PYTHONPATH": str(REPO_ROOT), "APPRENTICE_WAVE_OVERRIDE": "2"}
-        cli_cases = [
-            ["draft", "--target-file", "new.py", "--prompt", "hi", "--repo", str(self.repo)],
-            ["read", "--mode", "map", "--file", "alpha.py", "--repo", str(self.repo)],
-            ["read", "--task", "compare", "--file", "alpha.py", "--file", "beta.py", "--repo", str(self.repo)],
-            ["read", "--task", "diff", "--include-git-diff", "--file", "alpha.py", "--repo", str(self.repo)],
-            ["read", "--task", "q", "--deep", "--file", "alpha.py", "--repo", str(self.repo)],
-            ["review", "--repo", str(self.repo), "--deep"],
-            ["review", "--repo", str(self.repo), "--file", "alpha.py", "--file", "beta.py", "--focus", "gpu"],
-        ]
-        for argv in cli_cases:
-            p = subprocess.run([sys.executable, "-B", "-m", "apprentice", *argv], capture_output=True, text=True, env=env, timeout=10, check=False)
-            self.assertEqual(p.returncode, 0, p.stderr)
-            body = json.loads(p.stdout)
-            self.assertEqual(body.get("status"), "wave_disabled", f"CLI {argv} escaped Wave 2: {body}")
+            # 3) Live CLI subprocess under default ENABLED_WAVE=2 (NO override)
+            env = {k: v for k, v in os.environ.items() if k != "APPRENTICE_WAVE_OVERRIDE"}
+            env["PYTHONPATH"] = str(REPO_ROOT)
+            cli_cases = [
+                ["draft", "--target-file", "new.py", "--prompt", "hi", "--repo", str(self.repo)],
+                ["read", "--mode", "map", "--file", "alpha.py", "--repo", str(self.repo)],
+                ["read", "--task", "compare", "--file", "alpha.py", "--file", "beta.py", "--repo", str(self.repo)],
+                ["read", "--task", "diff", "--include-git-diff", "--file", "alpha.py", "--repo", str(self.repo)],
+                ["read", "--task", "q", "--deep", "--file", "alpha.py", "--repo", str(self.repo)],
+                ["review", "--repo", str(self.repo), "--deep"],
+                ["review", "--repo", str(self.repo), "--file", "alpha.py", "--file", "beta.py", "--focus", "gpu"],
+            ]
+            for argv in cli_cases:
+                p = subprocess.run([sys.executable, "-B", "-m", "apprentice", *argv], capture_output=True, text=True, env=env, timeout=10, check=False)
+                self.assertEqual(p.returncode, 0, p.stderr)
+                body = json.loads(p.stdout)
+                self.assertEqual(body.get("status"), "wave_disabled", f"CLI {argv} escaped Wave 2: {body}")
+        finally:
+            if old_ov is not None:
+                os.environ["APPRENTICE_WAVE_OVERRIDE"] = old_ov
 
 
 if __name__ == "__main__":

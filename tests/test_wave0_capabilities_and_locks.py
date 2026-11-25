@@ -41,12 +41,12 @@ class TestWave0CapabilitiesAndLocks(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_code_pinned_wave0_and_matrix_progression(self) -> None:
-        self.assertEqual(capabilities.ENABLED_WAVE, 1)
-        self.assertEqual(capabilities.get_active_wave(), "1")
+        self.assertEqual(capabilities.ENABLED_WAVE, 2)
+        self.assertEqual(capabilities.get_active_wave(), "2")
 
         # Invalid APPRENTICE_WAVE_OVERRIDE falls back safely to ENABLED_WAVE; '0' rolls back cleanly to Wave 0
         with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "999"}):
-            self.assertEqual(capabilities.get_active_wave(), "1")
+            self.assertEqual(capabilities.get_active_wave(), "2")
         with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "0"}):
             self.assertEqual(capabilities.get_active_wave(), "0")
         with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3b"}):

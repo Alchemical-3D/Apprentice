@@ -54,10 +54,10 @@ class TestWave2Brick2BLifecycle(unittest.TestCase):
                 os.environ[k] = v
         self._tmp.cleanup()
 
-    def test_wave0_and_live_wave1_block_lifecycle_direct_rpc_and_cli_with_zero_probes(self) -> None:
-        self.assertEqual(capabilities.ENABLED_WAVE, 1)
+    def test_wave0_and_wave1_rollback_block_lifecycle_direct_rpc_and_cli_with_zero_probes(self) -> None:
+        self.assertEqual(capabilities.ENABLED_WAVE, 2)
         os.environ["APPRENTICE_CMD_START"] = f"{sys.executable} -c 'print(1)'"
-        for wave_env in ({}, {"APPRENTICE_WAVE_OVERRIDE": "0"}):
+        for wave_env in ({"APPRENTICE_WAVE_OVERRIDE": "0"}, {"APPRENTICE_WAVE_OVERRIDE": "1"}):
             with mock.patch.dict(os.environ, wave_env), \
                  mock.patch("apprentice.core.discover_backend") as m_disc, \
                  mock.patch("apprentice.backends.subprocess.run") as m_sub:
@@ -69,14 +69,14 @@ class TestWave2Brick2BLifecycle(unittest.TestCase):
                 m_disc.assert_not_called()
                 m_sub.assert_not_called()
 
-        env = {k: v for k, v in os.environ.items() if k != "APPRENTICE_WAVE_OVERRIDE"}
-        env["PYTHONPATH"] = str(REPO_ROOT)
-        proc = subprocess.run(
-            [sys.executable, "-B", "-m", "apprentice", "lifecycle", "start", "--confirm"],
-            capture_output=True, text=True, env=env, timeout=10, check=False,
-        )
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(json.loads(proc.stdout)["status"], "wave_disabled")
+        for ov in ("0", "1"):
+            env = {**os.environ, "APPRENTICE_WAVE_OVERRIDE": ov, "PYTHONPATH": str(REPO_ROOT)}
+            proc = subprocess.run(
+                [sys.executable, "-B", "-m", "apprentice", "lifecycle", "start", "--confirm"],
+                capture_output=True, text=True, env=env, timeout=10, check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(json.loads(proc.stdout)["status"], "wave_disabled")
 
     def test_confirmation_not_configured_profile_firewall_and_repo_config_isolation(self) -> None:
         with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "2"}), \

@@ -247,11 +247,10 @@ class TestWave2Brick2AAsync(unittest.TestCase):
             run_runtime(action="collect", job_ids=[j_done["job_id"]], wait_seconds=1.0)
             self.assertEqual(read_live_active_jobs(session_ids={mgr.session_id}), [])
 
-    def test_wave2_still_locks_wave3a_to_4_and_default_stays_wave1(self) -> None:
-        self.assertEqual(capabilities.ENABLED_WAVE, 1)
-        self.assertEqual(capabilities.get_active_wave(), "1")
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "2"}), \
-             mock.patch("apprentice.core.discover_backend") as m_disc:
+    def test_wave2_live_cutover_locks_wave3a_to_4(self) -> None:
+        self.assertEqual(capabilities.ENABLED_WAVE, 2)
+        self.assertEqual(capabilities.get_active_wave(), "2")
+        with mock.patch("apprentice.core.discover_backend") as m_disc:
             locked = [
                 run_read(task="cmp", mode="auto", files=["engine.py", "other.py"], repo=str(self.repo), async_job=True),
                 run_read(task="cmp", mode="answer", files=["engine.py", "other.py"], repo=str(self.repo), async_job=True),

@@ -56,13 +56,12 @@ class TestWave1Brick1DSurfaceAndLocks(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_wave1_dynamic_surface_v5_initialize_tools_list_and_inline_contract(self) -> None:
-        # 1) Live subprocess MCP handshake + tools/list under default live ENABLED_WAVE=1 (no override required)
+        # 1) Live subprocess MCP handshake + tools/list under Wave-1 rollback (APPRENTICE_WAVE_OVERRIDE=1)
         reqs = "\n".join([
             json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
             json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
         ]) + "\n"
-        env = {k: v for k, v in os.environ.items() if k != "APPRENTICE_WAVE_OVERRIDE"}
-        env["PYTHONPATH"] = str(REPO_ROOT)
+        env = {**os.environ, "APPRENTICE_WAVE_OVERRIDE": "1", "PYTHONPATH": str(REPO_ROOT)}
         proc = subprocess.run([sys.executable, "-B", "-m", "apprentice", "mcp"], input=reqs, capture_output=True, text=True, env=env, timeout=10, check=False)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         replies = [json.loads(ln) for ln in proc.stdout.strip().splitlines() if ln.strip()]
@@ -264,18 +263,18 @@ class TestWave1Brick1DSurfaceAndLocks(unittest.TestCase):
             self.assertIn("[COMPACTION RE-SYNC]", msg3)
             self.assertIn("Wave 1 Tier M (1-file sync", msg3)
 
-    def test_skill_md_wave0_1_accuracy_ceilings_and_wave0_still_pinned(self) -> None:
-        self.assertEqual(capabilities.ENABLED_WAVE, 1)
-        self.assertEqual(capabilities.get_active_wave(), "1")
+    def test_skill_md_wave0_2_accuracy_ceilings_and_wave2_pinned(self) -> None:
+        self.assertEqual(capabilities.ENABLED_WAVE, 2)
+        self.assertEqual(capabilities.get_active_wave(), "2")
         agents_p = REPO_ROOT / "plugin" / "rules" / "AGENTS.md"
         skill_p = REPO_ROOT / "plugin" / "skills" / "apprentice" / "SKILL.md"
         self.assertLessEqual(agents_p.stat().st_size, 800)
         self.assertLessEqual(skill_p.stat().st_size, 1800)
         txt = skill_p.read_text(encoding="utf-8")
-        for req in ("Wave 0–1", "`auto`", "`answer`", "`extract`", "`calibrate`", "<4KB", "Tier S", "1-file"):
+        for req in ("Wave 0–2", "`auto`", "`answer`", "`extract`", "`calibrate`", "`collect`", "async_job", "<4KB", "Tier S", "1-file", "S<=80L/8KB"):
             self.assertIn(req, txt, f"SKILL.md missing {req!r}")
-        for forbidden in ("apprentice_draft", "async_job", "tasks=", "collect", "second-eyes"):
-            self.assertNotIn(forbidden, txt.lower(), f"SKILL.md leaked Wave 2..4 term {forbidden!r}")
+        for forbidden in ("apprentice_draft", "tasks=", "deep=true", "second-eyes", 'mode="map"'):
+            self.assertNotIn(forbidden, txt.lower(), f"SKILL.md leaked Wave 3A..4 term {forbidden!r}")
 
     def test_ll16_chunk_prefilter_and_empty_chunk_summary_isolation(self) -> None:
         from types import SimpleNamespace
