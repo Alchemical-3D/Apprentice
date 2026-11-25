@@ -697,6 +697,74 @@ class TestBackendsAndPlanner(unittest.TestCase):
             r_alt = chat_completion(prof, system_prompt="sys", user_prompt="q", max_tokens=128, deep=True)
             self.assertEqual((r_alt["saw_thinking"], r_alt["content"]), (True, "400"))
 
+    def test_harmony_reasoning_control_observed_thinking_and_fallback(self) -> None:
+        v1_payload = {
+            "models": [
+                {
+                    "type": "llm", "key": "gpt-oss-20b", "quantization": {"name": "MXFP4"}, "params_string": "20B",
+                    "loaded_instances": [{"id": "gpt-oss-20b", "config": {"context_length": 49152, "parallel": 2}}],
+                    "capabilities": {"vision": False, "trained_for_tool_use": True},
+                },
+                {
+                    "type": "llm", "key": "harmony-tiered-20b", "quantization": {"name": "MXFP4"}, "params_string": "20B",
+                    "loaded_instances": [{"id": "harmony-tiered-20b", "config": {"context_length": 49152, "parallel": 2}}],
+                    "capabilities": {"reasoning": {"allowed_options": ["low", "medium", "high"], "default": "medium"}},
+                },
+            ]
+        }
+        with mock.patch("apprentice.backends.http_json", return_value=v1_payload):
+            p_oss = discover_backend(api_url="http://127.0.0.1:1234/v1")
+            self.assertEqual((p_oss.model_id, p_oss.is_thinking_model, p_oss.observed_thinking, p_oss.reasoning_off_value), ("gpt-oss-20b", False, False, ""))
+
+        seen_bodies: list[dict] = []
+
+        def _fake_oss_chat(url: str, *, payload: dict | None = None, timeout_s: float = 10.0) -> dict:
+            seen_bodies.append(dict(payload or {}))
+            return {
+                "choices": [{"message": {"content": "OK", "reasoning_content": "checking"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 120, "completion_tokens": 40, "completion_tokens_details": {"reasoning_tokens": 35}},
+            }
+
+        with mock.patch("apprentice.backends.http_json", side_effect=_fake_oss_chat):
+            res = chat_completion(p_oss, system_prompt="sys", user_prompt="u", max_tokens=128, deep=False)
+            self.assertTrue(res["saw_thinking"])
+            self.assertNotIn("reasoning_effort", seen_bodies[0])
+
+        with mock.patch("apprentice.backends.http_json", return_value=v1_payload):
+            p_oss2 = discover_backend(api_url="http://127.0.0.1:1234/v1")
+            self.assertEqual((p_oss2.is_thinking_model, p_oss2.observed_thinking, p_oss2.reasoning_off_value), (True, True, ""))
+
+        seen_bodies.clear()
+        with mock.patch("apprentice.backends.http_json", side_effect=_fake_oss_chat):
+            chat_completion(p_oss2, system_prompt="sys", user_prompt="u", max_tokens=128, deep=False)
+            self.assertNotIn("reasoning_effort", seen_bodies[0])
+
+        with mock.patch("apprentice.backends.http_json", return_value=v1_payload), mock.patch.dict(os.environ, {"APPRENTICE_MODEL": "harmony-tiered-20b"}):
+            p_tier = discover_backend(api_url="http://127.0.0.1:1234/v1")
+            self.assertEqual((p_tier.is_thinking_model, p_tier.reasoning_off_value), (True, "low"))
+        seen_bodies.clear()
+        with mock.patch("apprentice.backends.http_json", side_effect=_fake_oss_chat):
+            chat_completion(p_tier, system_prompt="sys", user_prompt="u", max_tokens=128, deep=False)
+            chat_completion(p_tier, system_prompt="sys", user_prompt="u", max_tokens=128, deep=True)
+            self.assertEqual([b.get("reasoning_effort") for b in seen_bodies], ["low", "high"])
+
+        seen_400: list[dict] = []
+
+        def _fake_400_step(url: str, *, payload: dict | None = None, timeout_s: float = 10.0) -> dict:
+            seen_400.append(dict(payload or {}))
+            if (payload or {}).get("reasoning_effort") == "none":
+                raise RuntimeError("HTTP 400: Invalid 'reasoning_effort' value: 'none'. Supported values: low, medium, high.")
+            return {
+                "choices": [{"message": {"content": "<|channel|>analysis<|message|>plan<|end|><|start|>assistant<|channel|>final<|message|>{\"ok\":1}"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 50, "completion_tokens": 20},
+            }
+
+        p_raw = ModelProfile("llamacpp", "http://127.0.0.1:8080/v1", "ONLINE_READY", "gpt-oss-20b", 49152, "M", True, 2000.0, 90.0, 2, False)
+        with mock.patch("apprentice.backends.http_json", side_effect=_fake_400_step):
+            r_raw = chat_completion(p_raw, system_prompt="sys", user_prompt="u", max_tokens=128, deep=False)
+            self.assertEqual([b.get("reasoning_effort") for b in seen_400], ["none", "low"])
+            self.assertEqual((r_raw["saw_thinking"], r_raw["content"]), (True, '{"ok":1}'))
+
     def test_unified_kv_multi_slot_two_law_scaling_and_metadata_tiering(self) -> None:
         now = 4000.0
         for ctx in (4096, 8192, 16384, 24576, 32768, 49152, 65536, 131072):

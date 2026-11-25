@@ -59,7 +59,11 @@ THINKING_HINT_RE = re.compile(
     r"(?:qwen3|gemma-?4|glm-?4\.[567]|nemotron-?3|gpt-?oss|deepseek-r1|\bqwq\b|\br1\b|thinking|reasoner)",
     re.IGNORECASE,
 )
-_THINK_BLOCK_RE = re.compile(r"<think>.*?</think>|<\|thought\|>.*?<\|thought\|>", re.DOTALL)
+_THINK_BLOCK_RE = re.compile(
+    r"<think>.*?</think>|<\|thought\|>.*?<\|thought\|>|"
+    r"<\|channel\|>analysis<\|message\|>.*?(?:<\|end\|>(?:<\|start\|>assistant)?)?<\|channel\|>final<\|message\|>",
+    re.DOTALL,
+)
 
 
 @dataclass
@@ -91,6 +95,8 @@ class ModelProfile:
     bytes_per_token: float = 3.1
     kv_is_unified: bool = True
     vram_regime: str = "full_vram"  # full_vram | degraded_offload
+    observed_thinking: bool = False
+    reasoning_off_value: str = "none"  # "none" | "minimal" | "low" | "" (no backend toggle)
 
     def base_cache_key(self) -> str:
         return f"{self.backend}|{self.model_id}|{self.context_length}"
@@ -336,11 +342,23 @@ def _probe_single_endpoint(backend: str, api_url: str, timeout_s: float) -> dict
                     q_obj = row.get("quantization")
                     q_name = str(q_obj.get("name") or "") if isinstance(q_obj, dict) else str(q_obj or "")
                     p_str = str(row.get("params_string") or "").strip()
-                    caps, has_r = row.get("capabilities"), None
+                    caps, has_r, r_off = row.get("capabilities"), None, None
                     if isinstance(caps, dict):
-                        rcap = caps.get("reasoning")
-                        opts = rcap.get("allowed_options") if isinstance(rcap, dict) else None
-                        has_r = any(str(o).lower() not in {"", "off", "none", "false"} for o in opts) if isinstance(opts, list) else bool(rcap)
+                        if "reasoning" in caps:
+                            rcap = caps.get("reasoning")
+                            opts = rcap.get("allowed_options") if isinstance(rcap, dict) else None
+                            if isinstance(opts, list):
+                                low_opts = [str(o).strip().lower() for o in opts if str(o).strip()]
+                                has_r = any(o not in {"off", "none", "false"} for o in low_opts)
+                                r_off = (
+                                    "none" if any(o in {"off", "none", "false"} for o in low_opts)
+                                    else ("minimal" if "minimal" in low_opts else ("low" if "low" in low_opts else ""))
+                                )
+                            else:
+                                has_r = bool(rcap)
+                                r_off = "none" if has_r else ""
+                        else:
+                            has_r, r_off = False, ""
                     for inst in row.get("loaded_instances") or []:
                         if not isinstance(inst, dict) or not (mid := str(inst.get("id") or row.get("key") or "")):
                             continue
@@ -354,6 +372,8 @@ def _probe_single_endpoint(backend: str, api_url: str, timeout_s: float) -> dict
                             m_info["kv_on_gpu"] = icfg["offload_kv_cache_to_gpu"]
                         if has_r is not None:
                             m_info["has_reasoning"] = has_r
+                        if r_off is not None:
+                            m_info["reasoning_off_value"] = r_off
                         meta_by_id[mid] = m_info
                 return {"reachable": True, "loaded": loaded, "meta": meta_by_id, "api_url": v1_url, "error": None}
         except RuntimeError as exc:
@@ -504,6 +524,7 @@ def discover_backend(
             max_slots -= 1
     has_explicit_reasoning = isinstance(sel_meta.get("has_reasoning"), bool)
     is_think = bool(sel_meta["has_reasoning"]) if has_explicit_reasoning else bool(THINKING_HINT_RE.search(selected_id))
+    r_off_val = str(sel_meta["reasoning_off_value"]) if "reasoning_off_value" in sel_meta else "none"
 
     runtime_sig = _build_runtime_sig(max_slots, sel_meta)
     prof = ModelProfile(
@@ -513,7 +534,7 @@ def discover_backend(
         tg_tok_s=float(seeds["tg_tok_s"]), max_slots=max_slots,
         allow_deep=bool(seeds["allow_deep"]), loaded_models=loaded_ids,
         effective_slots=max_slots, runtime_sig=runtime_sig,
-        kv_is_unified=kv_unified,
+        kv_is_unified=kv_unified, reasoning_off_value=r_off_val,
     )
 
     cached = _load_cached_profiles().get(prof.cache_key())
@@ -523,7 +544,10 @@ def discover_backend(
         if isinstance(cached.get("bytes_per_token"), (int, float)) and 2.0 <= float(cached["bytes_per_token"]) <= 5.0:
             prof.bytes_per_token = round(float(cached["bytes_per_token"]), 2)
         prof.samples = int(cached.get("samples") or 0)
-        if "is_thinking_model" in cached and not has_explicit_reasoning:
+        if cached.get("observed_thinking"):
+            prof.is_thinking_model = True
+            prof.observed_thinking = True
+        elif "is_thinking_model" in cached and not has_explicit_reasoning:
             prof.is_thinking_model = bool(prof.is_thinking_model or cached["is_thinking_model"])
         prof.safe_chunk_tokens, prof.timeout_ceiling = int(cached.get("safe_chunk_tokens") or 0), int(cached.get("timeout_ceiling") or 0)
         prof.timeout_ceiling_at = float(cached.get("timeout_ceiling_at") or 0.0)
@@ -558,6 +582,7 @@ def _persist_profile(profile: ModelProfile, *, now: float | None = None) -> None
             "backend": profile.backend, "model_id": profile.model_id, "context_length": profile.context_length,
             "tier": profile.tier, "runtime_sig": write_sig, "bytes_per_token": profile.bytes_per_token,
             "pp_tok_s": profile.pp_tok_s, "tg_tok_s": profile.tg_tok_s, "is_thinking_model": profile.is_thinking_model,
+            "observed_thinking": profile.observed_thinking,
             "samples": profile.samples, "safe_chunk_tokens": profile.safe_chunk_tokens,
             "timeout_ceiling": profile.timeout_ceiling, "timeout_ceiling_at": profile.timeout_ceiling_at,
             "fast_streak": profile.fast_streak, "effective_slots": profile.effective_slots or profile.max_slots,
@@ -601,6 +626,11 @@ def update_profile_ema(
 ) -> ModelProfile:
     """Streamlined VRAM-resident EMA calibration + passive degraded-offload speed guard (thread-safe)."""
     if elapsed_s <= 0.1:
+        if saw_thinking and not (profile.is_thinking_model and profile.observed_thinking):
+            with _PROFILE_CACHE_LOCK:
+                profile.is_thinking_model = True
+                profile.observed_thinking = True
+                _persist_profile(profile, now=now)
         return profile
     with _PROFILE_CACHE_LOCK:
         return _update_profile_ema_locked(
@@ -618,6 +648,7 @@ def _update_profile_ema_locked(
     ts = now if now is not None else time.time()
     if saw_thinking:
         profile.is_thinking_model = True
+        profile.observed_thinking = True
 
     if workers > 1:
         # Concurrent prefill is a strict lower bound on single-worker speed (upward-only).
@@ -751,14 +782,14 @@ def chat_completion(
         "messages": [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
         "max_tokens": int(max_tokens), "temperature": float(temperature), "stream": False,
     }
-    if profile.is_thinking_model:
-        body["reasoning_effort"] = "high" if deep else "none"
+    if profile.is_thinking_model and profile.reasoning_off_value:
+        body["reasoning_effort"] = "high" if deep else profile.reasoning_off_value
     if response_format is not None and not deep:
         body["response_format"] = response_format
 
     t0 = time.perf_counter()
     raw: dict[str, Any] = {}
-    for _ in range(3):
+    for _ in range(4):
         try:
             raw = http_json(f"{profile.api_url}/chat/completions", payload=body, timeout_s=timeout_s)
             break
@@ -766,10 +797,14 @@ def chat_completion(
             err_s = str(exc)
             if "HTTP 400" not in err_s:
                 raise
-            if "response_format" in body and ("response_format" in err_s or "schema" in err_s or "reasoning_effort" not in body):
+            err_low = err_s.lower()
+            if "response_format" in body and ("response_format" in err_low or "schema" in err_low or "reasoning_effort" not in body):
                 body.pop("response_format", None)
             elif "reasoning_effort" in body:
-                body.pop("reasoning_effort", None)
+                if body.get("reasoning_effort") == "none" and "invalid" in err_low and "low" in err_low:
+                    body["reasoning_effort"] = "low"
+                else:
+                    body.pop("reasoning_effort", None)
             else:
                 raise
     elapsed_s = round(time.perf_counter() - t0, 3)
@@ -781,8 +816,14 @@ def chat_completion(
     finish_reason = str((choices[0].get("finish_reason") if choices else None) or "unknown")
     usage = raw.get("usage") or {}
     r_tok = int(((usage.get("completion_tokens_details") or {}).get("reasoning_tokens")) or 0)
-    saw_think = bool(reasoning) or ("<think>" in content) or ("<|thought|>" in content) or r_tok > 0
-    if "<think>" in content or "<|thought|>" in content:
+    saw_think = (
+        bool(reasoning)
+        or ("<think>" in content)
+        or ("<|thought|>" in content)
+        or ("<|channel|>analysis<|message|>" in content)
+        or r_tok > 0
+    )
+    if "<think>" in content or "<|thought|>" in content or "<|channel|>analysis<|message|>" in content:
         content = _THINK_BLOCK_RE.sub("", content).strip()
 
     timings = raw.get("timings") if isinstance(raw.get("timings"), dict) else {}
