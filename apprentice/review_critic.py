@@ -31,37 +31,25 @@ def check_tier_diff_ceiling(tier: str, diff_bytes: int) -> tuple[bool, int]:
     return (int(diff_bytes) <= cap), cap
 
 
-def build_review_1file_schema(*, error_only: bool = False) -> dict[str, Any]:
-    """Strict 1-file diff critic JSON schema (omits `file` for deterministic binding; optional grammar error-only)."""
+def build_review_1file_schema(*, error_only: bool = False, include_summary: bool = True) -> dict[str, Any]:
+    """Strict 1-file diff critic JSON schema (omits `file`; M/L omit dead `summary`, S keeps CoT scratchpad)."""
     sev_enum = ["error"] if error_only else ["warn", "error"]
+    item_props = {
+        "start_line": {"type": "integer"}, "end_line": {"type": "integer"},
+        "quote": {"type": "string"}, "finding": {"type": "string"}, "severity": {"type": "string", "enum": sev_enum},
+    }
+    top_props: dict[str, Any] = ({"summary": {"type": "string"}} if include_summary else {})
+    top_props["items"] = {
+        "type": "array",
+        "items": {"type": "object", "properties": item_props, "required": list(item_props), "additionalProperties": False},
+    }
+    top_req = (["summary", "items"] if include_summary else ["items"])
     return {
         "type": "json_schema",
         "json_schema": {
             "name": "review_1file_critic",
             "strict": True,
-            "schema": {
-                "type": "object",
-                "properties": {
-                    "summary": {"type": "string"},
-                    "items": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "start_line": {"type": "integer"},
-                                "end_line": {"type": "integer"},
-                                "quote": {"type": "string"},
-                                "finding": {"type": "string"},
-                                "severity": {"type": "string", "enum": sev_enum},
-                            },
-                            "required": ["start_line", "end_line", "quote", "finding", "severity"],
-                            "additionalProperties": False,
-                        },
-                    },
-                },
-                "required": ["summary", "items"],
-                "additionalProperties": False,
-            },
+            "schema": {"type": "object", "properties": top_props, "required": top_req, "additionalProperties": False},
         },
     }
 
@@ -199,7 +187,7 @@ def run_gpu_1file_critic(
             res = _chat(
                 prof, system_prompt=sys_p, user_prompt=user_p, max_tokens=max_out,
                 deep=False, temperature=0.1, timeout_s=timeout_s, workers=1,
-                response_format=build_review_1file_schema(error_only=eff_error_only),
+                response_format=build_review_1file_schema(error_only=eff_error_only, include_summary=spec.schema_include_summary),
             )
         except RuntimeError as exc:
             dt = round(time.perf_counter() - ch_t0, 3)

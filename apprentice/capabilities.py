@@ -41,6 +41,7 @@ class TierProfileSpec:
     review_max_out: int
     review_error_only: bool
     review_prompt_delta: str
+    schema_include_summary: bool = True
 
 
 ARCH_C_SYSTEM_BASE = (
@@ -91,6 +92,7 @@ TIER_PROFILES: dict[str, TierProfileSpec] = {
         max_chunk_tokens=24576, repack_chunk_tokens=18000, arch_c_max_out=1536, arch_c_prompt_delta="",
         review_untracked_file_bytes=32_768, review_untracked_total_bytes=131_072, review_diff_bytes=163_840,
         review_1file_max_lines=0, review_1file_max_bytes=163_840, review_max_out=768, review_error_only=False, review_prompt_delta="",
+        schema_include_summary=False,
     ),
     "L": TierProfileSpec(
         tier="L", pp_seed=1400.0, tg_seed=45.0, max_slots=3, allow_deep=True,
@@ -98,6 +100,7 @@ TIER_PROFILES: dict[str, TierProfileSpec] = {
         max_chunk_tokens=32768, repack_chunk_tokens=24000, arch_c_max_out=2048, arch_c_prompt_delta="",
         review_untracked_file_bytes=65_536, review_untracked_total_bytes=262_144, review_diff_bytes=327_680,
         review_1file_max_lines=0, review_1file_max_bytes=327_680, review_max_out=1024, review_error_only=False, review_prompt_delta="",
+        schema_include_summary=False,
     ),
 }
 
@@ -163,15 +166,23 @@ def get_tier_profile(tier: str | None) -> TierProfileSpec:
 
 
 def build_arch_c_system(tier: str | None = "M") -> str:
-    """Compose shared Arch-C safety/grounding base prompt with optional per-tier delta."""
-    delta = get_tier_profile(tier).arch_c_prompt_delta.strip()
-    return f"{ARCH_C_SYSTEM_BASE}\n{delta}" if delta else ARCH_C_SYSTEM_BASE
+    """Compose shared Arch-C safety/grounding base prompt with optional per-tier delta & schema alignment."""
+    spec = get_tier_profile(tier)
+    base = ARCH_C_SYSTEM_BASE if spec.schema_include_summary else ARCH_C_SYSTEM_BASE.replace(
+        "Return JSON matching the schema ONLY.", "Return JSON matching the schema ONLY (items array only; no summary).", 1
+    )
+    delta = spec.arch_c_prompt_delta.strip()
+    return f"{base}\n{delta}" if delta else base
 
 
 def build_review_1file_system(tier: str | None = "M") -> str:
-    """Compose shared 1-file diff critic base prompt with optional per-tier delta."""
-    delta = get_tier_profile(tier).review_prompt_delta.strip()
-    return f"{REVIEW_1FILE_SYSTEM_BASE}\n{delta}" if delta else REVIEW_1FILE_SYSTEM_BASE
+    """Compose shared 1-file diff critic base prompt with optional per-tier delta & schema alignment."""
+    spec = get_tier_profile(tier)
+    base = REVIEW_1FILE_SYSTEM_BASE if spec.schema_include_summary else REVIEW_1FILE_SYSTEM_BASE.replace(
+        "Return JSON matching the schema ONLY.", "Return JSON matching the schema ONLY (items array only; no summary).", 1
+    )
+    delta = spec.review_prompt_delta.strip()
+    return f"{base}\n{delta}" if delta else base
 
 
 def is_wave_enabled(min_wave: int | str, *, wave: int | str | None = None) -> bool:

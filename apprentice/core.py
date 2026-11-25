@@ -234,43 +234,49 @@ def _resolve_auto_route(
     return "answer", "in:arch_c_gpu"
 
 
-def _build_arch_c_schema(files_in_chunk: list[str]) -> dict[str, Any]:
-    """Build strict JSON schema (1-file omits `file` for deterministic binding; multi-file uses per-chunk enum)."""
-    props: dict[str, Any] = {
-        "start_line": {"type": "integer"},
-        "end_line": {"type": "integer"},
-        "quote": {"type": "string"},
-        "finding": {"type": "string"},
-    }
+def _build_arch_c_schema(files_in_chunk: list[str], *, include_summary: bool = True, max_items: int = 8) -> dict[str, Any]:
+    """Build strict JSON schema (1-file omits `file`; M/L omit dead `summary`; maxItems bounds repetition loops)."""
+    props: dict[str, Any] = {"start_line": {"type": "integer"}, "end_line": {"type": "integer"}, "quote": {"type": "string"}, "finding": {"type": "string"}}
     req = ["start_line", "end_line", "quote", "finding"]
     if len(files_in_chunk) > 1:
         props["file"] = {"type": "string", "enum": list(files_in_chunk)}
         req = ["file", *req]
+    top_props: dict[str, Any] = ({"summary": {"type": "string"}} if include_summary else {})
+    top_props["items"] = {
+        "type": "array", "maxItems": int(max_items),
+        "items": {"type": "object", "properties": props, "required": req, "additionalProperties": False},
+    }
+    top_req = (["summary", "items"] if include_summary else ["items"])
     return {
         "type": "json_schema",
         "json_schema": {
             "name": "arch_c_spans_1file" if len(files_in_chunk) == 1 else "arch_c_spans_multi",
             "strict": True,
-            "schema": {
-                "type": "object",
-                "properties": {
-                    "summary": {"type": "string"},
-                    "items": {
-                        "type": "array",
-                        "items": {"type": "object", "properties": props, "required": req, "additionalProperties": False},
-                    },
-                },
-                "required": ["summary", "items"],
-                "additionalProperties": False,
-            },
+            "schema": {"type": "object", "properties": top_props, "required": top_req, "additionalProperties": False},
         },
     }
+
+
+_STRAY_UNIT_RE = re.compile(r"^\d+(?:\.\d+)?[a-zA-Z]{1,3}$")
+
+
+def _is_stray_unit_prose_query(task: str, terms: list[str]) -> bool:
+    """Return True only when a >=10-word prose bag matched a single numeric-unit token (e.g. '3mm'; never acronyms like 'CAD')."""
+    return len(terms) == 1 and len((task or "").split()) >= 10 and bool(_STRAY_UNIT_RE.match(terms[0]))
 
 
 def _chunk_required_targets(task: str, chunk_text: str, file_labels: list[str]) -> list[str]:
     """Return explicit technical literals from `task` that literally appear in `chunk_text` (<0.2 ms)."""
     terms = _extract_recall_terms(task, exclude_files=set(file_labels))
     return [t for t in terms if _term_pattern(t).search(chunk_text)][:10]
+
+
+def _build_chunk_target_hint(task: str, chunk_text: str, file_labels: list[str]) -> str:
+    """Build non-exclusive chunk target hint while suppressing single stray numeric units on multi-topic prose queries."""
+    req_t = _chunk_required_targets(task, chunk_text, file_labels)
+    if not req_t or _is_stray_unit_prose_query(task, req_t):
+        return ""
+    return f"\nCover ALL topics/questions in Task present in this chunk (including: {', '.join(req_t)})."
 
 
 _LINE_NUM_PFX_RE = re.compile(r"^\s*\d+:\s?")
@@ -295,7 +301,7 @@ def _prefilter_chunks_for_targets(
     if _has_untargeted_subtask(task, excl):
         return chunks, 0
     terms = _extract_recall_terms(task, exclude_files=excl)
-    if not terms:
+    if not terms or _is_stray_unit_prose_query(task, terms):
         return chunks, 0
     want_callsites = bool(_RECALL_CALLSITE_RE.search(task))
     keep_idxs: set[int] = set()
@@ -450,8 +456,7 @@ def _run_arch_c_chunks(
             last_err = f"{'Async' if is_async else 'Sync'} budget ({turn_budget_s:.0f}s) reached after {idx}/{len(active_chunks)} chunk(s)."
             break
         ch_files = sorted({s.split("#", 1)[0] for s in ch.slices}) or [context_items[0][0].name]
-        req_t = _chunk_required_targets(task, ch.text, ch_files)
-        t_line = f"\nRequired targets present in this chunk: {', '.join(req_t)}" if req_t else ""
+        t_line = _build_chunk_target_hint(task, ch.text, ch_files)
         user_p = f"Task: {task}{t_line}\n\nContext:\n{ch.text}"
         ch_t0 = time.perf_counter()
         if mgr is not None:
@@ -481,7 +486,7 @@ def _run_arch_c_chunks(
                 res = chat_completion(
                     prof, system_prompt=sys_prompt, user_prompt=user_p, max_tokens=max_out_tok,
                     deep=False, temperature=0.1, timeout_s=max(12.0, min(per_chunk_cap, rem_s)), workers=1,
-                    response_format=_build_arch_c_schema(ch_files),
+                    response_format=_build_arch_c_schema(ch_files, include_summary=spec.schema_include_summary),
                 )
             except RuntimeError as exc:
                 ch_dt = round(time.perf_counter() - ch_t0, 3)
@@ -707,7 +712,8 @@ def _execute_wave1_arch_c_read(
         }
 
     exclude_names = [s.split("#", 1)[0] for ch in plan.chunks for s in ch.slices] + [p.name for p, _ in context_items]
-    has_targets = bool(_extract_recall_terms(task, exclude_files=set(exclude_names)))
+    raw_terms = _extract_recall_terms(task, exclude_files=set(exclude_names))
+    has_targets = bool(raw_terms) and not _is_stray_unit_prose_query(task, raw_terms)
     active_chunks, chunks_prefiltered = _micro_prefilter_and_repack(
         prof=prof, plan=plan, task=task, context_items=context_items,
         repo_root=repo_root, exclude_names=exclude_names, has_targets=has_targets,

@@ -196,7 +196,7 @@ def _normalize_ws(text: str) -> str:
     cleaned = cleaned.replace("`", "")
     cleaned = " ".join(cleaned.split()).lower()
     cleaned = re.sub(r"([(\[{])\s+", r"\1", cleaned)
-    cleaned = re.sub(r",?\s+([)\]}])", r"\1", cleaned)
+    cleaned = re.sub(r",?\s*([)\]}])", r"\1", cleaned)
     return cleaned
 
 
@@ -670,13 +670,13 @@ def build_verbatim_hunks(
                 "quote": q[:max_q] if max_q else q, "finding": sanitize_untrusted_label(str(it.get("finding") or ""), max_chars=120), "verified": True,
             })
 
+    resolved_spans: list[tuple[dict[str, Any], str, int, int, list[str], str, int]] = []
     for sp in ordered:
         entry = _resolve_indexed_entry(sp["file"], by_suffix, by_basename)
         if entry is None:
             unresolvable_span = True
             _push_overflow(sp["file"], sp["source_items"])
             continue
-
         rel, lines = entry
         if not lines:
             continue
@@ -684,9 +684,21 @@ def build_verbatim_hunks(
         e_ln = max(s_ln, min(len(lines), int(sp["end_line"])))
         numbered = [f"{ln_no}: {lines[ln_no - 1]}" for ln_no in range(s_ln, e_ln + 1)]
         txt = "\n".join(numbered)
-        h_bytes = len(txt.encode("utf-8", errors="ignore"))
+        resolved_spans.append((sp, rel, s_ln, e_ln, numbered, txt, len(txt.encode("utf-8", errors="ignore"))))
 
-        if used_bytes + h_bytes <= budget:
+    # Fair water-filling on >=2.4KB budgets prevents one 100L+ span from starving sibling spans (R09 fix!)
+    fair_caps: dict[int, int] = {}
+    if budget >= 2400 and len(resolved_spans) >= 2 and sum(x[6] for x in resolved_spans) > budget:
+        rem_b, rem_n = budget, len(resolved_spans)
+        for idx, hb in sorted(((i, x[6]) for i, x in enumerate(resolved_spans)), key=lambda p: p[1]):
+            share = max(320, rem_b // rem_n)
+            alloc = min(hb, share)
+            fair_caps[idx] = alloc if hb <= share else max(240, alloc - 96)
+            rem_b, rem_n = max(0, rem_b - alloc), rem_n - 1
+
+    for idx, (sp, rel, s_ln, e_ln, numbered, txt, h_bytes) in enumerate(resolved_spans):
+        fair_cap = fair_caps.get(idx)
+        if used_bytes + h_bytes <= budget and (fair_cap is None or h_bytes <= fair_cap):
             used_bytes += h_bytes
             blocks.append({"file": rel, "start_line": s_ln, "end_line": e_ln, "lines": f"L{s_ln}-L{e_ln}", "labels": sp["labels"], "truncated": False, "text": txt})
             continue
@@ -694,6 +706,8 @@ def build_verbatim_hunks(
         rem = budget - used_bytes
         if rem >= 320 or not blocks:
             cap_b = max(320, rem) if blocks else budget
+            if fair_cap is not None:
+                cap_b = min(cap_b, fair_cap)
             kept: list[str] = []
             kb = 0
             line_clipped = False
@@ -701,7 +715,6 @@ def build_verbatim_hunks(
                 lb = len(nl.encode("utf-8", errors="ignore")) + 1
                 if kb + lb > cap_b:
                     if not kept:
-                        # Single oversized line on first block: clip safely inside cap_b
                         kept.append(nl.encode("utf-8", errors="ignore")[: max(120, cap_b - 96)].decode("utf-8", errors="ignore") + " ...")
                         line_clipped = True
                     break
@@ -709,16 +722,12 @@ def build_verbatim_hunks(
                 kb += lb
             e_eff = s_ln + len(kept) - 1
             was_trimmed = (e_eff < e_ln) or line_clipped
-            if e_eff < e_ln:
-                note = f"\n... [L{e_eff + 1}-L{e_ln} omitted; use mode='slice' files=['{rel}#L{e_eff + 1}-L{e_ln}']]"
-                t_txt = "\n".join(kept) + note
-            else:
-                t_txt = "\n".join(kept)
+            note = f"\n... [L{e_eff + 1}-L{e_ln} omitted; use mode='slice' files=['{rel}#L{e_eff + 1}-L{e_ln}']]" if e_eff < e_ln else ""
+            t_txt = "\n".join(kept) + note
             used_bytes += len(t_txt.encode("utf-8", errors="ignore"))
             trimmed_any = trimmed_any or was_trimmed
             blocks.append({"file": rel, "start_line": s_ln, "end_line": e_eff, "lines": f"L{s_ln}-L{e_eff}", "labels": sp["labels"], "truncated": was_trimmed, "text": t_txt})
         else:
-            # Overflow spans MUST retain their verified disk-anchored quote intact (capped <= 8 on wire)
             _push_overflow(rel, sp["source_items"], max_q=160)
 
     blocks.sort(key=lambda b: (file_order.get(b["file"], 9999), b["file"], int(b["start_line"])))

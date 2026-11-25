@@ -255,7 +255,7 @@ class TestWave1Brick1CRead(unittest.TestCase):
             res = run_read(task="Summarize validate_loopback_url and CAD extensions", mode="answer", files=["engine.py"], repo=str(self.repo))
             self.assertEqual((res["status"], res["mode"], res["coverage"], res["file"]), ("ok", "answer", "complete", "engine.py"))
             self.assertEqual((res["grounding"]["verified_count"], res["grounding"]["flagged_count"]), (2, 0))
-            self.assertIn("Required targets present in this chunk:", captured["user"])
+            self.assertIn("Cover ALL topics/questions in Task present in this chunk (including:", captured["user"])
             self.assertIn("validate_loopback_url", captured["user"])
             self.assertEqual(captured["schema_name"], "arch_c_spans_1file")
             self.assertEqual(captured["max_tokens"], "1536")

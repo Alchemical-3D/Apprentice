@@ -197,6 +197,95 @@ class TestWave2Sprint2Hardening(unittest.TestCase):
         self.assertEqual(repacked[0].slices, ["m.py#L100-L300", "m.py#L750-L950"])
         self.assertEqual(repacked[1].slices, ["m.py#L2831-L2963"])
 
+    def test_t4_prose_keyword_bag_suppresses_narrow_stray_unit_hint(self) -> None:
+        from apprentice.core import _build_chunk_target_hint, _prefilter_chunks_for_targets
+
+        prose_task = (
+            "torque Nm overtighten printed parts threadlocker plastic 3mm ID aluminum tube "
+            "bend mandrel diameter 2510 axial fan airflow direction Chainflex umbilical clamp"
+        )
+        prose_chunk = "21: Bend the 3mm ID aluminum tube carefully.\n80: Apply 1.2 Nm torque.\n"
+        # Single numeric-unit token ('3mm') in a 23-word prose bag MUST suppress both narrow hint AND chunk prefiltering!
+        self.assertEqual(_build_chunk_target_hint(prose_task, prose_chunk, ["Assembly_Guide.md"]), "")
+        c1 = ContextChunk(1, 2, "=== FILE: Assembly_Guide.md ===\n21: 3mm ID aluminum tube", 500, 1500, ["Assembly_Guide.md#L1-L80"])
+        c2 = ContextChunk(2, 2, "=== FILE: Assembly_Guide.md ===\n130: BDsensor retainer shim", 500, 1500, ["Assembly_Guide.md#L81-L152"])
+        kept_p, pf_p = _prefilter_chunks_for_targets([c1, c2], prose_task, ["Assembly_Guide.md"])
+        self.assertEqual((len(kept_p), pf_p), (2, 0))
+
+        # 3-char technical acronyms ('CAD', 'BOM') on >=10-word queries MUST STILL prefilter & emit hint!
+        cad_task = "In this safety validation module please check where the exact CAD file extension blocklist is enforced"
+        ca = ContextChunk(1, 2, "=== FILE: safety.py ===\n10: FORBIDDEN_CAD_EXTENSIONS = {'.step'}", 500, 1500, ["safety.py#L1-L50"])
+        cb = ContextChunk(2, 2, "=== FILE: safety.py ===\n90: def other_helper(): return 1", 500, 1500, ["safety.py#L51-L100"])
+        kept_c, pf_c = _prefilter_chunks_for_targets([ca, cb], cad_task, ["safety.py"])
+        self.assertEqual((len(kept_c), pf_c), (1, 1))
+        cad_hint = _build_chunk_target_hint(cad_task, ca.text, ["safety.py"])
+        self.assertIn("CAD", cad_hint)
+        self.assertIn("Cover ALL topics/questions in Task", cad_hint)
+
+        # Real code symbol (even single-target on a >=10-word query) MUST stay present with non-exclusive wording!
+        code_task = "Where in homunculus_paths.py is ensure_fresh checked inside the main entry point?"
+        code_chunk = "1244: def ensure_fresh():\n    return True\n"
+        hint = _build_chunk_target_hint(code_task, code_chunk, ["homunculus_paths.py"])
+        self.assertIn("ensure_fresh", hint)
+        self.assertIn("Cover ALL topics/questions in Task", hint)
+
+    def test_phase1b_asymmetric_summary_schema_maxitems_fair_hunks_and_trailing_comma(self) -> None:
+        from apprentice.capabilities import TIER_PROFILES, build_arch_c_system, build_review_1file_system
+        from apprentice.core import _build_arch_c_schema
+        from apprentice.review_critic import build_review_1file_schema
+
+        # 1) Asymmetric Win #1: Tier S keeps CoT summary scratchpad; Tier M & L omit dead summary!
+        self.assertTrue(TIER_PROFILES["S"].schema_include_summary)
+        self.assertFalse(TIER_PROFILES["M"].schema_include_summary)
+        self.assertFalse(TIER_PROFILES["L"].schema_include_summary)
+        self.assertIn("no summary", build_arch_c_system("M"))
+        self.assertNotIn("no summary", build_arch_c_system("S"))
+        self.assertIn("no summary", build_review_1file_system("M"))
+        self.assertNotIn("no summary", build_review_1file_system("S"))
+
+        sc_s = _build_arch_c_schema(["a.py"], include_summary=True)["json_schema"]["schema"]
+        sc_m = _build_arch_c_schema(["a.py"], include_summary=False)["json_schema"]["schema"]
+        self.assertEqual(sc_s["required"], ["summary", "items"])
+        self.assertEqual(sc_m["required"], ["items"])
+        self.assertEqual(sc_m["properties"]["items"]["maxItems"], 8)
+        rv_s = build_review_1file_schema(include_summary=True)["json_schema"]["schema"]
+        rv_m = build_review_1file_schema(include_summary=False)["json_schema"]["schema"]
+        self.assertEqual(rv_s["required"], ["summary", "items"])
+        self.assertEqual(rv_m["required"], ["items"])
+
+        # 2) Win #5B: Trailing comma before ')' in multi-line Python signature verifies cleanly!
+        sig_f = self.root / "sig.py"
+        sig_f.write_text(
+            "def run_deterministic_review_checks(\n    repo_root: Path,\n    target_files: list[Path],\n) -> dict[str, Any]:\n    return {}\n",
+            encoding="utf-8",
+        )
+        v_sig = verify_grounded_items(
+            [{"file": "sig.py", "start_line": 1, "end_line": 4, "quote": "def run_deterministic_review_checks(repo_root: Path, target_files: list[Path],) -> dict[str, Any]:", "finding": "fn"}],
+            source_paths=[sig_f], repo_root=self.root,
+        )
+        self.assertEqual((v_sig["verified_count"], v_sig["flagged_count"]), (1, 0))
+
+        # 3) Win #5A: Fair water-filling prevents giant Span 1 (~6KB) from starving Span 2 (~2.2KB) under 6.5KB budget!
+        big_lines = (
+            ["def giant_fn():"] + [f"    step_{i:03d} = 'payload_{i:03d}_" + ("x" * 38) + "'" for i in range(1, 105)] + ["    return 1"]
+            + [f"# gap {i}" for i in range(40)]
+            + ["def second_fn():"] + [f"    check_{i:02d} = 'verify_{i:02d}_" + ("y" * 28) + "'" for i in range(1, 42)] + ["    return True"]
+        )
+        bf = self.root / "two_fns.py"
+        bf.write_text("\n".join(big_lines) + "\n", encoding="utf-8")
+        v2 = verify_grounded_items(
+            [
+                {"file": "two_fns.py", "start_line": 1, "end_line": 106, "quote": "def giant_fn():", "finding": "giant"},
+                {"file": "two_fns.py", "start_line": 147, "end_line": 189, "quote": "def second_fn():", "finding": "second"},
+            ],
+            source_paths=[bf], repo_root=self.root,
+        )
+        h2 = build_verbatim_hunks(v2, source_paths=[bf], repo_root=self.root, raw_source_bytes=30_000, max_budget=6500)
+        self.assertEqual(len(h2["blocks"]), 2)
+        self.assertTrue(h2["blocks"][0]["truncated"])
+        self.assertFalse(h2["blocks"][1]["truncated"])  # Span 2 gets 100% of its full 43L body — zero starvation!
+        self.assertEqual(h2["blocks"][1]["end_line"], 189)
+
 
 if __name__ == "__main__":
     unittest.main()
