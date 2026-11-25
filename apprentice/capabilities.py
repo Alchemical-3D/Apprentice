@@ -91,6 +91,11 @@ def build_review_1file_system(tier: str | None = "M") -> str:
     return get_tier_strategy(tier).build_review_1file_system()
 
 
+def build_draft_system(tier: str | None = "M") -> str:
+    """Delegate bounded draft prompt composition to the active runtime TierStrategy."""
+    return get_tier_strategy(tier).build_draft_system()
+
+
 def is_wave_enabled(min_wave: int | str, *, wave: int | str | None = None) -> bool:
     cur = get_active_wave() if wave is None else normalize_wave(wave)
     return wave_rank(cur) >= wave_rank(min_wave)
@@ -331,6 +336,11 @@ def server_instructions(wave: int | str | None = None) -> str:
             "Apprentice v5 Wave 3A (0-GPU Python + Tier M/L 2-slot parallel tasks=, multi-file GPU reads, include_git_diff, async/CPU pool, opt-in lifecycle & multi-file code diff critic; starts OFF per session; Mid-Deep hosts). "
             "Call apprentice_runtime(action='on') for the tier-specific inline tool contract."
         )
+    if cur == "3B":
+        return (
+            "Apprentice v5 Wave 3B (0-GPU Python + Tier M/L 2-slot parallel reads/reviews, include_git_diff, async/CPU pool, opt-in lifecycle & bounded 30-80L apprentice_draft; starts OFF per session; Mid-Deep hosts). "
+            "Call apprentice_runtime(action='on') for the tier-specific inline tool contract."
+        )
     return f"Apprentice v5 Wave {cur} (starts OFF per session; Mid-Deep hosts). Call apprentice_runtime(action='on') for active contract."
 
 
@@ -349,7 +359,10 @@ def build_tier_routing_hint(
 def build_inline_contract(wave: int | str | None = None, tier: str = "0-GPU", *, validators: list[str] | None = None) -> dict[str, Any]:
     """Return compact, tier-specialized Cloud-Host contract (Plane 1) driven from active TierStrategy."""
     cur, norm = (get_active_wave() if wave is None else normalize_wave(wave)), normalize_tier(tier)
-    has_w1, has_w2, has_w3a = is_wave_enabled("1", wave=cur), is_wave_enabled("2", wave=cur), is_wave_enabled("3A", wave=cur)
+    has_w1, has_w2, has_w3a, has_w3b = (
+        is_wave_enabled("1", wave=cur), is_wave_enabled("2", wave=cur),
+        is_wave_enabled("3A", wave=cur), is_wave_enabled("3B", wave=cur),
+    )
     spec = get_tier_profile(norm)
     has_gpu = spec.max_slots > 0
     if has_w2:
@@ -380,13 +393,14 @@ def build_inline_contract(wave: int | str | None = None, tier: str = "0-GPU", *,
                 "Never re-read returned verbatim hunks/blocks/slices/sieves natively. Use apprentice_review(repo, include_git_diff=False, focus='tests:a.py b.py') for 1-call AST/secrets+tests.",
             ]
         )
+    tools_map: dict[str, str] = {"apprentice_read": rd_sig}
+    if has_w3b and spec.draft_max_out > 0:
+        tools_map["apprentice_draft"] = "args=(target_file,prompt,context_files,repo,smoke_cmd,async_job,apply_on_ok); bounded 30-80L brand-new files"
+    tools_map["apprentice_review"] = rv_sig
+    tools_map["apprentice_runtime"] = f"action={'|'.join(active_runtime_actions(cur))}"
     contract: dict[str, Any] = {
         "gpu_calls": has_w1 and has_gpu,
-        "tools": {
-            "apprentice_read": rd_sig,
-            "apprentice_review": rv_sig,
-            "apprentice_runtime": f"action={'|'.join(active_runtime_actions(cur))}",
-        },
+        "tools": tools_map,
         "rules": rules,
     }
     if validators:

@@ -13,6 +13,7 @@ class TierLStrategy(BaseTierStrategy):
         review_1file_max_lines=0, review_1file_max_bytes=327_680, review_max_out=1024, review_error_only=False, review_prompt_delta="",
         schema_include_summary=False, arch_c_max_items=8,
         eta_guard_enabled=False, multi_file_auto_fallback=False, allow_second_eyes_nudge=True,
+        draft_max_out=3584,
     )
 
     def arch_c_task_rules(self) -> str:
@@ -42,9 +43,10 @@ class TierLStrategy(BaseTierStrategy):
     def build_contract_rule(self, *, wave: str) -> str:
         cap_kb = self.spec.review_1file_max_bytes // 1024
         if wave in {"3A", "3B", "4"}:
+            dr = ", bounded file-grounded apprentice_draft" if wave in {"3B", "4"} else ""
             return (
                 f"Wave {wave} Tier L: {self.spec.max_slots}-slot parallel tasks=[<={self.spec.max_slots} sync], multi-file GPU reads, include_git_diff, "
-                f"and multi-file code diff critic focus='gpu' (<={cap_kb}KB total; non-code auto-skips). "
+                f"multi-file code diff critic focus='gpu' (<={cap_kb}KB total; non-code auto-skips){dr}. "
                 "Use mode='outline' (2ms) for module maps, mode='extract' for fast 0-GPU keyword batches; NEVER pair outline+extract."
             )
         return (

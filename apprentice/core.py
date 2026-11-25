@@ -18,6 +18,7 @@ from .capabilities import (
     build_arch_c_system, build_inline_contract, check_allowed, get_active_wave, get_tier_profile,
     get_tier_strategy, is_wave_enabled,
 )
+from .draft_engine import execute_bounded_draft, prepare_draft_request, validate_draft_inputs
 from .extractors import LOG_EXTENSIONS, MAX_FILE_READ_BYTES, _MARKER_QUERY_RE, build_code_outline, extract_from_file, scan_markers, sieve_log_text, slice_files
 from .grounding import (
     _RECALL_CALLSITE_RE, _extract_recall_terms, _is_definition_line, _term_pattern,
@@ -1160,13 +1161,56 @@ def run_read(
     return resp
 
 
-def run_draft(**_kw: Any) -> dict[str, Any]:
-    """Wave-gated draft entrypoint — hard-rejected with status='wave_disabled' until Wave 3B."""
-    wave = get_active_wave()
-    ok, rej = check_allowed("draft.bounded", tier="0-GPU", wave=wave)
-    if not ok:
+def run_draft(
+    *, target_file: str = "", prompt: str = "", context_files: list[str] | None = None,
+    repo: str | None = None, staging_dir: str | None = None, smoke_cmd: list[str] | str | None = None,
+    async_job: bool = False, apply_on_ok: bool = True, api_url: str | None = None,
+) -> dict[str, Any]:
+    """Wave 3B Tier M/L bounded file-grounded draft engine (hard-rejected with 0 probes until Wave 3B)."""
+    t0, wave = time.perf_counter(), get_active_wave()
+    if not is_wave_enabled("3B", wave=wave):
+        _, rej = check_allowed("draft.bounded", tier="0-GPU", wave=wave)
         return rej  # type: ignore[return-value]
-    return {"status": "wave_disabled", "capability": "draft.bounded", "active_wave": wave, "required_wave": "3B", "reason": "apprentice_draft is built and activated in Wave 3B."}
+    if async_job:
+        ok_as, rej_as = check_allowed("runtime.async_pool", tier="0-GPU", wave=wave)
+        if not ok_as:
+            return rej_as  # type: ignore[return-value]
+
+    repo_root = _resolve_repo(repo, context_files)
+    validated = validate_draft_inputs(
+        target_file=target_file, prompt=prompt, context_files=context_files,
+        repo_root=repo_root, staging_dir=staging_dir,
+    )
+    prof = discover_backend(api_url=api_url)
+    eff_tier = prof.tier if prof.state == "ONLINE_READY" else "0-GPU"
+    if prof.state != "ONLINE_READY" or prof.vram_regime == "degraded_offload":
+        _, rej = check_allowed("draft.bounded", tier=eff_tier, wave=wave, vram_regime=prof.vram_regime)
+        return {
+            **(rej or {"status": "handoff_to_cloud", "capability": "draft.bounded", "active_wave": wave}),
+            "backend_state": prof.state, "vram_regime": prof.vram_regime,
+        }
+    ok_dr, rej_dr = check_allowed("draft.bounded", tier=prof.tier, wave=wave, vram_regime=prof.vram_regime)
+    if not ok_dr:
+        return rej_dr  # type: ignore[return-value]
+
+    prepared, reject = prepare_draft_request(prof=prof, validated=validated)
+    if reject is not None or prepared is None:
+        return {**(reject or {"status": "handoff_to_cloud"}), "wave": wave}
+
+    mgr = get_sprint_manager()
+    dr_kw: dict[str, Any] = {
+        "prof": prof, "prepared": prepared, "wave": wave, "smoke_cmd": smoke_cmd,
+        "apply_on_ok": bool(apply_on_ok), "chat_fn": chat_completion, "mgr": mgr,
+    }
+    if async_job:
+        sub = mgr.submit_gpu_managed(
+            "draft",
+            lambda: execute_bounded_draft(**dr_kw, is_async=True, turn_budget_s=ASYNC_JOB_BUDGET_S, t0=time.perf_counter()),
+            max_slots=prepared["eff_slots"],
+        )
+        return {**sub, "wave": wave, "tier": prof.tier, "target_file": prepared["target_file"]}
+    with mgr.track_gpu_job():
+        return execute_bounded_draft(**dr_kw, is_async=False, turn_budget_s=SYNC_TURN_BUDGET_S, t0=t0)
 
 
 def _repo_validator_alerts(repo_root: Path) -> list[str]:

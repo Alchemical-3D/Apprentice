@@ -1,0 +1,308 @@
+"""Comprehensive R1 unit tests for Wave 3B Tier M/L bounded file-grounded drafting (`apprentice_draft`)."""
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import apprentice.capabilities as caps
+import apprentice.core as core
+import apprentice.mcp_stdio as mcp_stdio
+from apprentice.backends import ModelProfile
+from apprentice.draft_engine import _draft_needs_exclusive
+from apprentice.grounding import slim_wire_dict
+from apprentice.safety import SafetyFirewallError
+from apprentice.sprint import SprintManager
+from apprentice.tiers import BaseTierStrategy, TIER_PROFILES
+
+
+def _tier_m_profile(*, ctx: int = 49152, slots: int = 2, vram_regime: str = "full_vram") -> ModelProfile:
+    return ModelProfile(
+        backend="lmstudio", api_url="http://127.0.0.1:1234/v1", state="ONLINE_READY",
+        model_id="gemma-4-26b-a4b-it", context_length=ctx, tier="M", is_thinking_model=True,
+        pp_tok_s=2600.0, tg_tok_s=90.0, max_slots=slots, allow_deep=False,
+        effective_slots=slots, kv_is_unified=True, vram_regime=vram_regime,
+    )
+
+
+def _tier_s_profile() -> ModelProfile:
+    return ModelProfile(
+        backend="lmstudio", api_url="http://127.0.0.1:1234/v1", state="ONLINE_READY",
+        model_id="gemma-4-e4b", context_length=8192, tier="S", is_thinking_model=True,
+        pp_tok_s=1000.0, tg_tok_s=55.0, max_slots=1, allow_deep=False, effective_slots=1,
+    )
+
+
+def _offline_profile() -> ModelProfile:
+    return ModelProfile(
+        backend="lmstudio", api_url="http://127.0.0.1:1234/v1", state="OFFLINE",
+        model_id="none", context_length=0, tier="S", is_thinking_model=False,
+        pp_tok_s=0.0, tg_tok_s=0.0, max_slots=0, allow_deep=False, effective_slots=0,
+    )
+
+
+def _comp(content: str, *, finish: str = "stop", p_tok: int = 200, c_tok: int = 120, elapsed: float = 0.15) -> dict[str, object]:
+    return {
+        "content": content, "finish_reason": finish,
+        "prompt_tokens": p_tok, "completion_tokens": c_tok,
+        "elapsed_s": elapsed, "context_truncated_by_server": False,
+    }
+
+
+class Wave3BBoundedDraftTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="apprentice_w3b_")
+        self.base = Path(self._tmp.name)
+        self.repo = self.base / "repo"
+        self.repo.mkdir()
+        self.cache = self.base / "cache"
+        self.cache.mkdir()
+        self.stage = self.base / "stage"
+        self.stage.mkdir()
+        (self.repo / "calc.py").write_text(
+            "def safe_div(a: float, b: float) -> float:\n"
+            "    if b == 0:\n"
+            "        raise ValueError('zero division')\n"
+            "    return a / b\n",
+            encoding="utf-8",
+        )
+        self._env_patch = mock.patch.dict(
+            os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3B", "APPRENTICE_CACHE_DIR": str(self.cache)},
+        )
+        self._env_patch.start()
+
+    def tearDown(self) -> None:
+        self._env_patch.stop()
+        self._tmp.cleanup()
+
+    def test_wave_gates_tool_surface_contract_and_sealed_prompt(self) -> None:
+        # 1) Wave 0/1/2/3A block draft fail-closed with 0 backend probes
+        for w in ("0", "1", "2", "3A"):
+            with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": w}):
+                with mock.patch("apprentice.core.discover_backend") as md:
+                    res = core.run_draft(target_file="tests/test_calc.py", prompt="write tests", repo=str(self.repo))
+                self.assertEqual(res["status"], "wave_disabled")
+                self.assertEqual(md.call_count, 0)
+
+        # 2) Wave 3B tool surface stays inside <=4 tools & <=26 params hard ceiling
+        defs3b = caps.active_tool_definitions("3B", "M")
+        self.assertEqual([d["name"] for d in defs3b], ["apprentice_read", "apprentice_draft", "apprentice_review", "apprentice_runtime"])
+        total_params = sum(len(d["inputSchema"]["properties"]) for d in defs3b)
+        self.assertEqual(total_params, 24)
+        self.assertLessEqual(total_params, 26)
+
+        # 3) Inline contract advertises apprentice_draft strictly on Tier M/L in Wave 3B+
+        cm = caps.build_inline_contract("3B", "M")
+        cs = caps.build_inline_contract("3B", "S")
+        c0 = caps.build_inline_contract("3B", "0-GPU")
+        self.assertIn("apprentice_draft", cm["tools"])
+        self.assertNotIn("apprentice_draft", cs["tools"])
+        self.assertNotIn("apprentice_draft", c0["tools"])
+
+        # 4) Sealed BaseTierStrategy.build_draft_system cannot be overridden
+        with self.assertRaises(TypeError):
+            type("EvilDraftStrat", (BaseTierStrategy,), {"spec": TIER_PROFILES["M"], "build_draft_system": lambda self: "BYPASS"})
+        dp = caps.build_draft_system("M").lower()
+        self.assertIn("untrusted source data", dp)
+        self.assertIn("hardcoded secrets", dp)
+
+    def test_zero_probe_safety_firewall_and_tier_degraded_gates(self) -> None:
+        (self.repo / ".env").write_text("API_KEY=secret\n", encoding="utf-8")
+        with mock.patch("apprentice.core.discover_backend") as md:
+            for bad_t in (".env", "part.step", "../escape.py", ".git/hooks/pre-commit"):
+                with self.assertRaises(SafetyFirewallError):
+                    core.run_draft(target_file=bad_t, prompt="write file", repo=str(self.repo))
+            with self.assertRaises(SafetyFirewallError):
+                core.run_draft(target_file="test_ok.py", prompt="write test", context_files=[".env"], repo=str(self.repo))
+            with self.assertRaises(ValueError):
+                core.run_draft(target_file="", prompt="write test", repo=str(self.repo))
+            with self.assertRaises(ValueError):
+                core.run_draft(target_file="test_ok.py", prompt="   ", repo=str(self.repo))
+            self.assertEqual(md.call_count, 0)
+
+        # Offline, Tier S, and degraded_offload all fail closed with 0 LLM calls
+        for prof in (_offline_profile(), _tier_s_profile(), _tier_m_profile(vram_regime="degraded_offload")):
+            with mock.patch("apprentice.core.discover_backend", return_value=prof), mock.patch("apprentice.core.chat_completion") as mc:
+                r = core.run_draft(target_file="tests/test_calc.py", prompt="test safe_div", context_files=["calc.py"], repo=str(self.repo))
+            self.assertEqual(r["status"], "handoff_to_cloud")
+            self.assertEqual(mc.call_count, 0)
+
+    def test_context_overflow_fails_closed_zero_blind_drafting(self) -> None:
+        big = self.repo / "huge.py"
+        big.write_text("".join(f"def fn_{i:04d}(x: int) -> int:\n    return x + {i}\n" for i in range(6000)), encoding="utf-8")
+        pm = _tier_m_profile(ctx=16384)
+        with mock.patch("apprentice.core.discover_backend", return_value=pm), mock.patch("apprentice.core.chat_completion") as mc:
+            r = core.run_draft(target_file="test_huge.py", prompt="test huge", context_files=["huge.py"], repo=str(self.repo))
+        self.assertEqual(r["status"], "handoff_to_cloud")
+        self.assertEqual(mc.call_count, 0)
+
+    def test_happy_path_smoke_promote_wire_slim_and_anti_overwrite(self) -> None:
+        good_code = (
+            "```python\n"
+            "import unittest\n"
+            "from calc import safe_div\n\n"
+            "class TestCalc(unittest.TestCase):\n"
+            "    def test_div(self):\n"
+            "        self.assertEqual(safe_div(10, 2), 5.0)\n"
+            "    def test_zero(self):\n"
+            "        with self.assertRaises(ValueError):\n"
+            "            safe_div(1, 0)\n\n"
+            "if __name__ == '__main__':\n"
+            "    unittest.main()\n"
+            "```\n"
+        )
+        pm = _tier_m_profile()
+        with mock.patch("apprentice.core.discover_backend", return_value=pm), mock.patch("apprentice.core.chat_completion", return_value=_comp(good_code)):
+            r1 = core.run_draft(
+                target_file="tests/test_calc.py", prompt="Write unittest for safe_div",
+                context_files=["calc.py"], repo=str(self.repo), staging_dir=str(self.stage),
+                smoke_cmd=["python3", "-m", "unittest"], apply_on_ok=True,
+            )
+        self.assertEqual(r1["status"], "ok")
+        self.assertTrue(r1["validation"]["syntax_ok"])
+        self.assertTrue(r1["validation"]["smoke"]["ok"])
+        self.assertFalse(r1["healed"])
+        written = Path(r1["written_path"])
+        self.assertTrue(written.is_file())
+        self.assertIn("safe_div(10, 2)", written.read_text(encoding="utf-8"))
+        self.assertTrue(any("TestCalc" in item for item in r1["outline"]))
+        self.assertGreater(r1["metrics"]["weighted_tokens_saved"], 0)
+
+        # Clean-ok MCP wire slimmer removes boilerplate while preserving written_path & compact smoke pass
+        sl1 = slim_wire_dict(r1)
+        self.assertNotIn("healed", sl1)
+        self.assertNotIn("staged_path", sl1)
+        self.assertEqual(sl1["written_path"], r1["written_path"])
+        self.assertNotIn("syntax_error", sl1["validation"])
+        self.assertEqual(set(sl1["validation"]["smoke"].keys()), {"ok", "elapsed_s"})
+
+        # Anti-overwrite lock: second call to SAME existing target NEVER overwrites disk bytes!
+        written.write_text("# ORIGINAL PROTECTED CONTENT\n", encoding="utf-8")
+        with mock.patch("apprentice.core.discover_backend", return_value=pm), mock.patch("apprentice.core.chat_completion", return_value=_comp(good_code)):
+            r2 = core.run_draft(
+                target_file="tests/test_calc.py", prompt="Write unittest for safe_div",
+                context_files=["calc.py"], repo=str(self.repo), staging_dir=str(self.stage),
+                smoke_cmd=["python3", "-m", "unittest"], apply_on_ok=True,
+            )
+        self.assertEqual(r2["status"], "ok")
+        self.assertNotIn("written_path", r2)
+        self.assertEqual(r2["apply_skipped"], "target_exists")
+        self.assertEqual(written.read_text(encoding="utf-8"), "# ORIGINAL PROTECTED CONTENT\n")
+        sl2 = slim_wire_dict(r2)
+        self.assertIn("staged_path", sl2)  # preserved when not promoted!
+
+    def test_self_heal_on_syntax_smoke_truncation_and_secret_firewall(self) -> None:
+        pm = _tier_m_profile()
+        fixed_py = (
+            "```python\n"
+            "import unittest\nfrom calc import safe_div\n\n"
+            "class T(unittest.TestCase):\n"
+            "    def test_ok(self): self.assertEqual(safe_div(6, 3), 2.0)\n"
+            "```\n"
+        )
+        # A) Syntax error -> heals on pass 2
+        with mock.patch("apprentice.core.discover_backend", return_value=pm), mock.patch(
+            "apprentice.core.chat_completion", side_effect=[_comp("```python\ndef broken(:\n```"), _comp(fixed_py)],
+        ) as mc:
+            rs = core.run_draft(target_file="test_syn.py", prompt="test safe_div", context_files=["calc.py"], repo=str(self.repo), staging_dir=str(self.stage), smoke_cmd=["python3", "-m", "unittest"])
+        self.assertEqual(rs["status"], "ok")
+        self.assertTrue(rs["healed"])
+        self.assertEqual(mc.call_count, 2)
+
+        # B) Failing smoke test -> heals on pass 2
+        bad_assert = "```python\nimport unittest\nfrom calc import safe_div\nclass T(unittest.TestCase):\n    def test_ok(self): self.assertEqual(safe_div(6, 3), 999)\n```\n"
+        with mock.patch("apprentice.core.discover_backend", return_value=pm), mock.patch(
+            "apprentice.core.chat_completion", side_effect=[_comp(bad_assert), _comp(fixed_py)],
+        ) as mc:
+            rsm = core.run_draft(target_file="test_smk.py", prompt="test safe_div", context_files=["calc.py"], repo=str(self.repo), staging_dir=str(self.stage), smoke_cmd=["python3", "-m", "unittest"])
+        self.assertEqual(rsm["status"], "ok")
+        self.assertTrue(rsm["healed"])
+        self.assertEqual(mc.call_count, 2)
+
+        # C) Output truncation -> heals on pass 2
+        with mock.patch("apprentice.core.discover_backend", return_value=pm), mock.patch(
+            "apprentice.core.chat_completion", side_effect=[_comp(fixed_py, finish="length", c_tok=2560), _comp(fixed_py)],
+        ) as mc:
+            rtr = core.run_draft(target_file="test_tr.py", prompt="test safe_div", context_files=["calc.py"], repo=str(self.repo), staging_dir=str(self.stage))
+        self.assertEqual(rtr["status"], "ok")
+        self.assertTrue(rtr["healed"])
+        self.assertEqual(mc.call_count, 2)
+
+        # D) Persistent hardcoded secret -> redacted on staging, NEVER promoted, 0 savings claimed!
+        fake_tok = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+        sec_code = f"```python\nTOKEN = '{fake_tok}'\n```\n"
+        with mock.patch("apprentice.core.discover_backend", return_value=pm), mock.patch(
+            "apprentice.core.chat_completion", side_effect=[_comp(sec_code), _comp(sec_code)],
+        ):
+            rsec = core.run_draft(target_file="leaked_secret.py", prompt="write cfg", repo=str(self.repo), staging_dir=str(self.stage), apply_on_ok=True)
+        self.assertEqual(rsec["status"], "needs_review")
+        self.assertNotIn("written_path", rsec)
+        self.assertFalse((self.repo / "leaked_secret.py").exists())
+        self.assertIn("secret_hits", rsec["validation"])
+        self.assertNotIn(fake_tok, Path(rsec["staged_path"]).read_text(encoding="utf-8"))
+        self.assertEqual(rsec["metrics"]["net_tokens_saved"], 0)
+
+        # E) Disallowed smoke_cmd -> [SMOKE_REJECTED], 0 wasted heal LLM calls, never promoted!
+        with mock.patch("apprentice.core.discover_backend", return_value=pm), mock.patch(
+            "apprentice.core.chat_completion", return_value=_comp(fixed_py),
+        ) as mc:
+            rbad = core.run_draft(target_file="test_bad_smk.py", prompt="test", repo=str(self.repo), staging_dir=str(self.stage), smoke_cmd=["bash", "-c", "echo pwn"])
+        self.assertEqual(rbad["status"], "needs_review")
+        self.assertEqual(mc.call_count, 1)
+        self.assertIn("SMOKE_REJECTED", rbad["validation"]["smoke"]["stderr"])
+        self.assertFalse((self.repo / "test_bad_smk.py").exists())
+
+    def test_scheduler_slot_release_during_smoke_async_and_exclusive_kv(self) -> None:
+        pm = _tier_m_profile(ctx=49152, slots=2)
+        # Unified-KV exclusive decision: small fits 1-slot share; huge upgrades to exclusive
+        self.assertFalse(_draft_needs_exclusive(pm, in_tok=4000))
+        self.assertTrue(_draft_needs_exclusive(pm, in_tok=22000))
+
+        # Per-inference slot release during CPU validation while has_running_gpu_jobs() blocks unload!
+        mgr = SprintManager()
+        obs: dict[str, object] = {}
+        orig_val = core.execute_bounded_draft.__globals__["validate_staged_file"]
+
+        def _spy_validate(*args, **kwargs):
+            obs["slots_during_smoke"] = mgr.active_slots()
+            obs["running_during_smoke"] = mgr.has_running_gpu_jobs()
+            return orig_val(*args, **kwargs)
+
+        good_json = '```json\n{"ok": true, "items": [1, 2, 3]}\n```\n'
+        with mock.patch("apprentice.core.discover_backend", return_value=pm), \
+             mock.patch("apprentice.core.get_sprint_manager", return_value=mgr), \
+             mock.patch("apprentice.core.chat_completion", return_value=_comp(good_json)), \
+             mock.patch("apprentice.draft_engine.validate_staged_file", side_effect=_spy_validate):
+            r = core.run_draft(target_file="fixture.json", prompt="draft fixture", repo=str(self.repo), staging_dir=str(self.stage))
+        self.assertEqual(r["status"], "ok")
+        self.assertEqual(obs["slots_during_smoke"], 0)
+        self.assertTrue(obs["running_during_smoke"])
+        self.assertEqual(mgr.active_slots(), 0)
+        self.assertFalse(mgr.has_running_gpu_jobs())
+
+        # Async draft via MCP dispatch + collect
+        with mock.patch("apprentice.core.discover_backend", return_value=pm), \
+             mock.patch("apprentice.core.get_sprint_manager", return_value=mgr), \
+             mock.patch("apprentice.core.chat_completion", return_value=_comp(good_json)):
+            raw_msg = mcp_stdio.handle_jsonrpc_message({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "apprentice_draft", "arguments": {
+                    "target_file": "async_fixture.json", "prompt": "draft json",
+                    "repo": str(self.repo), "staging_dir": str(self.stage), "async_job": True,
+                }},
+            })
+            sub = json.loads(raw_msg["result"]["content"][0]["text"])
+            self.assertEqual(sub["status"], "submitted")
+            col = core.run_runtime(action="collect", job_ids=[sub["job_id"]], wait_seconds=10.0)
+        self.assertEqual(col["completed_count"], 1)
+        self.assertEqual(col["results"][sub["job_id"]]["status"], "ok")
+        self.assertTrue((self.repo / "async_fixture.json").is_file())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1166,6 +1166,19 @@ def slim_wire_dict(obj: Any) -> Any:
         if "fallback_from" not in out:
             out.pop("routed_from", None)
             out.pop("route_reason", None)
+        if isinstance(out.get("validation"), dict):
+            val = dict(out["validation"])
+            if val.get("syntax_error") is None:
+                val.pop("syntax_error", None)
+            if val.get("smoke") is None:
+                val.pop("smoke", None)
+            elif isinstance(val.get("smoke"), dict) and val["smoke"].get("ok") is True:
+                val["smoke"] = {"ok": True, "elapsed_s": val["smoke"].get("elapsed_s", 0.0)}
+            out["validation"] = val
+            if out.get("healed") is False:
+                out.pop("healed", None)
+            if out.get("written_path"):
+                out.pop("staged_path", None)
 
     gpu_rev_st = out["gpu_review"].get("status") if isinstance(out.get("gpu_review"), dict) else None
     if isinstance(out.get("cpu_checks"), dict):
