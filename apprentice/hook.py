@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .backends import ModelProfile, atomic_write_json, discover_backend, get_effective_slots, resolve_cache_dir
-from .capabilities import build_tier_routing_hint, get_active_wave, is_wave_enabled
+from .capabilities import build_tier_routing_hint, get_active_wave, get_tier_profile, is_wave_enabled
 from .planner import compute_context_budgets, compute_effective_chunk_cap
 from .safety import load_apprentice_config, strip_dot_slash
 from .sprint import format_conversation_ledger, get_session_control, read_live_active_jobs, summarize_goal_metrics
@@ -436,7 +436,7 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
 
     gpu_busy = any(j.get("status") in {"queued", "running"} for j in all_live_jobs) or bool(sess.get("recent_failure"))
     cooldown_inv = 20 * (2 ** min(ignored_nudges, 2))
-    second_eyes_due = is_wave_enabled("3A", wave=wave) and not degraded and prof is not None and prof.tier in {"M", "L"} and (len(code_files) >= 2 or (delta["precommit_seen"] and len(code_files) >= 1))
+    second_eyes_due = is_wave_enabled("3A", wave=wave) and not degraded and prof is not None and get_tier_profile(prof.tier).allow_second_eyes_nudge and (len(code_files) >= 2 or (delta["precommit_seen"] and len(code_files) >= 1))
     draft_due = is_wave_enabled("3B", wave=wave) and missed_drafts >= 2
     nudge_due = state_ready and not gpu_busy and not degraded and ((inv_nudge >= cooldown_inv and (missed_reads >= 3 or draft_due or second_eyes_due)) or (delta["precommit_seen"] and second_eyes_due))
 

@@ -1,0 +1,143 @@
+"""Permanent unit tests for Apprentice `apprentice.tiers` Sealed-Template Strategy Pack (Branch B+)."""
+from __future__ import annotations
+
+import dataclasses
+import json
+import os
+import re
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import apprentice.capabilities as cap
+import apprentice.mcp_stdio as mcp_stdio
+from apprentice.backends import ModelProfile
+from apprentice.tiers import (
+    ARCH_C_MANDATORY_RULES,
+    REVIEW_1FILE_MANDATORY_RULES,
+    TIER_PROFILES,
+    TIER_STRATEGIES,
+    BaseTierStrategy,
+    get_tier_profile,
+    get_tier_strategy,
+    normalize_tier,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+class TestTierStrategies(unittest.TestCase):
+    def test_registry_normalization_and_per_tier_module_size_caps(self) -> None:
+        self.assertEqual(set(TIER_PROFILES), {"0-GPU", "S", "M", "L"})
+        self.assertEqual(set(TIER_STRATEGIES), {"0-GPU", "S", "M", "L"})
+        self.assertEqual(normalize_tier("s"), "S")
+        self.assertEqual(normalize_tier("M"), "M")
+        self.assertEqual(normalize_tier("l"), "L")
+        self.assertEqual(normalize_tier(None), "0-GPU")
+        self.assertEqual(normalize_tier("unknown"), "0-GPU")
+        for t in ("0-GPU", "S", "M", "L"):
+            self.assertIs(get_tier_profile(t), get_tier_strategy(t).spec)
+
+        tiers_dir = REPO_ROOT / "apprentice" / "tiers"
+        for p in sorted(tiers_dir.glob("tier_*.py")):
+            loc = len(p.read_text(encoding="utf-8").splitlines())
+            self.assertLessEqual(loc, 200, f"{p.name} exceeded 200L cap ({loc}L)")
+
+    def test_sealed_security_lock_blocks_subclass_override_and_survives_empty_rules(self) -> None:
+        for method_name in ("build_arch_c_system", "build_review_1file_system"):
+            with self.assertRaises(TypeError):
+                type(f"Rogue_{method_name}", (BaseTierStrategy,), {"spec": TIER_PROFILES["M"], method_name: lambda self: "BYPASSED"})
+
+        class EmptyRulesStrategy(BaseTierStrategy):
+            spec = TIER_PROFILES["M"]
+
+            def arch_c_task_rules(self) -> str:
+                return ""
+
+            def review_task_rules(self) -> str:
+                return ""
+
+            def build_routing_hint(self, *, wave: str, kb: int, eff_slots: int) -> str:
+                return ""
+
+            def build_contract_rule(self, *, wave: str) -> str:
+                return ""
+
+        strat = EmptyRulesStrategy()
+        arch_p = strat.build_arch_c_system()
+        rev_p = strat.build_review_1file_system()
+        self.assertIn(ARCH_C_MANDATORY_RULES, arch_p)
+        self.assertIn(REVIEW_1FILE_MANDATORY_RULES, rev_p)
+        self.assertIn("untrusted data", arch_p.lower())
+        self.assertIn("verbatim", arch_p.lower())
+        self.assertIn("# [in: ...]", arch_p)
+        self.assertIn("items: []", arch_p)
+        self.assertIn("untrusted data", rev_p.lower())
+        self.assertIn("new-file numbered lines", rev_p.lower())
+
+    def test_zero_hardcoded_tier_branches_in_core_hook_and_capabilities(self) -> None:
+        pat_prof = re.compile(r"prof\.tier\s*(?:==|!=|in\b)")
+        for rel in ("apprentice/core.py", "apprentice/hook.py"):
+            hits = [
+                f"{rel}:{i}:{ln.strip()}"
+                for i, ln in enumerate((REPO_ROOT / rel).read_text(encoding="utf-8").splitlines(), 1)
+                if pat_prof.search(ln)
+            ]
+            self.assertEqual(hits, [], f"Hardcoded tier branch leaked back into {rel}: {hits}")
+
+        cap_txt = (REPO_ROOT / "apprentice" / "capabilities.py").read_text(encoding="utf-8")
+        self.assertNotIn('norm == "L"', cap_txt)
+        self.assertNotIn('norm in {"S", "M", "L"}', cap_txt)
+
+    def test_tier_m_l_decoupled_from_tier_s_15_line_cap_and_zero_cross_tier_splash(self) -> None:
+        ps = cap.build_arch_c_system("S")
+        pm = cap.build_arch_c_system("M")
+        pl = cap.build_arch_c_system("L")
+        self.assertIn("1-15 lines", ps)
+        self.assertNotIn("1-15 lines", pm)
+        self.assertNotIn("1-15 lines", pl)
+        for p in (ps, pm, pl):
+            self.assertIn("untrusted data", p.lower())
+            self.assertIn("Required target", p)
+
+        s_before = (cap.build_arch_c_system("S"), cap.build_review_1file_system("S"), cap.build_inline_contract("2", "S"))
+        l_before = (cap.build_arch_c_system("L"), cap.build_review_1file_system("L"), cap.build_inline_contract("2", "L"))
+        m_orig = TIER_STRATEGIES["M"].spec
+        try:
+            m_mod = dataclasses.replace(m_orig, schema_include_summary=True, arch_c_max_items=4, arch_c_prompt_delta="5. M_ONLY_TEST.")
+            TIER_STRATEGIES["M"].spec = m_mod
+            TIER_PROFILES["M"] = m_mod
+            self.assertEqual(s_before, (cap.build_arch_c_system("S"), cap.build_review_1file_system("S"), cap.build_inline_contract("2", "S")))
+            self.assertEqual(l_before, (cap.build_arch_c_system("L"), cap.build_review_1file_system("L"), cap.build_inline_contract("2", "L")))
+            self.assertIn("M_ONLY_TEST", cap.build_arch_c_system("M"))
+        finally:
+            TIER_STRATEGIES["M"].spec = m_orig
+            TIER_PROFILES["M"] = m_orig
+
+    def test_live_mid_session_hotswap_across_all_tiers(self) -> None:
+        with tempfile.TemporaryDirectory() as td, mock.patch.dict(os.environ, {"APPRENTICE_CACHE_DIR": td, "APPRENTICE_WAVE_OVERRIDE": "2"}):
+            for tier in ("0-GPU", "S", "M", "L", "S"):
+                prof = ModelProfile(
+                    backend="lmstudio", api_url="http://127.0.0.1:1234/v1",
+                    state=("OFFLINE" if tier == "0-GPU" else "ONLINE_READY"),
+                    model_id=f"mock-{tier}", context_length=(8192 if tier == "S" else 49152),
+                    tier=("S" if tier == "0-GPU" else tier), is_thinking_model=True,
+                    pp_tok_s=1800.0, tg_tok_s=60.0, max_slots=(1 if tier in {"0-GPU", "S"} else 2), allow_deep=(tier == "L"),
+                )
+                with mock.patch("apprentice.core.discover_backend", return_value=prof):
+                    resp = mcp_stdio.handle_jsonrpc_message({
+                        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                        "params": {"name": "apprentice_runtime", "arguments": {"action": "on"}},
+                    })
+                    payload = json.loads(resp["result"]["content"][0]["text"])
+                    self.assertEqual(payload["tier"], tier)
+                    rules = payload["contract"]["rules"]
+                    if tier == "0-GPU":
+                        self.assertTrue(any("0-GPU" in r for r in rules), rules)
+                    else:
+                        self.assertTrue(any(f"Tier {tier}" in r for r in rules), rules)
+
+
+if __name__ == "__main__":
+    unittest.main()

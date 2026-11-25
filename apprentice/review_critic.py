@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from .backends import chat_completion, record_profile_timeout
-from .capabilities import TIER_PROFILES, build_review_1file_system, get_tier_profile
+from .capabilities import TIER_PROFILES, build_review_1file_system, get_tier_profile, get_tier_strategy
 from .grounding import _quote_matches_in_order, _normalize_ws, parse_structured_response, sanitize_untrusted_label, verify_grounded_items
 from .sprint import record_telemetry_event
 
@@ -31,27 +31,10 @@ def check_tier_diff_ceiling(tier: str, diff_bytes: int) -> tuple[bool, int]:
     return (int(diff_bytes) <= cap), cap
 
 
-def build_review_1file_schema(*, error_only: bool = False, include_summary: bool = True) -> dict[str, Any]:
-    """Strict 1-file diff critic JSON schema (omits `file`; M/L omit dead `summary`, S keeps CoT scratchpad)."""
-    sev_enum = ["error"] if error_only else ["warn", "error"]
-    item_props = {
-        "start_line": {"type": "integer"}, "end_line": {"type": "integer"},
-        "quote": {"type": "string"}, "finding": {"type": "string"}, "severity": {"type": "string", "enum": sev_enum},
-    }
-    top_props: dict[str, Any] = ({"summary": {"type": "string"}} if include_summary else {})
-    top_props["items"] = {
-        "type": "array",
-        "items": {"type": "object", "properties": item_props, "required": list(item_props), "additionalProperties": False},
-    }
-    top_req = (["summary", "items"] if include_summary else ["items"])
-    return {
-        "type": "json_schema",
-        "json_schema": {
-            "name": "review_1file_critic",
-            "strict": True,
-            "schema": {"type": "object", "properties": top_props, "required": top_req, "additionalProperties": False},
-        },
-    }
+def build_review_1file_schema(*, error_only: bool = False, include_summary: bool = True, tier: str | None = None) -> dict[str, Any]:
+    """Delegate strict 1-file diff critic JSON schema to active TierStrategy."""
+    strat = get_tier_strategy(tier or ("S" if include_summary else "M"))
+    return strat.build_review_1file_schema(error_only=error_only, include_summary=include_summary)
 
 
 def filter_hunk_proximity(
@@ -163,9 +146,10 @@ def run_gpu_1file_critic(
     diff_payload = "\n".join(diff_lines)
     timeout_s = 60.0 if is_async else min(45.0, sync_budget_s)
     user_p = f"Review the following single-file git diff for `{target_rel}`:\n\n{diff_payload}"
-    spec = get_tier_profile(prof.tier)
+    strat = get_tier_strategy(prof.tier)
+    spec = strat.spec
     eff_error_only = bool(error_only or spec.review_error_only)
-    sys_p = build_review_1file_system(prof.tier)
+    sys_p = strat.build_review_1file_system()
     max_out = spec.review_max_out or REVIEW_CRITIC_MAX_OUTPUT_TOKENS
     ch_t0 = time.perf_counter()
     _chat = chat_fn if chat_fn is not None else chat_completion
@@ -187,7 +171,7 @@ def run_gpu_1file_critic(
             res = _chat(
                 prof, system_prompt=sys_p, user_prompt=user_p, max_tokens=max_out,
                 deep=False, temperature=0.1, timeout_s=timeout_s, workers=1,
-                response_format=build_review_1file_schema(error_only=eff_error_only, include_summary=spec.schema_include_summary),
+                response_format=strat.build_review_1file_schema(error_only=eff_error_only),
             )
         except RuntimeError as exc:
             dt = round(time.perf_counter() - ch_t0, 3)

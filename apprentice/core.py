@@ -14,7 +14,8 @@ from typing import Any
 from .backends import calibrate_profile, chat_completion, discover_backend, record_profile_timeout, run_lifecycle_action, validate_lifecycle_request
 from .capabilities import (
     CAPABILITY_MATRIX, MIN_READ_FLOOR_BYTES, TIER_PROFILES, active_runtime_actions,
-    build_arch_c_system, build_inline_contract, check_allowed, get_active_wave, get_tier_profile, is_wave_enabled,
+    build_arch_c_system, build_inline_contract, check_allowed, get_active_wave, get_tier_profile,
+    get_tier_strategy, is_wave_enabled,
 )
 from .extractors import LOG_EXTENSIONS, MAX_FILE_READ_BYTES, _MARKER_QUERY_RE, build_code_outline, extract_from_file, scan_markers, sieve_log_text, slice_files
 from .grounding import (
@@ -234,27 +235,10 @@ def _resolve_auto_route(
     return "answer", "in:arch_c_gpu"
 
 
-def _build_arch_c_schema(files_in_chunk: list[str], *, include_summary: bool = True, max_items: int = 8) -> dict[str, Any]:
-    """Build strict JSON schema (1-file omits `file`; M/L omit dead `summary`; maxItems bounds repetition loops)."""
-    props: dict[str, Any] = {"start_line": {"type": "integer"}, "end_line": {"type": "integer"}, "quote": {"type": "string"}, "finding": {"type": "string"}}
-    req = ["start_line", "end_line", "quote", "finding"]
-    if len(files_in_chunk) > 1:
-        props["file"] = {"type": "string", "enum": list(files_in_chunk)}
-        req = ["file", *req]
-    top_props: dict[str, Any] = ({"summary": {"type": "string"}} if include_summary else {})
-    top_props["items"] = {
-        "type": "array", "maxItems": int(max_items),
-        "items": {"type": "object", "properties": props, "required": req, "additionalProperties": False},
-    }
-    top_req = (["summary", "items"] if include_summary else ["items"])
-    return {
-        "type": "json_schema",
-        "json_schema": {
-            "name": "arch_c_spans_1file" if len(files_in_chunk) == 1 else "arch_c_spans_multi",
-            "strict": True,
-            "schema": {"type": "object", "properties": top_props, "required": top_req, "additionalProperties": False},
-        },
-    }
+def _build_arch_c_schema(files_in_chunk: list[str], *, include_summary: bool = True, max_items: int = 8, tier: str | None = None) -> dict[str, Any]:
+    """Delegate strict Arch-C JSON schema to active TierStrategy (preserves legacy keyword overrides)."""
+    strat = get_tier_strategy(tier or ("S" if include_summary else "M"))
+    return strat.build_arch_c_schema(files_in_chunk, include_summary=include_summary, max_items=max_items)
 
 
 _STRAY_UNIT_RE = re.compile(r"^\d+(?:\.\d+)?[a-zA-Z]{1,3}$")
@@ -438,8 +422,9 @@ def _run_arch_c_chunks(
         exclude_names = [s.split("#", 1)[0] for ch in plan.chunks for s in ch.slices] + [p.name for p, _ in context_items]
         active_chunks, chunks_prefiltered = _prefilter_chunks_for_targets(list(plan.chunks), task, exclude_names)
 
-    spec = get_tier_profile(prof.tier)
-    sys_prompt = build_arch_c_system(prof.tier)
+    strat = get_tier_strategy(prof.tier)
+    spec = strat.spec
+    sys_prompt = strat.build_arch_c_system()
     max_out_tok = spec.arch_c_max_out or ARCH_C_MAX_OUTPUT_TOKENS
     turn_deadline = time.monotonic() + turn_budget_s
     per_chunk_cap = 60.0 if is_async else 45.0
@@ -486,7 +471,7 @@ def _run_arch_c_chunks(
                 res = chat_completion(
                     prof, system_prompt=sys_prompt, user_prompt=user_p, max_tokens=max_out_tok,
                     deep=False, temperature=0.1, timeout_s=max(12.0, min(per_chunk_cap, rem_s)), workers=1,
-                    response_format=_build_arch_c_schema(ch_files, include_summary=spec.schema_include_summary),
+                    response_format=strat.build_arch_c_schema(ch_files),
                 )
             except RuntimeError as exc:
                 ch_dt = round(time.perf_counter() - ch_t0, 3)
@@ -678,9 +663,9 @@ def _execute_wave1_arch_c_read(
     if len(context_items) > 1:
         ok_mf, rej_mf = check_allowed("read.multi_file_gpu", tier=prof.tier, wave=wave, vram_regime=prof.vram_regime)
         if not ok_mf:
-            if routed_from == "auto" and prof.tier == "S":
+            if routed_from == "auto" and get_tier_profile(prof.tier).multi_file_auto_fallback:
                 fb_resp = _execute_wave0_read(eff_mode="extract", task=task, context_items=context_items, repo_root=repo_root)
-                fb_resp.update({"routed_from": "auto", "fallback_from": "answer", "route_reason": "fallback_tier_s_multi_file", "tier_attempted": "S"})
+                fb_resp.update({"routed_from": "auto", "fallback_from": "answer", "route_reason": "fallback_tier_s_multi_file", "tier_attempted": prof.tier})
                 return {**mgr.register_instant_job("read", fb_resp), "wave": wave, "mode": "extract", "routed_from": "auto", "fallback_from": "answer"} if async_job else fb_resp
             return rej_mf  # type: ignore[return-value]
 
@@ -726,7 +711,7 @@ def _execute_wave1_arch_c_read(
     )
     eta_limit_s = 45.0 if async_job else 25.0
     over_chunks = len(active_chunks) > max_ch_post
-    eta_exceeded = (not over_chunks) and (prof.tier == "S" and len(active_chunks) > 1 and est_post_s > eta_limit_s)
+    eta_exceeded = (not over_chunks) and (spec.eta_guard_enabled and len(active_chunks) > 1 and est_post_s > eta_limit_s)
 
     if over_chunks or eta_exceeded:
         fb_reason = "fallback_tier_s_eta_cap" if eta_exceeded else "fallback_tier_s_chunk_cap"
