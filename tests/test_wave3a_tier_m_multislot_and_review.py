@@ -1477,6 +1477,78 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
         self.assertTrue(any("contract.tools" in r for r in c3b["rules"]))
         self.assertIn("context_files internally", c3b["tools"]["apprentice_draft"])
 
+    def test_stage2_rc2_untargeted_git_diff_scoping_hoists_consts_and_preserves_clean_files(self) -> None:
+        from apprentice.core import _micro_prefilter_and_repack
+        from apprentice.planner import build_execution_plan, capture_git_diff
+
+        grepo = self.root / "rc2_repo"
+        grepo.mkdir()
+        _git(grepo, "init")
+        filler = "\n".join(f"def pad_{i}(x: int) -> int:\n    return x + {i}\n" for i in range(420))
+        dirty_a = grepo / "svc_big.py"
+        dirty_b = grepo / "guard_big.py"
+        clean_c = grepo / "clean_small.py"
+        dirty_a.write_text(
+            f"MAX_DISCOUNT_RATIO = 0.50\n\n{filler}\n"
+            "def apply_discount(ratio: float) -> float:\n"
+            "    if ratio > MAX_DISCOUNT_RATIO:\n"
+            "        raise ValueError('exceeds')\n"
+            "    return ratio\n",
+            encoding="utf-8",
+        )
+        dirty_b.write_text(
+            f"LOOPBACK_HOSTS = frozenset({{'127.0.0.1', 'localhost'}})\n\n{filler}\n"
+            "def check_host(h: str) -> bool:\n    return h in LOOPBACK_HOSTS\n",
+            encoding="utf-8",
+        )
+        clean_c.write_text("TIER_CAP = 42\ndef small_clean(v: int) -> int:\n    return v + TIER_CAP\n", encoding="utf-8")
+        _git(grepo, "add", "-A")
+        _git(grepo, "commit", "-m", "base")
+
+        # Mutate both large files near EOF while leaving clean_small.py untouched
+        dirty_a.write_text(
+            f"MAX_DISCOUNT_RATIO = 0.50\n\n{filler}\n"
+            "def apply_discount(ratio: float) -> float:\n"
+            "    return ratio\n",
+            encoding="utf-8",
+        )
+        dirty_b.write_text(
+            f"LOOPBACK_HOSTS = frozenset({{'127.0.0.1', 'localhost'}})\n\n{filler}\n"
+            "def check_host(h: str) -> bool:\n    return h in (LOOPBACK_HOSTS | {'0.0.0.0'})\n",
+            encoding="utf-8",
+        )
+
+        pm = _prof(tier="M", ctx=49152, max_slots=2)
+        task_untargeted = "Report the uncommitted git diff hunks and exact constants affected."
+        # 1) Two large dirty files -> scoped to 1 single cross-file bin-packed chunk with hoisted ALL_CAPS defs!
+        ctx_2 = [(dirty_a, None), (dirty_b, None)]
+        diff_2 = capture_git_diff(grepo, tier="M", paths=[dirty_a, dirty_b])
+        plan_2 = build_execution_plan(pm, prompt=task_untargeted, context_items=ctx_2, repo_root=grepo, include_git_diff=True, precomputed_diff=diff_2, multi_slot=True)
+        chunks_2, pf_2 = _micro_prefilter_and_repack(
+            prof=pm, plan=plan_2, task=task_untargeted, context_items=ctx_2, repo_root=grepo,
+            exclude_names=["svc_big.py", "guard_big.py"], has_targets=False, include_git_diff=True, diff_txt=diff_2,
+        )
+        self.assertEqual(len(chunks_2), 1)
+        self.assertGreaterEqual(pf_2, 1)
+        self.assertLess(chunks_2[0].est_tokens, int(plan_2.est_input_tokens * 0.25))
+        self.assertIn("1: MAX_DISCOUNT_RATIO = 0.50", chunks_2[0].text)
+        self.assertIn("1: LOOPBACK_HOSTS = frozenset", chunks_2[0].text)
+        self.assertNotIn("def pad_200", chunks_2[0].text)
+
+        # 2) Mixed dirty + explicitly requested clean file -> dirty scoped + clean file fully preserved!
+        ctx_mix = [(dirty_a, None), (clean_c, None)]
+        diff_mix = capture_git_diff(grepo, tier="M", paths=[dirty_a, clean_c])
+        plan_mix = build_execution_plan(pm, prompt=task_untargeted, context_items=ctx_mix, repo_root=grepo, include_git_diff=True, precomputed_diff=diff_mix, multi_slot=True)
+        chunks_mix, pf_mix = _micro_prefilter_and_repack(
+            prof=pm, plan=plan_mix, task=task_untargeted, context_items=ctx_mix, repo_root=grepo,
+            exclude_names=["svc_big.py", "clean_small.py"], has_targets=False, include_git_diff=True, diff_txt=diff_mix,
+        )
+        joined_mix = "\n".join(c.text for c in chunks_mix)
+        self.assertGreaterEqual(pf_mix, 1)
+        self.assertIn("1: MAX_DISCOUNT_RATIO = 0.50", joined_mix)
+        self.assertIn("def small_clean(v: int) -> int:", joined_mix)
+        self.assertNotIn("def pad_200", joined_mix)
+
 
 if __name__ == "__main__":
     unittest.main()

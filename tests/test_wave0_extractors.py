@@ -254,6 +254,39 @@ class TestWave0Extractors(unittest.TestCase):
         self.assertIn("target_token_xyz", joined)
         self.assertIn("[x60]", joined)
 
+    def test_extract_python_fair_share_waterfill_and_exact_first_sub_filter(self) -> None:
+        py = self.repo / "fair_mod.py"
+        long_body = "\n".join(f"    v_{i} = x + {i}" for i in range(1, 82))
+        short_body = "\n".join(f"    s_{i} = y + {i}" for i in range(1, 14))
+        six_fns = "\n\n".join(
+            f"def sym_{k}(val):\n" + "\n".join(f"    r_{j} = val + {j}  # filler line padding {k}" for j in range(1, 36)) + "\n    return val"
+            for k in range(1, 7)
+        )
+        py.write_text(
+            f"def long_worker(x):\n{long_body}\n    return v_81\n\n"
+            f"def long_worker_helper(x):\n    return x * 999\n\n"
+            f"def short_guard(y):\n{short_body}\n    return s_13\n\n"
+            f"def prefilter_helper(z):\n    return z + 7\n\n"
+            f"{six_fns}\n",
+            encoding="utf-8",
+        )
+        # 1) 83L + 15L pair completes cleanly without 45L truncation AND skips substring noise for exact-matched term!
+        r1 = extract_from_file(py, repo_root=self.repo, task="long_worker short_guard")
+        self.assertEqual(r1["coverage"], "complete")
+        names1 = [b["name"] for b in r1["blocks"]]
+        self.assertEqual(names1, ["long_worker", "short_guard"])
+        self.assertIn("return v_81", r1["blocks"][0]["text"])
+        self.assertNotIn("long_worker_helper", names1)
+
+        # 2) Unmatched partial stem still falls back to substring matching alongside exact matches
+        r2 = extract_from_file(py, repo_root=self.repo, task="short_guard prefilter")
+        self.assertEqual([b["name"] for b in r2["blocks"]], ["short_guard", "prefilter_helper"])
+
+        # 3) 6 long siblings share max_chars fairly without starving later symbols
+        r3 = extract_from_file(py, repo_root=self.repo, task="sym_1 sym_2 sym_3 sym_4 sym_5 sym_6")
+        self.assertEqual([b["name"] for b in r3["blocks"]], [f"sym_{k}" for k in range(1, 7)])
+        self.assertEqual(r3["coverage"], "partial")
+
 
 if __name__ == "__main__":
     unittest.main()

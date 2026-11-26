@@ -370,10 +370,22 @@ def _extract_python(
     items: list[str] = []
     used_chars, truncated = 0, False
 
-    def _add_block(kind: str, name: str, s_ln: int, e_ln: int, *, body_cap: int = 40) -> None:
+    def _add_block(kind: str, name: str, s_ln: int, e_ln: int, *, body_cap: int = 40, char_cap: int | None = None) -> None:
         nonlocal used_chars, truncated
         eff_e = min(e_ln, s_ln + body_cap - 1) if (e_ln - s_ln + 1) > body_cap else e_ln
-        txt = "\n".join(f"{i}: {redact_secrets(lines[i - 1])}" for i in range(max(1, s_ln), min(len(lines), eff_e) + 1))
+        if char_cap is not None:
+            kept: list[str] = []
+            acc = 0
+            for i in range(max(1, s_ln), min(len(lines), eff_e) + 1):
+                ln_s = f"{i}: {redact_secrets(lines[i - 1])}"
+                if kept and acc + len(ln_s) + 1 > char_cap:
+                    break
+                kept.append(ln_s)
+                acc += len(ln_s) + 1
+            eff_e = s_ln + len(kept) - 1 if kept else s_ln
+            txt = "\n".join(kept)
+        else:
+            txt = "\n".join(f"{i}: {redact_secrets(lines[i - 1])}" for i in range(max(1, s_ln), min(len(lines), eff_e) + 1))
         if eff_e < e_ln:
             txt += f"\n... [L{eff_e + 1}-L{e_ln} omitted; use mode='slice' files=['{rel}#L{s_ln}-L{e_ln}']]"
             truncated = True
@@ -405,11 +417,27 @@ def _extract_python(
     seen_spans: set[tuple[int, int]] = set()
     if term_lows:
         exact = [e for e in nodes if e[1].split(".")[-1].lower() in term_lows or e[1].lower() in term_lows]
-        sub = [e for e in nodes if e not in exact and any(len(t) >= 4 and (t in e[1].lower()) for t in term_lows)]
-        for kind, name, n_s, n_e in (exact + sub):
-            if (n_s, n_e) not in seen_spans:
-                seen_spans.add((n_s, n_e))
-                _add_block(kind, name, n_s, n_e, body_cap=45 if kind != "class" else 30)
+        exact_names = {e[1].lower() for e in exact} | {e[1].split(".")[-1].lower() for e in exact}
+        unmatched = [t for t in term_lows if t not in exact_names]
+        sub = [e for e in nodes if e not in exact and any(len(t) >= 4 and (t in e[1].lower()) for t in unmatched)]
+        ordered = [e for e in (exact + sub) if not ((e[2], e[3]) in seen_spans or seen_spans.add((e[2], e[3])))]
+        if ordered:
+            # Water-fill max_chars fairly (shortest first) up to 95L for functions so 50-95L bodies complete without starving siblings.
+            raw_lens = [
+                sum(len(lines[i - 1]) + 7 for i in range(max(1, e[2]), min(len(lines), min(e[3], e[2] + (95 if e[0] != "class" else 30) - 1)) + 1))
+                for e in ordered
+            ]
+            rem_c, rem_n = max_chars, len(ordered)
+            floor_share = min(400, max(160, max_chars // max(1, rem_n)))
+            fair_caps: dict[int, int] = {}
+            for idx, rl in sorted(enumerate(raw_lens), key=lambda p: p[1]):
+                share = max(floor_share, rem_c // max(1, rem_n))
+                alloc = min(rl, share)
+                fair_caps[idx] = max(120, share - 110) if rl > share else rl + 64
+                rem_c = max(0, rem_c - alloc)
+                rem_n -= 1
+            for idx, (kind, name, n_s, n_e) in enumerate(ordered):
+                _add_block(kind, name, n_s, n_e, body_cap=95 if kind != "class" else 30, char_cap=fair_caps[idx])
 
     if not blocks and term_lows:
         scored = []
