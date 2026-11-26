@@ -27,12 +27,12 @@ class TierLStrategy(BaseTierStrategy):
 
     def review_task_rules(self) -> str:
         return (
-            "1. Report ONLY definite, directly visible bugs introduced by `+` added or `-:` removed lines (keep each finding <=25 words, 1 crisp sentence): "
-            "'error' = proven broken logic, runtime crash, security bypass, race/lock leak, inverted condition, deleted safety/zero/null check, or wrong slice indexing; "
-            "'warn' = definite unhandled runtime edge case or resource hazard proven by the shown lines.\n"
-            "2. Return items: [] whenever no definite bug is proven in the diff. NEVER speculate ('potential', 'likely', 'might', 'possibly'), "
-            "NEVER flag unchanged context lines, NEVER assume variables/helpers defined or updated outside the shown diff hunks are missing or buggy, "
-            "and NEVER flag equivalent refactors, valid Python idioms, defensive guards, or style/typing."
+            "1. Report ONLY concrete defects directly introduced or exposed in the changed diff hunks (<=25 words, 1 crisp sentence per finding): "
+            "'error' = broken logic, runtime crash, security bypass, race/lock leak, inverted condition, deleted safety/zero/null/verification checks, or wrong slice indexing; "
+            "'warn' = concrete unhandled edge case or resource hazard that can fail at runtime.\n"
+            "2. If the diff is clean and has no concrete defects, return items: []. NEVER emit items that confirm logic is preserved, "
+            "narrate equivalent refactors, flag intentional upper bounds or defensive guards, assume a variable/helper defined or updated outside the shown hunks is missing, "
+            "or comment on style, type hints, docstrings, or untouched code."
         )
 
     def build_routing_hint(self, *, wave: str, kb: int, eff_slots: int) -> str:

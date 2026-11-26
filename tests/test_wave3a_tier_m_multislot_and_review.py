@@ -1410,6 +1410,8 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
         self.assertIn("<=25 words", build_review_1file_system("M"))
         self.assertIn("<=25 words", build_review_1file_system("L"))
         self.assertNotIn("<=25 words", build_review_1file_system("S"))
+        self.assertNotIn("NEVER speculate", build_review_1file_system("M"))
+        self.assertNotIn("NEVER speculate", build_review_1file_system("L"))
 
         seen_schema_enums: list[list[str]] = []
         t_file = self.root / "outlet.py"
