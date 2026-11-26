@@ -286,6 +286,33 @@ class TestWave1Brick1BGrounding(unittest.TestCase):
         self.assertNotIn("items", slim_w0)
         self.assertEqual(slim_w0["metrics"], {"elapsed_s": 0.01, "net_tokens_saved": 500})
 
+    def test_trailing_comma_and_outer_quote_verbatim_grounding(self) -> None:
+        fp = self.root / "opener_and_str.py"
+        fp.write_text(
+            "OPENER = build_opener(\n"
+            "    ProxyHandler({}),\n"
+            "    _NoRedirectHandler(),\n"
+            ")\n"
+            'DESC = (\n'
+            '    "a"\n'
+            '    if cond\n'
+            '    else "\'\' (AST+secrets+diff), \'gpu\' (code diff critic; non-code auto-skips)."\n'
+            ')\n',
+            encoding="utf-8",
+        )
+        ver = verify_grounded_items([
+            {"file": "opener_and_str.py", "start_line": 1, "end_line": 4, "quote": "_NoRedirectHandler(),", "finding": "trailing comma before )"},
+            {"file": "opener_and_str.py", "start_line": 8, "end_line": 8, "quote": '"else "\'\' (AST+secrets+diff), \'gpu\' (code diff critic; non-code auto-skips)."', "finding": "outer-quote prefixed line"},
+            {"file": "opener_and_str.py", "start_line": 1, "end_line": 4, "quote": "ProxyHandler(),", "finding": "hallucinated call must still fail"},
+            {"file": "opener_and_str.py", "start_line": 8, "end_line": 8, "quote": '"fabricated nonexistent string literal"', "finding": "wrapped hallucination must still fail"},
+        ], source_paths=[fp], repo_root=self.root)
+        self.assertEqual(ver["verified_count"], 2)
+        self.assertEqual(ver["flagged_count"], 2)
+        self.assertTrue(ver["items"][0]["verified"])
+        self.assertTrue(ver["items"][1]["verified"])
+        self.assertFalse(ver["items"][2]["verified"])
+        self.assertFalse(ver["items"][3]["verified"])
+
 
 if __name__ == "__main__":
     unittest.main()

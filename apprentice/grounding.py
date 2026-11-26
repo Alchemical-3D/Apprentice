@@ -213,6 +213,16 @@ def _quote_matches_in_order(
         return False, False
     if q_norm in window_norm:
         return True, False
+    if len(q_norm) >= 12 and q_norm[0] in "\"'" and q_norm[-1] == q_norm[0]:
+        for cand_q in (q_norm[1:-1].strip(), q_norm[1:].strip(), q_norm[:-1].strip()):
+            if len(cand_q) >= 10 and cand_q in window_norm:
+                return True, False
+    if q_norm.endswith(",") and len(q_norm) >= 7:
+        # _normalize_ws() strips PEP-8 trailing commas immediately before )]} on multi-line windows;
+        # match a verbatim single-line quote of that last item strictly when followed by a closing bracket.
+        stem = q_norm[:-1]
+        if any(f"{stem}{br}" in window_norm for br in (")", "]", "}")):
+            return True, False
     if "..." in q_norm or "…" in q_norm:
         parts = [re.sub(r"^[):,\s]+", "", seg).strip(" (") for seg in re.split(r"\.{3,}|…", q_norm)]
         meaningful = [p for p in parts if len(p) >= 4]
@@ -220,6 +230,13 @@ def _quote_matches_in_order(
             pos = 0
             for frag in meaningful:
                 idx = window_norm.find(frag, pos)
+                if idx == -1 and frag.endswith(",") and len(frag) >= 5:
+                    f_stem = frag[:-1]
+                    cands = [window_norm.find(f"{f_stem}{br}", pos) for br in (")", "]", "}")]
+                    hits = [c for c in cands if c != -1]
+                    if hits:
+                        idx = min(hits)
+                        frag = f_stem
                 if idx == -1:
                     return False, True
                 pos = idx + len(frag)

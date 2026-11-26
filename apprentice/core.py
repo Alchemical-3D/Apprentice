@@ -27,7 +27,7 @@ from .grounding import (
 from .planner import (
     ContextChunk, _pack_section_chunks, _section_fit_bpt, build_execution_plan, capture_git_diff,
     compute_effective_chunk_cap, discover_changed_files, discover_diff_manifest, estimate_tokens,
-    format_diff_with_real_lines, format_line_numbered_block,
+    format_diff_with_real_lines, format_line_numbered_block, stable_fit_bpt,
 )
 from .review_critic import (
     MAX_DIFF_CAPTURE_BYTES, MAX_REVIEW_GPU_FILES, REVIEW_CRITIC_MAX_OUTPUT_TOKENS, REVIEW_HUNK_PROXIMITY_LINES,
@@ -270,10 +270,18 @@ def _chunk_required_targets(task: str, chunk_text: str, file_labels: list[str]) 
     return [t for t in terms if _term_pattern(t).search(chunk_text)][:10]
 
 
+_COMPOUND_CLAUSE_RE = re.compile(r"\b(?:and|or)\b", re.IGNORECASE)
+
+
 def _build_chunk_target_hint(task: str, chunk_text: str, file_labels: list[str]) -> str:
     """Build non-exclusive chunk target hint while suppressing single stray numeric units on multi-topic prose queries."""
     req_t = _chunk_required_targets(task, chunk_text, file_labels)
     if not req_t or _is_stray_unit_prose_query(task, req_t):
+        if len((task or "").split()) >= 12 and _COMPOUND_CLAUSE_RE.search(task or ""):
+            return (
+                "\nCover EVERY distinct clause, condition, or mechanism in Task present in this chunk "
+                "(do not stop after the first match; include both gate logic and lookup tables)."
+            )
         return ""
     return f"\nCover ALL topics/questions in Task present in this chunk (including: {', '.join(req_t)})."
 
@@ -379,14 +387,18 @@ def _micro_prefilter_and_repack(
         prompt_tok = estimate_tokens(task)
         payload_b = max(1024, plan.single_shot_input_budget - prompt_tok - 128)
         micro_cap = min(4500, payload_b)
-        fit_bpt = max(2.4, min(3.4, float(getattr(prof, "bytes_per_token", 3.1) or 3.1) * 0.90))
+        fit_bpt = stable_fit_bpt(prof)
         micro: list[ContextChunk] = []
         file_meta: dict[str, tuple[str, float]] = {}
+        clean_file_chunks: list[ContextChunk] = []
         try:
             for p, _ in context_items:
-                label, lines, _rb = format_line_numbered_block(p, repo_root=repo_root)
+                label, lines, rb = format_line_numbered_block(p, repo_root=repo_root)
                 sec_bpt = _section_fit_bpt(fit_bpt, lines[1:])
                 file_meta[label] = (p.suffix.lower(), sec_bpt)
+                sec_txt = "\n".join(lines)
+                sec_tok = prompt_tok + max(1, math.ceil(len(sec_txt.encode("utf-8", errors="ignore")) / sec_bpt))
+                clean_file_chunks.append(ContextChunk(0, 0, sec_txt, sec_tok, rb, [f"{label}#L1-L{max(1, len(lines) - 1)}"]))
                 micro.extend(
                     _pack_section_chunks(
                         label, lines[0], lines[1:], suffix=p.suffix.lower(), is_diff=False,
@@ -397,6 +409,20 @@ def _micro_prefilter_and_repack(
             micro = []
         if len(micro) >= 2:
             kept, pf = _prefilter_chunks_for_targets(micro, task, exclude_names, min_chunks=2)
+            if pf == 0:
+                eff_sl = get_effective_slots(prof, deep=False)
+                spec = get_tier_profile(prof.tier)
+                repack_cap = max(2048, min(spec.repack_chunk_tokens or payload_b, payload_b))
+                if (
+                    len(plan.chunks) == 1
+                    and 2 <= len(clean_file_chunks) <= max(2, min(eff_sl, spec.max_slots or 1))
+                    and plan.est_input_tokens > 8000
+                    and all(c.est_tokens <= repack_cap for c in clean_file_chunks)
+                ):
+                    for ci, c in enumerate(clean_file_chunks, start=1):
+                        c.chunk_index, c.total_chunks = ci, len(clean_file_chunks)
+                    return clean_file_chunks, 0
+                return list(plan.chunks), 0
             if pf > 0 and kept:
                 kept_ids = {id(c) for c in kept}
                 by_file_kept: dict[str, list[int]] = {}

@@ -1215,6 +1215,48 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
         self.assertEqual(v_md["items"][0]["start_line"], 3)
         self.assertIn("SNAPPED_QUOTE:3-3", v_md["items"][0]["verify_note"])
 
+    def test_root_fixes_pf0_clean_chunks_stable_bpt_and_compound_hint(self) -> None:
+        from apprentice.core import _build_chunk_target_hint, _micro_prefilter_and_repack
+        from apprentice.planner import build_execution_plan, stable_fit_bpt
+
+        # 1) Fix C: stable_fit_bpt quantizes minor EMA drift (2.70..3.15 -> 2.60) so chunk boundaries stay KV-cache-stable
+        p1 = _prof(tier="M", ctx=49152, max_slots=2)
+        p1.bytes_per_token = 2.75
+        p2 = _prof(tier="M", ctx=49152, max_slots=2)
+        p2.bytes_per_token = 3.08
+        self.assertEqual(stable_fit_bpt(p1), 2.60)
+        self.assertEqual(stable_fit_bpt(p2), 2.60)
+        p_dense = _prof(tier="M", ctx=49152, max_slots=2)
+        p_dense.bytes_per_token = 2.40
+        self.assertEqual(stable_fit_bpt(p_dense), 2.30)
+        p_sparse = _prof(tier="M", ctx=49152, max_slots=2)
+        p_sparse.bytes_per_token = 3.50
+        self.assertEqual(stable_fit_bpt(p_sparse), 3.00)
+
+        # 2) Fix A: pf==0 in _micro_prefilter_and_repack emits clean whole-file chunks (1 header/file, 0 overlap dupes)
+        f_a = self.root / "mod_a.py"
+        f_b = self.root / "mod_b.py"
+        f_a.write_text("".join(f"def fn_a_{i}(x):\n    return x + {i}  # padding text for chunking\n" for i in range(280)), encoding="utf-8")
+        f_b.write_text("".join(f"def fn_b_{i}(y):\n    return y * {i}  # padding text for chunking\n" for i in range(280)), encoding="utf-8")
+        task_pf0 = "How does the CPU-offloaded guard or small tier check block multi-file critiques?"
+        plan = build_execution_plan(p1, prompt=task_pf0, context_items=[(f_a, None), (f_b, None)], repo_root=self.root, multi_slot=True)
+        chunks, pf = _micro_prefilter_and_repack(
+            prof=p1, plan=plan, task=task_pf0, context_items=[(f_a, None), (f_b, None)],
+            repo_root=self.root, exclude_names=["mod_a.py", "mod_b.py"], has_targets=True,
+        )
+        self.assertEqual(pf, 0)
+        self.assertEqual(len(chunks), 2)
+        for ch in chunks:
+            hdrs = [ln for ln in ch.text.splitlines() if ln.startswith("=== FILE:")]
+            self.assertEqual(len(hdrs), 1)
+
+        # 3) Fix B2: untargeted compound conceptual query gets multi-clause reminder; short/targeted queries unaffected
+        hint_cmp = _build_chunk_target_hint(task_pf0, chunks[0].text, ["mod_a.py"])
+        self.assertIn("EVERY distinct clause", hint_cmp)
+        self.assertEqual(_build_chunk_target_hint("Explain auth guard", chunks[0].text, ["mod_a.py"]), "")
+        hint_tgt = _build_chunk_target_hint("Explain fn_a_10", chunks[0].text, ["mod_a.py"])
+        self.assertIn("including: fn_a_10", hint_tgt)
+
 
 if __name__ == "__main__":
     unittest.main()

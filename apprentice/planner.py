@@ -32,7 +32,7 @@ __all__ = [
     "build_execution_plan", "capture_git_diff", "compute_context_budgets",
     "compute_effective_chunk_cap", "discover_changed_files", "discover_diff_manifest", "discover_untracked_files",
     "estimate_tokens", "format_diff_with_real_lines",
-    "format_line_numbered_block", "split_structural_units",
+    "format_line_numbered_block", "split_structural_units", "stable_fit_bpt",
 ]
 
 _LINE_NUM_RE = re.compile(r"^(\d+): (.*)$")
@@ -380,6 +380,16 @@ def _utf8_line_bytes(lines: list[str]) -> int:
     return sum(len(ln.encode("utf-8", errors="ignore")) + 1 for ln in lines)
 
 
+def stable_fit_bpt(profile: ModelProfile) -> float:
+    """Coarse-bucketed conservative B/tok ratio so minor EMA jitter never shifts chunk cuts or busts KV prefix caches."""
+    raw = float(getattr(profile, "bytes_per_token", 3.1) or 3.1) * 0.90
+    if raw < 2.40:
+        return 2.30
+    if raw < 3.00:
+        return 2.60
+    return 3.00
+
+
 def _section_fit_bpt(base_fit_bpt: float, body_lines: list[str]) -> float:
     """Lower B/tok conservatively on BPE-dense JSON, Unicode, or digit/pipe-heavy tables."""
     sample = "\n".join(body_lines[:200])[:16000]
@@ -693,7 +703,7 @@ def build_execution_plan(
                 total_raw_bytes += d_bytes
 
     full_text = "\n\n".join("\n".join(lines) for _, lines, _, _, _ in sections)
-    fit_bpt = max(2.4, min(3.4, float(getattr(profile, "bytes_per_token", 3.1) or 3.1) * 0.90))
+    fit_bpt = stable_fit_bpt(profile)
     sec_bpts = [_section_fit_bpt(fit_bpt, lns[1:]) for _, lns, _, _, _ in sections]
     eff_full_bpt = min(sec_bpts) if sec_bpts else fit_bpt
     est_in_tok = prompt_tok + estimate_tokens(full_text, code_heavy=True, bytes_per_token=eff_full_bpt)
