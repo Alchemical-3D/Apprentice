@@ -66,26 +66,34 @@ def filter_hunk_proximity(
     radius: int = REVIEW_HUNK_PROXIMITY_LINES,
     error_only: bool = False,
     source_lines: list[str] | None = None,
+    deletion_anchors: set[int] | None = None,
 ) -> tuple[list[dict[str, Any]], int, int]:
-    """Keep verified warn|error findings anchored within +-radius lines of a changed diff hunk (<0.2 ms)."""
+    """Keep verified findings anchored on changed lines (or within +-radius of deletion anchors when supplied; <0.2 ms)."""
     kept: list[dict[str, Any]] = []
     dropped_hunk = dropped_sev = 0
     for it in verified_items:
         if not it.get("verified"):
             continue
-        sev = str(it.get("severity") or "warn").lower()
-        if sev not in {"warn", "error"} or (error_only and sev != "error"):
-            dropped_sev += 1
-            continue
         s_ln, e_ln = int(it.get("start_line") or 0), int(it.get("end_line") or 0)
-        if changed_lines and not any((s_ln - radius) <= cl <= (e_ln + radius) for cl in changed_lines):
-            dropped_hunk += 1
-            continue
+        if changed_lines:
+            if deletion_anchors is None:
+                in_hunk = any((s_ln - radius) <= cl <= (e_ln + radius) for cl in changed_lines)
+            else:
+                in_hunk = any(s_ln <= cl <= e_ln for cl in changed_lines) or any(
+                    (s_ln - radius) <= dl <= (e_ln + radius) for dl in deletion_anchors
+                )
+            if not in_hunk:
+                dropped_hunk += 1
+                continue
         if source_lines and 1 <= s_ln <= e_ln <= len(source_lines):
             span_lns = [source_lines[i - 1].lstrip() for i in range(s_ln, e_ln + 1) if source_lines[i - 1].strip()]
             if span_lns and all(ln.startswith(("#", "//", "/*", "*")) for ln in span_lns):
                 dropped_hunk += 1
                 continue
+        sev = str(it.get("severity") or "warn").lower()
+        if sev not in {"warn", "error"} or (error_only and sev != "error"):
+            dropped_sev += 1
+            continue
         kept.append({
             "file": it["file"], "start_line": s_ln, "end_line": e_ln,
             "severity": sev, "quote": it["quote"], "finding": sanitize_untrusted_label(str(it["finding"]), max_chars=200),
@@ -304,10 +312,11 @@ def run_gpu_1file_critic(
             }
         ch_t0 = time.perf_counter()
         try:
+            # Keep ["warn", "error"] in schema as a low-confidence outlet so weak hunches do not force-upgrade into "error".
             res = _chat(
                 prof, system_prompt=sys_p, user_prompt=user_p, max_tokens=max_out,
                 deep=False, temperature=0.1, timeout_s=timeout_s, workers=max(1, int(workers)),
-                response_format=strat.build_review_1file_schema(error_only=eff_error_only),
+                response_format=strat.build_review_1file_schema(error_only=False),
             )
         except RuntimeError as exc:
             dt = round(time.perf_counter() - ch_t0, 3)
@@ -353,7 +362,10 @@ def run_gpu_1file_critic(
         raw_items.append(item)
     vrf = verify_grounded_items(raw_items, source_paths=[target_path], repo_root=repo_root)
     vrf = _ground_diff_removed_fallbacks(vrf, diff_lines)
-    kept, dropped_hunk, dropped_sev = filter_hunk_proximity(vrf["items"], changed_lines, error_only=eff_error_only, source_lines=src_lines)
+    del_anchors = {anc for anc, _ in _extract_diff_removed_by_anchor(diff_lines)}
+    kept, dropped_hunk, dropped_sev = filter_hunk_proximity(
+        vrf["items"], changed_lines, error_only=eff_error_only, source_lines=src_lines, deletion_anchors=del_anchors,
+    )
     ver_c, flag_c = int(vrf["verified_count"]), int(vrf["flagged_count"])
     truncated = bool(res.get("context_truncated_by_server"))
     is_partial = (not parsed.get("parsed_json")) or truncated or (flag_c > 0 and ver_c == 0)

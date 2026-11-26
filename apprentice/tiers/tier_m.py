@@ -10,7 +10,7 @@ class TierMStrategy(BaseTierStrategy):
         max_raw_chunks=32, max_post_pf_targeted=32, max_post_pf_untargeted=32,
         max_chunk_tokens=24576, repack_chunk_tokens=18000, arch_c_max_out=1536, arch_c_prompt_delta="",
         review_untracked_file_bytes=32_768, review_untracked_total_bytes=131_072, review_diff_bytes=163_840,
-        review_1file_max_lines=0, review_1file_max_bytes=163_840, review_max_out=768, review_error_only=False, review_prompt_delta="",
+        review_1file_max_lines=0, review_1file_max_bytes=163_840, review_max_out=768, review_error_only=True, review_prompt_delta="",
         schema_include_summary=False, arch_c_max_items=8,
         eta_guard_enabled=False, multi_file_auto_fallback=False, allow_second_eyes_nudge=True,
         draft_max_out=2560,
@@ -23,6 +23,16 @@ class TierMStrategy(BaseTierStrategy):
             "never emit whole multi-branch bodies, bare import lines, tangential helpers, or redundant sub-spans).\n"
             "2. For any named function, class, constant, or heading, set start_line on its `def`/`class`/assignment/heading header line. "
             "When an answer depends on module constants/enums/tables referenced by a function, include their definition lines too."
+        )
+
+    def review_task_rules(self) -> str:
+        return (
+            "1. Report ONLY definite, directly visible bugs introduced by `+` added or `-:` removed lines (keep each finding <=25 words, 1 crisp sentence): "
+            "'error' = proven broken logic, runtime crash, security bypass, race/lock leak, inverted condition, deleted safety/zero/null check, or wrong slice indexing; "
+            "'warn' = definite unhandled runtime edge case or resource hazard proven by the shown lines.\n"
+            "2. Return items: [] whenever no definite bug is proven in the diff. NEVER speculate ('potential', 'likely', 'might', 'possibly'), "
+            "NEVER flag unchanged context lines, NEVER assume variables/helpers defined or updated outside the shown diff hunks are missing or buggy, "
+            "and NEVER flag equivalent refactors, valid Python idioms, defensive guards, or style/typing."
         )
 
     def build_routing_hint(self, *, wave: str, kb: int, eff_slots: int) -> str:

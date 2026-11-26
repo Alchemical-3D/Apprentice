@@ -282,7 +282,8 @@ def discover_diff_manifest(
 
 
 def capture_git_diff(
-    repo_root: Path, *, max_bytes: int | None = None, tier: str | None = None, paths: list[Path] | None = None,
+    repo_root: Path, *, max_bytes: int | None = None, tier: str | None = None,
+    paths: list[Path] | None = None, context_lines: int = 3,
 ) -> str:
     """Capture tier-scaled staged + unstaged git diff (unborn HEAD safe) filtering sensitive/CAD paths."""
     tb = _TIER_REVIEW_BUDGETS.get((tier or "").upper())
@@ -302,7 +303,8 @@ def capture_git_diff(
             return ""
         path_args = ["--", *rels]
     diff = ""
-    for git_args in (["diff", "HEAD", *path_args], ["diff", "--cached", *path_args], ["diff", *path_args]):
+    ctx_flag = [f"-U{max(0, int(context_lines))}"] if context_lines != 3 else []
+    for git_args in (["diff", *ctx_flag, "HEAD", *path_args], ["diff", *ctx_flag, "--cached", *path_args], ["diff", *ctx_flag, *path_args]):
         try:
             proc = subprocess.run(["git", "--no-optional-locks", "-C", str(repo_root), *git_args], cwd=safe_subprocess_cwd(repo_root), capture_output=True, text=True, timeout=10, check=False)
             if proc.returncode == 0 and proc.stdout.strip():

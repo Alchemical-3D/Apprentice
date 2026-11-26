@@ -1354,6 +1354,93 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
         self.assertEqual(p_cal.tg_tok_s, 84.0)
         self.assertEqual(p_cal.pp_tok_s, 3100.0)
 
+    def test_gap1_critic_precision_two_level_outlet_u5_and_add_only_proximity(self) -> None:
+        """[GAP-1] Option B+: -U5 critic context, Two-Level Schema Outlet, Tier M/L concise rules, and addition-only d=0 guard."""
+        from apprentice.capabilities import build_review_1file_system, get_tier_profile
+        from apprentice.planner import capture_git_diff
+        from apprentice.review_critic import filter_hunk_proximity, run_gpu_1file_critic
+
+        # 1) capture_git_diff context_lines=5 bridges an 8-line intra-function gap while default (-U3) stays split
+        gap_repo = self.root / "u5_gap_repo"
+        gap_repo.mkdir()
+        _git(gap_repo, "init")
+        _git(gap_repo, "config", "user.email", "t@example.com")
+        _git(gap_repo, "config", "user.name", "T")
+        f_py = gap_repo / "mod.py"
+        orig_lns = [
+            "def f():",
+            "    x = 0",
+            "    a = 1",
+            "    b = 2",
+            "    c = 3",
+            "    x = 42",
+            "    d = 4",
+            "    e = 5",
+            "    g = 6",
+            "    return x",
+        ]
+        f_py.write_text("\n".join(orig_lns) + "\n", encoding="utf-8")
+        _git(gap_repo, "add", "mod.py")
+        _git(gap_repo, "commit", "-m", "base")
+        new_lns = list(orig_lns)
+        new_lns[1] = "    x = 0.0"
+        new_lns[9] = "    return x + 1"
+        f_py.write_text("\n".join(new_lns) + "\n", encoding="utf-8")
+        d_u3 = capture_git_diff(gap_repo, paths=[f_py])
+        d_u5 = capture_git_diff(gap_repo, paths=[f_py], context_lines=5)
+        self.assertEqual(sum(1 for ln in d_u3.splitlines() if ln.startswith("@@ ")), 2)
+        self.assertNotIn("x = 42", d_u3)
+        self.assertEqual(sum(1 for ln in d_u5.splitlines() if ln.startswith("@@ ")), 1)
+        self.assertIn("x = 42", d_u5)
+
+        # 2) filter_hunk_proximity: addition-only hunk drops untouched adjacent line (d=1), keeps added (d=0) & deletion +-3
+        items = [
+            {"file": "a.py", "start_line": 10, "end_line": 10, "severity": "error", "quote": "untouched()", "finding": "FP on untouched above add", "verified": True},
+            {"file": "a.py", "start_line": 11, "end_line": 11, "severity": "error", "quote": "added_bug()", "finding": "Direct bug on added line", "verified": True},
+            {"file": "a.py", "start_line": 22, "end_line": 22, "severity": "error", "quote": "return a / b", "finding": "ZeroDiv exposed 2L after deletion", "verified": True},
+        ]
+        kept, dropped_h, _ = filter_hunk_proximity(items, {11, 20}, deletion_anchors={20})
+        self.assertEqual([k["start_line"] for k in kept], [11, 22])
+        self.assertEqual(dropped_h, 1)
+
+        # 3) Two-Level Schema Confidence Outlet: Tier M/L keep ["warn","error"] in LLM schema while dropping "warn" before wire!
+        self.assertTrue(get_tier_profile("M").review_error_only)
+        self.assertTrue(get_tier_profile("L").review_error_only)
+        self.assertFalse(get_tier_profile("S").review_error_only)
+        self.assertIn("<=25 words", build_review_1file_system("M"))
+        self.assertIn("<=25 words", build_review_1file_system("L"))
+        self.assertNotIn("<=25 words", build_review_1file_system("S"))
+
+        seen_schema_enums: list[list[str]] = []
+        t_file = self.root / "outlet.py"
+        t_file.write_text("value_alpha = 1\nresult_beta = 1 / 0\n", encoding="utf-8")
+
+        def _outlet_chat(_prof, **kw):
+            enum_v = kw["response_format"]["json_schema"]["schema"]["properties"]["items"]["items"]["properties"]["severity"]["enum"]
+            seen_schema_enums.append(list(enum_v))
+            return {
+                "content": json.dumps({
+                    "items": [
+                        {"start_line": 1, "end_line": 1, "quote": "value_alpha = 1", "finding": "Untouched above add", "severity": "error"},
+                        {"start_line": 2, "end_line": 2, "quote": "result_beta = 1 / 0", "finding": "Speculative warn", "severity": "warn"},
+                        {"start_line": 2, "end_line": 2, "quote": "result_beta = 1 / 0", "finding": "ZeroDivisionError on added line.", "severity": "error"},
+                    ],
+                }),
+                "elapsed_s": 0.05, "prompt_tokens": 100, "completion_tokens": 40, "context_truncated_by_server": False,
+            }
+
+        res_o = run_gpu_1file_critic(
+            prof=_prof(tier="M", ctx=49152, max_slots=2), repo_root=self.root, target_path=t_file, target_rel="outlet.py",
+            diff_lines=["=== FILE: outlet.py (git diff) ===", "# @@ -1,1 +1,2 @@", "1:  value_alpha = 1", "2: +result_beta = 1 / 0"],
+            diff_bytes=80, changed_lines={2}, cpu_checks={"ok": True}, alerts=[], wave="3B", is_async=False, t0=0.0,
+            chat_fn=_outlet_chat, emit_telemetry=False,
+        )
+        self.assertEqual(seen_schema_enums, [["warn", "error"]])
+        self.assertEqual(len(res_o["gpu_review"]["findings"]), 1)
+        self.assertEqual(res_o["gpu_review"]["findings"][0]["start_line"], 2)
+        self.assertEqual(res_o["gpu_review"]["dropped_out_of_hunk"], 1)
+        self.assertEqual(res_o["gpu_review"]["dropped_severity"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

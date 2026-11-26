@@ -1359,11 +1359,11 @@ def run_review(
 
     # Ensure AST/secret cpu_checks always cover every surviving code file (even past discover_changed_files 64-file cap!)
     cpu_targets = list(dict.fromkeys([*target_paths, *code_diff_paths]))
-    # Capture diff body ONCE strictly for surviving code files (or fallback to explicit target_paths when manifest empty, e.g. non-git/mocked)
+    # Capture diff body ONCE strictly for surviving code files (-U5 bridges <=10L intra-function gaps without merging distant blocks)
     if code_diff_paths:
-        diff_txt = capture_git_diff(repo_root, max_bytes=MAX_DIFF_CAPTURE_BYTES, paths=code_diff_paths)
+        diff_txt = capture_git_diff(repo_root, max_bytes=MAX_DIFF_CAPTURE_BYTES, paths=code_diff_paths, context_lines=5)
     elif not had_manifest:
-        diff_txt = capture_git_diff(repo_root, max_bytes=MAX_DIFF_CAPTURE_BYTES, paths=(target_paths if explicit_files else None))
+        diff_txt = capture_git_diff(repo_root, max_bytes=MAX_DIFF_CAPTURE_BYTES, paths=(target_paths if explicit_files else None), context_lines=5)
     else:
         diff_txt = ""
 
