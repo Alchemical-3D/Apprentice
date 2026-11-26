@@ -1442,6 +1442,40 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
         self.assertEqual(res_o["gpu_review"]["findings"][0]["start_line"], 2)
         self.assertEqual(res_o["gpu_review"]["dropped_out_of_hunk"], 1)
         self.assertEqual(res_o["gpu_review"]["dropped_severity"], 1)
+        self.assertEqual(res_o["gpu_review"]["diff_stats"], {"outlet.py": "+1/-0"})
+        self.assertNotIn("clean_files", res_o["gpu_review"])
+
+        # 4) Multi-file review exposes clean_files & per-file diff_stats through wire slimmer; contract stays <=1450B
+        from apprentice import capabilities as cap_mod, mcp_stdio as mcp_mod
+        from apprentice.review_critic import run_gpu_multifile_critic
+        clean_f = self.root / "clean_helper.py"
+        clean_f.write_text("def ok_fn(x: int) -> int:\n    return x + 1\n", encoding="utf-8")
+
+        def _mf_chat(_prof, *, user_prompt: str, **_kw):
+            if "outlet.py" in user_prompt:
+                return _outlet_chat(_prof, **_kw)
+            return {"content": json.dumps({"items": []}), "elapsed_s": 0.04, "prompt_tokens": 80, "completion_tokens": 11, "context_truncated_by_server": False}
+
+        mf = run_gpu_multifile_critic(
+            prof=_prof(tier="M", ctx=49152, max_slots=2), repo_root=self.root,
+            risky_items=[
+                ("outlet.py", t_file, ["=== FILE: outlet.py (git diff) ===", "# @@ -1,1 +1,2 @@", "1:  value_alpha = 1", "2: +result_beta = 1 / 0"], 80, {2}),
+                ("clean_helper.py", clean_f, ["=== FILE: clean_helper.py (git diff) ===", "# @@ -1,1 +1,2 @@", "1:  def ok_fn(x: int) -> int:", "2: +    return x + 1"], 70, {2}),
+            ],
+            skipped_files=[], cpu_checks={"ok": True, "git_diff": {"has_changes": True, "files": ["outlet.py", "clean_helper.py"], "added_lines": 2, "removed_lines": 0}},
+            alerts=[], wave="3B", is_async=False, t0=0.0, eff_slots=2, error_only=True, chat_fn=_mf_chat,
+        )
+        slim_mf = mcp_mod._slim_wire_dict(mf)
+        self.assertEqual(slim_mf["gpu_review"]["clean_files"], ["clean_helper.py"])
+        self.assertEqual(slim_mf["gpu_review"]["diff_stats"], {"outlet.py": "+1/-0", "clean_helper.py": "+1/-0"})
+        self.assertIn("1 clean", slim_mf["gpu_review"]["summary"])
+        for w_chk in ("2", "3A", "3B"):
+            for t_chk in ("0-GPU", "S", "M", "L"):
+                c_chk = cap_mod.build_inline_contract(w_chk, t_chk)
+                self.assertLessEqual(len(json.dumps(c_chk)), 1450, (w_chk, t_chk, len(json.dumps(c_chk))))
+        c3b = cap_mod.build_inline_contract("3B", "M")
+        self.assertTrue(any("contract.tools" in r for r in c3b["rules"]))
+        self.assertIn("context_files internally", c3b["tools"]["apprentice_draft"])
 
 
 if __name__ == "__main__":

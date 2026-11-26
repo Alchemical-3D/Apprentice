@@ -115,6 +115,14 @@ def _review_quota_metrics(raw_bytes: int, resp_wire_obj: dict[str, Any]) -> dict
 
 _DIFF_FILE_HDR_RE = re.compile(r"^=== FILE:\s+(.+?)(?:\s+\(git diff\))?\s+===$")
 _DIFF_REM_PFX_RE = re.compile(r"^\s*(?:-:\s*)?-\s?")
+_DIFF_ADD_LINE_RE = re.compile(r"^\d+:\s*\+")
+
+
+def _diff_line_counts(diff_lines: list[str]) -> tuple[int, int]:
+    """Count (+added, -removed) lines in a single-file formatted diff section (<0.05 ms)."""
+    add_n = sum(1 for ln in diff_lines if _DIFF_ADD_LINE_RE.match(ln))
+    rem_n = sum(1 for ln in diff_lines if ln.startswith("-: -"))
+    return add_n, rem_n
 
 
 def _extract_diff_removed_by_file(diff_lines: list[str]) -> dict[str, list[tuple[int, str]]]:
@@ -377,11 +385,14 @@ def run_gpu_1file_critic(
     gpu_s = round(float(res.get("elapsed_s") or 0.0), 3)
     raw_b = (target_path.stat().st_size if target_path.is_file() else 0) + diff_bytes
     out_cpu_checks = compact_cpu_checks_diff(cpu_checks) if status == "ok" else cpu_checks
+    add_n, rem_n = _diff_line_counts(diff_lines)
     resp: dict[str, Any] = {
         "status": status, "wave": wave, "tier": prof.tier, "model_id": prof.model_id,
         "all_passed": all_passed, "cpu_checks": out_cpu_checks,
         "gpu_review": {
             "status": status, "file": target_rel, "summary": summary_txt, "findings": kept,
+            **({"clean_files": [target_rel]} if (status == "ok" and not kept) else {}),
+            "diff_stats": {target_rel: f"+{add_n}/-{rem_n}"},
             "dropped_out_of_hunk": dropped_hunk, **({"dropped_severity": dropped_sev} if dropped_sev else {}),
             **_pack_skipped_files(skipped_files),
         },
@@ -444,15 +455,21 @@ def run_gpu_multifile_critic(
 
     findings: list[dict[str, Any]] = []
     file_results: list[dict[str, Any]] = []
+    clean_files: list[str] = []
+    diff_stats: dict[str, str] = {}
     ver_c = flag_c = dropped_hunk = dropped_sev = prompt_tok = comp_tok = raw_b = 0
     verify_ms = 0.0
     statuses: list[str] = []
-    for (rel, _fp, _dl, _db, _chg), r in zip(risky_items, per_file):
+    for (rel, _fp, d_lines, _db, _chg), r in zip(risky_items, per_file):
         st = str(r.get("status") or "error")
         statuses.append(st)
         gr = r.get("gpu_review") or {}
         fnds = gr.get("findings") or []
         findings.extend(fnds)
+        add_n, rem_n = _diff_line_counts(d_lines)
+        diff_stats[rel] = f"+{add_n}/-{rem_n}"
+        if st == "ok" and not fnds:
+            clean_files.append(rel)
         dropped_hunk += int(gr.get("dropped_out_of_hunk") or 0)
         dropped_sev += int(gr.get("dropped_severity") or 0)
         grd = r.get("grounding") or {}
@@ -465,6 +482,7 @@ def run_gpu_multifile_critic(
         raw_b += int(met.get("raw_input_bytes") or 0)
         file_results.append({
             "file": rel, "status": st, "findings_count": len(fnds),
+            "added_lines": add_n, "removed_lines": rem_n,
             "gpu_s": float(met.get("gpu_elapsed_s") or 0.0),
             **({"error": gr["error"]} if gr.get("error") else {}),
             **({"reason": gr["reason"]} if gr.get("reason") and st != "ok" else {}),
@@ -480,10 +498,11 @@ def run_gpu_multifile_critic(
         agg_status = statuses[0] if statuses else "error"
 
     err_c = sum(1 for f in findings if f.get("severity") == "error")
+    clean_sfx = f"; {len(clean_files)} clean" if (clean_files and findings) else ""
     summary_txt = (
         f"No concrete defects found across {len(risky_items)} code file(s)."
         if not findings
-        else f"{len(findings)} verified finding(s) across {len(risky_items)} code file(s) ({err_c} error, {len(findings) - err_c} warn)."
+        else f"{len(findings)} verified finding(s) across {len(risky_items)} code file(s) ({err_c} error, {len(findings) - err_c} warn{clean_sfx})."
     )
     all_passed = bool(cpu_checks.get("ok")) and err_c == 0
     elapsed_s = round(time.perf_counter() - t0, 4)
@@ -494,7 +513,8 @@ def run_gpu_multifile_critic(
         "all_passed": all_passed, "cpu_checks": out_cpu_checks,
         "gpu_review": {
             "status": agg_status, "files": [it[0] for it in risky_items], "summary": summary_txt,
-            "findings": findings, "file_results": file_results,
+            "findings": findings, **({"clean_files": clean_files} if clean_files else {}),
+            "diff_stats": diff_stats, "file_results": file_results,
             "dropped_out_of_hunk": dropped_hunk, **({"dropped_severity": dropped_sev} if dropped_sev else {}),
             **_pack_skipped_files(skipped_files),
         },

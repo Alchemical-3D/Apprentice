@@ -57,6 +57,17 @@ class TestWave0Extractors(unittest.TestCase):
         self.assertIn("2/2 public symbols matched", ol_q["summary"])
         self.assertIn("2 public", ol_q["summary"])
 
+        # 5) Public-overview query ("public ... including X") keeps ALL 5/5 public functions without leaking private substrings!
+        ol_pub = build_code_outline(
+            REPO_ROOT / "apprentice" / "core.py", repo_root=REPO_ROOT,
+            query="public functions and line numbers including run_read, run_review, run_draft, run_runtime",
+        )
+        pub_joined = "\n".join(ol_pub["items"])
+        for sym in ("clear_read_cache", "run_read", "run_draft", "run_review", "run_runtime"):
+            self.assertIn(f"def {sym}(", pub_joined)
+        self.assertNotIn("_run_read_tasks_fanout", pub_joined)
+        self.assertIn("5/5 public symbols matched", ol_pub["summary"])
+
     def test_python_ast_extract_symbols_methods_constants_and_callsites(self) -> None:
         mod = self.repo / "engine.py"
         mod.write_text(

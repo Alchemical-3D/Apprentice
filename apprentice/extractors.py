@@ -32,6 +32,8 @@ _LOG_NUM_RE = re.compile(r"\b\d+(?:\.\d+)?(?=\b|[a-zA-Z%])")
 _INDEXED_OUTLINE_RE = re.compile(r"^L(\d+)(?:-(\d+))?:\s*((?:(?:def|class|function|fn|func|struct|impl|interface|type)\s+)|\[|)([A-Za-z_][A-Za-z0-9_]{2,}[A-Za-z_])(\d+)(?:\(|:(?:\s|$)|\]$|\s*—|\s*$)")
 _MARKER_QUERY_RE = re.compile(r"\b(TBD|TODO|FIXME|CONFLICT|XXX)\b", re.I)
 _CALLSITE_HINT_RE = re.compile(r"\b(?:callers?|call[- ]?sites?|references?|where\b.*\bcalled|invocations?)\b", re.I)
+_OUTLINE_PUBLIC_OVERVIEW_RE = re.compile(r"\b(?:public|all|structural|overview|module|entrypoints?|including|especially|notably)\b", re.I)
+_OUTLINE_PRIVATE_HINT_RE = re.compile(r"\b(?:private|internal|helpers?)\b", re.I)
 _COMPACT_RE = re.compile(r"[\s_-]+")
 _QUERY_STOP = frozenset({
     "the", "and", "for", "from", "with", "that", "this", "what", "which", "where", "when", "how",
@@ -39,7 +41,8 @@ _QUERY_STOP = frozenset({
     "outline", "symbols", "symbol", "functions", "function", "classes", "class", "methods", "method",
     "sections", "section", "headings", "heading", "public", "private", "line", "lines", "numbers",
     "number", "file", "files", "code", "table", "tables", "rows", "row", "exact", "verbatim",
-    "structure", "schema", "keys", "key", "values", "value", "specifically", "unnecessarily",
+    "structure", "structural", "overview", "module", "entrypoint", "entrypoints", "including",
+    "especially", "notably", "schema", "keys", "key", "values", "value", "specifically", "unnecessarily",
     "implementations", "implementation", "full", "read", "not", "are", "does", "into", "their",
     "about", "across", "verify", "whether", "state", "also", "both", "any", "only", "using", "used",
     "callers", "caller", "call", "calls", "callsite", "callsites", "call-site", "call-sites", "sites", "site", "references",
@@ -254,7 +257,16 @@ def build_code_outline(
     if q_lows and entries:
         matched = [e for e in entries if any(t in e[3].lower() or t in e[4].lower() for t in q_lows)]
         if matched and len(matched) < len(entries):
-            entries, filtered_by_query = matched, True
+            if _OUTLINE_PUBLIC_OVERVIEW_RE.search(query or "") and not _OUTLINE_PRIVATE_HINT_RE.search(query or ""):
+                exact_q = set(q_lows)
+                keep_ids = {id(e) for e in entries if e[2] == 0} | {
+                    id(e) for e in matched if (e[2] == 0 or e[3].lower() in exact_q)
+                }
+                kept_ov = [e for e in entries if id(e) in keep_ids]
+                if kept_ov and len(kept_ov) < len(entries):
+                    entries, filtered_by_query = kept_ov, True
+            else:
+                entries, filtered_by_query = matched, True
 
     if not filtered_by_query and entries:
         prio_by_line = {e[0]: e[2] for e in entries}

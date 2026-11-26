@@ -372,10 +372,10 @@ def build_inline_contract(wave: int | str | None = None, tier: str = "0-GPU", *,
         rv_sig = f"args=(repo,files,include_git_diff,focus={rv_focus},async_job)"
         tier_rule = get_tier_strategy(norm).build_contract_rule(wave=cur)
         rules = [
-            "Pass repo=<abs_path> (never '.'). Read known <4KB files natively; NEVER run ls/stat/wc for size — call apprentice_read(mode='auto') directly (<=4KB returns verbatim in 1ms on 0-GPU).",
+            "Pass repo=<abs_path>; call tools directly from contract.tools (skip .json schema reads). Read known <4KB natively; never ls/stat/wc—auto returns <=4KB verbatim (1ms).",
             tier_rule,
-            "Async hiding: use async_job=True ONLY when overlapping other work (0-GPU extract, edits, or async focus='tests' on 0 GPU slots) before runtime(action='collect'); NEVER solo async + immediate collect.",
-            "Never re-read returned verbatim hunks/blocks/slices/sieves natively. Use lifecycle (start|load|unload|stop) only with user_confirmed=True.",
+            "Async: set async_job=True ONLY when overlapping other work (extract/edits/async tests) before runtime(action='collect'); NEVER solo async + immediate collect.",
+            "Never re-read returned verbatim hunks/blocks/slices/sieves or pre-read apprentice_draft context_files. Lifecycle (start|load|unload|stop) requires user_confirmed=True.",
         ]
     else:
         rd_sig = f"mode={'|'.join(active_read_modes(cur, norm))}" + ("; default=auto" if has_w1 else "") + "; args=(task,mode,files,repo)"
@@ -395,7 +395,7 @@ def build_inline_contract(wave: int | str | None = None, tier: str = "0-GPU", *,
         )
     tools_map: dict[str, str] = {"apprentice_read": rd_sig}
     if has_w3b and spec.draft_max_out > 0:
-        tools_map["apprentice_draft"] = "args=(target_file,prompt,context_files,repo,smoke_cmd,async_job,apply_on_ok); bounded 30-80L brand-new files"
+        tools_map["apprentice_draft"] = "args=(target_file,prompt,context_files,repo,smoke_cmd,async_job,apply_on_ok); reads context_files internally; bounded <=80L brand-new files"
     tools_map["apprentice_review"] = rv_sig
     tools_map["apprentice_runtime"] = f"action={'|'.join(active_runtime_actions(cur))}"
     contract: dict[str, Any] = {
