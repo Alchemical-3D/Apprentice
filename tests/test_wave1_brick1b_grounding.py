@@ -215,6 +215,50 @@ class TestWave1Brick1BGrounding(unittest.TestCase):
             [],
         )
 
+        # 7) RC-1A: Sentence-start Title-Case English hyphens never false-alarm while technical hyphens survive
+        from apprentice.grounding import _extract_recall_terms
+        eng_terms = _extract_recall_terms(
+            "Cross-check Multi-file End-to-end Step-by-step Re-run Non-code Read-only Trade-off",
+            exclude_files=set(),
+        )
+        self.assertEqual(eng_terms, [])
+        tech_terms = _extract_recall_terms(
+            "Verify PC4-M10, O-rings, O-Ring, Arch-C, Wave-3B, X-axis, 0-GPU, and --staged",
+            exclude_files=set(),
+        )
+        for expected in ("PC4-M10", "O-rings", "O-Ring", "Arch-C", "Wave-3B", "X-axis", "0-GPU", "--staged"):
+            self.assertIn(expected, tech_terms)
+
+        # 8) RC-1B: Markdown prose 'references' does not trigger exhaustive code call-site recall; Python code & 'every occurrence' still do
+        md_idx = {
+            "BOM.md": [
+                "| Item | Qty |",
+                "| M3 Heat Set Inserts | 4 |",
+                "Note: cross-check all M3 bolts in assembly.",
+                "Also verify M3 SHCS length.",
+            ],
+        }
+        md_blk = [{"file": "BOM.md", "start_line": 2, "end_line": 2, "text": "2: | M3 Heat Set Inserts | 4 |"}]
+        self.assertEqual(
+            audit_task_term_recall("Cross-check M3 specs and note any cross-file references", md_blk, indexed_files=md_idx),
+            [],
+        )
+        md_every = audit_task_term_recall("Find every occurrence of M3 in BOM.md", md_blk, indexed_files=md_idx)
+        self.assertEqual(len(md_every), 1)
+        self.assertEqual(md_every[0]["lines"], ["L3", "L4"])
+
+        py_idx = {
+            "safety.py": [
+                "def validate_loopback_url(url):",
+                "    return url",
+                "def caller_a(u):",
+                "    return validate_loopback_url(u)",
+            ],
+        }
+        py_blk = [{"file": "safety.py", "start_line": 1, "end_line": 2, "text": "1: def validate_loopback_url(url):\n2:     return url"}]
+        py_refs = audit_task_term_recall("Find definition and references of validate_loopback_url", py_blk, indexed_files=py_idx)
+        self.assertEqual(py_refs, [{"file": "safety.py", "term": "validate_loopback_url", "lines": ["L4"]}])
+
     def test_parse_structured_response_salvages_truncated_items_fail_closed(self) -> None:
         trunc = (
             '{"summary":"Found 3 rules","items":['

@@ -470,10 +470,16 @@ def _extract_recall_terms(task: str, *, exclude_files: set[str]) -> list[str]:
         is_dotted = (not tok.startswith(".")) and "." in tok and bool(re.search(r"[A-Za-z]\.[A-Za-z]", tok))
         is_snake = "_" in tok and any(c.isalpha() for c in tok)
         is_camel = bool(re.search(r"[a-z][A-Z]|[A-Z]{2,}[a-z]", tok))
-        is_flag_or_tech_hyphen = (
-            (tok.startswith("--") and len(tok) >= 4)
-            or ("-" in tok and not tok.startswith("-") and (any(c.isdigit() for c in tok) or any(c.isupper() for c in tok)))
+        is_tech_hyphen = (
+            "-" in tok
+            and not tok.startswith("-")
+            and (
+                any(c.isdigit() for c in tok)
+                or any(c.isupper() for c in tok[1:])
+                or (len(tok) >= 3 and tok[0].isupper() and tok[1] == "-")
+            )
         )
+        is_flag_or_tech_hyphen = (tok.startswith("--") and len(tok) >= 4) or is_tech_hyphen
         is_mixed_alnum = any(c.isalpha() for c in tok) and any(c.isdigit() for c in tok) and ("/" not in tok)
         is_caps = tok.isupper() and any(c.isalpha() for c in tok) and tok not in _RECALL_CAPS_STOP and tok.isalnum()
         if is_dotfile or is_dotted or is_snake or is_camel or is_flag_or_tech_hyphen or is_mixed_alnum or is_caps:
@@ -498,6 +504,7 @@ def _term_pattern(term: str) -> re.Pattern[str]:
 
 
 _RECALL_CALLSITE_RE = re.compile(r"\b(?:callers?|call[- ]?sites?|references?|usages?|every\s+occurrence)\b", re.IGNORECASE)
+_RECALL_EVERY_OCC_RE = re.compile(r"\b(?:every|all)\s+occurrences?\b", re.IGNORECASE)
 _CODE_EXT_SET = frozenset({".py", ".js", ".ts", ".tsx", ".jsx", ".go", ".rs", ".c", ".cc", ".cpp", ".h", ".hpp", ".java", ".sh", ".ps1"})
 _MD_TABLE_SEP_RE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$")
 _INI_SEC_RE = re.compile(r"^\[{1,2}[^\[\]]+\]{1,2}\s*$")
@@ -591,6 +598,7 @@ def audit_task_term_recall(
     if not terms:
         return []
     want_callsites = bool(_RECALL_CALLSITE_RE.search(task))
+    want_every_occ = bool(_RECALL_EVERY_OCC_RE.search(task))
 
     covered: dict[str, set[int]] = {}
     for blk in blocks:
@@ -642,15 +650,16 @@ def audit_task_term_recall(
         for rel, lines, eff_hits, cov_hits, uncov_hits in per_file_hits:
             if not uncov_hits:
                 continue
+            is_code_file = Path(rel).suffix.lower() in _CODE_EXT_SET
             if not covered_anywhere:
                 # Rule 1: Complete miss across all files — explicit task term exists on disk, 0 hits returned
                 report_lines = uncov_hits
             else:
-                # Rule 2: Covered in returned blocks -> flag ONLY uncovered definitions (or call-sites when explicitly asked)
+                # Rule 2: Covered in returned blocks -> flag ONLY uncovered definitions (or call-sites on code files, or explicit every/all occurrences)
                 def_misses = [ln_no for ln_no in uncov_hits if _is_definition_line(lines[ln_no - 1], term)]
                 if def_misses:
                     report_lines = def_misses
-                elif want_callsites and len(eff_hits) <= max_df:
+                elif ((want_callsites and is_code_file) or want_every_occ) and len(eff_hits) <= max_df:
                     report_lines = uncov_hits
                 else:
                     continue
