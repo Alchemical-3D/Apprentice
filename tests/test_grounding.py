@@ -129,7 +129,11 @@ class TestGroundingAndOracles(unittest.TestCase):
             py_f = root / "math_ops.py"
             py_f.write_text("def power(x):\n    return x ** 2\n", encoding="utf-8")
             md_f = root / "guide.md"
-            md_f.write_text("- **Core Goal**: Keep `>= 4 KB` reads local.\n", encoding="utf-8")
+            md_f.write_text(
+                "- **Core Goal**: Keep `>= 4 KB` reads local.\n"
+                "| **`<= 2`** *(hard tier cap)* | 500 * 2 * 3 |\n",
+                encoding="utf-8",
+            )
 
             res = verify_grounded_items(
                 [
@@ -137,8 +141,10 @@ class TestGroundingAndOracles(unittest.TestCase):
                     {"file": "math_ops.py", "start_line": 2, "end_line": 2, "quote": "+    return x ** 2", "finding": "ok"},
                     # '**' MUST NOT be stripped on .py (x ** 2 != x 2)
                     {"file": "math_ops.py", "start_line": 2, "end_line": 2, "quote": "return x 2", "finding": "bad"},
-                    # '**' bold emphasis normalized ONLY on .md files
+                    # '**' bold & '*...*' italic emphasis normalized ONLY on .md files (arithmetic ' * ' preserved)
                     {"file": "guide.md", "start_line": 1, "end_line": 1, "quote": "Core Goal: Keep >= 4 KB reads local.", "finding": "ok"},
+                    {"file": "guide.md", "start_line": 2, "end_line": 2, "quote": "<= 2 (hard tier cap)", "finding": "italic ok"},
+                    {"file": "guide.md", "start_line": 2, "end_line": 2, "quote": "500 2 3", "finding": "math bad"},
                 ],
                 source_paths=[py_f, md_f],
                 repo_root=root,
@@ -147,6 +153,9 @@ class TestGroundingAndOracles(unittest.TestCase):
             self.assertFalse(res["items"][1]["verified"])
             self.assertTrue(res["items"][2]["verified"])
             self.assertEqual(res["items"][2]["verify_note"], "EXACT_MD_EMPHASIS_NORMALIZED")
+            self.assertTrue(res["items"][3]["verified"])
+            self.assertEqual(res["items"][3]["verify_note"], "EXACT_MD_EMPHASIS_NORMALIZED")
+            self.assertFalse(res["items"][4]["verified"])
 
     def test_sprint3_multiline_pep8_signature_grounding(self) -> None:
         with tempfile.TemporaryDirectory() as td:

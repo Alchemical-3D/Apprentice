@@ -879,20 +879,16 @@ def calibrate_profile(profile: ModelProfile) -> dict[str, Any]:
     profile.fast_streak, profile.effective_slots, profile.slot_stepdown_at = 0, profile.max_slots, 0.0
     profile.vram_regime = prev_regime
 
-    res_dec = chat_completion(
-        profile,
-        system_prompt="Reply concisely with a JSON list of integers and nothing else.",
-        user_prompt="Output integers 1 through 50 as a compact JSON array with all 50 integers and no ellipsis.",
-        max_tokens=192, deep=False, timeout_s=30.0,
-    )
-
     in_budget, _ = _std_chunk_bounds(profile)
     probe_tok = min(4096, max(1024, in_budget // 3))
     pf_elapsed_s = 0.0
     pf_prompt_tok = 0
+    pf_comp_tok = 0
+    pf_obs_pp_dir: Any = None
     pf_error: str | None = None
     pf_measured = False
     pf_truncated = False
+    # Phase 1: Salted prefill probe first -> immediately ramps GPU clocks before measuring decode!
     try:
         res_pf = chat_completion(
             profile,
@@ -904,19 +900,29 @@ def calibrate_profile(profile: ModelProfile) -> dict[str, Any]:
         pf_prompt_tok = int(res_pf.get("prompt_tokens") or 0)
         pf_comp_tok = int(res_pf.get("completion_tokens") or 0)
         pf_truncated = bool(res_pf.get("context_truncated_by_server"))
-        if not pf_truncated and pf_prompt_tok >= 500 and pf_elapsed_s > 0.05:
-            obs_pp_dir = res_pf.get("obs_pp_direct")
-            if isinstance(obs_pp_dir, (int, float)) and obs_pp_dir > 0:
-                measured_pp = float(obs_pp_dir)
-            else:
-                est_dec_s = pf_comp_tok / max(5.0, profile.tg_tok_s)
-                pure_pf_s = max(0.05, pf_elapsed_s - est_dec_s)
-                measured_pp = pf_prompt_tok / pure_pf_s
-            profile.pp_tok_s = round(max(50.0, min(12000.0, measured_pp)), 1)
-            profile.samples = max(profile.samples, DEGRADED_MIN_SAMPLES)
-            pf_measured = True
+        pf_obs_pp_dir = res_pf.get("obs_pp_direct")
     except (RuntimeError, ValueError, OSError) as exc:
         pf_error = str(exc)[:200]
+
+    # Phase 2: Warm-clock decode probe (reset samples=0 so 2-token prefill reply never dilutes exact tg_tok_s)
+    profile.samples = 0
+    res_dec = chat_completion(
+        profile,
+        system_prompt="Reply concisely with a JSON list of integers and nothing else.",
+        user_prompt="Output integers 1 through 50 as a compact JSON array with all 50 integers and no ellipsis.",
+        max_tokens=192, deep=False, timeout_s=30.0,
+    )
+
+    if not pf_error and not pf_truncated and pf_prompt_tok >= 500 and pf_elapsed_s > 0.05:
+        if isinstance(pf_obs_pp_dir, (int, float)) and pf_obs_pp_dir > 0:
+            measured_pp = float(pf_obs_pp_dir)
+        else:
+            est_dec_s = pf_comp_tok / max(5.0, profile.tg_tok_s)
+            pure_pf_s = max(0.05, pf_elapsed_s - est_dec_s)
+            measured_pp = pf_prompt_tok / pure_pf_s
+        profile.pp_tok_s = round(max(50.0, min(12000.0, measured_pp)), 1)
+        profile.samples = max(profile.samples, DEGRADED_MIN_SAMPLES)
+        pf_measured = True
 
     if pf_error or profile.tg_tok_s < DEGRADED_TG_FLOOR or (pf_measured and profile.pp_tok_s < DEGRADED_PP_FLOOR):
         profile.vram_regime = "degraded_offload"

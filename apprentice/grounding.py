@@ -23,6 +23,7 @@ from .safety import detect_text_encoding, env_int, is_path_within, safe_subproce
 FENCED_BLOCK_RE = re.compile(r"```(?:[a-zA-Z0-9_+-]*)\r?\n(.*?)```", re.DOTALL)
 _JSON_ESCAPE_FIX_RE = re.compile(r'\\(["\\/bfnrt]|u[0-9a-fA-F]{4}|.)')
 _QUOTE_PREFIX_RE = re.compile(r"^\s*(?:\d+:\s*)?(?:[+-](?![+-])\s*)?")
+_MD_ITALIC_RE = re.compile(r"\*(?!\s)([^*\n]+?)(?<!\s)\*")
 SECRET_PATTERN_RE = re.compile(
     r"(?:"
     r"AKIA[0-9A-Z]{16}"
@@ -206,7 +207,8 @@ def _quote_matches_in_order(
     """Check exact contiguous match, or ordered verbatim match across `...` elided fragments."""
     q_norm = _normalize_ws(_QUOTE_PREFIX_RE.sub("", quote or "").strip())
     if strip_md_bold:
-        q_norm, window_norm = q_norm.replace("**", ""), window_norm.replace("**", "")
+        q_norm = _MD_ITALIC_RE.sub(r"\1", q_norm.replace("**", ""))
+        window_norm = _MD_ITALIC_RE.sub(r"\1", window_norm.replace("**", ""))
     if normalize_quotes:
         q_norm, window_norm = q_norm.replace("'", '"'), window_norm.replace("'", '"')
     if not q_norm:
@@ -497,6 +499,38 @@ def _term_pattern(term: str) -> re.Pattern[str]:
 
 _RECALL_CALLSITE_RE = re.compile(r"\b(?:callers?|call[- ]?sites?|references?|usages?|every\s+occurrence)\b", re.IGNORECASE)
 _CODE_EXT_SET = frozenset({".py", ".js", ".ts", ".tsx", ".jsx", ".go", ".rs", ".c", ".cc", ".cpp", ".h", ".hpp", ".java", ".sh", ".ps1"})
+_MD_TABLE_SEP_RE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$")
+_INI_SEC_RE = re.compile(r"^\[{1,2}[^\[\]]+\]{1,2}\s*$")
+_NUM_LINE_PFX_RE = re.compile(r"^(\d+):", re.M)
+
+
+def _parent_header_line(rel: str, lines: list[str], s_ln: int) -> int | None:
+    """Return 1-based parent header line for mid-table Markdown rows or INI/TOML/cfg entries, else None."""
+    if s_ln <= 1 or s_ln > len(lines):
+        return None
+    suf = Path(rel).suffix.lower()
+    cur = lines[s_ln - 1]
+    if suf in {".md", ".mdx"}:
+        if "|" not in cur:
+            return None
+        top = s_ln - 1
+        while top > 0 and "|" in lines[top - 1]:
+            top -= 1
+        if top + 1 < len(lines) and _MD_TABLE_SEP_RE.match(lines[top + 1]) and (top + 1) < s_ln:
+            return top + 1
+        return None
+    if suf in {".toml", ".ini", ".cfg", ".conf"}:
+        s_cur = cur.strip()
+        if not s_cur or s_cur.startswith(("#", ";")) or _INI_SEC_RE.match(s_cur):
+            return None
+        for k in range(s_ln - 2, -1, -1):
+            sk = lines[k].strip()
+            if not sk or sk.startswith(("#", ";")):
+                continue
+            if _INI_SEC_RE.match(sk):
+                return k + 1
+        return None
+    return None
 
 
 def _doc_or_comment_lines(rel: str, lines: list[str]) -> set[int]:
@@ -562,8 +596,11 @@ def audit_task_term_recall(
     for blk in blocks:
         rel = str(blk.get("file") or "")
         s_ln, e_ln = int(blk.get("start_line") or 0), int(blk.get("end_line") or 0)
-        if rel and s_ln >= 1 and e_ln >= s_ln:
-            covered.setdefault(rel, set()).update(range(s_ln, e_ln + 1))
+        if rel:
+            if s_ln >= 1 and e_ln >= s_ln:
+                covered.setdefault(rel, set()).update(range(s_ln, e_ln + 1))
+            for m_ln in _NUM_LINE_PFX_RE.finditer(str(blk.get("text") or "")):
+                covered.setdefault(rel, set()).add(int(m_ln.group(1)))
     for rel, extra_lns in (extra_covered or {}).items():
         if rel and extra_lns:
             covered.setdefault(rel, set()).update(extra_lns)
@@ -753,7 +790,11 @@ def build_verbatim_hunks(
                 if existing_lbls:
                     matched_db["labels"] = existing_lbls
                 continue
-        numbered = [f"{ln_no}: {lines[ln_no - 1]}" for ln_no in range(s_ln, e_ln + 1)]
+        hdr_ln = _parent_header_line(rel, lines, s_ln)
+        numbered = (
+            ([f"{hdr_ln}: {lines[hdr_ln - 1]}"] if hdr_ln is not None else [])
+            + [f"{ln_no}: {lines[ln_no - 1]}" for ln_no in range(s_ln, e_ln + 1)]
+        )
         txt = "\n".join(numbered)
         resolved_spans.append((sp, rel, s_ln, e_ln, numbered, txt, len(txt.encode("utf-8", errors="ignore"))))
 
@@ -779,10 +820,14 @@ def build_verbatim_hunks(
             cap_b = max(320, rem) if blocks else budget
             if fair_cap is not None:
                 cap_b = min(cap_b, fair_cap)
+            src_lines = numbered
+            if len(numbered) >= 2 and numbered[0].split(":", 1)[0].isdigit() and int(numbered[0].split(":", 1)[0]) < s_ln:
+                if (len(numbered[0].encode("utf-8", errors="ignore")) + len(numbered[1].encode("utf-8", errors="ignore")) + 2) > cap_b:
+                    src_lines = numbered[1:]
             kept: list[str] = []
             kb = 0
             line_clipped = False
-            for nl in numbered:
+            for nl in src_lines:
                 lb = len(nl.encode("utf-8", errors="ignore")) + 1
                 if kb + lb > cap_b:
                     if not kept:
@@ -791,7 +836,8 @@ def build_verbatim_hunks(
                     break
                 kept.append(nl)
                 kb += lb
-            e_eff = s_ln + len(kept) - 1
+            last_pfx = kept[-1].split(":", 1)[0].strip() if kept else ""
+            e_eff = max(s_ln, int(last_pfx)) if last_pfx.isdigit() else s_ln
             was_trimmed = (e_eff < e_ln) or line_clipped
             note = f"\n... [L{e_eff + 1}-L{e_ln} omitted; use mode='slice' files=['{rel}#L{e_eff + 1}-L{e_ln}']]" if e_eff < e_ln else ""
             t_txt = "\n".join(kept) + note
@@ -807,6 +853,8 @@ def build_verbatim_hunks(
     covered_by_file: dict[str, set[int]] = {}
     for blk in blocks:
         covered_by_file.setdefault(blk["file"], set()).update(range(int(blk["start_line"]), int(blk["end_line"]) + 1))
+        for m_ln in _NUM_LINE_PFX_RE.finditer(str(blk.get("text") or "")):
+            covered_by_file.setdefault(blk["file"], set()).add(int(m_ln.group(1)))
     for df_rel, df_lns in diff_covered_by_file.items():
         covered_by_file.setdefault(df_rel, set()).update(df_lns)
 

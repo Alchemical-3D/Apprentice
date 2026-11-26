@@ -47,7 +47,7 @@ class TierMStrategy(BaseTierStrategy):
             return (
                 f"Wave {wave} Tier M: {self.spec.max_slots}-slot parallel tasks=[<={self.spec.max_slots} sync], multi-file GPU reads, include_git_diff, "
                 f"multi-file code diff critic focus='gpu' (<={cap_kb}KB total; non-code auto-skips){dr}. "
-                "Use mode='outline' (2ms) for module maps, mode='extract' for fast 0-GPU keyword batches; NEVER pair outline+extract."
+                "Use mode='outline' (2ms) for module maps, mode='extract' (0-GPU, <15ms) for pure exact-symbol/keyword lookups; NEVER pair outline+extract."
             )
         return (
             f"Wave {wave} Tier M: 1-file GPU reads (Prefilter-First; offline/degraded auto falls back to 0-GPU extract) & opt-in 1-file code diff critic "

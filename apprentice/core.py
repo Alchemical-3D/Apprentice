@@ -43,6 +43,7 @@ from .sprint import (
 from .validators import (
     classify_diff_risk, classify_path_diff_skip, compact_cpu_checks_diff,
     list_registered_validators, run_builtin_cpu_checks, run_test_distiller, run_user_validators,
+    triage_diff_manifest,
 )
 
 SYNC_TURN_BUDGET_S = env_float("APPRENTICE_SYNC_BUDGET_S", 65.0, minimum=15.0)
@@ -377,12 +378,14 @@ def _repack_kept_chunks(kept: list[ContextChunk], *, cap_tok: int, prompt_tok: i
 def _micro_prefilter_and_repack(
     *, prof: Any, plan: Any, task: str, context_items: list[tuple[Path, tuple[int, int] | None]],
     repo_root: Path | None, exclude_names: list[str], has_targets: bool, include_git_diff: bool = False,
+    diff_txt: str = "",
 ) -> tuple[list[Any], int]:
     """D-2c / Wave 3A: Granular ~4.5K-tok 0-GPU prefilter + per-file ALL_CAPS preservation + tier repack."""
     excl_set = set(exclude_names)
     if (
-        not include_git_diff and has_targets and not _has_untargeted_subtask(task, excl_set)
+        has_targets and not _has_untargeted_subtask(task, excl_set)
         and plan.est_input_tokens > 4500 and all(sl is None for _, sl in context_items)
+        and (not include_git_diff or bool(diff_txt.strip()))
     ):
         prompt_tok = estimate_tokens(task)
         payload_b = max(1024, plan.single_shot_input_budget - prompt_tok - 128)
@@ -405,6 +408,26 @@ def _micro_prefilter_and_repack(
                         chunk_tok_cap=micro_cap, fit_bpt=sec_bpt, prompt_tok=prompt_tok, overlap_lines=6,
                     )
                 )
+            if include_git_diff and diff_txt.strip():
+                diff_secs = format_diff_with_real_lines(diff_txt)
+                if diff_secs:
+                    for d_rel, d_lns, _d_b in diff_secs:
+                        d_bpt = _section_fit_bpt(fit_bpt, d_lns[1:])
+                        micro.extend(
+                            _pack_section_chunks(
+                                d_rel, d_lns[0], d_lns[1:], suffix=Path(d_rel).suffix.lower(), is_diff=True,
+                                chunk_tok_cap=micro_cap, fit_bpt=d_bpt, prompt_tok=prompt_tok, overlap_lines=6,
+                            )
+                        )
+                else:
+                    d_lines = [f"{i}: {redact_secrets(ln)}" for i, ln in enumerate(diff_txt.splitlines(), start=1)]
+                    d_hdr = f"=== FILE: working_tree.patch (lines 1-{len(d_lines)}) ==="
+                    micro.extend(
+                        _pack_section_chunks(
+                            "working_tree.patch", d_hdr, d_lines, suffix=".patch", is_diff=True,
+                            chunk_tok_cap=micro_cap, fit_bpt=fit_bpt, prompt_tok=prompt_tok, overlap_lines=6,
+                        )
+                    )
         except ValueError:
             micro = []
         if len(micro) >= 2:
@@ -415,6 +438,7 @@ def _micro_prefilter_and_repack(
                 repack_cap = max(2048, min(spec.repack_chunk_tokens or payload_b, payload_b))
                 if (
                     len(plan.chunks) == 1
+                    and not include_git_diff
                     and 2 <= len(clean_file_chunks) <= max(2, min(eff_sl, spec.max_slots or 1))
                     and plan.est_input_tokens > 8000
                     and all(c.est_tokens <= repack_cap for c in clean_file_chunks)
@@ -869,6 +893,7 @@ def _execute_wave1_arch_c_read(
         prof=prof, plan=plan, task=task, context_items=context_items,
         repo_root=repo_root, exclude_names=exclude_names, has_targets=has_targets,
         include_git_diff=bool(include_git_diff and diff_txt.strip()),
+        diff_txt=(diff_txt if include_git_diff else ""),
     )
     max_ch_post = (spec.max_post_pf_targeted if has_targets else spec.max_post_pf_untargeted) or 32
     est_post_s = (
@@ -1327,29 +1352,17 @@ def run_review(
         _emit_wave0_telemetry("review", mode="gpu_1file", status="wave_disabled", elapsed_s=elapsed_s, verified_count=1 if resp_w2["all_passed"] else 0, quota=quota)
         return resp_w2
 
-    # 2) Pre-diff 0-GPU manifest (<3 ms): strips docs, lockfiles, generated assets, binaries & deleted files BEFORE capturing diff body!
-    manifest = discover_diff_manifest(repo_root, paths=(target_paths if explicit_files else None))
-    pre_skipped: list[dict[str, Any]] = []
-    code_diff_paths: list[Path] = []
-    for entry in manifest:
-        rel, cand, chg_n = str(entry["file"]), entry["path"], int(entry["changed_lines"])
-        if entry["is_binary"]:
-            pre_skipped.append({"file": rel, "reason": "non_code_diff:binary", "changed_lines": 0})
-            continue
-        if not entry["exists"]:
-            pre_skipped.append({"file": rel, "reason": "deleted_file", "changed_lines": chg_n})
-            continue
-        if (path_skip := classify_path_diff_skip(rel)) is not None:
-            pre_skipped.append({"file": rel, "reason": f"non_code_diff:{path_skip}", "changed_lines": chg_n})
-            continue
-        code_diff_paths.append(cand)
+    # 2) Pre-diff 0-GPU manifest (<3 ms): shared single-source-of-truth triage across 0-GPU & GPU review!
+    code_diff_paths, _doc_diff_paths, pre_skipped, had_manifest = triage_diff_manifest(
+        repo_root, paths=(target_paths if explicit_files else None),
+    )
 
     # Ensure AST/secret cpu_checks always cover every surviving code file (even past discover_changed_files 64-file cap!)
     cpu_targets = list(dict.fromkeys([*target_paths, *code_diff_paths]))
     # Capture diff body ONCE strictly for surviving code files (or fallback to explicit target_paths when manifest empty, e.g. non-git/mocked)
     if code_diff_paths:
         diff_txt = capture_git_diff(repo_root, max_bytes=MAX_DIFF_CAPTURE_BYTES, paths=code_diff_paths)
-    elif not manifest:
+    elif not had_manifest:
         diff_txt = capture_git_diff(repo_root, max_bytes=MAX_DIFF_CAPTURE_BYTES, paths=(target_paths if explicit_files else None))
     else:
         diff_txt = ""

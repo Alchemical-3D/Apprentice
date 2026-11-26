@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from .grounding import _smoke_rlimits, redact_secrets, run_deterministic_review_checks
-from .planner import capture_git_diff, format_diff_with_real_lines
+from .planner import capture_git_diff, discover_diff_manifest, format_diff_with_real_lines
 from .safety import (
     SafetyFirewallError,
     inspect_path_security,
@@ -117,6 +117,33 @@ def classify_diff_risk(fname: str, diff_section_lines: list[str]) -> tuple[bool,
     return True, "code_or_config", chg_cnt, changed_lines
 
 
+def triage_diff_manifest(
+    repo_root: Path, *, paths: list[Path] | None = None,
+) -> tuple[list[Path], list[Path], list[dict[str, Any]], bool]:
+    """Single-source-of-truth (<3 ms) diff manifest partition into (code_paths, doc_paths, skipped_entries, had_manifest)."""
+    manifest = discover_diff_manifest(repo_root, paths=paths)
+    if not manifest:
+        return [], [], [], False
+    code_paths: list[Path] = []
+    doc_paths: list[Path] = []
+    skipped: list[dict[str, Any]] = []
+    for entry in manifest:
+        rel, cand, chg_n = str(entry["file"]), entry["path"], int(entry["changed_lines"])
+        if entry["is_binary"]:
+            skipped.append({"file": rel, "reason": "non_code_diff:binary", "changed_lines": 0})
+            continue
+        if not entry["exists"]:
+            skipped.append({"file": rel, "reason": "deleted_file", "changed_lines": chg_n})
+            continue
+        if (path_skip := classify_path_diff_skip(rel)) is not None:
+            skipped.append({"file": rel, "reason": f"non_code_diff:{path_skip}", "changed_lines": chg_n})
+            if path_skip == "doc_only":
+                doc_paths.append(cand)
+            continue
+        code_paths.append(cand)
+    return code_paths, doc_paths, skipped, True
+
+
 def run_builtin_cpu_checks(
     repo_root: Path, target_files: list[Path], *, include_git_diff: bool = True,
     include_diff_preview: bool = True, max_diff_chars: int = 4000, scope_diff_to_targets: bool = False,
@@ -126,14 +153,44 @@ def run_builtin_cpu_checks(
     base = run_deterministic_review_checks(repo_root, target_files)
     if not include_git_diff:
         return base
-    diff_txt = precomputed_diff if precomputed_diff is not None else capture_git_diff(repo_root, paths=(target_files if (scope_diff_to_targets and target_files) else None))
+    skipped_summary: dict[str, int] = {}
+    if precomputed_diff is not None:
+        diff_txt = precomputed_diff
+    else:
+        scoped = target_files if (scope_diff_to_targets and target_files) else None
+        code_paths, doc_paths, skipped, had_manifest = triage_diff_manifest(repo_root, paths=scoped)
+        if code_paths:
+            diff_txt = capture_git_diff(repo_root, paths=code_paths)
+            for s in skipped:
+                skipped_summary[s["reason"]] = skipped_summary.get(s["reason"], 0) + 1
+        elif doc_paths:
+            diff_txt = capture_git_diff(repo_root, paths=doc_paths)
+            for s in skipped:
+                if s["reason"] != "non_code_diff:doc_only":
+                    skipped_summary[s["reason"]] = skipped_summary.get(s["reason"], 0) + 1
+        elif not had_manifest:
+            diff_txt = capture_git_diff(repo_root, paths=scoped)
+        else:
+            diff_txt = ""
+            for s in skipped:
+                skipped_summary[s["reason"]] = skipped_summary.get(s["reason"], 0) + 1
     if not diff_txt.strip():
-        return {**base, "git_diff": {"has_changes": False, "files": [], "added_lines": 0, "removed_lines": 0}}
+        gd_empty: dict[str, Any] = {
+            "has_changes": bool(skipped_summary), "files": [], "added_lines": 0, "removed_lines": 0,
+            **({"skipped_summary": skipped_summary} if skipped_summary else {}),
+        }
+        return {**base, "git_diff": gd_empty}
     sections = format_diff_with_real_lines(diff_txt)
     added = sum(1 for _, lns, _ in sections for ln in lns[1:] if re.match(r"^\d+:\s*\+", ln))
     removed = sum(1 for _, lns, _ in sections for ln in lns[1:] if ln.startswith("-: -"))
+    all_files = [s[0] for s in sections]
+    files_meta: dict[str, Any] = {
+        "files": all_files[:20],
+        **({"files_more": len(all_files) - 20} if len(all_files) > 20 else {}),
+        **({"skipped_summary": skipped_summary} if skipped_summary else {}),
+    }
     if not include_diff_preview:
-        return {**base, "git_diff": {"has_changes": True, "files": [s[0] for s in sections], "added_lines": added, "removed_lines": removed}}
+        return {**base, "git_diff": {"has_changes": True, **files_meta, "added_lines": added, "removed_lines": removed}}
     previews, used, truncated = [], 0, False
     for fname, lns, rbytes in sections:
         body = "\n".join(lns[1:])
@@ -146,7 +203,7 @@ def run_builtin_cpu_checks(
     return {
         **base,
         "git_diff": {
-            "has_changes": True, "files": [s[0] for s in sections], "added_lines": added, "removed_lines": removed,
+            "has_changes": True, **files_meta, "added_lines": added, "removed_lines": removed,
             "truncated": truncated or ("\n... [diff truncated at " in diff_txt), "sections": previews,
         },
     }

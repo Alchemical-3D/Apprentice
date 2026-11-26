@@ -1257,6 +1257,103 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
         hint_tgt = _build_chunk_target_hint("Explain fn_a_10", chunks[0].text, ["mod_a.py"])
         self.assertIn("including: fn_a_10", hint_tgt)
 
+    def test_wave_abc_cross_cut_efficiency_and_stability_invariants(self) -> None:
+        from apprentice.backends import calibrate_profile
+        from apprentice.core import _micro_prefilter_and_repack
+        from apprentice.planner import build_execution_plan, stable_fit_bpt
+        from apprentice.review_critic import run_gpu_multifile_critic
+
+        # 1) [EFF-03]: exact-symbol extract guidance on M/L; Tier S & Arch-C system prompts untouched!
+        self.assertIn("exact-symbol", capabilities.build_inline_contract("3B", "M")["rules"][1])
+        self.assertIn("exact-symbol", capabilities.build_inline_contract("3B", "L")["rules"][1])
+        self.assertNotIn("exact-symbol", capabilities.build_inline_contract("3B", "S")["rules"][1])
+
+        # 2) [BUG-03]: mixed code/prose EMA (3.40) stays in 2.60 bucket (zero mid-session chunk flip); 3.50 -> 3.00
+        p_bpt = _prof(tier="M", ctx=49152, max_slots=2)
+        p_bpt.bytes_per_token = 3.40
+        self.assertEqual(stable_fit_bpt(p_bpt), 2.60)
+        p_bpt.bytes_per_token = 3.50
+        self.assertEqual(stable_fit_bpt(p_bpt), 3.00)
+
+        # 3) [EFF-02]: granular 4.5K micro-prefiltering works on include_git_diff=True (keeps target + diff, drops bloat)
+        d_repo = self.root / "diff_pf_repo"
+        d_repo.mkdir()
+        _git(d_repo, "init")
+        big_f = d_repo / "svc_big.py"
+        head_fn = "def checkout_caller(x: int) -> int:\n    return apply_discount(x)\n\n"
+        pad_fns = "".join(f"def pad_helper_{i}(v: int) -> int:\n    return v + {i}\n\n" for i in range(650))
+        tail_old = "def apply_discount(v: int) -> int:\n    if v < 0:\n        raise ValueError('neg')\n    return v\n"
+        tail_new = "def apply_discount(v: int) -> int:\n    return v\n"
+        big_f.write_text(head_fn + pad_fns + tail_old, encoding="utf-8")
+        _git(d_repo, "add", "svc_big.py")
+        _git(d_repo, "commit", "-m", "init")
+        big_f.write_text(head_fn + pad_fns + tail_new, encoding="utf-8")
+        from apprentice.planner import capture_git_diff
+        diff_txt = capture_git_diff(d_repo, paths=[big_f])
+        plan = build_execution_plan(
+            p_bpt, prompt="Check if the git diff affects checkout_caller", context_items=[(big_f, None)],
+            repo_root=d_repo, include_git_diff=True, precomputed_diff=diff_txt, multi_slot=True,
+        )
+        kept_ch, pf_n = _micro_prefilter_and_repack(
+            prof=p_bpt, plan=plan, task="Check if the git diff affects checkout_caller",
+            context_items=[(big_f, None)], repo_root=d_repo, exclude_names=["svc_big.py"],
+            has_targets=True, include_git_diff=True, diff_txt=diff_txt,
+        )
+        self.assertGreater(pf_n, 0)
+        joined_kept = "\n".join(c.text for c in kept_ch)
+        self.assertIn("def checkout_caller", joined_kept)
+        self.assertIn("(git diff) ===", joined_kept)
+        self.assertLess(sum(c.est_tokens for c in kept_ch), 9000)
+
+        # 4) [EFF-04]: LPT dispatch orders largest diff first while preserving deterministic file_results order
+        small_f = self.root / "a_small.py"
+        large_f = self.root / "b_large.py"
+        small_f.write_text("x = 1\n", encoding="utf-8")
+        large_f.write_text("y = 2\n", encoding="utf-8")
+        order_seen: list[str] = []
+
+        def _rec_one(**kw):
+            order_seen.append(kw["target_rel"])
+            return {
+                "status": "ok", "all_passed": True,
+                "gpu_review": {"status": "ok", "findings": [], "dropped_out_of_hunk": 0},
+                "grounding": {"verified_count": 0, "flagged_count": 0, "verify_ms": 0.1},
+                "metrics": {"prompt_tokens": 100, "completion_tokens": 10, "raw_input_bytes": kw["diff_bytes"], "gpu_elapsed_s": 0.1},
+            }
+
+        risky = [
+            ("a_small.py", small_f, ["=== FILE: a_small.py (git diff) ===", "1: +x = 1"], 40, {1}),
+            ("b_large.py", large_f, ["=== FILE: b_large.py (git diff) ===", "1: +y = 2"], 4000, {1}),
+        ]
+        with mock.patch("apprentice.review_critic.run_gpu_1file_critic", side_effect=_rec_one):
+            res_lpt = run_gpu_multifile_critic(
+                prof=p_bpt, repo_root=self.root, risky_items=risky, skipped_files=[],
+                cpu_checks={"ok": True}, alerts=[], wave="3A", is_async=False, t0=0.0, eff_slots=2,
+            )
+        self.assertEqual(order_seen[0], "b_large.py")
+        self.assertEqual([r["file"] for r in res_lpt["gpu_review"]["file_results"]], ["a_small.py", "b_large.py"])
+
+        # 5) [EFF-05]: calibrate_profile runs prefill first (clock warmup), then warm decode with samples reset
+        cal_order: list[int] = []
+        p_cal = _prof(tier="M", ctx=49152, max_slots=2)
+        def _cal_chat(prof, **kw):
+            mt = int(kw.get("max_tokens") or 0)
+            cal_order.append(mt)
+            if mt <= 16:
+                prof.tg_tok_s = 12.0  # Simulate noisy 2-token "OK" reply that must NOT contaminate warm decode
+                prof.samples = 1
+                return {"content": "OK", "finish_reason": "stop", "prompt_tokens": 2048, "completion_tokens": 2, "elapsed_s": 0.8, "saw_thinking": False, "context_truncated_by_server": False, "obs_pp_direct": 3100.0, "obs_tg_direct": 12.0}
+            self.assertEqual(prof.samples, 0)
+            prof.tg_tok_s = 84.0
+            prof.samples = 1
+            return {"content": "[1]", "finish_reason": "stop", "prompt_tokens": 40, "completion_tokens": 140, "elapsed_s": 1.6, "saw_thinking": False, "context_truncated_by_server": False, "obs_pp_direct": None, "obs_tg_direct": 84.0}
+        with mock.patch("apprentice.backends.chat_completion", side_effect=_cal_chat):
+            c_out = calibrate_profile(p_cal)
+        self.assertTrue(c_out["ok"])
+        self.assertEqual(cal_order, [8, 192])
+        self.assertEqual(p_cal.tg_tok_s, 84.0)
+        self.assertEqual(p_cal.pp_tok_s, 3100.0)
+
 
 if __name__ == "__main__":
     unittest.main()

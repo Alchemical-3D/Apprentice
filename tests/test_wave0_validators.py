@@ -172,6 +172,41 @@ class TestWave0Validators(unittest.TestCase):
         self.assertIn("VALIDATOR_CONFIG_UNSAFE", r_sym["error"])
         self.assertIn("symlink", r_sym["error"].lower())
 
+    def test_builtin_cpu_checks_code_first_triage_pure_doc_fallback_and_files_cap(self) -> None:
+        # 1) Noisy PR: 35 modified .md docs + lockfile + 1 real Python bug -> code diff MUST stay visible & unblinded!
+        for i in range(35):
+            (self.repo / f"doc_{i:03d}.md").write_text(f"# Doc {i}\n" + ("noise line\n" * 20), encoding="utf-8")
+        (self.repo / "package-lock.json").write_text('{"name":"x","v":1}\n', encoding="utf-8")
+        (self.repo / "z_rate.py").write_text("def rate(a, b):\n    return a / b if b else 0\n", encoding="utf-8")
+        subprocess.run(["git", "add", "-A"], cwd=self.repo, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "noise_base"], cwd=self.repo, check=True, capture_output=True)
+
+        for i in range(35):
+            (self.repo / f"doc_{i:03d}.md").write_text(f"# Doc {i}\nupdated\n" + ("noise line\n" * 20), encoding="utf-8")
+        (self.repo / "package-lock.json").write_text('{"name":"x","v":2}\n' + ('"k":"v",\n' * 80), encoding="utf-8")
+        (self.repo / "z_rate.py").write_text("def rate(a, b):\n    return a / b\n", encoding="utf-8")
+
+        chk = run_builtin_cpu_checks(self.repo, [self.repo / "z_rate.py"], include_git_diff=True)
+        gd = chk["git_diff"]
+        self.assertTrue(gd["has_changes"])
+        self.assertEqual(gd["files"], ["z_rate.py"])
+        self.assertEqual(len(gd["sections"]), 1)
+        self.assertEqual(gd["sections"][0]["file"], "z_rate.py")
+        self.assertIn("return a / b", gd["sections"][0]["diff"])
+        self.assertEqual(gd["skipped_summary"].get("non_code_diff:doc_only"), 35)
+        self.assertEqual(gd["skipped_summary"].get("non_code_diff:lockfile_or_generated"), 1)
+
+        # 2) Pure-doc PR (zero code diffs): docs remain visible while lockfiles still skip!
+        subprocess.run(["git", "checkout", "--", "z_rate.py"], cwd=self.repo, check=True, capture_output=True)
+        chk_doc = run_builtin_cpu_checks(self.repo, [], include_git_diff=True)
+        gd_doc = chk_doc["git_diff"]
+        self.assertTrue(gd_doc["has_changes"])
+        self.assertEqual(len(gd_doc["files"]), 20)
+        self.assertEqual(gd_doc.get("files_more"), 15)
+        self.assertNotIn("package-lock.json", gd_doc["files"])
+        self.assertEqual(gd_doc["skipped_summary"].get("non_code_diff:lockfile_or_generated"), 1)
+        self.assertNotIn("non_code_diff:doc_only", gd_doc.get("skipped_summary") or {})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -422,8 +422,10 @@ def run_gpu_multifile_critic(
         )
 
     if slots > 1:
+        dispatch = sorted(enumerate(risky_items), key=lambda pair: -pair[1][3])
         with ThreadPoolExecutor(max_workers=slots, thread_name_prefix="apprentice-rev") as pool:
-            per_file = list(pool.map(_run_one, risky_items))
+            by_idx = dict(pool.map(lambda pair: (pair[0], _run_one(pair[1])), dispatch))
+        per_file = [by_idx[i] for i in range(len(risky_items))]
     else:
         per_file = [_run_one(it) for it in risky_items]
     wall_gpu_s = round(time.perf_counter() - gpu_t0, 3)

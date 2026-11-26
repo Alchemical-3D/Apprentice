@@ -313,6 +313,65 @@ class TestWave1Brick1BGrounding(unittest.TestCase):
         self.assertFalse(ver["items"][2]["verified"])
         self.assertFalse(ver["items"][3]["verified"])
 
+    def test_parent_header_preservation_markdown_tables_and_cfg_sections(self) -> None:
+        md = self.root / "matrix.md"
+        md.write_text(
+            "# Matrix\n\n"
+            "| Dimension | Tier M | degraded_offload |\n"
+            "| :--- | :--- | :--- |\n"
+            "| Row1 | alpha | beta |\n"
+            "| Row2 | gamma | delta |\n"
+            "| Row3 | tg_cut | tg < 25.0 tok/s |\n",
+            encoding="utf-8",
+        )
+        ver_md = verify_grounded_items([
+            {"file": "matrix.md", "start_line": 7, "end_line": 7, "quote": "tg < 25.0 tok/s", "finding": "offload cutoff"},
+        ], source_paths=[md], repo_root=self.root)
+        hunks_md = build_verbatim_hunks(
+            ver_md, source_paths=[md], repo_root=self.root,
+            task="What are the cutoffs for degraded_offload?",
+        )
+        self.assertEqual(hunks_md["coverage"], "complete")
+        self.assertEqual(hunks_md["missed_task_terms"], [])
+        blk_txt = hunks_md["blocks"][0]["text"]
+        self.assertIn("3: | Dimension | Tier M | degraded_offload |", blk_txt)
+        self.assertIn("7: | Row3 | tg_cut | tg < 25.0 tok/s |", blk_txt)
+        # Intermediate unrelated rows (L5-L6) and separator (L4) must NOT bloat the block
+        self.assertNotIn("5: | Row1", blk_txt)
+        self.assertNotIn("4: | :---", blk_txt)
+
+        # Already starting on header line -> zero duplicate header
+        ver_hdr = verify_grounded_items([
+            {"file": "matrix.md", "start_line": 3, "end_line": 5, "quote": "| Dimension | Tier M |", "finding": "header"},
+        ], source_paths=[md], repo_root=self.root)
+        hunks_hdr = build_verbatim_hunks(ver_hdr, source_paths=[md], repo_root=self.root, task="Check Dimension")
+        self.assertEqual(hunks_hdr["blocks"][0]["text"].count("3: | Dimension"), 1)
+
+        # INI/TOML/cfg section header preserved for mid-section config lines
+        cfg = self.root / "printer.cfg"
+        cfg.write_text(
+            "[stepper_x]\n"
+            "step_pin: PF13\n"
+            "dir_pin: PF12\n"
+            "rotation_distance: 40\n",
+            encoding="utf-8",
+        )
+        ver_cfg = verify_grounded_items([
+            {"file": "printer.cfg", "start_line": 4, "end_line": 4, "quote": "rotation_distance: 40", "finding": "x distance"},
+        ], source_paths=[cfg], repo_root=self.root)
+        hunks_cfg = build_verbatim_hunks(ver_cfg, source_paths=[cfg], repo_root=self.root, task="Check stepper_x rotation_distance")
+        self.assertEqual(hunks_cfg["coverage"], "complete")
+        self.assertEqual(hunks_cfg["missed_task_terms"], [])
+        self.assertIn("1: [stepper_x]", hunks_cfg["blocks"][0]["text"])
+        self.assertIn("4: rotation_distance: 40", hunks_cfg["blocks"][0]["text"])
+
+        # Tight budget must NEVER drop all matched body lines just to emit a parent header
+        hunks_tight = build_verbatim_hunks(
+            ver_md, source_paths=[md], repo_root=self.root,
+            task="offload", min_budget=60, max_budget=60, max_ratio=0.05,
+        )
+        self.assertIn("7: | Row3", hunks_tight["blocks"][0]["text"])
+
 
 if __name__ == "__main__":
     unittest.main()

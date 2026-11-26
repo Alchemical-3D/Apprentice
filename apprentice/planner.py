@@ -385,7 +385,7 @@ def stable_fit_bpt(profile: ModelProfile) -> float:
     raw = float(getattr(profile, "bytes_per_token", 3.1) or 3.1) * 0.90
     if raw < 2.40:
         return 2.30
-    if raw < 3.00:
+    if raw < 3.14:
         return 2.60
     return 3.00
 
