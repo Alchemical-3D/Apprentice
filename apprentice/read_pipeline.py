@@ -1,0 +1,424 @@
+"""Stateless Arch-C read prefilter, constant-hoisting, repack, and bounded outline-anchor pipeline."""
+from __future__ import annotations
+
+import json, math, re
+from pathlib import Path
+from typing import Any
+
+from .backends import tier_effective_slots
+from .capabilities import get_tier_profile
+from .extractors import AST_OUTLINE_SUFFIXES, MAX_FILE_READ_BYTES, _rel_label, build_code_outline
+from .grounding import _RECALL_CALLSITE_RE, _extract_recall_terms, _is_definition_line, _term_pattern, redact_secrets
+from .planner import (
+    ContextChunk,
+    _pack_section_chunks,
+    _section_fit_bpt,
+    estimate_tokens,
+    format_diff_with_real_lines,
+    format_line_numbered_block,
+    stable_fit_bpt,
+)
+
+_ALL_CAPS_REF_RE = re.compile(r"\b([A-Z][A-Z0-9_]{3,})\b")
+_ALL_CAPS_DEF_RE = re.compile(r"^\s*\d+:\s*([A-Z][A-Z0-9_]{3,})\s*(?::[^=]+)?=(?!=)")
+_STRAY_UNIT_RE = re.compile(r"^\d+(?:\.\d+)?[a-zA-Z]{1,3}$")
+_COMPOUND_CLAUSE_RE = re.compile(r"\b(?:and|or)\b", re.IGNORECASE)
+_LINE_NUM_PFX_RE = re.compile(r"^\s*\d+:\s?")
+_MULTI_PART_SPLIT_RE = re.compile(r"(?:^|\n|\s+)(?:\d+[.)]|[-*])\s+")
+_CONCEPT_CLAUSE_RE = re.compile(r"(?:;|\b(?:and|also)\s+(?=(?:explain|describe|how|why|whether|confirm)\b))", re.IGNORECASE)
+_BROAD_SCOPE_RE = re.compile(r"\b(?:(?:every|all)\s+(?:related|other|associated)|related\s+(?:constants?|helpers?|functions?|methods?|paths?|logic)|involved\s+in)\b", re.IGNORECASE)
+_SLICE_LINE_RE = re.compile(r"#L(\d+)-L?(\d+)$")
+_ANCHOR_LINE_RE = re.compile(r"^L(\d+)")
+
+
+def _is_stray_unit_prose_query(task: str, terms: list[str]) -> bool:
+    """Return True only when a >=10-word prose bag matched a single numeric-unit token (e.g. '3mm'; never acronyms like 'CAD')."""
+    return len(terms) == 1 and len((task or "").split()) >= 10 and bool(_STRAY_UNIT_RE.match(terms[0]))
+
+
+def _chunk_required_targets(task: str, chunk_text: str, file_labels: list[str]) -> list[str]:
+    """Return explicit technical literals from `task` that literally appear in `chunk_text` (<0.2 ms)."""
+    terms = _extract_recall_terms(task, exclude_files=set(file_labels))
+    return [t for t in terms if _term_pattern(t).search(chunk_text)][:10]
+
+
+def _build_chunk_target_hint(task: str, chunk_text: str, file_labels: list[str]) -> str:
+    """Build non-exclusive chunk target hint while suppressing single stray numeric units on multi-topic prose queries."""
+    req_t = _chunk_required_targets(task, chunk_text, file_labels)
+    if not req_t or _is_stray_unit_prose_query(task, req_t):
+        if len((task or "").split()) >= 12 and _COMPOUND_CLAUSE_RE.search(task or ""):
+            return (
+                "\nCover EVERY distinct clause, condition, or mechanism in Task present in this chunk "
+                "(do not stop after the first match; include both gate logic and lookup tables)."
+            )
+        return ""
+    return f"\nCover ALL topics/questions in Task present in this chunk (including: {', '.join(req_t)})."
+
+
+def _has_untargeted_subtask(task: str, exclude_files: set[str]) -> bool:
+    """Return True when a multi-part, broad-scope, or compound conceptual prompt has a substantial part lacking recall terms."""
+    t = task or ""
+    if _BROAD_SCOPE_RE.search(t):
+        return True
+    parts = [seg.strip() for seg in _MULTI_PART_SPLIT_RE.split(t) if seg.strip()]
+    if len(parts) >= 2:
+        return any(len(seg) >= 8 and not _extract_recall_terms(seg, exclude_files=exclude_files) for seg in parts)
+    clauses = [seg.strip() for seg in _CONCEPT_CLAUSE_RE.split(t) if seg.strip()]
+    return len(clauses) >= 2 and any(len(seg) >= 36 and not _extract_recall_terms(seg, exclude_files=exclude_files) for seg in clauses[1:])
+
+
+def _prefilter_chunks_for_targets(
+    chunks: list[Any], task: str, exclude_files: list[str], *, min_chunks: int = 2,
+) -> tuple[list[Any], int]:
+    """0-GPU chunk prefilter on >=min_chunks targeted reads (LL-16 / P-1); falls back to all chunks safely."""
+    if len(chunks) < max(2, int(min_chunks)) or not (task or "").strip():
+        return chunks, 0
+    excl = set(exclude_files)
+    if _has_untargeted_subtask(task, excl):
+        return chunks, 0
+    terms = _extract_recall_terms(task, exclude_files=excl)
+    if not terms or _is_stray_unit_prose_query(task, terms):
+        return chunks, 0
+    want_callsites = bool(_RECALL_CALLSITE_RE.search(task))
+    keep_idxs: set[int] = set()
+    chunk_lines = [
+        [_LINE_NUM_PFX_RE.sub("", ln, count=1) for ln in ch.text.splitlines() if not ln.startswith(("=== FILE:", "# [in:"))]
+        for ch in chunks
+    ]
+    for term in terms:
+        pat = _term_pattern(term)
+        def_idxs: list[int] = []
+        code_idxs: list[int] = []
+        any_idxs: list[int] = []
+        for idx, lines in enumerate(chunk_lines):
+            has_def = has_code = has_any = False
+            for src in lines:
+                if not pat.search(src):
+                    continue
+                has_any = True
+                if not src.lstrip().startswith(("#", "//", "/*", "*")):
+                    has_code = True
+                    if _is_definition_line(src, term):
+                        has_def = True
+            if has_def:
+                def_idxs.append(idx)
+            if has_code:
+                code_idxs.append(idx)
+            if has_any:
+                any_idxs.append(idx)
+        chosen = (def_idxs if (not want_callsites and def_idxs) else (code_idxs or any_idxs))
+        keep_idxs.update(chosen)
+    if not keep_idxs:
+        return chunks, 0
+    for idx, ch in enumerate(chunks):
+        if "(git diff) ===" in ch.text or "working_tree.patch" in ch.text:
+            keep_idxs.add(idx)
+    if len(keep_idxs) >= len(chunks):
+        return chunks, 0
+    kept = [ch for i, ch in enumerate(chunks) if i in keep_idxs]
+    return kept, len(chunks) - len(kept)
+
+
+def _repack_kept_chunks(
+    kept: list[ContextChunk], *, cap_tok: int, prompt_tok: int, max_line_gap: int = 1000, allow_cross_file: bool = False,
+) -> list[ContextChunk]:
+    """Merge nearby kept micro-chunks up to tier `cap_tok` while splitting distant (>max_line_gap) jumps."""
+    if len(kept) <= 1:
+        return kept
+    out, cur_texts, cur_slices, cur_tok, cur_bytes, prev_bnd = [], [], [], 0, 0, None
+    for ch in kept:
+        body_tok = max(1, ch.est_tokens - prompt_tok)
+        pts = [(s.split("#", 1)[0], int(m.group(1)), int(m.group(2))) for s in ch.slices if (m := _SLICE_LINE_RE.search(s))]
+        bnd = (pts[0][0], min(a for _, a, _ in pts), max(b for _, _, b in pts)) if pts else None
+        far_jump = (not allow_cross_file) and prev_bnd is not None and bnd is not None and (bnd[0] != prev_bnd[0] or (bnd[1] - prev_bnd[2]) > max_line_gap)
+        if cur_texts and (far_jump or (prompt_tok + cur_tok + body_tok) > cap_tok):
+            out.append(ContextChunk(len(out) + 1, 0, "\n\n".join(cur_texts), prompt_tok + cur_tok, cur_bytes, list(cur_slices)))
+            cur_texts, cur_slices, cur_tok, cur_bytes = [], [], 0, 0
+        cur_texts.append(ch.text); cur_slices.extend(ch.slices); cur_tok += body_tok; cur_bytes += ch.raw_bytes; prev_bnd = bnd
+    if cur_texts:
+        out.append(ContextChunk(len(out) + 1, 0, "\n\n".join(cur_texts), prompt_tok + cur_tok, cur_bytes, list(cur_slices)))
+    for i, c in enumerate(out, start=1):
+        c.chunk_index, c.total_chunks = i, len(out)
+    return out
+
+
+def _hoist_diff_consts(path: Path, rel: str, diff_lines: list[str], *, max_lines: int = 16) -> str:
+    """Hoist only module-level ALL_CAPS definitions referenced in diff_lines (0-GPU, bounded)."""
+    if path.suffix.lower() not in AST_OUTLINE_SUFFIXES:
+        return ""
+    ref_caps = set(_ALL_CAPS_REF_RE.findall("\n".join(diff_lines)))
+    if not ref_caps:
+        return ""
+    def_in = {m.group(1) for ln in diff_lines if (m := _ALL_CAPS_DEF_RE.match(ln))}
+    need = ref_caps - def_in
+    if not need:
+        return ""
+    try:
+        if path.stat().st_size > MAX_FILE_READ_BYTES:
+            return ""
+        src_lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return ""
+    out: list[str] = []
+    seen: set[str] = set()
+    for idx, src in enumerate(src_lines, start=1):
+        numbered = f"{idx}: {redact_secrets(src)}"
+        if (m := _ALL_CAPS_DEF_RE.match(numbered)) and m.group(1) in need and m.group(1) not in seen:
+            seen.add(m.group(1))
+            out.append(numbered)
+            if src.rstrip().endswith(("(", "[", "{")):
+                for k in range(idx + 1, min(len(src_lines), idx + 7) + 1):
+                    out.append(f"{k}: {redact_secrets(src_lines[k - 1])}")
+                    if any(ch in src_lines[k - 1] for ch in (")", "]", "}")):
+                        break
+            if len(out) >= max_lines:
+                break
+    return f"=== FILE: {rel} (referenced module constants) ===\n" + "\n".join(out) if out else ""
+
+
+def _scope_untargeted_git_diff_chunks(
+    *, prof: Any, plan: Any, task: str, context_items: list[tuple[Path, tuple[int, int] | None]],
+    repo_root: Path | None, diff_txt: str,
+) -> tuple[list[Any], int] | None:
+    """RC-2: Scope untargeted include_git_diff reads to diff + hoisted ALL_CAPS constants & clean files."""
+    diff_secs = format_diff_with_real_lines(diff_txt)
+    if not diff_secs:
+        return None
+    by_rel = {_rel_label(p, repo_root): p for p, _ in context_items}
+    diff_rels = {d_rel for d_rel, _, _ in diff_secs}
+    prompt_tok = estimate_tokens(task)
+    payload_b = max(1024, plan.single_shot_input_budget - prompt_tok - 128)
+    fit_bpt = stable_fit_bpt(prof)
+    scoped: list[ContextChunk] = []
+    for d_rel, d_lns, _d_b in diff_secs:
+        d_bpt = _section_fit_bpt(fit_bpt, d_lns[1:])
+        d_ch = _pack_section_chunks(
+            d_rel, d_lns[0], d_lns[1:], suffix=Path(d_rel).suffix.lower(), is_diff=True,
+            chunk_tok_cap=payload_b, fit_bpt=d_bpt, prompt_tok=prompt_tok, overlap_lines=6,
+        )
+        if d_ch and d_rel in by_rel and (pre := _hoist_diff_consts(by_rel[d_rel], d_rel, d_lns[1:])):
+            pre_b = len(pre.encode("utf-8", errors="ignore"))
+            pre_tok = max(1, math.ceil(pre_b / d_bpt))
+            c0 = d_ch[0]
+            if (c0.est_tokens + pre_tok) <= payload_b:
+                d_ch[0] = ContextChunk(
+                    c0.chunk_index, c0.total_chunks, pre + "\n\n" + c0.text,
+                    c0.est_tokens + pre_tok, c0.raw_bytes + pre_b, list(c0.slices),
+                )
+        scoped.extend(d_ch)
+    for rel, p in by_rel.items():
+        if rel in diff_rels:
+            continue
+        try:
+            lbl, lns, _rb = format_line_numbered_block(p, repo_root=repo_root)
+            c_bpt = _section_fit_bpt(fit_bpt, lns[1:])
+            scoped.extend(
+                _pack_section_chunks(
+                    lbl, lns[0], lns[1:], suffix=p.suffix.lower(), is_diff=False,
+                    chunk_tok_cap=payload_b, fit_bpt=c_bpt, prompt_tok=prompt_tok, overlap_lines=6,
+                )
+            )
+        except ValueError:
+            continue
+    spec = get_tier_profile(prof.tier)
+    repack_cap = max(2048, min(spec.repack_chunk_tokens or payload_b, payload_b))
+    repacked = _repack_kept_chunks(scoped, cap_tok=repack_cap, prompt_tok=prompt_tok, allow_cross_file=True)
+    if repacked and sum(c.est_tokens for c in repacked) < int(plan.est_input_tokens * 0.75):
+        return repacked, max(1, len(plan.chunks))
+    return None
+
+
+def _try_split_clean_files(
+    *, prof: Any, plan: Any, task: str, context_items: list[tuple[Path, tuple[int, int] | None]],
+    repo_root: Path | None, include_git_diff: bool,
+) -> list[ContextChunk] | None:
+    """Split a single-chunk multi-file conceptual read cleanly across <=2..3 parallel slots when safe."""
+    spec = get_tier_profile(prof.tier)
+    if not (
+        len(plan.chunks) == 1 and not include_git_diff
+        and 2 <= len(context_items) <= max(2, tier_effective_slots(prof, spec.max_slots))
+        and plan.est_input_tokens > 8000 and all(sl is None for _, sl in context_items)
+    ):
+        return None
+    p_tok, f_bpt = estimate_tokens(task), stable_fit_bpt(prof)
+    p_b = max(1024, plan.single_shot_input_budget - p_tok - 128)
+    r_cap = max(2048, min(spec.repack_chunk_tokens or p_b, p_b))
+    out_c: list[ContextChunk] = []
+    try:
+        for p, _ in context_items:
+            lbl, lns, rb = format_line_numbered_block(p, repo_root=repo_root)
+            s_txt = "\n".join(lns)
+            s_tok = p_tok + max(1, math.ceil(len(s_txt.encode("utf-8", errors="ignore")) / _section_fit_bpt(f_bpt, lns[1:])))
+            if s_tok > r_cap:
+                return None
+            out_c.append(ContextChunk(len(out_c) + 1, len(context_items), s_txt, s_tok, rb, [f"{lbl}#L1-L{max(1, len(lns) - 1)}"]))
+    except ValueError:
+        return None
+    return out_c
+
+
+def _hoist_micro_chunk_consts(
+    micro: list[ContextChunk], kept: list[ContextChunk], file_meta: dict[str, tuple[str, float]], fit_bpt: float,
+) -> None:
+    """Prepend up to 20 referenced module-level ALL_CAPS definitions from pruned micro-chunks into kept chunks."""
+    kept_ids = {id(c) for c in kept}
+    by_file_kept: dict[str, list[int]] = {}
+    for ki, c in enumerate(kept):
+        lbl = c.slices[0].split("#", 1)[0] if c.slices else ""
+        by_file_kept.setdefault(lbl, []).append(ki)
+    for lbl, k_indices in by_file_kept.items():
+        suf, sec_bpt = file_meta.get(lbl, ("", fit_bpt))
+        if suf not in AST_OUTLINE_SUFFIXES:
+            continue
+        kept_txt = "\n".join(kept[i].text for i in k_indices)
+        ref_caps = set(_ALL_CAPS_REF_RE.findall(kept_txt))
+        defined_in_kept = {m.group(1) for ln in kept_txt.splitlines() if (m := _ALL_CAPS_DEF_RE.match(ln))}
+        needed_caps = ref_caps - defined_in_kept
+        if not needed_caps:
+            continue
+        const_lines: list[str] = []
+        seen_c: set[str] = set()
+        for ch in micro:
+            ch_lbl = ch.slices[0].split("#", 1)[0] if ch.slices else ""
+            if ch_lbl != lbl or id(ch) in kept_ids:
+                continue
+            for ln in ch.text.splitlines():
+                if (m_d := _ALL_CAPS_DEF_RE.match(ln)) and m_d.group(1) in needed_caps and m_d.group(1) not in seen_c:
+                    seen_c.add(m_d.group(1))
+                    const_lines.append(ln)
+                    if len(const_lines) >= 20:
+                        break
+            if len(const_lines) >= 20:
+                break
+        if const_lines:
+            hdr = f"=== FILE: {lbl} (referenced module constants) ==="
+            pre_txt = hdr + "\n" + "\n".join(const_lines)
+            pre_b = len(pre_txt.encode("utf-8", errors="ignore"))
+            pre_tok = max(1, math.ceil(pre_b / sec_bpt))
+            c0 = kept[k_indices[0]]
+            kept[k_indices[0]] = ContextChunk(
+                c0.chunk_index, c0.total_chunks, pre_txt + "\n\n" + c0.text,
+                c0.est_tokens + pre_tok, c0.raw_bytes + pre_b, list(c0.slices),
+            )
+
+
+def _micro_prefilter_and_repack(
+    *, prof: Any, plan: Any, task: str, context_items: list[tuple[Path, tuple[int, int] | None]],
+    repo_root: Path | None, exclude_names: list[str], has_targets: bool, include_git_diff: bool = False,
+    diff_txt: str = "",
+) -> tuple[list[Any], int]:
+    """D-2c / Wave 3A: Granular ~4.5K-tok 0-GPU prefilter + per-file ALL_CAPS preservation + tier repack."""
+    excl_set = set(exclude_names)
+    if (
+        include_git_diff and diff_txt.strip() and not has_targets
+        and plan.est_input_tokens > 3000 and all(sl is None for _, sl in context_items)
+    ):
+        scoped_res = _scope_untargeted_git_diff_chunks(
+            prof=prof, plan=plan, task=task, context_items=context_items, repo_root=repo_root, diff_txt=diff_txt,
+        )
+        if scoped_res is not None:
+            return scoped_res
+
+    if (
+        has_targets and not _has_untargeted_subtask(task, excl_set)
+        and plan.est_input_tokens > 4500 and all(sl is None for _, sl in context_items)
+        and (not include_git_diff or bool(diff_txt.strip()))
+    ):
+        prompt_tok = estimate_tokens(task)
+        payload_b = max(1024, plan.single_shot_input_budget - prompt_tok - 128)
+        micro_cap = min(4500, payload_b)
+        fit_bpt = stable_fit_bpt(prof)
+        micro: list[ContextChunk] = []
+        file_meta: dict[str, tuple[str, float]] = {}
+        try:
+            for p, _ in context_items:
+                label, lines, _rb = format_line_numbered_block(p, repo_root=repo_root)
+                sec_bpt = _section_fit_bpt(fit_bpt, lines[1:])
+                file_meta[label] = (p.suffix.lower(), sec_bpt)
+                micro.extend(
+                    _pack_section_chunks(
+                        label, lines[0], lines[1:], suffix=p.suffix.lower(), is_diff=False,
+                        chunk_tok_cap=micro_cap, fit_bpt=sec_bpt, prompt_tok=prompt_tok, overlap_lines=6,
+                    )
+                )
+            if include_git_diff and diff_txt.strip():
+                diff_secs = format_diff_with_real_lines(diff_txt)
+                if diff_secs:
+                    for d_rel, d_lns, _d_b in diff_secs:
+                        d_bpt = _section_fit_bpt(fit_bpt, d_lns[1:])
+                        micro.extend(
+                            _pack_section_chunks(
+                                d_rel, d_lns[0], d_lns[1:], suffix=Path(d_rel).suffix.lower(), is_diff=True,
+                                chunk_tok_cap=micro_cap, fit_bpt=d_bpt, prompt_tok=prompt_tok, overlap_lines=6,
+                            )
+                        )
+                else:
+                    d_lines = [f"{i}: {redact_secrets(ln)}" for i, ln in enumerate(diff_txt.splitlines(), start=1)]
+                    d_hdr = f"=== FILE: working_tree.patch (lines 1-{len(d_lines)}) ==="
+                    micro.extend(
+                        _pack_section_chunks(
+                            "working_tree.patch", d_hdr, d_lines, suffix=".patch", is_diff=True,
+                            chunk_tok_cap=micro_cap, fit_bpt=fit_bpt, prompt_tok=prompt_tok, overlap_lines=6,
+                        )
+                    )
+        except ValueError:
+            micro = []
+        if len(micro) >= 2:
+            kept, pf = _prefilter_chunks_for_targets(micro, task, exclude_names, min_chunks=2)
+            if pf == 0:
+                split_0 = _try_split_clean_files(
+                    prof=prof, plan=plan, task=task, context_items=context_items,
+                    repo_root=repo_root, include_git_diff=include_git_diff,
+                )
+                return (split_0 or list(plan.chunks)), 0
+            if pf > 0 and kept:
+                _hoist_micro_chunk_consts(micro, kept, file_meta, fit_bpt)
+            spec = get_tier_profile(prof.tier)
+            repack_cap = max(2048, min(spec.repack_chunk_tokens or payload_b, payload_b))
+            return _repack_kept_chunks(kept, cap_tok=repack_cap, prompt_tok=prompt_tok), pf
+
+    split_c = _try_split_clean_files(
+        prof=prof, plan=plan, task=task, context_items=context_items,
+        repo_root=repo_root, include_git_diff=include_git_diff,
+    )
+    if split_c is not None:
+        return split_c, 0
+    return _prefilter_chunks_for_targets(list(plan.chunks), task, exclude_names, min_chunks=2)
+
+
+def build_bounded_outline_anchors(
+    *, context_items: list[tuple[Path, tuple[int, int] | None]], repo_root: Path | None,
+    hunks: dict[str, Any], raw_input_bytes: int, has_targets: bool, max_hunk_budget: int,
+) -> list[str]:
+    """D-3 (3D): Zero-cost (<2ms) AST outline_anchors on partial single-file code reads or untargeted >=24KB (<8.8KB cap)."""
+    if not (
+        max_hunk_budget >= 4000 and len(context_items) == 1
+        and context_items[0][0].suffix.lower() in AST_OUTLINE_SUFFIXES
+        and (hunks.get("coverage") != "complete" or (not has_targets and raw_input_bytes >= 24_576))
+    ):
+        return []
+    try:
+        ol = build_code_outline(
+            context_items[0][0], repo_root=repo_root, include_doc=False,
+            line_slice=context_items[0][1], query="", public_only=(hunks.get("coverage") == "complete"),
+        )
+        raw_ol = list(ol.get("items") or [])
+        approx_b = len(json.dumps(hunks["blocks"]).encode("utf-8")) + 900
+        rem_ol_b = min(2200, max(0, 8800 - approx_b)) if has_targets else max(0, 8800 - approx_b)
+        if not raw_ol or rem_ol_b < 120:
+            return []
+        if len(json.dumps(raw_ol).encode("utf-8")) <= rem_ol_b:
+            return raw_ol
+        blk_lns = [int(m.group(1)) for b in hunks["blocks"] if (m := _ANCHOR_LINE_RE.match(str(b.get("lines") or "")))]
+        def _ol_dist(it: str) -> int:
+            ln0 = int(m.group(1)) if (m := _ANCHOR_LINE_RE.match(it)) else 0
+            return min((abs(ln0 - bl) for bl in blk_lns), default=ln0)
+        picked, used_ol = [], 2
+        for it in sorted(raw_ol, key=_ol_dist):
+            add_b = len(it.encode("utf-8")) + 4
+            if used_ol + add_b > rem_ol_b:
+                continue
+            picked.append(it); used_ol += add_b
+        return sorted(picked, key=lambda x: int(m.group(1)) if (m := _ANCHOR_LINE_RE.match(x)) else 0)
+    except ValueError:
+        return []
