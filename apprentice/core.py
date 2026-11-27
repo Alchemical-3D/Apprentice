@@ -570,16 +570,15 @@ def _execute_wave1_arch_c_read(
         ok_gd, rej_gd = check_allowed("read.git_diff", tier=prof.tier, wave=wave, vram_regime=prof.vram_regime)
         if not ok_gd:
             return rej_gd  # type: ignore[return-value]
+    spec = get_tier_profile(prof.tier)
     if len(context_items) > 1:
         ok_mf, rej_mf = check_allowed("read.multi_file_gpu", tier=prof.tier, wave=wave, vram_regime=prof.vram_regime)
         if not ok_mf:
-            if routed_from == "auto" and not include_git_diff and get_tier_profile(prof.tier).multi_file_auto_fallback:
+            if routed_from == "auto" and not include_git_diff and spec.multi_file_auto_fallback:
                 fb_resp = _execute_wave0_read(eff_mode="extract", task=task, context_items=context_items, repo_root=repo_root, emit_telemetry=emit_telemetry)
-                fb_resp.update({"routed_from": "auto", "fallback_from": "answer", "route_reason": "fallback_tier_s_multi_file", "tier_attempted": prof.tier})
+                fb_resp.update({"routed_from": "auto", "fallback_from": "answer", "route_reason": f"fallback_tier_{spec.tier.lower()}_multi_file", "tier_attempted": spec.tier})
                 return {**mgr.register_instant_job("read", fb_resp), "wave": wave, "mode": "extract", "routed_from": "auto", "fallback_from": "answer"} if async_job else fb_resp
             return rej_mf  # type: ignore[return-value]
-
-    spec = get_tier_profile(prof.tier)
     diff_txt = ""
     diff_sha = ""
     diff_lines_all: list[str] = []
@@ -641,7 +640,7 @@ def _execute_wave1_arch_c_read(
     eta_exceeded = (not over_chunks) and (spec.eta_guard_enabled and len(active_chunks) > 1 and est_post_s > eta_limit_s)
 
     if over_chunks or eta_exceeded:
-        fb_reason = "fallback_tier_s_eta_cap" if eta_exceeded else "fallback_tier_s_chunk_cap"
+        fb_reason = f"fallback_tier_{spec.tier.lower()}_eta_cap" if eta_exceeded else f"fallback_tier_{spec.tier.lower()}_chunk_cap"
         # P-2: Zero-Turn-Loss mode='auto' fallback -> 0-GPU extract (targeted) or outline (untargeted) in ~2.5 ms!
         if routed_from == "auto" and not include_git_diff:
             fb_mode = "extract" if has_targets else "outline"
@@ -653,7 +652,7 @@ def _execute_wave1_arch_c_read(
                 fb_resp = _execute_wave0_read(eff_mode=fb_mode, task=fb_task, context_items=context_items, repo_root=repo_root, emit_telemetry=emit_telemetry)
                 fb_resp.update({
                     "routed_from": "auto", "fallback_from": "answer", "route_reason": fb_reason,
-                    "tier_attempted": prof.tier, "chunks_needed": len(active_chunks), "max_chunks": max_ch_post,
+                    "tier_attempted": spec.tier, "chunks_needed": len(active_chunks), "max_chunks": max_ch_post,
                 })
                 if fb_resp.get("status") == "ok":
                     _cache_put(fb_key, fb_resp)
@@ -661,9 +660,9 @@ def _execute_wave1_arch_c_read(
                 return {**mgr.register_instant_job("read", fb_resp), "wave": wave, "mode": fb_mode, "routed_from": "auto", "fallback_from": "answer"}
             return fb_resp
         reason_txt = (
-            f"Tier S predicted GPU ETA ({est_post_s:.1f}s) exceeds {eta_limit_s:.0f}s bound across {len(active_chunks)} chunks."
+            f"Tier {spec.tier} predicted GPU ETA ({est_post_s:.1f}s) exceeds {eta_limit_s:.0f}s bound across {len(active_chunks)} chunks."
             if eta_exceeded
-            else f"Payload requires {len(active_chunks)} post-prefilter chunk(s) (Tier S cap={max_ch_post}; raw={len(plan.chunks)}). Narrow `files`, pass #L slices, or use mode='auto'|'extract'."
+            else f"Payload requires {len(active_chunks)} post-prefilter chunk(s) (Tier {spec.tier} cap={max_ch_post}; raw={len(plan.chunks)}). Narrow `files`, pass #L slices, or use mode='auto'|'extract'."
         )
         return {
             "status": "handoff_to_cloud", "mode": "answer", "wave": wave, "tier": prof.tier,

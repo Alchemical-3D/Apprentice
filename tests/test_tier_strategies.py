@@ -146,6 +146,34 @@ class TestTierStrategies(unittest.TestCase):
         self.assertFalse(any("Wave 2" in r for r in c3b["rules"]), c3b["rules"])
         self.assertLessEqual(len(json.dumps(c3b, separators=(",", ":"))), 1180)
 
+    def test_tier_m_post_prefilter_overflow_reports_canonical_tier_label(self) -> None:
+        from apprentice.core import clear_read_cache, run_read
+        from apprentice.sprint import SprintManager
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            files: list[str] = []
+            for idx in range(34):
+                lines = [f"def sym_{idx:02d}(v: int) -> int:", f"    return v + {idx}", ""]
+                for j in range(115):
+                    lines.extend([f"def pad_{idx:02d}_{j:03d}(a: int, b: int) -> int:", f"    return (a + b + {j}) % 997  # chunk pad payload", ""])
+                (root / f"m_{idx:02d}.py").write_text("\n".join(lines) + "\n", encoding="utf-8")
+                files.append(f"m_{idx:02d}.py")
+            task = "Explain " + ", ".join(f"sym_{i:02d}" for i in range(34))
+            pm = ModelProfile("lmstudio", "http://127.0.0.1:1234/v1", "ONLINE_READY", "mock-m", 49152, " m ", False, 2800.0, 90.0, 2, False, effective_slots=2)
+            clear_read_cache()
+            with mock.patch.dict(os.environ, {"APPRENTICE_CACHE_DIR": td, "APPRENTICE_WAVE_OVERRIDE": "3B"}), \
+                 mock.patch("apprentice.core.get_sprint_manager", return_value=SprintManager()), \
+                 mock.patch("apprentice.core.discover_backend", return_value=pm), \
+                 mock.patch("apprentice.core.chat_completion") as m_chat:
+                r_ans = run_read(task=task, mode="answer", files=files, repo=str(root))
+                self.assertEqual(r_ans["status"], "handoff_to_cloud")
+                self.assertIn("Tier M cap=32", r_ans["reason"])
+                self.assertNotIn("Tier S", r_ans["reason"])
+                r_auto = run_read(task=task, mode="auto", files=files, repo=str(root))
+                self.assertEqual((r_auto["status"], r_auto["mode"], r_auto["route_reason"], r_auto["tier_attempted"]), ("ok", "extract", "fallback_tier_m_chunk_cap", "M"))
+                m_chat.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
