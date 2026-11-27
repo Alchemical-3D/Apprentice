@@ -138,6 +138,14 @@ class TestTierStrategies(unittest.TestCase):
                     else:
                         self.assertTrue(any(f"Tier {tier}" in r for r in rules), rules)
 
+    def test_tier_0gpu_contract_rule_tracks_active_wave(self) -> None:
+        c2 = cap.build_inline_contract("2", "0-GPU")
+        c3b = cap.build_inline_contract("3B", "0-GPU")
+        self.assertTrue(any("Wave 2 (0-GPU offline)" in r for r in c2["rules"]), c2["rules"])
+        self.assertTrue(any("Wave 3B (0-GPU offline)" in r for r in c3b["rules"]), c3b["rules"])
+        self.assertFalse(any("Wave 2" in r for r in c3b["rules"]), c3b["rules"])
+        self.assertLessEqual(len(json.dumps(c3b, separators=(",", ":"))), 1180)
+
 
 if __name__ == "__main__":
     unittest.main()

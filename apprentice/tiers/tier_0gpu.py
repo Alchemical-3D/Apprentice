@@ -22,7 +22,9 @@ class Tier0GpuStrategy(BaseTierStrategy):
         )
 
     def build_contract_rule(self, *, wave: str) -> str:
-        return "Wave 2 (0-GPU offline): auto falls back to 0-GPU extract; use mode='outline' for module maps, mode='extract' for multi-file; NEVER pair outline+extract."
+        if wave in {"3A", "3B", "4"}:
+            return f"Wave {wave} (0-GPU offline): mode='extract' for exact-symbol/multi-file lookups, 'outline' for maps, 'sieve' for logs ('auto' falls back to 0-GPU), review(focus=''|'tests:<path>')."
+        return f"Wave {wave} (0-GPU offline): auto falls back to 0-GPU extract; use mode='outline' for module maps, mode='extract' for multi-file; NEVER pair outline+extract."
 
 
 STRATEGY = Tier0GpuStrategy()
