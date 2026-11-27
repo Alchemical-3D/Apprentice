@@ -1,4 +1,4 @@
-"""Safety firewall & fault-injection tests for Apprentice v3.0."""
+"""Safety firewall & fault-injection tests for Apprentice v5.0."""
 from __future__ import annotations
 
 import json

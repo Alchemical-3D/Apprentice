@@ -1,4 +1,4 @@
-"""Wave 1 Brick 1D tests: dynamic surface (V5), SKILL.md <=1800B accuracy, and full negative Wave 2..4 locks
+"""Wave 1 Brick 1D tests: dynamic surface (V5), SKILL.md <=2300B accuracy, and full negative Wave 2..4 locks
 across MCP tools/list, JSON-RPC tools/call, CLI subprocess, direct calls, and lifecycle hook."""
 from __future__ import annotations
 

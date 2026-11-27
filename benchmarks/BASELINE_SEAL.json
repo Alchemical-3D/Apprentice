@@ -1,0 +1,54 @@
+{
+  "schema_version": "APPRENTICE_BASELINE_SEAL_V1",
+  "policy": "IMMUTABLE BASELINE \u2014 DO NOT EDIT OR RE-SEAL WITHOUT EXPRESS USER INSTRUCTIONS FOR SPECIAL CIRCUMSTANCES.",
+  "sealed_utc": "2026-11-25T22:04:03Z",
+  "reason": "Initial immutable v5 Wave 3B baseline seal (disambiguated chart short labels)",
+  "manifest_sha256": "27dd77e018597b3d40979fd0f62f6dcfd2a3445b1c6165e62f2f4cdb6ceffc83",
+  "file_count": 11,
+  "files": {
+    "benchmark_suite.py": {
+      "sha256": "f36a4ce7f16d820deb37e4eb6490ac7d3874c40c335012145d9a55f017e35667",
+      "bytes": 90211
+    },
+    "compare_runs.py": {
+      "sha256": "b7ca2c81b52222a77e73ebde9aeba46a2f77eaa628f53910d76ebc8e3041004a",
+      "bytes": 107720
+    },
+    "fixtures/code/backends.py": {
+      "sha256": "daa57bad761037b9e3a6edd46f07752beabf863e9329fd3c2987769ee581287d",
+      "bytes": 50392
+    },
+    "fixtures/code/capabilities.py": {
+      "sha256": "ab5e3ba1dabd7fa640706b33379dbef5c7d047b1d23e679ad04c50b6eed0e1ab",
+      "bytes": 23159
+    },
+    "fixtures/code/grounding.py": {
+      "sha256": "91fec09d683b8934f03e668c9df4a8a897cf2ca79874ecfd9f703de896ddeaae",
+      "bytes": 57403
+    },
+    "fixtures/code/hook.py": {
+      "sha256": "c0408ece08b92476fcdb9c5d46eb617bb9d36f3c575351f63b3bf3f16cd15c2c",
+      "bytes": 30449
+    },
+    "fixtures/code/review_critic.py": {
+      "sha256": "5e334f83ee1a604c7a71730fd0445396a779b62476d7874c5522e17755cdb3ab",
+      "bytes": 25044
+    },
+    "fixtures/code/safety.py": {
+      "sha256": "c839abbeeea407f05f48a60e8c3d924ab230abd1592f79e9abe0a9926bb9e939",
+      "bytes": 19630
+    },
+    "fixtures/docs/assembly_guide.md": {
+      "sha256": "dc9dcbd823f6474c4af7d6996ee26e8421aa50d390da633a800b361b008afb6c",
+      "bytes": 10408
+    },
+    "fixtures/docs/hardware_bom.md": {
+      "sha256": "607680854073bcef0d3d4c2702f9e8ea9849a2e9016ff70bfbc364fb8ae83e81",
+      "bytes": 5526
+    },
+    "fixtures/docs/print_settings.md": {
+      "sha256": "79a61280c154d6fdda0c518b706730904a12a76e192bb12599ffbac139082283",
+      "bytes": 3518
+    }
+  }
+}

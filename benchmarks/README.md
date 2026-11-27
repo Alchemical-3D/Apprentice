@@ -1,0 +1,179 @@
+# Apprentice Immutable Baseline Benchmark Suite (`benchmarks/`)
+
+> [!CAUTION]
+> **IMMUTABLE BASELINE CONTRACT — DO NOT EDIT WITHOUT EXPRESS USER INSTRUCTIONS**
+>
+> `benchmark_suite.py`, `compare_runs.py`, and every file under `benchmarks/fixtures/` are **SHA-256 sealed** in [`BASELINE_SEAL.json`](BASELINE_SEAL.json).
+> **Agents and contributors MUST NOT alter prompts, rubrics, frozen fixtures, trial counts, scoring formulas, or regression thresholds without express instructions from the user for special circumstances.**
+> Before every live run, `benchmark_suite.py` verifies `BASELINE_SEAL.json` and aborts with exit code `2` if any sealed byte has changed.
+
+---
+
+## 1. Purpose & Separation from `tests/`
+
+Apprentice enforces a clean split between offline deterministic verification and live GPU regression benchmarking:
+
+| Suite | Directory | Requires Live GPU? | Purpose & Policy |
+| --- | --- | --- | --- |
+| **Offline Unit, Security & Rollback Tests** | `tests/` | No (`0` GPU, `15.6s`) | Runs `python3 -B -m unittest discover -s tests` (`146` tests). Verifies safety firewalls, AST stdlib purity, `AGENTS.md`/`SKILL.md` byte caps, Wave `0`/`1`/`2` rollback locks, cache isolation, and deterministic extractors. Updated alongside production code changes. |
+| **Immutable Live-GPU Baseline Benchmark** | `benchmarks/` | Yes (LM Studio / llama.cpp loopback) | Runs `26` end-to-end live vectors (`N=3` cold-cache trials on multi-trial cases) against **frozen, zero-drift fixtures** to catch regressions across code commits, prompt/routing edits, quant swaps, or candidate local models. **Sealed & immutable.** |
+
+---
+
+## 2. Directory Layout
+
+```text
+benchmarks/
+├── BASELINE_SEAL.json       # Cryptographic SHA-256 manifest locking scripts + fixtures
+├── README.md                # This operator guide
+├── benchmark_suite.py       # Main CLI runner (`run`, `compare`, `verify-seal`, `seal`)
+├── compare_runs.py          # Flat % relative performance analyzer, regression gate & SVG/PNG chart renderer
+├── fixtures/
+│   ├── code/                # Frozen snapshots of 6 Apprentice v5 (Wave 3B) Python modules (zero drift)
+│   │   ├── backends.py
+│   │   ├── capabilities.py
+│   │   ├── grounding.py
+│   │   ├── hook.py
+│   │   ├── review_critic.py
+│   │   └── safety.py
+│   └── docs/                # Clean-room engineering hardware docs (zero external repo coupling)
+│       ├── assembly_guide.md
+│       ├── hardware_bom.md
+│       └── print_settings.md
+└── results/                 # Local JSON receipts, ledgers & charts (gitignored except .gitkeep)
+    └── .gitkeep
+```
+
+Why `benchmarks/fixtures/` is frozen:
+- Production code under `apprentice/` is what gets **tested** (`core.run_read`, `core.run_review`, `core.run_draft`, `backends.calibrate_profile`), while the input documents and code targets under `benchmarks/fixtures/` remain byte-identical forever so Run N and Run N+1 always measure apples-to-apples performance without fixture drift.
+
+---
+
+## 3. Prerequisites & Reference Model Configuration
+
+1. **Python**: Python `3.10+` standard library only (zero pip dependencies).
+2. **Optional Chart PNG Rasterizer**: `rsvg-convert` (`librsvg2-bin` / `librsvg`) for 2400 px PNG output when `--charts` is passed. If absent, SVG charts are still written cleanly.
+3. **Local LLM Server (Tier M Reference Setup)**:
+   - Load a Tier-M model on local loopback (`http://127.0.0.1:1234/v1`) with:
+     - **Context length**: `49,152` tokens
+     - **Parallel slots**: `2` (`--parallel 2`)
+     - **GPU offload**: `max` (`100%` VRAM, `0` CPU layer offload)
+     - **Flash Attention**: enabled (`true`)
+     - **KV Cache Quantization**: `q8_0`
+   - Keep any active IDE/agent Apprentice MCP calls idle during the benchmark so Slot 1 and Slot 2 experience zero external contention.
+
+---
+
+## 4. What the 26-Vector Suite Measures
+
+Every official run (`--trials 3`) uses an isolated temporary `APPRENTICE_CACHE_DIR` and instruments every `/chat/completions` call via a non-invasive thread-safe HTTP spy (zero edits to production code):
+
+| Section | Vectors | What It Benchmarks |
+| --- | --- | --- |
+| **Section 0 — Calibration & Hardware** | `1` calibration + warmup | Live VRAM used/free (`GiB`), `/api/v1/models` quantization & capabilities, `is_thinking_model` / `reasoning_off_value`, salted prefill (`pp tok/s`) & decode (`tg tok/s`) throughput, `bytes_per_token`. |
+| **Section 1 — Wave 3A Grounded Reads & Diff-Reads** | `10` workloads (`N=3` cold trials + `0-GPU` anchor) | `OV01` exact symbols, `OV02` hardware BOM/print tables, `OV03` conceptual code, `OV03b` zero-keyword semantic lookup, `OV04` conceptual failure-mode prose, `OV07` 2-task parallel vs serial batch, `OV09` small diff, `OV10a` 15 KB diff, `OV10b` 80 KB diff, `EXT04` 158 KB distant caller + diff. Measures wall-clock median, slim wire bytes, quota savings %, rubric recall %, grounding `VRF %`, reasoning share %, and `finish_reason=="length"` truncations. |
+| **Section 2 — Wave 3A Diff Critic & Noisy PRs** | `6` workloads | `OV11` 12-file dirty repo (`5` bugs + `5` clean + `2` triage, `N=3`), `REV_REAL` realistic 29 KB 4-file PR (`2` bugs + `2` clean, `N=3`), `OV12` 170 KB doc + 1 KB Python bug, `EXT02_mega` 720 KB lockfile/SVG/binary/deleted + 2 bugs, `EXT02_500docs` 500 modified docs + 1 bug, and `ISO04_inj` prompt-injection defense inside a buggy auth diff. |
+| **Section 3 — Multi-Slot Scaling & Contention** | `4` workloads | `ISO01` 4-GPU async tasks (1-slot vs 2-slot), `ISO02` 3-arm multi-file ablation (prefilter OFF/1-slot -> ON/1-slot -> ON/2-slot), `ISO04` 8-file review (1-slot vs 2-slot), `EXT05` live 1-file review on Slot 2 concurrent with an active Slot-1 read. |
+| **Section 4 — Wave 3B Bounded Drafting** | `6` workloads | `DR01` unittest generation + live `unittest` smoke (`N=3`), `DR02` standalone CLI + `--self-test` smoke (`N=3`), `DR03` structured JSON fixture (`N=3`), `DR04` anti-overwrite guard on existing file, `DR05` async draft + concurrent 0-GPU read + unload-busy lock + Slot-2 GPU read, `DR06` context-overflow fail-closed guard. |
+
+---
+
+## 5. Operator Commands
+
+Run all commands from the `Apprentice` repository root.
+
+### A. Verify Baseline Integrity Seal
+
+```bash
+python3 -B benchmarks/benchmark_suite.py verify-seal
+```
+
+Expected output: `[BASELINE SEAL OK] manifest_sha256=<64-hex-digest>` (exit `0`).
+
+### B. Mode 1 — Single-Run Regression Test (Compare Against Last Run or Golden Baseline)
+
+Run the full 26-vector suite on the currently loaded model. Results are saved to `benchmarks/results/<ts>_<model>_<head>.json` and rotated into `benchmarks/results/latest.json` (copying the prior `latest.json` to `previous.json` inside `benchmarks/results/`):
+
+```bash
+# Auto-compares against the previous run (results/previous.json) if one exists:
+python3 -B benchmarks/benchmark_suite.py run --charts
+
+# Compare against a pinned golden baseline and fail (exit 1) on hard regression:
+python3 -B benchmarks/benchmark_suite.py run \
+  --baseline benchmarks/results/golden_baseline.json \
+  --charts \
+  --fail-on-regression
+
+# Run without comparing (e.g., recording a fresh standalone baseline):
+python3 -B benchmarks/benchmark_suite.py run --no-compare
+```
+
+Useful flags for `run`:
+- `--expect-model <substr>`: Fail fast before benchmarking if LM Studio has a different model loaded.
+- `--tier <M|S|L|any>`: Expected tier guard (default: `M`).
+- `--min-slots <N>`: Minimum parallel slots guard (default: `2`).
+- `--out <path>`: Write receipt to a custom path.
+- `--no-update-latest`: Do not rotate `benchmarks/results/latest.json` to `previous.json`.
+
+### C. Mode 2 — Two-Model (or Two-Commit / Two-Quant) Head-to-Head Comparison
+
+To compete two models head-to-head:
+
+1. Load **Model A** (e.g., candidate) at `49,152` ctx / `2` slots and run:
+   ```bash
+   python3 -B benchmarks/benchmark_suite.py run --no-compare --no-update-latest \
+     --out benchmarks/results/run_modelA.json
+   ```
+2. Unload Model A, load **Model B** (baseline) with the exact same context/slots, and run:
+   ```bash
+   python3 -B benchmarks/benchmark_suite.py run --no-compare --no-update-latest \
+     --out benchmarks/results/run_modelB.json
+   ```
+3. Run the head-to-head comparison and render all 3 publication charts:
+   ```bash
+   python3 -B benchmarks/benchmark_suite.py compare \
+     benchmarks/results/run_modelA.json \
+     benchmarks/results/run_modelB.json \
+     --charts \
+     --out-dir benchmarks/results/h2h_modelA_vs_modelB
+   ```
+
+Output artifacts created in `--out-dir`:
+- `comparison_summary.json` — Complete structured raw metrics, flat `%` relative performance, category rollups, composite scores, and regression gate report.
+- `metrics_ledger.txt` — Deterministic unit-formatted ledger compatible with automated claim verification.
+- `chart1_speed_wallclock_reasoning.{svg,png}` — Silicon throughput vs end-to-end latency & reasoning/token budget breakdown.
+- `chart2_efficiency_accuracy_comparison.{svg,png}` — Accuracy/truth, MCP wire savings, weighted draft tokens, and 2-slot scaling.
+- `chart3_flat_relative_performance_scorecard.{svg,png}` — Diverging flat `%` relative performance scorecard across all `21` core metrics + 5 category rollups + verdict gate.
+
+---
+
+## 6. Flat `%` Relative Performance Polarity & Regression Gates
+
+All comparison metrics normalize **Baseline = `100.0%` Index (`0.0%` flat delta)** so `+` ALWAYS means **Candidate outperforms Baseline** and `-` ALWAYS means **Candidate underperforms Baseline**:
+
+- **Higher-is-better metrics** (`pp tok/s`, `tg tok/s`, free VRAM, quota savings %, weighted tokens saved, 2-slot speedup, recall %, `VRF %`, draft pass %, usable output %):
+  $$\text{Flat Rel \%} = \left(\frac{\text{Candidate}}{\text{Baseline}} - 1\right) \times 100$$
+- **Lower-is-better metrics** (wall-clock latency, full suite time, slim wire bytes, VRAM used):
+  $$\text{Flat Rel \%} = \left(\frac{\text{Baseline}}{\text{Candidate}} - 1\right) \times 100 \quad (\text{speed / efficiency basis})$$
+
+### Automated Regression Gate Thresholds (`compare_runs.py`)
+
+| Gate Status | Trigger Condition |
+| --- | --- |
+| **`FAIL`** (exit `1` with `--fail-on-regression`) | Read grounding `VRF` drops `> 1.0` pp (or `< 99.0`); OR combined review bug recall drops `> 5.0` pp; OR clean-file specificity drops `> 5.0` pp; OR draft final pass rate drops `> 5.0` pp; OR total `finish_reason="length"` truncations increase; OR any safety/security check fails (`ISO04` prompt injection, `DR04` anti-overwrite, `DR06` overflow fail-closed); OR Operational 4-Category Composite drops `< -10.0`. |
+| **`WARN`** | Operational 4-Category Composite between `-5.0` and `-10.0`, OR any single operational category drops `< -10.0` (with zero hard failures). |
+| **`PASS`** | Zero hard failures and zero soft warnings. |
+
+---
+
+## 7. Special-Circumstance Re-Sealing Policy
+
+Only if the user explicitly instructs a modification to the baseline suite for special circumstances:
+1. Apply the user-approved change.
+2. Re-seal with an explicit attestation and recorded justification:
+   ```bash
+   python3 -B benchmarks/benchmark_suite.py seal \
+     --i-have-express-user-approval \
+     --reason "<documented special circumstance>"
+   ```
+3. Verify `[BASELINE SEAL OK]` via `verify-seal`.

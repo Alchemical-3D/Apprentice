@@ -7,3 +7,5 @@ __pycache__/
 *.pem
 *.key
 .DS_Store
+benchmarks/results/*
+!benchmarks/results/.gitkeep
