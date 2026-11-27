@@ -1159,6 +1159,23 @@ def run_deterministic_review_checks(
 _WIRE_KEEP_METRIC_KEYS = frozenset({"elapsed_s", "net_tokens_saved", "cached"})
 _MIRROR_ITEM_RE = re.compile(r"^(?:[^#]+#)?L\d+(?:-\d+)?: \[[^\]]+\] ")
 _WIRE_SKIPPED_SAMPLE_CAP = 5
+_SMOKE_UT_RAN_RE = re.compile(r"Ran\s+\d+\s+tests?\s+in\s+[\d.]+s")
+_SMOKE_UT_OK_RE = re.compile(r"(?m)^OK(?:\s*\([^)\n]{1,40}\))?$")
+_SMOKE_PYTEST_RE = re.compile(r"\b\d+\s+(?:passed|failed|skipped)\b[^\n=]*")
+
+
+def _compact_smoke_summary(smoke: dict[str, Any]) -> str:
+    """Extract a redacted 1-line pass receipt (<=120 chars) from smoke stdout/stderr."""
+    comb = "\n".join(p for p in (str(smoke.get("stderr") or ""), str(smoke.get("stdout") or "")) if p).strip()
+    if m_ut := _SMOKE_UT_RAN_RE.search(comb):
+        m_ok = _SMOKE_UT_OK_RE.search(comb)
+        return redact_secrets(f"{m_ut.group(0)} {m_ok.group(0).strip()}" if m_ok else m_ut.group(0))[:120]
+    if m_pt := _SMOKE_PYTEST_RE.search(comb):
+        return redact_secrets(m_pt.group(0).strip("= "))[:120]
+    for ln in reversed(comb.splitlines()):
+        if (t := ln.strip()) and not set(t) <= {"-", "=", "."}:
+            return redact_secrets(t)[:120]
+    return ""
 
 
 def _compact_skipped_entry(item: Any) -> Any:
@@ -1247,7 +1264,8 @@ def slim_wire_dict(obj: Any) -> Any:
             if val.get("smoke") is None:
                 val.pop("smoke", None)
             elif isinstance(val.get("smoke"), dict) and val["smoke"].get("ok") is True:
-                val["smoke"] = {"ok": True, "elapsed_s": val["smoke"].get("elapsed_s", 0.0)}
+                s_sum = _compact_smoke_summary(val["smoke"])
+                val["smoke"] = {"ok": True, "elapsed_s": val["smoke"].get("elapsed_s", 0.0), **({"summary": s_sum} if s_sum else {})}
             out["validation"] = val
             if out.get("healed") is False:
                 out.pop("healed", None)

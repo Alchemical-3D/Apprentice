@@ -372,6 +372,10 @@ def build_inline_contract(wave: int | str | None = None, tier: str = "0-GPU", *,
         rv_sig = f"args=(repo,files,include_git_diff,focus={rv_focus},async_job)"
         tier_rule = get_tier_strategy(norm).build_contract_rule(wave=cur)
         rules = [
+            "Call contract.tools directly with repo=<abs_path> (skip .json schema reads & ls/stat). Read known <4KB files natively; use mode='auto' for >=4KB or unknown size.",
+            tier_rule,
+            "Trust returned verbatim blocks/receipts (never re-read them or pre-read draft context_files). Use async_job=True only when overlapping parallel work (NEVER solo async+collect).",
+        ] if has_w3a else [
             "Pass repo=<abs_path>; call tools directly from contract.tools (skip .json schema reads). Read known <4KB natively; never ls/stat/wc—auto returns <=4KB verbatim (1ms).",
             tier_rule,
             "Async: set async_job=True ONLY when overlapping other work (extract/edits/async tests) before runtime(action='collect'); NEVER solo async + immediate collect.",

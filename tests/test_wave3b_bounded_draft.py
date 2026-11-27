@@ -173,13 +173,26 @@ class Wave3BBoundedDraftTests(unittest.TestCase):
         self.assertTrue(any("TestCalc" in item for item in r1["outline"]))
         self.assertGreater(r1["metrics"]["weighted_tokens_saved"], 0)
 
-        # Clean-ok MCP wire slimmer removes boilerplate while preserving written_path & compact smoke pass
+        # Clean-ok MCP wire slimmer removes boilerplate while preserving written_path & 1-line smoke pass receipt
         sl1 = slim_wire_dict(r1)
         self.assertNotIn("healed", sl1)
         self.assertNotIn("staged_path", sl1)
         self.assertEqual(sl1["written_path"], r1["written_path"])
         self.assertNotIn("syntax_error", sl1["validation"])
-        self.assertEqual(set(sl1["validation"]["smoke"].keys()), {"ok", "elapsed_s"})
+        self.assertEqual(set(sl1["validation"]["smoke"].keys()), {"ok", "elapsed_s", "summary"})
+        self.assertIn("Ran 2 tests", sl1["validation"]["smoke"]["summary"])
+        self.assertIn("OK", sl1["validation"]["smoke"]["summary"])
+
+        # Compact smoke summary edge cases: silent exit 0 omits summary; pytest & secret redaction stay <=120c
+        sl_silent = slim_wire_dict({"status": "ok", "validation": {"syntax_ok": True, "smoke": {"ok": True, "elapsed_s": 0.01, "stdout": "", "stderr": ""}}})
+        self.assertEqual(set(sl_silent["validation"]["smoke"].keys()), {"ok", "elapsed_s"})
+        sl_pt = slim_wire_dict({"status": "ok", "validation": {"syntax_ok": True, "smoke": {"ok": True, "elapsed_s": 0.05, "stdout": "=== 5 passed in 0.03s ===", "stderr": ""}}})
+        self.assertEqual(sl_pt["validation"]["smoke"]["summary"], "5 passed in 0.03s")
+        sl_sec = slim_wire_dict({"status": "ok", "validation": {"syntax_ok": True, "smoke": {"ok": True, "elapsed_s": 0.01, "stdout": "OK token=ghp_" + ("a" * 36), "stderr": ""}}})
+        self.assertNotIn("ghp_", sl_sec["validation"]["smoke"]["summary"])
+        self.assertIn("[REDACTED:SECRET]", sl_sec["validation"]["smoke"]["summary"])
+        # D1 calm compact Wave-3B contract stays lean (<=1180B)
+        self.assertLessEqual(len(json.dumps(caps.build_inline_contract("3B", "M"), separators=(",", ":"))), 1180)
 
         # Anti-overwrite lock: second call to SAME existing target NEVER overwrites disk bytes!
         written.write_text("# ORIGINAL PROTECTED CONTENT\n", encoding="utf-8")

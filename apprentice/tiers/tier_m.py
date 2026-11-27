@@ -53,12 +53,8 @@ class TierMStrategy(BaseTierStrategy):
     def build_contract_rule(self, *, wave: str) -> str:
         cap_kb = self.spec.review_1file_max_bytes // 1024
         if wave in {"3A", "3B", "4"}:
-            dr = ", bounded 30-80L file-grounded apprentice_draft" if wave in {"3B", "4"} else ""
-            return (
-                f"Wave {wave} Tier M: {self.spec.max_slots}-slot parallel tasks=[<={self.spec.max_slots} sync], multi-file GPU reads, include_git_diff, "
-                f"multi-file code diff critic focus='gpu' (<={cap_kb}KB total; non-code auto-skips){dr}. "
-                "Use mode='outline' (2ms) for module maps, mode='extract' (0-GPU, <15ms) for pure exact-symbol/keyword lookups; NEVER pair outline+extract."
-            )
+            dr = ", and apprentice_draft for <=80L new files" if wave in {"3B", "4"} else ""
+            return f"Tier M ({self.spec.max_slots}-slot parallel tasks=[<={self.spec.max_slots}]): use mode='extract' for exact-symbol lookups, mode='outline' for module maps, mode='auto' (+include_git_diff for diffs), focus='gpu' for code diff reviews{dr}."
         return (
             f"Wave {wave} Tier M: 1-file GPU reads (Prefilter-First; offline/degraded auto falls back to 0-GPU extract) & opt-in 1-file code diff critic "
             f"focus='gpu' (pass files=[1_file], <={cap_kb}KB; non-code auto-skips). "
