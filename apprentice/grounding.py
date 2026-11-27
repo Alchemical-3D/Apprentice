@@ -5,7 +5,7 @@ user-owned `~/.config/apprentice/validators.json` registry (`apprentice/validato
 """
 from __future__ import annotations
 
-import ast, json, os, re, shlex, subprocess, sys, tempfile, time
+import ast, json, math, os, re, shlex, subprocess, sys, tempfile, time
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
@@ -494,7 +494,7 @@ _RECALL_CALLSITE_RE = re.compile(r"\b(?:callers?|call[- ]?sites?|references?|usa
 _RECALL_EVERY_OCC_RE = re.compile(r"\b(?:every|all)\s+occurrences?\b", re.IGNORECASE)
 _CODE_EXT_SET = frozenset({".py", ".js", ".ts", ".tsx", ".jsx", ".go", ".rs", ".c", ".cc", ".cpp", ".h", ".hpp", ".java", ".sh", ".ps1"})
 _MD_TABLE_SEP_RE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$")
-_INI_SEC_RE = re.compile(r"^\[{1,2}[^\[\]]+\]{1,2}\s*$")
+_INI_SEC_RE = re.compile(r"^\[{1,2}([^\[\]]+)\]{1,2}\s*$")
 _NUM_LINE_PFX_RE = re.compile(r"^(\d+):", re.M)
 
 
@@ -1333,3 +1333,15 @@ def slim_wire_dict(obj: Any) -> Any:
     elif isinstance(out.get("results"), dict):
         out["results"] = {k: slim_wire_dict(v) for k, v in out["results"].items()}
     return out
+
+
+def compute_quota_metrics(raw_bytes: int, resp_wire_obj: dict[str, Any]) -> dict[str, Any]:
+    """Compute honest post-slim wire byte & net token savings metrics (shared across read & review)."""
+    native_base = int(raw_bytes / 3.5) + 45 if raw_bytes > 0 else 0
+    slim_obj = slim_wire_dict(resp_wire_obj)
+    wire_bytes = len(json.dumps(slim_obj, separators=(",", ":"), ensure_ascii=False).encode("utf-8")) + 130
+    net_tok = (native_base - (math.ceil(wire_bytes / 3.4) + 40)) if native_base > 0 else 0
+    return {
+        "native_baseline_tokens": native_base, "wire_bytes": wire_bytes, "net_tokens_saved": net_tok,
+        "weighted_tokens_saved": net_tok, "net_savings_pct": round(100.0 * net_tok / native_base, 1) if native_base > 0 else None,
+    }

@@ -751,19 +751,26 @@ def _ledger_head_and_net(profile_dict: dict[str, Any], metrics: dict[str, Any]) 
     return head, net, wtok
 
 
-def format_conversation_ledger(
-    profile_dict: dict[str, Any], conv_metrics: dict[str, Any], delta_metrics: dict[str, Any] | None = None,
-) -> str:
-    """Honest 2-line conversation-wide + since-last-report Ledger summary."""
-    head, net, wtok = _ledger_head_and_net(profile_dict, conv_metrics)
+def format_conv_summary_clause(conv_metrics: dict[str, Any]) -> str:
+    """Format the shared 'Conv: X ok, Y partial, Z err (...) · Net +N tok ...' ledger clause."""
+    net = int(conv_metrics.get("net_tokens_saved", 0) or 0)
+    wtok = int(conv_metrics.get("weighted_tokens_saved", net) or 0)
     vp = conv_metrics.get("verified_pct")
     anc = f" · Anchored {vp}%" if vp is not None else ""
     wt_sfx = f" ({wtok:+,} wtok)" if wtok != net else ""
     tools_s = f" ({_fmt_tool_counts(conv_metrics.get('by_tool') or {})})" if conv_metrics.get("calls", 0) > 0 else ""
-    line1 = (
-        f"{head} | Conv: {conv_metrics.get('ok_calls', 0)} ok, {conv_metrics.get('partial_calls', 0)} partial, "
+    return (
+        f"Conv: {conv_metrics.get('ok_calls', 0)} ok, {conv_metrics.get('partial_calls', 0)} partial, "
         f"{conv_metrics.get('error_calls', 0)} err{tools_s} · Net {net:+,} tok{wt_sfx}{anc}"
     )
+
+
+def format_conversation_ledger(
+    profile_dict: dict[str, Any], conv_metrics: dict[str, Any], delta_metrics: dict[str, Any] | None = None,
+) -> str:
+    """Honest 2-line conversation-wide + since-last-report Ledger summary."""
+    head, _net, _wtok = _ledger_head_and_net(profile_dict, conv_metrics)
+    line1 = f"{head} | {format_conv_summary_clause(conv_metrics)}"
     if delta_metrics is None:
         return line1
     if delta_metrics.get("calls", 0) == 0:

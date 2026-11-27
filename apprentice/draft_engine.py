@@ -17,9 +17,9 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from .backends import ModelProfile, ctx_safety_margin, get_effective_slots, unified_slot_cap
+from .backends import ModelProfile, ctx_safety_margin, tier_effective_slots, unified_slot_cap
 from .capabilities import build_draft_system, get_tier_profile
-from .extractors import build_code_outline
+from .extractors import AST_OUTLINE_SUFFIXES, build_code_outline
 from .grounding import (
     SECRET_PATTERN_RE,
     extract_fenced_code,
@@ -39,8 +39,6 @@ from .safety import (
 )
 from .sprint import record_telemetry_event
 
-_OUTLINE_SUFFIXES = frozenset({".py", ".js", ".ts", ".tsx", ".jsx", ".rs", ".go", ".json", ".toml", ".ini", ".cfg"})
-
 
 def _is_draft_truncated(finish_reason: str, comp_tokens: int, max_tokens: int) -> bool:
     fr = (finish_reason or "").strip().lower()
@@ -58,7 +56,7 @@ def _compute_draft_max_out(profile: ModelProfile, in_tok: int, *, shared_slot: b
     """Compute (draft_max_out, eff_ctx, avail_out) from declarative TierProfileSpec & live unified KV."""
     spec = get_tier_profile(profile.tier)
     tier_cap = int(spec.draft_max_out or 2560)
-    eff_slots = max(1, min(get_effective_slots(profile, deep=False), spec.max_slots or 1))
+    eff_slots = tier_effective_slots(profile, spec.max_slots)
     kv_unified = bool(getattr(profile, "kv_is_unified", True))
     eff_ctx = int(profile.context_length / eff_slots) if (shared_slot and kv_unified and eff_slots > 1) else max(2048, int(profile.context_length))
     avail_out = eff_ctx - in_tok - ctx_safety_margin(eff_ctx) - 384
@@ -68,7 +66,7 @@ def _compute_draft_max_out(profile: ModelProfile, in_tok: int, *, shared_slot: b
 def _draft_needs_exclusive(profile: ModelProfile, in_tok: int) -> bool:
     """Upgrade draft to exclusive GPU slot when input + tier draft output exceeds 1-slot unified KV share."""
     spec = get_tier_profile(profile.tier)
-    eff_slots = max(1, min(get_effective_slots(profile, deep=False), spec.max_slots or 1))
+    eff_slots = tier_effective_slots(profile, spec.max_slots)
     if not bool(getattr(profile, "kv_is_unified", True)) or eff_slots <= 1:
         return False
     tier_cap = int(spec.draft_max_out or 2560)
@@ -186,7 +184,7 @@ def prepare_draft_request(
 
     in_tok = plan.chunks[0].est_tokens if plan.chunks else plan.est_input_tokens
     need_excl = _draft_needs_exclusive(prof, in_tok)
-    eff_slots = max(1, min(get_effective_slots(prof, deep=False), spec.max_slots or 1))
+    eff_slots = tier_effective_slots(prof, spec.max_slots)
     shared = (eff_slots > 1) and not need_excl
     draft_max_out, eff_ctx, avail_out = _compute_draft_max_out(prof, in_tok, shared_slot=shared)
     if avail_out < 512 and shared:
@@ -329,7 +327,7 @@ def execute_bounded_draft(
 
     code_bytes = len(code_text.encode("utf-8", errors="ignore"))
     outline: list[str] = []
-    if draft_ok and code_bytes > 0 and out_path.suffix.lower() in _OUTLINE_SUFFIXES:
+    if draft_ok and code_bytes > 0 and out_path.suffix.lower() in AST_OUTLINE_SUFFIXES:
         try:
             outline = list(build_code_outline(out_path, repo_root=stage_dir, include_doc=False).get("items") or [])[:12]
         except ValueError:

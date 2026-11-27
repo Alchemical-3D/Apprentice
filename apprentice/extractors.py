@@ -6,20 +6,19 @@ from collections import Counter, deque
 from pathlib import Path
 from typing import Any
 
-from .grounding import _parent_header_line, redact_secrets
+from .grounding import _INI_SEC_RE, _MD_TABLE_SEP_RE, _parent_header_line, redact_secrets
 from .safety import BINARY_EXTENSIONS, detect_text_encoding, env_int, is_binary_file, is_path_within
 
 MAX_FILE_READ_BYTES = env_int("APPRENTICE_MAX_FILE_BYTES", 4 * 1024 * 1024, minimum=65536)
 SMALL_PASSTHROUGH_BYTES = 4096
 
 LOG_EXTENSIONS = frozenset({".log", ".jsonl", ".out", ".trace", ".err"})
+AST_OUTLINE_SUFFIXES = frozenset({".py", ".js", ".ts", ".tsx", ".jsx", ".rs", ".go", ".json", ".toml", ".ini", ".cfg"})
 
 _GENERIC_SYM_RE = re.compile(r"^\s*(?:export\s+)?(?:async\s+)?(?:def|class|function|fn|func|struct|impl|interface|type)\s+([A-Za-z_][A-Za-z0-9_]*)")
 _SHELL_FN_RE = re.compile(r"^\s*(?:function\s+)?([A-Za-z_][A-Za-z0-9_-]*)\s*\(\)\s*\{")
 _MD_HDR_RE = re.compile(r"^(#{1,4})\s+(.+?)\s*$")
-_MD_TABLE_SEP_RE = re.compile(r"^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$")
 _MD_ALERT_RE = re.compile(r"^\s*>\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$", re.I)
-_INI_SEC_RE = re.compile(r"^\[{1,2}([^\]]+)\]{1,2}\s*$")
 _KV_LINE_RE = re.compile(r"^\s*([A-Za-z0-9_.\"-]+)\s*([=:])\s*(.+?)\s*$")
 _LOG_FLAG_RE = re.compile(r'(?i)(?:"(?:error|partial|timeout|needs_review|fail(?:ed)?)"|[A-Za-z_]*(?:Error|Exception)\b|\b(?:fail(?:ed|ure)?|traceback|fatal|critical|panic|warn(?:ing)?|violation(?:s)?)\b)')
 _LOG_HARD_RE = re.compile(r'(?i)(?:"(?:error|partial|timeout|needs_review|fail(?:ed)?)"|[A-Za-z_]*(?:Error|Exception)\b|\b(?:error|fail(?:ed|ure)?|traceback|fatal|critical|panic|timeout|violation(?:s)?)\b)')

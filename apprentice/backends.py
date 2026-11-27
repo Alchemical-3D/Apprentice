@@ -141,6 +141,11 @@ def get_effective_slots(profile: ModelProfile, *, deep: bool = False, now: float
     return max(1, _reconcile_effective_slots(profile, now=now))
 
 
+def tier_effective_slots(profile: ModelProfile, tier_max_slots: int | None = None, *, deep: bool = False) -> int:
+    """Return effective GPU slot count clamped to the active tier's max_slots ceiling."""
+    return max(1, min(get_effective_slots(profile, deep=deep), tier_max_slots or 1))
+
+
 def resolve_cache_dir() -> Path:
     """Resolve isolated Apprentice cache directory (respecting bench/test overrides)."""
     raw = os.environ.get("APPRENTICE_CACHE_DIR", "").strip()

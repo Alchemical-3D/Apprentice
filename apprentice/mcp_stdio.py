@@ -26,7 +26,7 @@ from .capabilities import (
 )
 from .core import run_draft, run_read, run_review, run_runtime
 from .grounding import slim_wire_dict as _slim_wire_dict
-from .sprint import _fmt_tool_counts, get_sprint_manager, summarize_goal_metrics
+from .sprint import format_conv_summary_clause, get_sprint_manager, summarize_goal_metrics
 
 
 def get_tool_definitions(wave: str | int | None = None, tier: str | None = None) -> list[dict[str, Any]]:
@@ -42,14 +42,7 @@ def _req_str(args: dict[str, Any], key: str, tool: str) -> str:
 
 
 def _inline_conv_ledger(session_id: str) -> str:
-    m = summarize_goal_metrics(session_id=session_id)
-    net = int(m.get("net_tokens_saved") or 0)
-    wtok = int(m.get("weighted_tokens_saved", net) or 0)
-    vp = m.get("verified_pct")
-    tools_s = f" ({_fmt_tool_counts(m.get('by_tool') or {})})" if m.get("calls", 0) > 0 else ""
-    wt_sfx = f" ({wtok:+,} wtok)" if wtok != net else ""
-    anc = f" · Anchored {vp}%" if vp is not None else ""
-    return f"Conv: {m.get('ok_calls', 0)} ok, {m.get('partial_calls', 0)} partial, {m.get('error_calls', 0)} err{tools_s} · Net {net:+,} tok{wt_sfx}{anc}"
+    return format_conv_summary_clause(summarize_goal_metrics(session_id=session_id))
 
 
 def dispatch_tool_call(name: str, arguments: dict[str, Any] | None) -> dict[str, Any]:
