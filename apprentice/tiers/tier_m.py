@@ -18,7 +18,7 @@ class TierMStrategy(BaseTierStrategy):
 
     def arch_c_task_rules(self) -> str:
         return (
-            "1. Cover EVERY numbered item, sub-question, and listed Required target present in this chunk (up to 6 concise, non-overlapping spans per chunk; "
+            "1. Cover EVERY numbered item, sub-question, and listed Required target present in this chunk (up to 8 concise, non-overlapping spans per chunk; "
             "keep each span tight—<=16 lines on the exact enforcement/guard/config/table/definition lines, preferring real logic/tables over doc/help strings; "
             "never emit whole multi-branch bodies, bare import lines, tangential helpers, or redundant sub-spans).\n"
             "2. For any named function, class, constant, or heading, set start_line on its `def`/`class`/assignment/heading header line. "
@@ -53,8 +53,8 @@ class TierMStrategy(BaseTierStrategy):
     def build_contract_rule(self, *, wave: str) -> str:
         cap_kb = self.spec.review_1file_max_bytes // 1024
         if wave in {"3A", "3B", "4"}:
-            dr = ", and apprentice_draft for <=80L new files" if wave in {"3B", "4"} else ""
-            return f"Tier M ({self.spec.max_slots}-slot parallel tasks=[<={self.spec.max_slots}]): use mode='extract' for exact-symbol lookups, mode='outline' for module maps, mode='auto' (+include_git_diff for diffs), focus='gpu' for code diff reviews{dr}."
+            dr = ", draft(<=80L new files)" if wave in {"3B", "4"} else ""
+            return f"Tier M ({self.spec.max_slots}-slot parallel tasks=[<={self.spec.max_slots}]): mode='extract' for exact-symbol/table lookups, 'outline' for maps, 'auto' (+include_git_diff for diffs/conceptual), review(focus='gpu'|'tests:<path>'){dr}."
         return (
             f"Wave {wave} Tier M: 1-file GPU reads (Prefilter-First; offline/degraded auto falls back to 0-GPU extract) & opt-in 1-file code diff critic "
             f"focus='gpu' (pass files=[1_file], <={cap_kb}KB; non-code auto-skips). "

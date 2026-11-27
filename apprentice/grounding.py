@@ -848,7 +848,7 @@ def build_verbatim_hunks(
             last_pfx = kept[-1].split(":", 1)[0].strip() if kept else ""
             e_eff = max(s_ln, int(last_pfx)) if last_pfx.isdigit() else s_ln
             was_trimmed = (e_eff < e_ln) or line_clipped
-            note = f"\n... [L{e_eff + 1}-L{e_ln} omitted; use mode='slice' files=['{rel}#L{e_eff + 1}-L{e_ln}']]" if e_eff < e_ln else ""
+            note = f"\n... [L{e_eff + 1}-L{e_ln} omitted; if needed: mode='slice' files=['{rel}#L{e_eff + 1}-L{e_ln}']]" if e_eff < e_ln else ""
             t_txt = "\n".join(kept) + note
             used_bytes += len(t_txt.encode("utf-8", errors="ignore"))
             trimmed_any = trimmed_any or was_trimmed

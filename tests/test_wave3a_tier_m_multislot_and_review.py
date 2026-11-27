@@ -1549,6 +1549,50 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
         self.assertIn("def small_clean(v: int) -> int:", joined_mix)
         self.assertNotIn("def pad_200", joined_mix)
 
+    def test_inline_wire_caps_and_antichasing_contract(self) -> None:
+        import apprentice.capabilities as cap_mod
+        import apprentice.mcp_stdio as mcp_mod
+        from apprentice.tiers import get_tier_strategy
+
+        # 1) Multi-range slice, multi-file extract, and 2-task fanout all stay strictly <9.5KB JSON (zero CLI output.txt spills!)
+        big_a, big_b, big_c = self.root / "wire_a.py", self.root / "wire_b.py", self.root / "wire_c.py"
+        for idx, fp in enumerate((big_a, big_b, big_c), start=1):
+            body = "\n".join(f"    v_{j} = {idx} * {j} + len('payload_padding_string_for_wire_cap_test_{j:03d}')" for j in range(55))
+            fp.write_text(f"def target_func_{idx}(x: int) -> int:\n{body}\n    return x\n" * 3, encoding="utf-8")
+
+        r_sl = mcp_mod.dispatch_tool_call("apprentice_read", {"mode": "slice", "repo": str(self.root), "files": ["wire_a.py#L1-L160", "wire_b.py#L1-L160"]})
+        self.assertLess(len(json.dumps(r_sl, separators=(",", ":")).encode("utf-8")), 9500)
+
+        r_ex = mcp_mod.dispatch_tool_call("apprentice_read", {"mode": "extract", "repo": str(self.root), "files": ["wire_a.py", "wire_b.py", "wire_c.py"], "task": "target_func_1 target_func_2 target_func_3"})
+        self.assertLess(len(json.dumps(r_ex, separators=(",", ":")).encode("utf-8")), 9500)
+
+        r_tk = mcp_mod.dispatch_tool_call("apprentice_read", {"repo": str(self.root), "tasks": [
+            {"mode": "extract", "files": ["wire_a.py"], "task": "target_func_1"},
+            {"mode": "extract", "files": ["wire_b.py"], "task": "target_func_2"},
+        ]})
+        self.assertLess(len(json.dumps(r_tk, separators=(",", ":")).encode("utf-8")), 9500)
+        self.assertEqual(r_tk["ok_count"], 2)
+
+        # 2) Tier M/L 8-span prompt alignment + anti-chasing & smoke-trust contract stays <=1180B
+        for t in ("M", "L"):
+            self.assertIn("up to 8 concise", get_tier_strategy(t).arch_c_task_rules())
+            c3b = cap_mod.build_inline_contract("3B", t)
+            self.assertLessEqual(len(json.dumps(c3b, separators=(",", ":"))), 1180)
+            rules_j = " ".join(c3b["rules"])
+            self.assertIn("Never double-call one file", rules_j)
+            self.assertIn("draft.validation.smoke", rules_j)
+
+        # 3) Compound symbol + substantial conceptual clause skips micro-prefilter drop while keeping short back-refs targeted
+        from apprentice.core import _has_untargeted_subtask
+        self.assertTrue(_has_untargeted_subtask(
+            "inspect calibrate_profile and get_effective_slots in backends.py and explain with exact line numbers how concurrent timeout slot-stepdown works and how slots recover",
+            {"backends.py"},
+        ))
+        self.assertFalse(_has_untargeted_subtask(
+            "Locate ensure_directory_fresh and enforce_kernel_seal in homunculus_paths.py and explain what each does",
+            {"homunculus_paths.py"},
+        ))
+
 
 if __name__ == "__main__":
     unittest.main()

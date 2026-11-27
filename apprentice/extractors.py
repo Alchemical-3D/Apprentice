@@ -387,7 +387,7 @@ def _extract_python(
         else:
             txt = "\n".join(f"{i}: {redact_secrets(lines[i - 1])}" for i in range(max(1, s_ln), min(len(lines), eff_e) + 1))
         if eff_e < e_ln:
-            txt += f"\n... [L{eff_e + 1}-L{e_ln} omitted; use mode='slice' files=['{rel}#L{s_ln}-L{e_ln}']]"
+            txt += f"\n... [L{eff_e + 1}-L{e_ln} omitted; if needed: mode='slice' files=['{rel}#L{s_ln}-L{e_ln}']]"
             truncated = True
         if used_chars + len(txt) > max_chars and blocks:
             truncated = True
@@ -696,16 +696,16 @@ def _extract_toml_ini_cfg(
 
 def extract_from_file(
     path: Path, repo_root: Path | None = None, *, task: str = "",
-    line_slice: tuple[int, int] | None = None, max_file_bytes: int | None = None,
+    line_slice: tuple[int, int] | None = None, max_file_bytes: int | None = None, max_chars: int | None = None,
 ) -> dict[str, Any]:
     """Dispatch deterministic 0-GPU extraction by file format and query intent."""
     rel = _rel_label(path, repo_root)
     raw, lines, raw_bytes = _read_bounded_text(path, rel, max_file_bytes=max_file_bytes)
     suf = path.suffix.lower()
     if suf == ".py":
-        res = _extract_python(raw, lines, rel, task=task, line_slice=line_slice)
+        res = _extract_python(raw, lines, rel, task=task, line_slice=line_slice, max_chars=max_chars or 6500)
     elif suf == ".md":
-        res = _extract_markdown(lines, rel, task=task, line_slice=line_slice)
+        res = _extract_markdown(lines, rel, task=task, line_slice=line_slice, max_chars=max_chars or 7500)
     elif suf == ".json":
         res = _extract_json(raw, lines, rel, task=task, line_slice=line_slice)
     elif suf in {".toml", ".ini", ".cfg", ".conf"}:
@@ -785,7 +785,7 @@ def sieve_log_text(path: Path, repo_root: Path | None = None, *, max_lines: int 
 
 def slice_files(
     context_items: list[tuple[Path, tuple[int, int] | None]], *, repo_root: Path | None = None,
-    max_total_chars: int = 12000, unsliced_cap_lines: int = 120, max_file_bytes: int | None = None,
+    max_total_chars: int = 7400, unsliced_cap_lines: int = 120, max_file_bytes: int | None = None,
 ) -> dict[str, Any]:
     """Exact multi-range `#L` disk slicer & `< 4 KB` 0-GPU pass-through."""
     cap = max_file_bytes if max_file_bytes is not None else MAX_FILE_READ_BYTES

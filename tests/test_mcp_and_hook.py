@@ -372,10 +372,17 @@ class TestMcpAndHook(unittest.TestCase):
                 evaluate_hook_event({"hookEventName": "SessionStart", "conversationId": cid, "modelName": mname})
                 self.assertEqual(evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": cid, "modelName": mname, "lastUserInput": "Audit the entire multi-file codebase."}), {})
 
-            # Mid-Deep offers ONCE on substantial prompt OR short code-file prompt (H11-H14)
+            # Mid-Deep offers ONCE on substantial prompt OR short code-file prompt (H11-H14), while suppressing quick <4KB lookups!
+            evaluate_hook_event({"hookEventName": "SessionStart", "conversationId": "c_quick", "modelName": "gemini-4-neon-high"})
+            r_qk = evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_quick", "modelName": "gemini-4-neon-high", "lastUserInput": "Quick lookup in /tmp/very/long/path/Quick_Small: check Print_Settings.md for layer height and check plugin/rules/AGENTS.md for Mid-Deep models."})
+            self.assertEqual(r_qk, {})
             evaluate_hook_event({"hookEventName": "SessionStart", "conversationId": "c_short", "modelName": "gemini-4-neon-high"})
             r_sh = evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_short", "modelName": "gemini-4-neon-high", "lastUserInput": "Fix bug in core.py"})
-            self.assertIn("[APPRENTICE OFF]", r_sh["injectSteps"][0]["systemMessage"]["systemMessage"])
+            off_msg = r_sh["injectSteps"][0]["systemMessage"]["systemMessage"]
+            self.assertIn("[APPRENTICE OFF]", off_msg)
+            self.assertIn("STOP before any file/shell tool calls", off_msg)
+            self.assertIn("apprentice_sidecar", off_msg)
+            self.assertIn("skip reading SKILL.md", off_msg)
             self.assertEqual(evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_short", "modelName": "gemini-4-neon-high", "lastUserInput": "Fix another bug in hook.py"}), {})
 
             # Wave 0 action="on" returns inline contract + single ledger (0 GPU probes) -> Turn-1 hook deduplicates!

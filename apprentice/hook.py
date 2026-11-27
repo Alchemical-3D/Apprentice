@@ -40,6 +40,7 @@ _DEFAULT_LIGHT_TOKENS = ("hydrogen", "haiku", "sonnet", "flash", "mini", "nano",
 _OFFER_WORK_RE = re.compile(r"\b(?:audit|refactor|review|debug|implement|test|tests|suite|log|logs|trace|diff|schema|codebase|multi[- ]?file|entire|all files|files?)\b", re.IGNORECASE)
 _OFFER_CODE_FILE_RE = re.compile(r"\b[A-Za-z0-9_.-]+\.(?:py|ts|tsx|js|rs|go|c|cpp|h|json|toml|cfg|ini|log|jsonl|sh)\b", re.IGNORECASE)
 _OFFER_CODE_VERB_RE = re.compile(r"\b(?:fix|bug|summarize|architecture|benchmark|extract|inspect|check|verify|outline|triage)\b", re.IGNORECASE)
+_OFFER_PATH_RE, _QUICK_LOOKUP_RE = re.compile(r"(?:[A-Za-z]:\\|/)[^\s\"'`,;:)]+"), re.compile(r"\bquick\s+lookup\b", re.IGNORECASE)
 
 
 def _token_boundary_re(tokens: list[str]) -> re.Pattern[str] | None:
@@ -354,7 +355,9 @@ def _should_offer_apprentice(prompt: str, delta: dict[str, Any]) -> bool:
     if delta["wide_read_paths"] or delta["scratch_drafts"] or len(delta["code_edits"]) >= 2:
         return True
     p = (prompt or "").strip()
-    return len(p) >= 120 or bool(_OFFER_WORK_RE.search(p)) or bool(_OFFER_CODE_FILE_RE.search(p) and _OFFER_CODE_VERB_RE.search(p))
+    if _OFFER_WORK_RE.search(p) or (_OFFER_CODE_FILE_RE.search(p) and _OFFER_CODE_VERB_RE.search(p)):
+        return True
+    return (not _QUICK_LOOKUP_RE.search(p)) and len(_OFFER_PATH_RE.sub("", p).strip()) >= 140
 
 
 def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, now_override: float | None = None) -> dict[str, Any]:
@@ -389,7 +392,7 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
         msg = None
         if host_tier == "mid_deep" and not offered and not declined and _should_offer_apprentice(norm["prompt"], delta):
             offered = True
-            msg = f"[APPRENTICE OFF] Mid-Deep host ({host_model}) detected. Ask the user once if they want to turn on Apprentice for this session. If yes, call `apprentice_runtime(action='on')`."
+            msg = f'[APPRENTICE OFF] Mid-Deep host ({host_model}) detected. If this task involves >=4KB/unknown-size files, PR diffs, logs, or drafting new tests/scripts (skip tiny <4KB quick lookups), STOP before any file/shell tool calls and ask once in plain text: "Turn on Apprentice for this session?". When confirmed, call `call_mcp_tool(ServerName="apprentice_sidecar", ToolName="apprentice_runtime", Arguments={{"action":"on"}})` directly (skip reading SKILL.md and mcp/apprentice_sidecar/*.json—`action="on"` returns the full tool contract inline).'
         _save_state(conv_id, _base(offered=offered, state=None, pending_notice=True))
         return _format_hook_output(dialect, msg=msg)
 

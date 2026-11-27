@@ -153,12 +153,12 @@ def _emit_wave0_telemetry(tool: str, *, mode: str, status: str, elapsed_s: float
 
 def _execute_wave0_read(
     *, eff_mode: str, task: str, context_items: list[tuple[Path, tuple[int, int] | None]], repo_root: Path | None,
-    emit_telemetry: bool = True,
+    emit_telemetry: bool = True, max_wire_chars: int | None = None,
 ) -> dict[str, Any]:
     t0, wave = time.perf_counter(), get_active_wave()
     if eff_mode == "slice":
         try:
-            sl_res = slice_files(context_items, repo_root=repo_root)
+            sl_res = slice_files(context_items, repo_root=repo_root, max_total_chars=max_wire_chars or 7400)
         except ValueError as exc:
             if "[FILE_TOO_LARGE]" in str(exc) or "[BINARY_FILE]" in str(exc):
                 return {"status": "handoff_to_cloud", "reason": str(exc), "wave": wave, "tier": "0-GPU"}
@@ -177,6 +177,7 @@ def _execute_wave0_read(
         return resp
 
     items_out, blocks_out, summaries, seen_files, total_raw, total_more, any_partial = [], [], [], [], 0, 0, False
+    per_ex = max(1800, (max_wire_chars or 7000) // len(context_items)) if (eff_mode == "extract" and (max_wire_chars or len(context_items) > 1)) else None
     for p, lslice in context_items:
         try:
             if eff_mode == "outline":
@@ -184,7 +185,7 @@ def _execute_wave0_read(
             elif eff_mode == "sieve":
                 res = sieve_log_text(p, repo_root=repo_root, query=task)
             else:
-                res = extract_from_file(p, repo_root=repo_root, task=task, line_slice=lslice)
+                res = extract_from_file(p, repo_root=repo_root, task=task, line_slice=lslice, max_chars=per_ex)
         except ValueError as exc:
             if "[FILE_TOO_LARGE]" in str(exc) or "[BINARY_FILE]" in str(exc):
                 return {"status": "handoff_to_cloud", "reason": str(exc), "wave": wave, "tier": "0-GPU"}
@@ -289,14 +290,16 @@ def _build_chunk_target_hint(task: str, chunk_text: str, file_labels: list[str])
 
 _LINE_NUM_PFX_RE = re.compile(r"^\s*\d+:\s?")
 _MULTI_PART_SPLIT_RE = re.compile(r"(?:^|\n|\s+)(?:\d+[.)]|[-*])\s+")
+_CONCEPT_CLAUSE_RE = re.compile(r"(?:;|\b(?:and|also)\s+(?=(?:explain|describe|how|why|whether|confirm)\b))", re.IGNORECASE)
 
 
 def _has_untargeted_subtask(task: str, exclude_files: set[str]) -> bool:
-    """Return True when a multi-part numbered/bulleted prompt has a conceptual part lacking recall terms."""
+    """Return True when a multi-part or compound conceptual prompt has a substantial part lacking recall terms."""
     parts = [seg.strip() for seg in _MULTI_PART_SPLIT_RE.split(task or "") if seg.strip()]
-    if len(parts) < 2:
-        return False
-    return any(len(seg) >= 8 and not _extract_recall_terms(seg, exclude_files=exclude_files) for seg in parts)
+    if len(parts) >= 2:
+        return any(len(seg) >= 8 and not _extract_recall_terms(seg, exclude_files=exclude_files) for seg in parts)
+    clauses = [seg.strip() for seg in _CONCEPT_CLAUSE_RE.split(task or "") if seg.strip()]
+    return len(clauses) >= 2 and any(len(seg) >= 36 and not _extract_recall_terms(seg, exclude_files=exclude_files) for seg in clauses[1:])
 
 
 def _prefilter_chunks_for_targets(
@@ -591,7 +594,7 @@ def _run_arch_c_chunks(
     pre_chunks: list[Any] | None = None, chunks_prefiltered: int = 0,
     mgr: Any = None, gate_wait_s: float = 15.0, has_targets: bool = True,
     eff_slots: int = 1, slot_cap: int | None = None, workers_hint: int | None = None,
-    diff_lines_all: list[str] | None = None, emit_telemetry: bool = True,
+    diff_lines_all: list[str] | None = None, emit_telemetry: bool = True, max_hunk_budget: int = 4800,
 ) -> dict[str, Any]:
     """Execute planned Arch-C chunks (per-chunk GPU slot; 2-slot parallel on Wave 3A M/L), verify grounding & build hunks."""
     if pre_chunks is not None:
@@ -773,7 +776,7 @@ def _run_arch_c_chunks(
     hunks = build_verbatim_hunks(
         vrf, source_paths=source_paths, repo_root=repo_root, raw_source_bytes=plan.raw_input_bytes,
         task=task, allowed_ranges=allowed_ranges or None, diff_blocks=diff_blocks or None,
-        min_budget=min_b, max_budget=4800,
+        min_budget=min(min_b, max_hunk_budget), max_budget=max_hunk_budget,
         chunks_failed=chunks_failed, chunks_skipped=0, all_parsed_json=all_parsed_json,
     )
     ver_c, flag_c = int(vrf["verified_count"]), int(vrf["flagged_count"])
@@ -791,7 +794,7 @@ def _run_arch_c_chunks(
     # D-3 (3D): Zero-cost (<2ms) AST outline_anchors ONLY when untargeted code Arch-C is partial or >=24KB (public-only when complete)!
     outline_anchors: list[str] = []
     if (
-        not has_targets and len(context_items) == 1
+        not has_targets and max_hunk_budget >= 4000 and len(context_items) == 1
         and context_items[0][0].suffix.lower() in _AST_OUTLINE_SUFFIXES
         and (hunks.get("coverage") != "complete" or plan.raw_input_bytes >= 24_576)
     ):
@@ -855,7 +858,7 @@ def _execute_wave1_arch_c_read(
     wave: str, api_url: str | None, routed_from: str | None, route_reason: str, async_job: bool = False,
     include_git_diff: bool = False, pre_prof: Any = None, max_gpu_slots: int | None = None,
     slot_cap: int | None = None, workers_hint: int | None = None, multi_slot_hint: bool = False,
-    emit_telemetry: bool = True, is_async_context: bool = False,
+    emit_telemetry: bool = True, is_async_context: bool = False, max_hunk_budget: int = 4800,
 ) -> dict[str, Any]:
     """Wave 1/2 1-file & Wave 3A multi-file/git-diff Architecture C Span-Locator Read."""
     t0 = time.perf_counter()
@@ -1039,7 +1042,7 @@ def _execute_wave1_arch_c_read(
         "pre_chunks": active_chunks, "chunks_prefiltered": chunks_prefiltered,
         "mgr": mgr, "gate_wait_s": gate_wait_s, "has_targets": has_targets,
         "eff_slots": eff_slots, "slot_cap": slot_cap, "workers_hint": workers_hint,
-        "diff_lines_all": (diff_lines_all or None), "emit_telemetry": emit_telemetry,
+        "diff_lines_all": (diff_lines_all or None), "emit_telemetry": emit_telemetry, "max_hunk_budget": max_hunk_budget,
     }
     if async_job:
         sub = mgr.submit_gpu_managed(
@@ -1131,10 +1134,11 @@ def _run_read_tasks_fanout(
         results: list[dict[str, Any] | None] = [None] * len(prepared)
         cpu_jobs = [p for p in prepared if p["eff_mode"] != "answer"]
         gpu_jobs = [p for p in prepared if p["eff_mode"] == "answer"]
+        per_wire = max(1800, 7000 // len(prepared)) if len(prepared) > 1 else None
 
         def _exec_cpu(item: dict[str, Any]) -> dict[str, Any]:
             try:
-                ck = _read_cache_key(wave, item["eff_mode"], item["task"], item["context_items"], item["repo_root"], backend_key="0-GPU")
+                ck = _read_cache_key(wave, f"{item['eff_mode']}:{per_wire or 0}", item["task"], item["context_items"], item["repo_root"], backend_key="0-GPU")
                 if (hit := _cache_get(ck)) is not None:
                     hit["cached"] = True
                     if isinstance(hit.get("metrics"), dict):
@@ -1142,7 +1146,7 @@ def _run_read_tasks_fanout(
                     return hit
                 r0 = _execute_wave0_read(
                     eff_mode=item["eff_mode"], task=item["task"], context_items=item["context_items"],
-                    repo_root=item["repo_root"], emit_telemetry=False,
+                    repo_root=item["repo_root"], emit_telemetry=False, max_wire_chars=per_wire,
                 )
                 if item["routed_from"]:
                     r0["routed_from"], r0["route_reason"] = item["routed_from"], item["route_reason"]
@@ -1163,6 +1167,7 @@ def _run_read_tasks_fanout(
                     async_job=False, include_git_diff=item["include_git_diff"], pre_prof=prof,
                     max_gpu_slots=per_task_chunk_slots, slot_cap=eff_slots, workers_hint=gpu_workers,
                     multi_slot_hint=(len(gpu_jobs) > 1), emit_telemetry=False, is_async_context=as_async,
+                    max_hunk_budget=per_wire or 4800,
                 )
             except Exception as exc:
                 return {"status": "error", "mode": "answer", "wave": wave, "tier": batch_tier, "error": str(exc)[:240]}
