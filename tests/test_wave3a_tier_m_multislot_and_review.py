@@ -1664,6 +1664,20 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
         self.assertEqual(rv_clean["gpu_review"]["reason"], "no_git_diff_changes")
         self.assertEqual(rv_doc["gpu_review"]["reason"], "non_code_diff:doc_only")
         self.assertEqual(slim_wire_dict(rv_clean)["cpu_checks"].get("passed"), "ast,json,secrets")
+        # BUG-A4: Explicit oversized (>320 KB) untracked code file fails closed handoff_to_cloud (1-file & mixed batch), while >320 KB .md still skips cleanly!
+        (p2_repo / "huge_new.py").write_text("X = 1\n" * 60_000, encoding="utf-8")
+        (p2_repo / "huge_doc.md").write_text("# doc\n" * 60_000, encoding="utf-8")
+        with mock.patch("apprentice.core.discover_backend", return_value=pm_c), mock.patch("apprentice.core.chat_completion") as m_ov:
+            rv_ov1 = run_review(repo=str(p2_repo), files=["huge_new.py"], focus="gpu")
+            rv_ov_mix = run_review(repo=str(p2_repo), files=["huge_new.py", "new_untracked.py"], focus="gpu")
+            rv_ov_doc = run_review(repo=str(p2_repo), files=["huge_doc.md"], focus="gpu")
+            m_ov.assert_not_called()
+        for rv_ov in (rv_ov1, rv_ov_mix):
+            self.assertEqual((rv_ov["status"], rv_ov["gpu_review"]["status"]), ("handoff_to_cloud", "handoff_to_cloud"))
+            self.assertEqual(rv_ov.get("oversized_files"), ["huge_new.py"])
+        self.assertTrue(rv_ov1["cpu_checks"]["ok"])
+        self.assertTrue(rv_ov_mix["cpu_checks"]["secret_hits"])
+        self.assertEqual((rv_ov_doc["status"], rv_ov_doc["gpu_review"]["reason"]), ("ok", "non_code_diff:doc_only"))
         # Non-git directory MUST NOT synthesize full-file GPU diff!
         nongit = self.root / "p2_nongit"
         nongit.mkdir()

@@ -25,7 +25,7 @@ from .read_pipeline import (
     build_bounded_outline_anchors,
 )
 from .review_critic import MAX_DIFF_CAPTURE_BYTES, MAX_REVIEW_GPU_FILES, REVIEW_CRITIC_MAX_OUTPUT_TOKENS, _ground_diff_removed_fallbacks, _pack_skipped_files, build_verbatim_diff_blocks, check_tier_diff_ceiling, run_gpu_1file_critic, run_gpu_multifile_critic
-from .safety import SafetyFirewallError, detect_text_encoding, env_float, has_untrusted_repo_validators, inspect_path_security, is_binary_file, resolve_context_items
+from .safety import SafetyFirewallError, detect_text_encoding, env_float, has_untrusted_repo_validators, inspect_path_security, resolve_context_items
 from .sprint import format_conversation_ledger, format_ledger_status_line, get_session_control, get_sprint_manager, record_telemetry_event, set_session_control, summarize_goal_metrics
 from .validators import classify_diff_risk, classify_path_diff_skip, compact_cpu_checks_diff, list_registered_validators, run_builtin_cpu_checks, run_test_distiller, run_user_validators, triage_diff_manifest
 
@@ -996,12 +996,12 @@ def _repo_validator_alerts(repo_root: Path) -> list[str]:
 
 def _append_explicit_untracked_diffs(
     repo_root: Path, target_paths: list[Path], diff_secs: list[tuple[str, list[str], int]], pre_skipped: list[dict[str, Any]],
-) -> None:
+) -> list[tuple[str, int]]:
     """Tightened P2: inside Git repos, synthesize pre-redacted '+' diff sections for explicitly named untracked code files."""
     if not (repo_root / ".git").exists():
-        return
+        return []
     untracked = {ln[3:].strip().strip('"') for ln in _git_porcelain_lines(repo_root) if ln.startswith("?? ")}
-    seen_rels, r_res = {s[0] for s in diff_secs}, repo_root.resolve(strict=False)
+    seen_rels, r_res, oversized = {s[0] for s in diff_secs}, repo_root.resolve(strict=False), []
     for p in target_paths:
         try:
             rel = p.resolve(strict=False).relative_to(r_res).as_posix()
@@ -1009,17 +1009,18 @@ def _append_explicit_untracked_diffs(
             continue
         if rel not in untracked or rel in seen_rels or not p.is_file():
             continue
-        if is_binary_file(p):
+        enc = detect_text_encoding(p)
+        if enc is None:
             pre_skipped.append({"file": rel, "reason": "non_code_diff:binary", "changed_lines": 0}); continue
         if (pskip := classify_path_diff_skip(rel)) is not None:
             pre_skipped.append({"file": rel, "reason": f"non_code_diff:{pskip}", "changed_lines": 0}); continue
-        enc = detect_text_encoding(p)
-        if enc is None or p.stat().st_size > MAX_DIFF_CAPTURE_BYTES:
-            continue
+        if (sz := p.stat().st_size) > MAX_DIFF_CAPTURE_BYTES:
+            oversized.append((rel, sz)); continue
         raw_lns = redact_secrets(p.read_text(encoding=enc, errors="replace")).splitlines()
         if raw_lns:
             sec = [f"=== FILE: {rel} ===", f"# @@ +1,{len(raw_lns)} @@", *(f"{i}: +{l}" for i, l in enumerate(raw_lns, 1))]
             diff_secs.append((rel, sec, len("\n".join(sec).encode("utf-8")))); seen_rels.add(rel)
+    return oversized
 
 
 def _triage_review_diff_sections(
@@ -1265,8 +1266,15 @@ def run_review(
             extra={"reason": "Git diff truncated; refusing partial diff review."},
         )
     diff_secs = format_diff_with_real_lines(diff_txt) if diff_txt.strip() else []
-    if explicit_files:
-        _append_explicit_untracked_diffs(repo_root, target_paths, diff_secs, pre_skipped)
+    oversized_untracked = _append_explicit_untracked_diffs(repo_root, target_paths, diff_secs, pre_skipped) if explicit_files else []
+    if oversized_untracked:
+        ov_lbl = ", ".join(f"{r} ({sz:,} B)" for r, sz in oversized_untracked)
+        msg = f"Untracked code file(s) exceeded {MAX_DIFF_CAPTURE_BYTES // 1024} KB capture limit: {ov_lbl}; inspect natively or narrow scope."
+        return _inline_return(
+            "handoff_to_cloud", tier="0-GPU",
+            gpu_review={"status": "handoff_to_cloud", "reason": msg, "findings": []},
+            extra={"reason": msg, "oversized_files": [r for r, _ in oversized_untracked]},
+        )
     if not diff_secs and not pre_skipped:
         resp_skip = _inline_return("ok", tier="0-GPU", gpu_review={"status": "skipped", "reason": "no_git_diff_changes", "findings": []})
         return {**mgr.register_instant_job("review", resp_skip), "wave": wave, "tier": "0-GPU", "focus": "gpu"} if async_job else resp_skip
