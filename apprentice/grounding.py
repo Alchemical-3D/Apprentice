@@ -471,13 +471,8 @@ def _extract_recall_terms(task: str, *, exclude_files: set[str]) -> list[str]:
         is_snake = "_" in tok and any(c.isalpha() for c in tok)
         is_camel = bool(re.search(r"[a-z][A-Z]|[A-Z]{2,}[a-z]", tok))
         is_tech_hyphen = (
-            "-" in tok
-            and not tok.startswith("-")
-            and (
-                any(c.isdigit() for c in tok)
-                or any(c.isupper() for c in tok[1:])
-                or (len(tok) >= 3 and tok[0].isupper() and tok[1] == "-")
-            )
+            "-" in tok and not tok.startswith("-")
+            and (any(c.isdigit() for c in tok) or any(c.isupper() for c in tok.split("-", 1)[1]) or (len(tok) >= 3 and tok[0].isupper() and tok[1] == "-"))
         )
         is_flag_or_tech_hyphen = (tok.startswith("--") and len(tok) >= 4) or is_tech_hyphen
         is_mixed_alnum = any(c.isalpha() for c in tok) and any(c.isdigit() for c in tok) and ("/" not in tok)
@@ -512,31 +507,34 @@ _NUM_LINE_PFX_RE = re.compile(r"^(\d+):", re.M)
 
 
 def _parent_header_line(rel: str, lines: list[str], s_ln: int) -> int | None:
-    """Return 1-based parent header line for mid-table Markdown rows or INI/TOML/cfg entries, else None."""
+    """Return 1-based parent header line for mid-table Markdown, INI/TOML/cfg, or Python def/class blocks."""
     if s_ln <= 1 or s_ln > len(lines):
         return None
-    suf = Path(rel).suffix.lower()
-    cur = lines[s_ln - 1]
+    suf, cur = Path(rel).suffix.lower(), lines[s_ln - 1]
     if suf in {".md", ".mdx"}:
         if "|" not in cur:
             return None
         top = s_ln - 1
         while top > 0 and "|" in lines[top - 1]:
             top -= 1
-        if top + 1 < len(lines) and _MD_TABLE_SEP_RE.match(lines[top + 1]) and (top + 1) < s_ln:
-            return top + 1
-        return None
+        return (top + 1) if (top + 1 < len(lines) and _MD_TABLE_SEP_RE.match(lines[top + 1]) and (top + 1) < s_ln) else None
     if suf in {".toml", ".ini", ".cfg", ".conf"}:
         s_cur = cur.strip()
         if not s_cur or s_cur.startswith(("#", ";")) or _INI_SEC_RE.match(s_cur):
             return None
         for k in range(s_ln - 2, -1, -1):
-            sk = lines[k].strip()
-            if not sk or sk.startswith(("#", ";")):
-                continue
-            if _INI_SEC_RE.match(sk):
+            if (sk := lines[k].strip()) and not sk.startswith(("#", ";")) and _INI_SEC_RE.match(sk):
                 return k + 1
         return None
+    if suf == ".py" and (cur_ind := len(cur) - len(cur.lstrip(" \t"))) > 0 and not re.match(r"^(?:async\s+)?(?:def|class)\s+[A-Za-z_]", cur.lstrip()):
+        for k in range(s_ln - 2, max(-1, s_ln - 142), -1):
+            if not (sk := lines[k].lstrip(" \t")) or sk.startswith("#"):
+                continue
+            if (k_ind := len(lines[k]) - len(sk)) < cur_ind:
+                if re.match(r"^(?:async\s+)?(?:def|class)\s+[A-Za-z_]", sk):
+                    return k + 1
+                if k_ind == 0:
+                    return None
     return None
 
 
@@ -697,14 +695,9 @@ def build_verbatim_hunks(
     task: str = "",
     virtual_sources: dict[str, list[str]] | None = None,
     allowed_ranges: dict[str, list[tuple[int, int]]] | None = None,
-    diff_blocks: list[dict[str, Any]] | None = None,
-    max_gap: int = 4,
-    max_ratio: float = 0.35,
-    min_budget: int = 1500,
-    max_budget: int = 6500,
-    chunks_failed: int = 0,
-    chunks_skipped: int = 0,
-    all_parsed_json: bool = True,
+    diff_blocks: list[dict[str, Any]] | None = None, max_gap: int = 4, max_ratio: float = 0.35,
+    min_budget: int = 1500, max_budget: int = 6500, chunks_failed: int = 0, chunks_skipped: int = 0,
+    all_parsed_json: bool = True, auto_splice_missed: bool = False,
 ) -> dict[str, Any]:
     """Merge verified spans, slice proportional disk-verbatim hunks, and enforce fail-closed coverage."""
     by_suffix, by_basename = _build_source_index(source_paths, repo_root, virtual_sources)
@@ -867,54 +860,59 @@ def build_verbatim_hunks(
     for df_rel, df_lns in diff_covered_by_file.items():
         covered_by_file.setdefault(df_rel, set()).update(df_lns)
 
+    missed_terms = audit_task_term_recall(task, blocks, indexed_files=indexed_files, allowed_ranges=allowed_ranges, extra_covered=diff_covered_by_file or None) if task and task.strip() else []
+    if auto_splice_missed and missed_terms:
+        spliced_any, splice_used, spliced_lns = False, 0, 0
+        splice_cap, max_tot_b = min(1400, max(350, int(eff_max * 0.25))), (eff_max + 600 if eff_max >= 4000 else eff_max)
+        for mt in missed_terms:
+            rel_m, lines_m = str(mt.get("file") or ""), indexed_files.get(str(mt.get("file") or ""))
+            if not lines_m:
+                continue
+            cov_m = covered_by_file.setdefault(rel_m, set())
+            for ltag in (mt.get("lines") or [])[:2]:
+                if spliced_lns >= 8 or not (isinstance(ltag, str) and ltag.startswith("L") and ltag[1:].isdigit()):
+                    continue
+                ln_no = int(ltag[1:])
+                if ln_no < 1 or ln_no > len(lines_m) or ln_no in cov_m:
+                    continue
+                hdr_m = _parent_header_line(rel_m, lines_m, ln_no)
+                s_txt = "\n".join(([f"{hdr_m}: {lines_m[hdr_m - 1]}"] if (hdr_m and hdr_m not in cov_m) else []) + [f"{ln_no}: {lines_m[ln_no - 1]}"])
+                sb = len(s_txt.encode("utf-8", errors="ignore"))
+                if splice_used + sb > splice_cap or used_bytes + sb > max_tot_b:
+                    continue
+                blocks.append({"file": rel_m, "start_line": ln_no, "end_line": ln_no, "lines": f"L{ln_no}-L{ln_no}", "labels": [f"auto-spliced: {mt.get('term', '')}"], "truncated": False, "text": s_txt})
+                cov_m.update({ln_no, hdr_m} if hdr_m else {ln_no})
+                splice_used += sb; used_bytes += sb; spliced_lns += 1; spliced_any = True
+        if spliced_any:
+            blocks.sort(key=lambda b: (file_order.get(b["file"], 9999), b["file"], int(b["start_line"])))
+            missed_terms = audit_task_term_recall(task, blocks, indexed_files=indexed_files, allowed_ranges=allowed_ranges, extra_covered=diff_covered_by_file or None)
+
     uncovered_flagged = 0
     for it in raw_items or []:
         if not isinstance(it, dict) or it.get("verified"):
             continue
-        f_rel = str(it.get("file") or "")
         try:
             fs, fe = int(it.get("start_line") or 0), int(it.get("end_line") or 0)
         except (TypeError, ValueError):
             fs, fe = 0, 0
-        cov_set = covered_by_file.get(f_rel)
-        if not cov_set or fs < 1 or fe < fs or not all(ln in cov_set for ln in range(fs, fe + 1)):
+        cov_s = covered_by_file.get(str(it.get("file") or ""))
+        if not cov_s or fs < 1 or fe < fs or not all(ln in cov_s for ln in range(fs, fe + 1)):
             uncovered_flagged += 1
 
-    missed_terms = audit_task_term_recall(
-        task, blocks, indexed_files=indexed_files, allowed_ranges=allowed_ranges,
-        extra_covered=diff_covered_by_file or None,
-    ) if task and task.strip() else []
-
-    partial_reasons: list[str] = []
-    if int(chunks_failed) > 0:
-        partial_reasons.append("chunks_failed")
-    if int(chunks_skipped) > 0:
-        partial_reasons.append("chunks_skipped")
-    if not all_parsed_json:
-        partial_reasons.append("unparsed_model_output")
-    if uncovered_flagged > 0:
-        partial_reasons.append("uncovered_flagged_items")
-    if trimmed_any:
-        partial_reasons.append("budget_trimmed")
-    if overflow_items:
-        partial_reasons.append("budget_overflow")
-    if unresolvable_span:
-        partial_reasons.append("unresolvable_span")
-    if missed_terms:
-        partial_reasons.append("missed_task_terms")
-
+    partial_reasons = [
+        lbl for cond, lbl in (
+            (int(chunks_failed) > 0, "chunks_failed"), (int(chunks_skipped) > 0, "chunks_skipped"),
+            (not all_parsed_json, "unparsed_model_output"), (uncovered_flagged > 0, "uncovered_flagged_items"),
+            (trimmed_any, "budget_trimmed"), (bool(overflow_items), "budget_overflow"),
+            (unresolvable_span, "unresolvable_span"), (bool(missed_terms), "missed_task_terms"),
+        ) if cond
+    ]
     return {
-        "provenance": "disk_verbatim",
-        "coverage": "partial" if partial_reasons else "complete",
-        "partial_reasons": partial_reasons,
-        "budget_bytes": budget,
-        "used_bytes": used_bytes,
-        "merged_span_count": len(merged_spans),
-        "blocks": blocks,
-        "items": overflow_items[:8],
+        "provenance": "disk_verbatim", "coverage": "partial" if partial_reasons else "complete",
+        "partial_reasons": partial_reasons, "budget_bytes": budget, "used_bytes": used_bytes,
+        "merged_span_count": len(merged_spans), "blocks": blocks, "items": overflow_items[:8],
         **({"overflow_more": len(overflow_items) - 8} if len(overflow_items) > 8 else {}),
-        "missed_task_terms": missed_terms,
-        "uncovered_flagged_count": uncovered_flagged,
+        "missed_task_terms": missed_terms, "uncovered_flagged_count": uncovered_flagged,
     }
 
 

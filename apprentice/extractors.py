@@ -8,7 +8,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from .grounding import redact_secrets
+from .grounding import _parent_header_line, redact_secrets
 from .safety import BINARY_EXTENSIONS, detect_text_encoding, env_int, is_binary_file, is_path_within
 
 MAX_FILE_READ_BYTES = env_int("APPRENTICE_MAX_FILE_BYTES", 4 * 1024 * 1024, minimum=65536)
@@ -439,17 +439,21 @@ def _extract_python(
             for idx, (kind, name, n_s, n_e) in enumerate(ordered):
                 _add_block(kind, name, n_s, n_e, body_cap=95 if kind != "class" else 30, char_cap=fair_caps[idx])
 
-    if not blocks and term_lows:
+    ident_unmatched = [t.lower() for t in terms if ("_" in t or bool(re.search(r"[a-z][A-Z]", t))) and t.lower() not in {b["name"].split(".")[-1].lower() for b in blocks} and not any(t.lower() in b["name"].lower() for b in blocks)]
+    body_q = term_lows if not blocks else (ident_unmatched if used_chars < max_chars - 900 else [])
+    if body_q:
         scored = []
         for entry in nodes:
-            if entry[0] == "method":
+            if entry[0] == "method" or (entry[2], entry[3]) in seen_spans:
                 continue
             body_l = "\n".join(lines[entry[2] - 1 : entry[3]]).lower()
-            uniq = sum(1 for t in term_lows if len(t) >= 3 and t in body_l)
+            uniq = sum(1 for t in body_q if len(t) >= 3 and t in body_l)
             if uniq > 0:
-                scored.append((uniq, sum(body_l.count(t) for t in term_lows if len(t) >= 3), entry))
-        for _u, _h, (kind, name, n_s, n_e) in sorted(scored, key=lambda r: (r[0], r[1]), reverse=True)[:6]:
-            _add_block(kind, name, n_s, n_e, body_cap=30)
+                scored.append((uniq, sum(body_l.count(t) for t in body_q if len(t) >= 3), entry))
+        b_lim, b_cap = (6, 30) if not blocks else (3, 90)
+        for _u, _h, (kind, name, n_s, n_e) in sorted(scored, key=lambda r: (r[0], r[1]), reverse=True)[:b_lim]:
+            seen_spans.add((n_s, n_e))
+            _add_block(kind, name, n_s, n_e, body_cap=b_cap)
 
     if term_lows:
         emitted_low = "\n".join(b["text"] for b in blocks).lower()
@@ -819,6 +823,9 @@ def slice_files(
             else:
                 sl, el, partial = 1, min(tot, unsliced_cap_lines), tot > unsliced_cap_lines
             sel = [f"{idx}: {redact_secrets(all_lines[idx - 1])}" for idx in range(sl, el + 1)] if tot > 0 and el >= sl else []
+            if lslice is not None and p.suffix.lower() == ".py" and sl > 1 and sel:
+                if (hdr_ln := _parent_header_line(rel, all_lines, sl)) and hdr_ln < sl:
+                    sel.insert(0, f"{hdr_ln}: {redact_secrets(all_lines[hdr_ln - 1])}")
             e_eff, raw_b = el, st_size
         total_raw += raw_b
         txt = "\n".join(sel)

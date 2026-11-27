@@ -1582,16 +1582,62 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
             self.assertIn("Never double-call one file", rules_j)
             self.assertIn("draft.validation.smoke", rules_j)
 
-        # 3) Compound symbol + substantial conceptual clause skips micro-prefilter drop while keeping short back-refs targeted
+        # 3) Compound symbol + substantial conceptual/broad-scope clause skips micro-prefilter drop while keeping short back-refs targeted
         from apprentice.core import _has_untargeted_subtask
+        from apprentice.extractors import extract_from_file, slice_files
         self.assertTrue(_has_untargeted_subtask(
             "inspect calibrate_profile and get_effective_slots in backends.py and explain with exact line numbers how concurrent timeout slot-stepdown works and how slots recover",
+            {"backends.py"},
+        ))
+        self.assertTrue(_has_untargeted_subtask(
+            "Inspect calibrate_profile, get_effective_slots, and every related constant or helper function in backends.py involved in slot recovery.",
             {"backends.py"},
         ))
         self.assertFalse(_has_untargeted_subtask(
             "Locate ensure_directory_fresh and enforce_kernel_seal in homunculus_paths.py and explain what each does",
             {"homunculus_paths.py"},
         ))
+        self.assertFalse(_has_untargeted_subtask(
+            "Find all timeout constants in big_300kb.py",
+            {"big_300kb.py"},
+        ))
+
+        # 4) Unmatched snake_case identifier body fallback in extract_from_file + enclosing def header in slice_files!
+        mod_f = self.root / "slot_mod.py"
+        mod_f.write_text(
+            "def record_timeout(p):\n    return _update_locked(p)\n\n"
+            "def _update_locked(p):\n" + ("    x = 1\n" * 40) + "    p.fast_streak += 1\n    p.slot_stepdown_at = 0.0\n    return p\n",
+            encoding="utf-8",
+        )
+        ex_body = extract_from_file(mod_f, repo_root=self.root, task="record_timeout fast_streak slot_stepdown_at")
+        self.assertTrue(any(b["name"] == "_update_locked" and "fast_streak" in b["text"] for b in ex_body["blocks"]))
+        sl_mid = slice_files([(mod_f, (42, 46))], repo_root=self.root)
+        self.assertIn("4: def _update_locked(p):", sl_mid["slices"][0]["text"])
+
+        # 5) Explicit-files focus='tests:...' with include_git_diff=True includes changed diff preview in 1 call!
+        tr_repo = self.root / "focus_diff_repo"
+        tr_repo.mkdir()
+        _git(tr_repo, "init")
+        (tr_repo / "app.py").write_text("VAL = 1\n", encoding="utf-8")
+        (tr_repo / "test_app.py").write_text("import unittest\nfrom app import VAL\nclass T(unittest.TestCase):\n    def test_v(self): self.assertEqual(VAL, 2)\n", encoding="utf-8")
+        _git(tr_repo, "add", "-A"); _git(tr_repo, "commit", "-m", "init")
+        (tr_repo / "app.py").write_text("VAL = 2\n", encoding="utf-8")
+        rv_exp = run_review(repo=str(tr_repo), files=["app.py"], include_git_diff=True, focus="tests:test_app.py")
+        self.assertTrue(rv_exp["all_passed"])
+        self.assertIn("sections", rv_exp["cpu_checks"]["git_diff"])
+
+        # 6) 2-file untargeted conceptual read (>8K tok, has_targets=False) splits cleanly onto 2 per-file slots (OV03 recall!)
+        from apprentice.core import _micro_prefilter_and_repack
+        from apprentice.planner import build_execution_plan
+        fa_c, fb_c = self.root / "mod_a.py", self.root / "mod_b.py"
+        fa_c.write_text("".join(f"def func_a_{i}(x: int) -> int:\n    return x + {i}\n" for i in range(180)), encoding="utf-8")
+        fb_c.write_text("".join(f"def func_b_{i}(x: int) -> int:\n    return x * {i}\n" for i in range(180)), encoding="utf-8")
+        pm_c = _prof(tier="M", ctx=49152, max_slots=2)
+        ctx_c = [(fa_c, None), (fb_c, None)]
+        plan_c = build_execution_plan(pm_c, prompt="how does this stop slow CPU-offloaded models from running critiques?", context_items=ctx_c, repo_root=self.root, multi_slot=True)
+        self.assertEqual(len(plan_c.chunks), 1)
+        ch_c, pf_c = _micro_prefilter_and_repack(prof=pm_c, plan=plan_c, task="how does this stop slow CPU-offloaded models from running critiques?", context_items=ctx_c, repo_root=self.root, exclude_names=["mod_a.py", "mod_b.py"], has_targets=False)
+        self.assertEqual((len(ch_c), pf_c), (2, 0))
 
 
 if __name__ == "__main__":

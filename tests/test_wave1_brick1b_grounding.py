@@ -208,12 +208,22 @@ class TestWave1Brick1BGrounding(unittest.TestCase):
         self.assertEqual(hunks_sliced["missed_task_terms"], [])
         self.assertEqual(hunks_sliced["coverage"], "complete")
 
-        # 6) Common prose hyphenated phrases ('multi-file', 'fail-closed') never false-alarm
-        indexed = {"safety.py": ["multi-file fail-closed check", "return True"]}
+        # 6) Common prose hyphenated phrases ('multi-file', 'fail-closed', 'CPU-offloaded') never false-alarm
+        indexed = {"safety.py": ["multi-file fail-closed CPU-offloaded check", "return True"]}
         self.assertEqual(
-            audit_task_term_recall("Run multi-file fail-closed audit on 8K context in v5", [], indexed_files=indexed),
+            audit_task_term_recall("Run multi-file fail-closed CPU-offloaded audit on 8K context in v5", [], indexed_files=indexed),
             [],
         )
+
+        # 7) Self-healing auto_splice_missed=True splices verbatim missed anchors (with parent def/table header!) -> coverage=complete
+        h_spliced = build_verbatim_hunks(
+            ver, source_paths=[fp], repo_root=self.root,
+            task="List every blocked secret pattern enforced by safety.py, including exact constants and .env handling.",
+            auto_splice_missed=True,
+        )
+        self.assertEqual(h_spliced["missed_task_terms"], [])
+        self.assertEqual(h_spliced["coverage"], "complete")
+        self.assertTrue(any("return name == '.env'" in b["text"] and "def check_env" in b["text"] for b in h_spliced["blocks"]))
 
         # 7) RC-1A: Sentence-start Title-Case English hyphens never false-alarm while technical hyphens survive
         from apprentice.grounding import _extract_recall_terms

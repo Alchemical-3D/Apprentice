@@ -13,38 +13,15 @@ from pathlib import Path
 from typing import Any
 
 from .backends import calibrate_profile, chat_completion, discover_backend, get_effective_slots, record_profile_timeout, run_lifecycle_action, validate_lifecycle_request
-from .capabilities import (
-    CAPABILITY_MATRIX, MIN_READ_FLOOR_BYTES, TIER_PROFILES, active_runtime_actions,
-    build_arch_c_system, build_inline_contract, check_allowed, get_active_wave, get_tier_profile,
-    get_tier_strategy, is_wave_enabled,
-)
+from .capabilities import CAPABILITY_MATRIX, MIN_READ_FLOOR_BYTES, TIER_PROFILES, active_runtime_actions, build_arch_c_system, build_inline_contract, check_allowed, get_active_wave, get_tier_profile, get_tier_strategy, is_wave_enabled
 from .draft_engine import execute_bounded_draft, prepare_draft_request, validate_draft_inputs
 from .extractors import LOG_EXTENSIONS, MAX_FILE_READ_BYTES, _MARKER_QUERY_RE, build_code_outline, extract_from_file, scan_markers, sieve_log_text, slice_files
-from .grounding import (
-    _RECALL_CALLSITE_RE, _extract_recall_terms, _is_definition_line, _term_pattern,
-    build_verbatim_hunks, parse_structured_response, redact_secrets, slim_wire_dict, verify_grounded_items,
-)
-from .planner import (
-    ContextChunk, _pack_section_chunks, _section_fit_bpt, build_execution_plan, capture_git_diff,
-    compute_effective_chunk_cap, discover_changed_files, discover_diff_manifest, estimate_tokens,
-    format_diff_with_real_lines, format_line_numbered_block, stable_fit_bpt,
-)
-from .review_critic import (
-    MAX_DIFF_CAPTURE_BYTES, MAX_REVIEW_GPU_FILES, REVIEW_CRITIC_MAX_OUTPUT_TOKENS, REVIEW_HUNK_PROXIMITY_LINES,
-    TIER_S_REVIEW_MAX_CHANGED_LINES, TIER_S_REVIEW_MAX_DIFF_BYTES, _ground_diff_removed_fallbacks,
-    _pack_skipped_files, build_verbatim_diff_blocks, check_tier_diff_ceiling,
-    filter_hunk_proximity as _filter_hunk_proximity, run_gpu_1file_critic, run_gpu_multifile_critic,
-)
+from .grounding import _RECALL_CALLSITE_RE, _extract_recall_terms, _is_definition_line, _term_pattern, build_verbatim_hunks, parse_structured_response, redact_secrets, slim_wire_dict, verify_grounded_items
+from .planner import ContextChunk, _pack_section_chunks, _section_fit_bpt, build_execution_plan, capture_git_diff, compute_effective_chunk_cap, discover_changed_files, discover_diff_manifest, estimate_tokens, format_diff_with_real_lines, format_line_numbered_block, stable_fit_bpt
+from .review_critic import MAX_DIFF_CAPTURE_BYTES, MAX_REVIEW_GPU_FILES, REVIEW_CRITIC_MAX_OUTPUT_TOKENS, REVIEW_HUNK_PROXIMITY_LINES, TIER_S_REVIEW_MAX_CHANGED_LINES, TIER_S_REVIEW_MAX_DIFF_BYTES, _ground_diff_removed_fallbacks, _pack_skipped_files, build_verbatim_diff_blocks, check_tier_diff_ceiling, filter_hunk_proximity as _filter_hunk_proximity, run_gpu_1file_critic, run_gpu_multifile_critic
 from .safety import SafetyFirewallError, detect_text_encoding, env_float, has_untrusted_repo_validators, inspect_path_security, resolve_context_items
-from .sprint import (
-    format_conversation_ledger, format_ledger_status_line, get_session_control, get_sprint_manager,
-    record_telemetry_event, set_session_control, summarize_goal_metrics,
-)
-from .validators import (
-    classify_diff_risk, classify_path_diff_skip, compact_cpu_checks_diff,
-    list_registered_validators, run_builtin_cpu_checks, run_test_distiller, run_user_validators,
-    triage_diff_manifest,
-)
+from .sprint import format_conversation_ledger, format_ledger_status_line, get_session_control, get_sprint_manager, record_telemetry_event, set_session_control, summarize_goal_metrics
+from .validators import classify_diff_risk, classify_path_diff_skip, compact_cpu_checks_diff, list_registered_validators, run_builtin_cpu_checks, run_test_distiller, run_user_validators, triage_diff_manifest
 
 SYNC_TURN_BUDGET_S = env_float("APPRENTICE_SYNC_BUDGET_S", 65.0, minimum=15.0)
 ASYNC_JOB_BUDGET_S = env_float("APPRENTICE_ASYNC_BUDGET_S", 180.0, minimum=30.0)
@@ -291,14 +268,18 @@ def _build_chunk_target_hint(task: str, chunk_text: str, file_labels: list[str])
 _LINE_NUM_PFX_RE = re.compile(r"^\s*\d+:\s?")
 _MULTI_PART_SPLIT_RE = re.compile(r"(?:^|\n|\s+)(?:\d+[.)]|[-*])\s+")
 _CONCEPT_CLAUSE_RE = re.compile(r"(?:;|\b(?:and|also)\s+(?=(?:explain|describe|how|why|whether|confirm)\b))", re.IGNORECASE)
+_BROAD_SCOPE_RE = re.compile(r"\b(?:(?:every|all)\s+(?:related|other|associated)|related\s+(?:constants?|helpers?|functions?|methods?|paths?|logic)|involved\s+in)\b", re.IGNORECASE)
 
 
 def _has_untargeted_subtask(task: str, exclude_files: set[str]) -> bool:
-    """Return True when a multi-part or compound conceptual prompt has a substantial part lacking recall terms."""
-    parts = [seg.strip() for seg in _MULTI_PART_SPLIT_RE.split(task or "") if seg.strip()]
+    """Return True when a multi-part, broad-scope, or compound conceptual prompt has a substantial part lacking recall terms."""
+    t = task or ""
+    if _BROAD_SCOPE_RE.search(t):
+        return True
+    parts = [seg.strip() for seg in _MULTI_PART_SPLIT_RE.split(t) if seg.strip()]
     if len(parts) >= 2:
         return any(len(seg) >= 8 and not _extract_recall_terms(seg, exclude_files=exclude_files) for seg in parts)
-    clauses = [seg.strip() for seg in _CONCEPT_CLAUSE_RE.split(task or "") if seg.strip()]
+    clauses = [seg.strip() for seg in _CONCEPT_CLAUSE_RE.split(t) if seg.strip()]
     return len(clauses) >= 2 and any(len(seg) >= 36 and not _extract_recall_terms(seg, exclude_files=exclude_files) for seg in clauses[1:])
 
 
@@ -476,6 +457,26 @@ def _micro_prefilter_and_repack(
             if repacked and sum(c.est_tokens for c in repacked) < int(plan.est_input_tokens * 0.75):
                 return repacked, max(1, len(plan.chunks))
 
+    def _try_split_clean_files() -> list[ContextChunk] | None:
+        eff_sl, spec = get_effective_slots(prof, deep=False), get_tier_profile(prof.tier)
+        if not (len(plan.chunks) == 1 and not include_git_diff and 2 <= len(context_items) <= max(2, min(eff_sl, spec.max_slots or 1)) and plan.est_input_tokens > 8000 and all(sl is None for _, sl in context_items)):
+            return None
+        p_tok, f_bpt = estimate_tokens(task), stable_fit_bpt(prof)
+        p_b = max(1024, plan.single_shot_input_budget - p_tok - 128)
+        r_cap = max(2048, min(spec.repack_chunk_tokens or p_b, p_b))
+        out_c: list[ContextChunk] = []
+        try:
+            for p, _ in context_items:
+                lbl, lns, rb = format_line_numbered_block(p, repo_root=repo_root)
+                s_txt = "\n".join(lns)
+                s_tok = p_tok + max(1, math.ceil(len(s_txt.encode("utf-8", errors="ignore")) / _section_fit_bpt(f_bpt, lns[1:])))
+                if s_tok > r_cap:
+                    return None
+                out_c.append(ContextChunk(len(out_c) + 1, len(context_items), s_txt, s_tok, rb, [f"{lbl}#L1-L{max(1, len(lns) - 1)}"]))
+        except ValueError:
+            return None
+        return out_c
+
     if (
         has_targets and not _has_untargeted_subtask(task, excl_set)
         and plan.est_input_tokens > 4500 and all(sl is None for _, sl in context_items)
@@ -487,15 +488,11 @@ def _micro_prefilter_and_repack(
         fit_bpt = stable_fit_bpt(prof)
         micro: list[ContextChunk] = []
         file_meta: dict[str, tuple[str, float]] = {}
-        clean_file_chunks: list[ContextChunk] = []
         try:
             for p, _ in context_items:
                 label, lines, rb = format_line_numbered_block(p, repo_root=repo_root)
                 sec_bpt = _section_fit_bpt(fit_bpt, lines[1:])
                 file_meta[label] = (p.suffix.lower(), sec_bpt)
-                sec_txt = "\n".join(lines)
-                sec_tok = prompt_tok + max(1, math.ceil(len(sec_txt.encode("utf-8", errors="ignore")) / sec_bpt))
-                clean_file_chunks.append(ContextChunk(0, 0, sec_txt, sec_tok, rb, [f"{label}#L1-L{max(1, len(lines) - 1)}"]))
                 micro.extend(
                     _pack_section_chunks(
                         label, lines[0], lines[1:], suffix=p.suffix.lower(), is_diff=False,
@@ -527,20 +524,7 @@ def _micro_prefilter_and_repack(
         if len(micro) >= 2:
             kept, pf = _prefilter_chunks_for_targets(micro, task, exclude_names, min_chunks=2)
             if pf == 0:
-                eff_sl = get_effective_slots(prof, deep=False)
-                spec = get_tier_profile(prof.tier)
-                repack_cap = max(2048, min(spec.repack_chunk_tokens or payload_b, payload_b))
-                if (
-                    len(plan.chunks) == 1
-                    and not include_git_diff
-                    and 2 <= len(clean_file_chunks) <= max(2, min(eff_sl, spec.max_slots or 1))
-                    and plan.est_input_tokens > 8000
-                    and all(c.est_tokens <= repack_cap for c in clean_file_chunks)
-                ):
-                    for ci, c in enumerate(clean_file_chunks, start=1):
-                        c.chunk_index, c.total_chunks = ci, len(clean_file_chunks)
-                    return clean_file_chunks, 0
-                return list(plan.chunks), 0
+                return (_try_split_clean_files() or list(plan.chunks)), 0
             if pf > 0 and kept:
                 kept_ids = {id(c) for c in kept}
                 by_file_kept: dict[str, list[int]] = {}
@@ -584,6 +568,8 @@ def _micro_prefilter_and_repack(
             repack_cap = max(2048, min(spec.repack_chunk_tokens or payload_b, payload_b))
             repacked = _repack_kept_chunks(kept, cap_tok=repack_cap, prompt_tok=prompt_tok)
             return repacked, pf
+    if (split_c := _try_split_clean_files()) is not None:
+        return split_c, 0
     return _prefilter_chunks_for_targets(list(plan.chunks), task, exclude_names, min_chunks=2)
 
 
@@ -776,8 +762,9 @@ def _run_arch_c_chunks(
     hunks = build_verbatim_hunks(
         vrf, source_paths=source_paths, repo_root=repo_root, raw_source_bytes=plan.raw_input_bytes,
         task=task, allowed_ranges=allowed_ranges or None, diff_blocks=diff_blocks or None,
+        max_ratio=(0.55 if plan.raw_input_bytes <= 16384 else 0.35),
         min_budget=min(min_b, max_hunk_budget), max_budget=max_hunk_budget,
-        chunks_failed=chunks_failed, chunks_skipped=0, all_parsed_json=all_parsed_json,
+        chunks_failed=chunks_failed, chunks_skipped=0, all_parsed_json=all_parsed_json, auto_splice_missed=True,
     )
     ver_c, flag_c = int(vrf["verified_count"]), int(vrf["flagged_count"])
     is_partial_fault = (chunks_failed > 0) or (not all_parsed_json) or (flag_c > 0 and ver_c == 0)
@@ -1398,7 +1385,8 @@ def run_review(
         alerts = _repo_validator_alerts(repo_root)
         is_focused_run = f_low in {"tests", "validators"} or f_low.startswith(("tests:", "validators:"))
         cpu_checks = run_builtin_cpu_checks(
-            repo_root, target_paths, include_git_diff=include_git_diff, include_diff_preview=not is_focused_run,
+            repo_root, target_paths, include_git_diff=include_git_diff,
+            include_diff_preview=(not is_focused_run or (explicit_files and include_git_diff)),
             scope_diff_to_targets=explicit_files,
         )
         tests_res = run_test_distiller(repo_root, focus=f_clean) if (f_low == "tests" or f_low.startswith("tests:")) else None

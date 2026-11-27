@@ -372,7 +372,7 @@ def build_inline_contract(wave: int | str | None = None, tier: str = "0-GPU", *,
         rv_sig = f"args=(repo,files,include_git_diff,focus={rv_focus},async_job)"
         tier_rule = get_tier_strategy(norm).build_contract_rule(wave=cur)
         rules = [
-            "Call contract.tools directly with repo=<abs_path> (skip SKILL.md/.json/ls/stat). Keep known <4KB native; use mode='auto' for >=4KB/unknown.",
+            "Call contract.tools directly with repo=<abs_path> (skip SKILL.md/.json/ls/stat). Keep task/prompt <=25w; known <4KB native, >=4KB/unknown mode='auto'.",
             tier_rule,
             "Never double-call one file (no outline/extract+auto pairs) or chase omitted tails once answered. Trust returned blocks & passing draft.validation.smoke without re-running/re-reading; async_job=True only when overlapping.",
         ] if has_w3a else [
