@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .backends import ModelProfile, atomic_write_json, discover_backend, get_effective_slots, resolve_cache_dir
-from .capabilities import build_tier_routing_hint, get_active_wave, get_tier_profile, is_wave_enabled
+from .capabilities import build_tier_routing_hint, check_allowed, get_active_wave, get_tier_profile, is_wave_enabled
 from .planner import compute_context_budgets, compute_effective_chunk_cap
 from .safety import load_apprentice_config, strip_dot_slash
 from .sprint import format_conversation_ledger, get_session_control, read_live_active_jobs, summarize_goal_metrics
@@ -415,8 +415,11 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
 
     mapped_files = set(prev.get("mapped_files") or []) | set(delta["mapped_files"])
     new_wide = sum(1 for fp in delta["wide_read_paths"] if not any(fp.replace("\\", "/") == m or fp.replace("\\", "/").endswith("/" + m.lstrip("/")) for m in mapped_files))
+    eff_tier = prof.tier if (prof is not None and prof.state == "ONLINE_READY") else "0-GPU"
+    eff_vram = prof.vram_regime if prof is not None else "full_vram"
+    can_draft = check_allowed("draft.bounded", tier=eff_tier, wave=wave, vram_regime=eff_vram)[0]
     missed_reads = 0 if delta["apprentice_used"] else int(prev.get("missed_reads") or 0) + new_wide
-    missed_drafts = 0 if (delta["apprentice_used"] or not is_wave_enabled("3B", wave=wave)) else int(prev.get("missed_drafts") or 0) + delta["scratch_drafts"]
+    missed_drafts = 0 if (delta["apprentice_used"] or not can_draft) else int(prev.get("missed_drafts") or 0) + delta["scratch_drafts"]
     ignored_nudges = 0 if delta["apprentice_used"] else int(prev.get("ignored_nudges") or 0)
     code_files = (set() if (delta["review_used"] or delta["committed"] or not is_wave_enabled("3A", wave=wave)) else set(prev.get("unreviewed_code_files") or [])) | (set(delta["code_edits"]) if is_wave_enabled("3A", wave=wave) else set())
 
@@ -440,7 +443,7 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
     gpu_busy = any(j.get("status") in {"queued", "running"} for j in all_live_jobs) or bool(sess.get("recent_failure"))
     cooldown_inv = 20 * (2 ** min(ignored_nudges, 2))
     second_eyes_due = is_wave_enabled("3A", wave=wave) and not degraded and prof is not None and get_tier_profile(prof.tier).allow_second_eyes_nudge and (len(code_files) >= 2 or (delta["precommit_seen"] and len(code_files) >= 1))
-    draft_due = is_wave_enabled("3B", wave=wave) and missed_drafts >= 2
+    draft_due = can_draft and missed_drafts >= 2
     nudge_due = state_ready and not gpu_busy and not degraded and ((inv_nudge >= cooldown_inv and (missed_reads >= 3 or draft_due or second_eyes_due)) or (delta["precommit_seen"] and second_eyes_due))
 
     out_msg: str | None = None
@@ -468,7 +471,7 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
             else:
                 r_hint = "offload via Wave 0 `apprentice_read(mode='outline'|'extract'|'sieve')`" if wave == "0" else "offload via `apprentice_read`"
                 hints = ([r_hint] if missed_reads >= 3 else []) + (["offload bounded drafts via `apprentice_draft`"] if draft_due else [])
-                kind_lbl = "reads/drafts" if draft_due else "reads"
+                kind_lbl = "reads/drafts" if (missed_reads >= 3 and draft_due) else ("drafts" if draft_due else "reads")
                 out_msg = f"[APPRENTICE NUDGE] Wide native {kind_lbl} detected: {' and '.join(hints)}."
                 missed_reads = missed_drafts = 0
             ignored_nudges += 1; inv_nudge = 0

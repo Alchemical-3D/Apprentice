@@ -389,7 +389,7 @@ def build_inline_contract(wave: int | str | None = None, tier: str = "0-GPU", *,
             ]
         )
     tools_map: dict[str, str] = {"apprentice_read": rd_sig}
-    if has_w3b and spec.draft_max_out > 0:
+    if check_allowed("draft.bounded", tier=norm, wave=cur)[0]:
         tools_map["apprentice_draft"] = "args=(target_file,prompt,context_files,repo,smoke_cmd,async_job,apply_on_ok); reads context_files internally; bounded <=80L brand-new files"
     tools_map["apprentice_review"] = rv_sig
     tools_map["apprentice_runtime"] = f"action={'|'.join(active_runtime_actions(cur))}"

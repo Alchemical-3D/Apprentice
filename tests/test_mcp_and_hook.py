@@ -465,6 +465,100 @@ class TestMcpAndHook(unittest.TestCase):
             cli_mod.main(["read", "--file", str(mid_py)])
             self.assertEqual(m_rd.call_args.kwargs["mode"], "auto")
 
+    def test_draft_nudge_tier_capability_gate_and_hotswap_isolation(self) -> None:
+        import dataclasses
+        import apprentice.capabilities as caps
+        import apprentice.hook as hook_mod
+        import apprentice.tiers as tiers_mod
+
+        def _mk_prof(tier: str = "M", state: str = "ONLINE_READY", vram: str = "full_vram") -> ModelProfile:
+            return ModelProfile(
+                backend="lmstudio", api_url="http://127.0.0.1:1234/v1", state=state,
+                model_id=f"mock-{tier}", context_length=(8192 if tier == "S" else 49152),
+                tier=tier, is_thinking_model=True, pp_tok_s=2000.0, tg_tok_s=60.0,
+                max_slots=(1 if tier == "S" else 2), allow_deep=(tier == "L"),
+                effective_slots=(1 if tier == "S" else 2), vram_regime=vram,
+            )
+
+        def _msg(res: dict) -> str:
+            steps = res.get("injectSteps") or []
+            return steps[0]["systemMessage"]["systemMessage"] if steps else ""
+
+        big_code = "def fn(x):\n    return x + 1\n" * 45
+        big_f = Path(self._tmp.name) / "big_read.py"
+        big_f.write_text("x = 1\n" * 1200, encoding="utf-8")
+        draft_calls = [
+            {"name": "write_file", "args": {"Path": f"{self._tmp.name}/scratch/a.py", "Content": big_code}},
+            {"name": "write_file", "args": {"Path": f"{self._tmp.name}/tests/test_b.py", "Content": big_code}},
+        ]
+        read_calls = [{"name": "read_file", "args": {"Path": str(big_f), "StartLine": 1, "EndLine": 200}}] * 3
+
+        def _start(cid: str, prof: ModelProfile) -> Path:
+            tr = Path(self._tmp.name) / f"{cid}.jsonl"
+            tr.write_text(json.dumps({"step_index": 0, "type": "USER_INPUT"}) + "\n", encoding="utf-8")
+            self._engage_conv_via_transcript(cid, tr, f"SES-{cid[:8]}")
+            with mock.patch("apprentice.hook.discover_backend", return_value=prof):
+                evaluate_hook_event({"hookEventName": "SessionStart", "conversationId": cid}, now_override=1000.0)
+                evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": cid, "initialNumSteps": 1, "transcriptPath": str(tr)}, now_override=1001.0)
+            return tr
+
+        def _turn(cid: str, tr: Path, step: int, prof: ModelProfile, calls: list[dict] | None = None, now: float = 1010.0) -> tuple[str, dict]:
+            if calls:
+                with tr.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps({"step_index": step - 1, "type": "PLANNER_RESPONSE", "tool_calls": calls}) + "\n")
+            with mock.patch("apprentice.hook.discover_backend", return_value=prof):
+                r = evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": cid, "initialNumSteps": step, "transcriptPath": str(tr)}, now_override=now)
+            return _msg(r), hook_mod._load_state(cid)
+
+        # 1) Tier S: 2 drafts silent & counter reset; reads+drafts emits read-only nudge (zero apprentice_draft)
+        tr_s = _start("bga1s001", _mk_prof("S"))
+        m_s, st_s = _turn("bga1s001", tr_s, 3, _mk_prof("S"), draft_calls)
+        self.assertEqual(m_s, "")
+        self.assertEqual(st_s["missed_drafts"], 0)
+        self.assertEqual(st_s["ignored_nudges"], 0)
+        tr_sr = _start("bga1s002", _mk_prof("S"))
+        m_sr, _ = _turn("bga1s002", tr_sr, 3, _mk_prof("S"), read_calls + draft_calls)
+        self.assertIn("Wide native reads detected:", m_sr)
+        self.assertNotIn("apprentice_draft", m_sr)
+
+        # 2) Tier M: draft-only nudge says 'Wide native drafts detected' (not 'reads/drafts'); combined says 'reads/drafts'
+        tr_m = _start("bga1m001", _mk_prof("M"))
+        m_m, _ = _turn("bga1m001", tr_m, 3, _mk_prof("M"), draft_calls)
+        self.assertEqual(m_m, "[APPRENTICE NUDGE] Wide native drafts detected: offload bounded drafts via `apprentice_draft`.")
+        tr_mb = _start("bga1m002", _mk_prof("M"))
+        m_mb, _ = _turn("bga1m002", tr_mb, 3, _mk_prof("M"), read_calls + draft_calls)
+        self.assertIn("Wide native reads/drafts detected:", m_mb)
+        self.assertIn("apprentice_read", m_mb)
+        self.assertIn("apprentice_draft", m_mb)
+
+        # 3) Hot-swap Tier S -> Tier M & degraded -> full_vram leak 0 stale missed_drafts; OFFLINE -> M preserves Second-Eyes
+        _turn("bga1s001", tr_s, 4, _mk_prof("M"), now=1015.0)
+        m_hs, st_hs = _turn("bga1s001", tr_s, 6, _mk_prof("M"), draft_calls[:1], now=1020.0)
+        self.assertEqual(m_hs, "")
+        self.assertEqual(st_hs["missed_drafts"], 1)
+
+        tr_off = _start("bga1o001", _mk_prof("S", state="OFFLINE"))
+        _, st_off = _turn("bga1o001", tr_off, 3, _mk_prof("S", state="OFFLINE"), draft_calls + [
+            {"name": "edit_file", "args": {"Path": "/repo/apprentice/a.py"}},
+            {"name": "edit_file", "args": {"Path": "/repo/apprentice/b.py"}},
+        ])
+        self.assertEqual(st_off["missed_drafts"], 0)
+        _turn("bga1o001", tr_off, 4, _mk_prof("M"), now=1015.0)
+        m_se, _ = _turn("bga1o001", tr_off, 5, _mk_prof("M"), now=1020.0)
+        self.assertIn("[APPRENTICE SECOND-EYES]", m_se)
+        self.assertNotIn("apprentice_draft", m_se)
+
+        # 4) Contract & runtime stay locked to single check_allowed('draft.bounded') oracle (zero split-brain)
+        orig_s = tiers_mod.TIER_STRATEGIES["S"].spec
+        try:
+            mod_s = dataclasses.replace(orig_s, draft_max_out=1024)
+            tiers_mod.TIER_STRATEGIES["S"].spec = mod_s
+            tiers_mod.TIER_PROFILES["S"] = mod_s
+            self.assertNotIn("apprentice_draft", caps.build_inline_contract("3B", "S")["tools"])
+        finally:
+            tiers_mod.TIER_STRATEGIES["S"].spec = orig_s
+            tiers_mod.TIER_PROFILES["S"] = orig_s
+
 
 if __name__ == "__main__":
     unittest.main()
