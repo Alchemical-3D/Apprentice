@@ -7,6 +7,7 @@ quote verification (<1 ms), +-3L hunk-proximity filtering, and secret redaction.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 import json
 import math
 import re
@@ -15,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from .backends import chat_completion, record_profile_timeout
-from .capabilities import TIER_PROFILES, build_review_1file_system, get_tier_profile, get_tier_strategy
+from .capabilities import TIER_PROFILES, get_tier_profile, get_tier_strategy
 from .grounding import _quote_matches_in_order, _normalize_ws, parse_structured_response, redact_secrets, sanitize_untrusted_label, slim_wire_dict, verify_grounded_items
 from .sprint import record_telemetry_event
 from .validators import compact_cpu_checks_diff
@@ -27,7 +28,6 @@ MAX_SKIPPED_FILES_WIRE = 20
 TIER_S_REVIEW_MAX_CHANGED_LINES = TIER_PROFILES["S"].review_1file_max_lines
 TIER_S_REVIEW_MAX_DIFF_BYTES = TIER_PROFILES["S"].review_1file_max_bytes
 MAX_DIFF_CAPTURE_BYTES = TIER_PROFILES["L"].review_diff_bytes  # 327,680 B (Tier L max pre-triage capture)
-REVIEW_1FILE_SYSTEM = build_review_1file_system("M")
 
 
 def _pack_skipped_files(skipped_files: list[dict[str, Any]] | None) -> dict[str, Any]:
@@ -307,7 +307,6 @@ def run_gpu_1file_critic(
     if mgr is not None:
         slot_cm = mgr.gpu_slot(priority=(1 if is_async else 0), is_deep=False, timeout_s=(300.0 if is_async else gate_wait_s), max_slots=max(1, int(max_slots)))
     else:
-        from contextlib import nullcontext
         slot_cm = nullcontext((True, None))
     with slot_cm as (acquired, owner):
         if not acquired:

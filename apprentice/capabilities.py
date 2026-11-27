@@ -5,12 +5,7 @@ import os
 from typing import Any
 
 from .tiers import (
-    ARCH_C_SYSTEM_BASE,
-    REVIEW_1FILE_SYSTEM_BASE,
     TIER_PROFILES,
-    TIER_STRATEGIES,
-    BaseTierStrategy,
-    TierProfileSpec,
     get_tier_profile,
     get_tier_strategy,
     normalize_tier,
@@ -59,10 +54,6 @@ CAPABILITY_MATRIX: dict[str, dict[str, Any]] = {
     "deep":                {"min_wave": "4",  "tiers": LARGE_ONLY_TIERS,  "gpu": True},
 }
 
-# Fail-closed default: every GPU capability blocks under degraded_offload unless explicitly opted in via allow_degraded=True.
-_DEGRADED_BLOCKED_OPS = frozenset(
-    op for op, meta in CAPABILITY_MATRIX.items() if meta["gpu"] and not meta.get("allow_degraded", False)
-)
 MIN_READ_FLOOR_BYTES = 4096
 
 

@@ -25,7 +25,7 @@ from .capabilities import (
     server_instructions,
 )
 from .core import run_draft, run_read, run_review, run_runtime
-from .grounding import _MIRROR_ITEM_RE, _WIRE_KEEP_METRIC_KEYS, slim_wire_dict as _slim_wire_dict
+from .grounding import slim_wire_dict as _slim_wire_dict
 from .sprint import _fmt_tool_counts, get_sprint_manager, summarize_goal_metrics
 
 

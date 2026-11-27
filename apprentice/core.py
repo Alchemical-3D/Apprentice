@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib, json, math, re, threading, time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -12,8 +13,8 @@ from .capabilities import CAPABILITY_MATRIX, MIN_READ_FLOOR_BYTES, TIER_PROFILES
 from .draft_engine import execute_bounded_draft, prepare_draft_request, validate_draft_inputs
 from .extractors import LOG_EXTENSIONS, MAX_FILE_READ_BYTES, _MARKER_QUERY_RE, build_code_outline, extract_from_file, scan_markers, sieve_log_text, slice_files
 from .grounding import _RECALL_CALLSITE_RE, _extract_recall_terms, _is_definition_line, _term_pattern, build_verbatim_hunks, parse_structured_response, redact_secrets, slim_wire_dict, verify_grounded_items
-from .planner import ContextChunk, _git_porcelain_lines, _pack_section_chunks, _section_fit_bpt, build_execution_plan, capture_git_diff, compute_effective_chunk_cap, discover_changed_files, discover_diff_manifest, estimate_tokens, format_diff_with_real_lines, format_line_numbered_block, stable_fit_bpt
-from .review_critic import MAX_DIFF_CAPTURE_BYTES, MAX_REVIEW_GPU_FILES, REVIEW_CRITIC_MAX_OUTPUT_TOKENS, REVIEW_HUNK_PROXIMITY_LINES, TIER_S_REVIEW_MAX_CHANGED_LINES, TIER_S_REVIEW_MAX_DIFF_BYTES, _ground_diff_removed_fallbacks, _pack_skipped_files, build_verbatim_diff_blocks, check_tier_diff_ceiling, filter_hunk_proximity as _filter_hunk_proximity, run_gpu_1file_critic, run_gpu_multifile_critic
+from .planner import ContextChunk, _git_porcelain_lines, _pack_section_chunks, _section_fit_bpt, build_execution_plan, capture_git_diff, compute_effective_chunk_cap, discover_changed_files, estimate_tokens, format_diff_with_real_lines, format_line_numbered_block, stable_fit_bpt
+from .review_critic import MAX_DIFF_CAPTURE_BYTES, MAX_REVIEW_GPU_FILES, REVIEW_CRITIC_MAX_OUTPUT_TOKENS, _ground_diff_removed_fallbacks, _pack_skipped_files, build_verbatim_diff_blocks, check_tier_diff_ceiling, run_gpu_1file_critic, run_gpu_multifile_critic
 from .safety import SafetyFirewallError, detect_text_encoding, env_float, has_untrusted_repo_validators, inspect_path_security, is_binary_file, resolve_context_items
 from .sprint import format_conversation_ledger, format_ledger_status_line, get_session_control, get_sprint_manager, record_telemetry_event, set_session_control, summarize_goal_metrics
 from .validators import classify_diff_risk, classify_path_diff_skip, compact_cpu_checks_diff, list_registered_validators, run_builtin_cpu_checks, run_test_distiller, run_user_validators, triage_diff_manifest
@@ -608,7 +609,6 @@ def _run_arch_c_chunks(
                 timeout_s=(min(300.0, max(15.0, rem_s)) if is_async else gate_wait_s), max_slots=gate_max_slots,
             )
         else:
-            from contextlib import nullcontext
             slot_cm = nullcontext((True, None))
         with slot_cm as (acquired, owner):
             if not acquired:
@@ -1340,7 +1340,7 @@ def _repo_validator_alerts(repo_root: Path) -> list[str]:
 def run_review(
     *, repo: str, files: list[str] | None = None, include_git_diff: bool = True, focus: str = "",
     deep: bool = False, async_job: bool = False, api_url: str | None = None,
-    _allow_tier_s_scoped: bool = False, _error_only: bool = False,
+    _error_only: bool = False,
 ) -> dict[str, Any]:
     """Wave 0 CPU verification + Wave 2 hardened 1-file diff GPU critic & CPU/GPU async jobs."""
     wave = get_active_wave()
