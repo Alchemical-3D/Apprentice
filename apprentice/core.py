@@ -1206,24 +1206,38 @@ def run_review(
     t0 = time.perf_counter()
     alerts = _repo_validator_alerts(repo_root)
 
+    cpu_targets = list(target_paths)
+    cpu_checks: dict[str, Any] = {}
+
+    def _inline_return(
+        status: str, *, tier: str, gpu_review: dict[str, Any], extra: dict[str, Any] | None = None,
+        cpu_override: dict[str, Any] | None = None, mode: str | None = None,
+    ) -> dict[str, Any]:
+        elapsed_s = round(time.perf_counter() - t0, 4)
+        raw_b = sum((p.stat().st_size for p in cpu_targets if p.is_file()), 0)
+        eff_cpu = cpu_override if cpu_override is not None else cpu_checks
+        eff_mode = mode or ("gpu_skipped" if gpu_review.get("status") == "skipped" else ("gpu_multifile" if any(isinstance(v := gpu_review.get(k), (list, tuple, set)) and len(v) > 1 for k in ("files", "changed_files", "skipped_files")) else "gpu_1file"))
+        resp: dict[str, Any] = {
+            "status": status, "wave": wave, "tier": tier, "all_passed": bool(eff_cpu.get("ok")),
+            "cpu_checks": eff_cpu, "gpu_review": gpu_review,
+            **({"security_alerts": alerts} if alerts else {}),
+            **(extra or {}),
+        }
+        quota = compute_quota_metrics(raw_b, resp)
+        resp["metrics"] = {"elapsed_s": elapsed_s, "gpu_elapsed_s": 0.0, "raw_input_bytes": raw_b, "wave": wave, "tier": tier, **quota}
+        _emit_wave0_telemetry("review", mode=eff_mode, status=status, elapsed_s=elapsed_s, verified_count=1 if resp["all_passed"] else 0, quota=quota)
+        return resp
+
     if explicit_files and len(target_paths) > 1 and not is_wave_enabled("3A", wave=wave):
         cpu_checks = run_builtin_cpu_checks(
             repo_root, target_paths, include_git_diff=True, include_diff_preview=True, scope_diff_to_targets=True,
         )
         _, rej_mf = check_allowed("review.gpu", tier="M", wave=wave)
-        elapsed_s = round(time.perf_counter() - t0, 4)
-        raw_b = sum((p.stat().st_size for p in target_paths if p.is_file()), 0)
-        resp_w2: dict[str, Any] = {
-            "status": "wave_disabled", "wave": wave, "tier": "0-GPU", "all_passed": bool(cpu_checks.get("ok")),
-            "cpu_checks": cpu_checks,
-            "gpu_review": {"status": "wave_disabled", "reason": "Multi-file GPU diff review requires Wave 3A; pass 1 file in `files`.", "findings": []},
-            **({"security_alerts": alerts} if alerts else {}),
-            **{k: v for k, v in (rej_mf or {}).items() if k != "status"},
-        }
-        quota = compute_quota_metrics(raw_b, resp_w2)
-        resp_w2["metrics"] = {"elapsed_s": elapsed_s, "gpu_elapsed_s": 0.0, "raw_input_bytes": raw_b, "wave": wave, "tier": "0-GPU", **quota}
-        _emit_wave0_telemetry("review", mode="gpu_1file", status="wave_disabled", elapsed_s=elapsed_s, verified_count=1 if resp_w2["all_passed"] else 0, quota=quota)
-        return resp_w2
+        return _inline_return(
+            "wave_disabled", tier="0-GPU", mode="gpu_multifile",
+            gpu_review={"status": "wave_disabled", "reason": "Multi-file GPU diff review requires Wave 3A; pass 1 file in `files`.", "findings": []},
+            extra={k: v for k, v in (rej_mf or {}).items() if k != "status"},
+        )
 
     code_diff_paths, _doc_diff_paths, pre_skipped, had_manifest = triage_diff_manifest(
         repo_root, paths=(target_paths if explicit_files else None),
@@ -1241,27 +1255,10 @@ def run_review(
         scope_diff_to_targets=explicit_files, precomputed_diff=diff_txt,
     )
 
-    def _inline_return(
-        status: str, *, tier: str, gpu_review: dict[str, Any], extra: dict[str, Any] | None = None,
-        cpu_override: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        elapsed_s = round(time.perf_counter() - t0, 4)
-        raw_b = sum((p.stat().st_size for p in cpu_targets if p.is_file()), 0)
-        eff_cpu = cpu_override if cpu_override is not None else cpu_checks
-        resp: dict[str, Any] = {
-            "status": status, "wave": wave, "tier": tier, "all_passed": bool(eff_cpu.get("ok")),
-            "cpu_checks": eff_cpu, "gpu_review": gpu_review,
-            **({"security_alerts": alerts} if alerts else {}),
-            **(extra or {}),
-        }
-        quota = compute_quota_metrics(raw_b, resp)
-        resp["metrics"] = {"elapsed_s": elapsed_s, "gpu_elapsed_s": 0.0, "raw_input_bytes": raw_b, "wave": wave, "tier": tier, **quota}
-        _emit_wave0_telemetry("review", mode="gpu_1file", status=status, elapsed_s=elapsed_s, verified_count=1 if resp["all_passed"] else 0, quota=quota)
-        return resp
-
     if "\n... [diff truncated at " in diff_txt:
+        trunc_mf = (len(code_diff_paths) > 1) if had_manifest else (explicit_files and len(target_paths) > 1)
         return _inline_return(
-            "handoff_to_cloud", tier="0-GPU",
+            "handoff_to_cloud", tier="0-GPU", mode=("gpu_multifile" if trunc_mf else "gpu_1file"),
             gpu_review={"status": "handoff_to_cloud", "reason": "Code git diff exceeded 320 KB capture limit and was truncated; inspect natively or narrow file.", "findings": []},
             extra={"reason": "Git diff truncated; refusing partial diff review."},
         )
@@ -1271,7 +1268,7 @@ def run_review(
         ov_lbl = ", ".join(f"{r} ({sz:,} B)" for r, sz in oversized_untracked)
         msg = f"Untracked code file(s) exceeded {MAX_DIFF_CAPTURE_BYTES // 1024} KB capture limit: {ov_lbl}; inspect natively or narrow scope."
         return _inline_return(
-            "handoff_to_cloud", tier="0-GPU",
+            "handoff_to_cloud", tier="0-GPU", mode=("gpu_multifile" if len(oversized_untracked) + len(diff_secs) > 1 else "gpu_1file"),
             gpu_review={"status": "handoff_to_cloud", "reason": msg, "findings": []},
             extra={"reason": msg, "oversized_files": [r for r, _ in oversized_untracked]},
         )

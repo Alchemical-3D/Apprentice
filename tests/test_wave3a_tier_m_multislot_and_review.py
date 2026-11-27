@@ -1712,6 +1712,49 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
         self.assertEqual(r_p4_comp["coverage"], "complete")
         self.assertNotIn("outline_anchors", r_p4_comp)
 
+    def test_bug_a5_review_inline_telemetry_separates_gpu_skipped_and_multifile(self) -> None:
+        from apprentice.sprint import summarize_goal_metrics
+
+        grepo = self.root / "bug_a5_tel_repo"
+        grepo.mkdir()
+        _git(grepo, "init")
+        for f_name, body in (("c1.py", "A = 1\n"), ("c2.py", "B = 2\n"), ("clean.py", "C = 3\n"), ("d1.md", "# 1\n"), ("d2.md", "# 2\n")):
+            (grepo / f_name).write_text(body, encoding="utf-8")
+        _git(grepo, "add", "-A"); _git(grepo, "commit", "-m", "init")
+        (grepo / "c1.py").write_text("A = 10\n", encoding="utf-8")
+        (grepo / "c2.py").write_text("B = 20\n", encoding="utf-8")
+        (grepo / "d1.md").write_text("# 1 edited\n", encoding="utf-8")
+        (grepo / "d2.md").write_text("# 2 edited\n", encoding="utf-8")
+
+        pm = _prof(tier="M", max_slots=2)
+        ps = _prof(tier="S", ctx=8192, max_slots=1)
+        fake_ok = {"content": json.dumps({"items": []}), "elapsed_s": 0.1, "prompt_tokens": 50, "completion_tokens": 10}
+        cdir = self.root / "bug_a5_cache"
+        cdir.mkdir(exist_ok=True)
+        tel_path = cdir / "telemetry.jsonl"
+
+        with mock.patch.dict(os.environ, {"APPRENTICE_CACHE_DIR": str(cdir), "APPRENTICE_WAVE_OVERRIDE": "3B"}), \
+             mock.patch("apprentice.core.get_sprint_manager", return_value=SprintManager()), \
+             mock.patch("apprentice.core.discover_backend", return_value=pm), \
+             mock.patch("apprentice.core.chat_completion", return_value=fake_ok):
+            run_review(repo=str(grepo), files=["clean.py"], focus="gpu")
+            run_review(repo=str(grepo), files=["d1.md", "d2.md"], focus="gpu")
+            run_review(repo=str(grepo), files=["c1.py"], focus="gpu")
+            run_review(repo=str(grepo), files=["c1.py", "c2.py"], focus="gpu")
+        with mock.patch.dict(os.environ, {"APPRENTICE_CACHE_DIR": str(cdir), "APPRENTICE_WAVE_OVERRIDE": "3B"}), \
+             mock.patch("apprentice.core.get_sprint_manager", return_value=SprintManager()), \
+             mock.patch("apprentice.core.discover_backend", return_value=ps):
+            run_review(repo=str(grepo), files=["c1.py", "c2.py"], focus="gpu")
+        with mock.patch.dict(os.environ, {"APPRENTICE_CACHE_DIR": str(cdir), "APPRENTICE_WAVE_OVERRIDE": "2"}), \
+             mock.patch("apprentice.core.get_sprint_manager", return_value=SprintManager()):
+            run_review(repo=str(grepo), files=["c1.py", "c2.py"], focus="gpu")
+
+        with mock.patch.dict(os.environ, {"APPRENTICE_CACHE_DIR": str(cdir)}):
+            by_mode = summarize_goal_metrics()["by_mode"]
+        self.assertEqual((by_mode.get("gpu_skipped"), by_mode.get("gpu_1file"), by_mode.get("gpu_multifile")), (2, 1, 1))
+        rows = [json.loads(l) for l in tel_path.read_text(encoding="utf-8").splitlines() if l.strip()]
+        self.assertEqual([r["mode"] for r in rows], ["gpu_skipped", "gpu_skipped", "gpu_1file", "gpu_multifile", "gpu_multifile", "gpu_multifile"])
+
 
 if __name__ == "__main__":
     unittest.main()
