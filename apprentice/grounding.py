@@ -5,15 +5,7 @@ user-owned `~/.config/apprentice/validators.json` registry (`apprentice/validato
 """
 from __future__ import annotations
 
-import ast
-import json
-import os
-import re
-import shlex
-import subprocess
-import sys
-import tempfile
-import time
+import ast, json, os, re, shlex, subprocess, sys, tempfile, time
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
@@ -1274,9 +1266,12 @@ def slim_wire_dict(obj: Any) -> Any:
     if isinstance(out.get("cpu_checks"), dict):
         cc = dict(out["cpu_checks"])
         if cc.get("ok") is True:
+            stripped = False
             for empty_k in ("py_syntax_errors", "json_errors", "secret_hits"):
                 if cc.get(empty_k) == []:
-                    cc.pop(empty_k, None)
+                    cc.pop(empty_k, None); stripped = True
+            if stripped:
+                cc["passed"] = "ast,json,secrets"
         if gpu_rev_st in {"ok", "skipped"} and isinstance(cc.get("git_diff"), dict):
             cc["git_diff"] = {k: v for k, v in cc["git_diff"].items() if k not in {"sections", "truncated"}}
         out["cpu_checks"] = cc

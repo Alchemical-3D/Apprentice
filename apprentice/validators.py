@@ -1,26 +1,13 @@
 """Wave 0 `0-GPU` deterministic validators, test receipt distiller, and user validator registry."""
 from __future__ import annotations
 
-import os
-import re
-import shlex
-import subprocess
-import sys
-import tempfile
-import time
+import os, re, shlex, subprocess, sys, tempfile, time
 from pathlib import Path
 from typing import Any
 
 from .grounding import _smoke_rlimits, redact_secrets, run_deterministic_review_checks
 from .planner import capture_git_diff, discover_diff_manifest, format_diff_with_real_lines
-from .safety import (
-    SafetyFirewallError,
-    inspect_path_security,
-    is_path_within,
-    load_forbidden_segments,
-    load_user_validators_config,
-    safe_subprocess_cwd,
-)
+from .safety import SafetyFirewallError, inspect_path_security, is_path_within, load_forbidden_segments, load_user_validators_config, safe_subprocess_cwd
 
 _SAFE_TEST_FLAGS = frozenset({"-v", "--verbose", "-q", "--quiet", "-f", "--failfast", "-c", "--catch", "-b", "--buffer", "-x", "--exitfirst", "discover"})
 _SAFE_TEST_VAL_FLAGS = frozenset({"-k", "-s", "-p", "--pattern", "--start-directory", "--tb", "--maxfail"})

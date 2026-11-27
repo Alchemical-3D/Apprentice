@@ -6,26 +6,15 @@ rolling EMA speed — zero hardcoded single-model constants.
 """
 from __future__ import annotations
 
-import ast
-import math
-import re
-import subprocess
-import time
+import ast, math, re, subprocess, time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from .backends import ModelProfile, ctx_safety_margin, get_effective_slots, unified_slot_cap
 from .capabilities import TIER_PROFILES, get_tier_profile
-from .extractors import (
-    MAX_FILE_READ_BYTES,
-    _GENERIC_SYM_RE, _INI_SEC_RE, _MD_HDR_RE, _MD_TABLE_SEP_RE, _SHELL_FN_RE,
-    _rel_label,
-)
+from .extractors import MAX_FILE_READ_BYTES, _GENERIC_SYM_RE, _INI_SEC_RE, _MD_HDR_RE, _MD_TABLE_SEP_RE, _SHELL_FN_RE, _rel_label
 from .grounding import redact_secrets
-from .safety import (
-    detect_text_encoding, inspect_path_security, is_binary_file, is_path_within,
-    load_forbidden_segments, safe_subprocess_cwd,
-)
+from .safety import detect_text_encoding, inspect_path_security, is_binary_file, is_path_within, load_forbidden_segments, safe_subprocess_cwd
 
 __all__ = [
     "ContextChunk", "ExecutionPlan", "MAX_FILE_READ_BYTES",

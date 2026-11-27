@@ -593,10 +593,33 @@ class TestBackendsAndPlanner(unittest.TestCase):
             self.assertTrue(any("[x3]" in x for x in sv_lat["items"]))
 
             big_log = Path(td) / "tail_big.log"
-            big_log.write_text("".join(f"2026-11-21T01:00:00Z INFO row={i:06d} pad=abcdefghijklmnopqrstuvwxyz\n" for i in range(1, 6000)) + "2026-11-21T01:05:00Z ERROR final_boom\n", encoding="utf-8")
-            sv_tail = sieve_log_text(big_log, repo_root=Path(td))
+            big_log.write_text(
+                "2026-11-21T01:00:00Z FAILED early_test_drain - TimeoutError: 15000ms\n"
+                + "".join(f"2026-11-21T01:00:00Z WARNING deprecated #{i}\n" for i in range(1, 200))
+                + "".join(f"2026-11-21T01:00:00Z INFO row={i:06d} pad=abcdefghijklmnopqrstuvwxyz\n" for i in range(201, 6000))
+                + "2026-11-21T01:05:00Z ERROR final_boom\n",
+                encoding="utf-8",
+            )
+            # Full-stream (<=16MB): catches BOTH early failure (L1) AND final crash (L6000), immune to 199 early warnings!
+            sv_full = sieve_log_text(big_log, repo_root=Path(td))
+            self.assertFalse(sv_full["tail_only"])
+            self.assertEqual(sv_full["coverage"], "complete")
+            self.assertTrue(any("early_test_drain" in it for it in sv_full["items"]))
+            self.assertTrue(any(it.startswith("L6000:") and "final_boom" in it for it in sv_full["items"]))
+            # Tail fallback (>stream_cap): preserves tail_only=True, partial coverage, and exact L6000 offset
+            sv_tail = sieve_log_text(big_log, repo_root=Path(td), stream_cap=256 * 1024)
             self.assertTrue(sv_tail["tail_only"])
+            self.assertEqual(sv_tail["coverage"], "partial")
             self.assertTrue(any(it.startswith("L6000:") and "final_boom" in it for it in sv_tail["items"]))
+            # Single-line giant JSONL & 500-error storm (head+tail preserved + partial coverage)
+            one_ln = Path(td) / "one_line.jsonl"
+            one_ln.write_text('{"ERROR":true,"blob":"' + ("x" * 300_000) + '"}\n', encoding="utf-8")
+            self.assertTrue(any("ERROR" in it for it in sieve_log_text(one_ln, repo_root=Path(td))["items"]))
+            storm = Path(td) / "storm.log"
+            storm.write_text("".join(f"ERROR transient #{i}\n" for i in range(100)) + "CRITICAL final_crash\n", encoding="utf-8")
+            sv_storm = sieve_log_text(storm, repo_root=Path(td))
+            self.assertEqual(sv_storm["coverage"], "partial")
+            self.assertTrue(any("transient #0" in it for it in sv_storm["items"]) and any("final_crash" in it for it in sv_storm["items"]))
 
             old_lim = ext_mod.MAX_FILE_READ_BYTES
             ext_mod.MAX_FILE_READ_BYTES = 100

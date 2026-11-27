@@ -1,10 +1,8 @@
 """Wave 0 `0-GPU` deterministic extraction engines for Apprentice v5.0 (pure Python 3.10+ stdlib)."""
 from __future__ import annotations
 
-import ast
-import json
-import re
-from collections import Counter
+import ast, json, re
+from collections import Counter, deque
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +22,7 @@ _MD_ALERT_RE = re.compile(r"^\s*>\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*
 _INI_SEC_RE = re.compile(r"^\[{1,2}([^\]]+)\]{1,2}\s*$")
 _KV_LINE_RE = re.compile(r"^\s*([A-Za-z0-9_.\"-]+)\s*([=:])\s*(.+?)\s*$")
 _LOG_FLAG_RE = re.compile(r'(?i)(?:"(?:error|partial|timeout|needs_review|fail(?:ed)?)"|[A-Za-z_]*(?:Error|Exception)\b|\b(?:fail(?:ed|ure)?|traceback|fatal|critical|panic|warn(?:ing)?|violation(?:s)?)\b)')
+_LOG_HARD_RE = re.compile(r'(?i)(?:"(?:error|partial|timeout|needs_review|fail(?:ed)?)"|[A-Za-z_]*(?:Error|Exception)\b|\b(?:error|fail(?:ed|ure)?|traceback|fatal|critical|panic|timeout|violation(?:s)?)\b)')
 _LOG_CTX_TRIG_RE = re.compile(r"(?i)(?:traceback\b|\bFAIL\b|[A-Za-z_]*(?:Error|Exception):)")
 _LOG_STEP_RE = re.compile(r"^\s*(?:\[STEP\b|CI FINAL STATUS|SUMMARY:|Ran\s+\d+\s+tests?\b|FAILED\s*\(|={6,}\s*$)")
 _LOG_TS_RE = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}[^\s\"']*")
@@ -731,16 +730,29 @@ def extract_from_file(
     }
 
 
-def sieve_log_text(path: Path, repo_root: Path | None = None, *, max_lines: int = 44, query: str = "") -> dict[str, Any]:
-    """Pure-Python (<5 ms, 0 GPU) streaming log/JSONL deduplicator & high-recall error/traceback extractor."""
+def sieve_log_text(
+    path: Path, repo_root: Path | None = None, *, max_lines: int = 44, query: str = "", stream_cap: int = 16 * 1024 * 1024,
+) -> dict[str, Any]:
+    """Pure-Python (0 GPU) O(1)-RAM streaming log/JSONL deduplicator & head+tail error/traceback extractor."""
     rel, suf = _rel_label(path, repo_root), path.suffix.lower()
     if suf in BINARY_EXTENSIONS or (suf not in LOG_EXTENSIONS and is_binary_file(path)):
         raise ValueError(f"[BINARY_FILE] {rel} is binary and cannot be sieved as text.")
     st_size, tail_cap = path.stat().st_size, 256 * 1024
-    truncated, line_offset, loc_pfx = st_size > tail_cap, 0, "L"
+    truncated, line_offset, loc_pfx = st_size > stream_cap, 0, "L"
+    q_terms = [t.lower() for t in _extract_query_terms(query, exclude_file=rel) if len(t) >= 4]
+    head_lim, tail_lim = max(12, max_lines // 3), max(16, max_lines - max(12, max_lines // 3) - 6)
+    hard_head, hard_tail, warns, q_hits, steps = [], deque(maxlen=tail_lim), [], [], []
+    shapes, samples = Counter(), {}
+    hard_total = warn_total = line_cnt = ctx_left = 0
+
+    def _push_hard(item: str) -> None:
+        nonlocal hard_total
+        hard_total += 1
+        (hard_head if len(hard_head) < head_lim else hard_tail).append(item)
+
     with path.open("rb") as fh:
         if truncated:
-            fh.seek(st_size - tail_cap); fh.readline()
+            fh.seek(max(0, st_size - tail_cap)); fh.readline()
             tail_start = fh.tell()
             if st_size <= 32 * 1024 * 1024:
                 fh.seek(0); rem = tail_start
@@ -749,41 +761,48 @@ def sieve_log_text(path: Path, repo_root: Path | None = None, *, max_lines: int 
             else:
                 loc_pfx = "tail+L"
             fh.seek(tail_start)
-        raw_bytes_read = fh.read()
-    lines = raw_bytes_read.decode("utf-8", errors="replace").replace("\x00", "").splitlines()
-    q_terms = [t.lower() for t in _extract_query_terms(query, exclude_file=rel) if len(t) >= 4]
-    flagged, q_hits, steps, shapes, samples, ctx_left = [], [], [], Counter(), {}, 0
-    for idx, ln in enumerate(lines, start=1):
-        s = ln.strip()
-        if not s:
-            ctx_left = 0; continue
-        lbl_l = f"{loc_pfx}{line_offset + idx}"
-        if _LOG_FLAG_RE.search(s):
-            if len(flagged) < max_lines:
-                flagged.append(redact_secrets(f"{lbl_l}: {s[:220]}"))
-            if _LOG_CTX_TRIG_RE.search(s):
-                ctx_left = 6
-        elif ctx_left > 0:
-            if len(flagged) < max_lines:
-                flagged.append(redact_secrets(f"{lbl_l}: {s[:220]}"))
-            ctx_left -= 1
-        elif _LOG_STEP_RE.match(s) and not s.startswith("======") and len(steps) < 16:
-            steps.append(redact_secrets(f"{lbl_l}: {s[:160]}"))
-        elif q_terms and len(q_hits) < 10 and any(t in s.lower() for t in q_terms):
-            q_hits.append(redact_secrets(f"{lbl_l}: {s[:220]}"))
-        sig = _LOG_NUM_RE.sub("<N>", _LOG_HEX_RE.sub("<HEX>", _LOG_TS_RE.sub("<TS>", s)))
-        shapes[sig] += 1
-        if sig not in samples:
-            samples[sig] = redact_secrets(f"{lbl_l}: {s[:120]}")
+        for raw_ln in fh:
+            line_cnt += 1
+            s = raw_ln[:2048].decode("utf-8", errors="replace").replace("\x00", "").strip()
+            if not s:
+                ctx_left = 0; continue
+            lbl_l = f"{loc_pfx}{line_offset + line_cnt}"
+            if _LOG_FLAG_RE.search(s):
+                item = redact_secrets(f"{lbl_l}: {s[:220]}")
+                if _LOG_HARD_RE.search(s):
+                    _push_hard(item)
+                    if _LOG_CTX_TRIG_RE.search(s):
+                        ctx_left = 6
+                else:
+                    warn_total += 1
+                    if len(warns) < 12:
+                        warns.append(item)
+            elif ctx_left > 0:
+                _push_hard(redact_secrets(f"{lbl_l}: {s[:220]}")); ctx_left -= 1
+            elif _LOG_STEP_RE.match(s) and not s.startswith("======") and len(steps) < 16:
+                steps.append(redact_secrets(f"{lbl_l}: {s[:160]}"))
+            elif q_terms and len(q_hits) < 10 and any(t in s.lower() for t in q_terms):
+                q_hits.append(redact_secrets(f"{lbl_l}: {s[:220]}"))
+            if line_cnt <= 4000 and len(shapes) < 4096:
+                sig = _LOG_NUM_RE.sub("<N>", _LOG_HEX_RE.sub("<HEX>", _LOG_TS_RE.sub("<TS>", s[:200])))
+                shapes[sig] += 1
+                if sig not in samples:
+                    samples[sig] = redact_secrets(f"{lbl_l}: {s[:120]}")
+    flagged = hard_head + list(hard_tail)
+    if len(flagged) < max_lines:
+        flagged = flagged + warns[: max_lines - len(flagged)]
     top_shapes = [f"[x{cnt}] {samples[sig]}" for sig, cnt in shapes.most_common(6)]
     step_room = max(0, max_lines - min(len(flagged), max(16, max_lines - 14)) - len(top_shapes))
     core_f = flagged[: max(16, max_lines - len(top_shapes) - min(len(steps), step_room))]
     q_room = max(0, max_lines - len(core_f) - min(len(steps), step_room) - len(top_shapes))
     items = core_f + steps[:step_room] + q_hits[:q_room] + top_shapes
+    partial = truncated or (hard_total > len(hard_head) + len(hard_tail))
+    tot_flag = hard_total + warn_total
     return {
-        "file": rel, "lines": len(lines), "raw_bytes": st_size, "tail_only": truncated,
-        "flagged_lines": len(flagged), "unique_shapes": len(shapes), "items": items[:max_lines],
-        "summary": f"CPU log sieve of {rel} ({st_size:,}B, {len(lines)}L{' tail' if truncated else ''}): {len(flagged)} error/warn lines, {len(shapes)} unique shapes.",
+        "file": rel, "lines": line_cnt, "raw_bytes": st_size, "tail_only": truncated,
+        "coverage": "partial" if partial else "complete",
+        "flagged_lines": tot_flag, "unique_shapes": len(shapes), "items": items[:max_lines],
+        "summary": f"CPU log sieve of {rel} ({st_size:,}B, {line_cnt}L{' tail' if truncated else ''}): {tot_flag} error/warn lines, {len(shapes)} unique shapes.",
     }
 
 

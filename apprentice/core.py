@@ -1,13 +1,8 @@
 """Wave-gated core orchestration for Apprentice v5.0 (Wave 0: 0-GPU; Wave 1: Single-File Arch-C Read)."""
 from __future__ import annotations
 
+import hashlib, json, math, re, threading, time
 from concurrent.futures import ThreadPoolExecutor
-import hashlib
-import json
-import math
-import re
-import threading
-import time
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -17,9 +12,9 @@ from .capabilities import CAPABILITY_MATRIX, MIN_READ_FLOOR_BYTES, TIER_PROFILES
 from .draft_engine import execute_bounded_draft, prepare_draft_request, validate_draft_inputs
 from .extractors import LOG_EXTENSIONS, MAX_FILE_READ_BYTES, _MARKER_QUERY_RE, build_code_outline, extract_from_file, scan_markers, sieve_log_text, slice_files
 from .grounding import _RECALL_CALLSITE_RE, _extract_recall_terms, _is_definition_line, _term_pattern, build_verbatim_hunks, parse_structured_response, redact_secrets, slim_wire_dict, verify_grounded_items
-from .planner import ContextChunk, _pack_section_chunks, _section_fit_bpt, build_execution_plan, capture_git_diff, compute_effective_chunk_cap, discover_changed_files, discover_diff_manifest, estimate_tokens, format_diff_with_real_lines, format_line_numbered_block, stable_fit_bpt
+from .planner import ContextChunk, _git_porcelain_lines, _pack_section_chunks, _section_fit_bpt, build_execution_plan, capture_git_diff, compute_effective_chunk_cap, discover_changed_files, discover_diff_manifest, estimate_tokens, format_diff_with_real_lines, format_line_numbered_block, stable_fit_bpt
 from .review_critic import MAX_DIFF_CAPTURE_BYTES, MAX_REVIEW_GPU_FILES, REVIEW_CRITIC_MAX_OUTPUT_TOKENS, REVIEW_HUNK_PROXIMITY_LINES, TIER_S_REVIEW_MAX_CHANGED_LINES, TIER_S_REVIEW_MAX_DIFF_BYTES, _ground_diff_removed_fallbacks, _pack_skipped_files, build_verbatim_diff_blocks, check_tier_diff_ceiling, filter_hunk_proximity as _filter_hunk_proximity, run_gpu_1file_critic, run_gpu_multifile_critic
-from .safety import SafetyFirewallError, detect_text_encoding, env_float, has_untrusted_repo_validators, inspect_path_security, resolve_context_items
+from .safety import SafetyFirewallError, detect_text_encoding, env_float, has_untrusted_repo_validators, inspect_path_security, is_binary_file, resolve_context_items
 from .sprint import format_conversation_ledger, format_ledger_status_line, get_session_control, get_sprint_manager, record_telemetry_event, set_session_control, summarize_goal_metrics
 from .validators import classify_diff_risk, classify_path_diff_skip, compact_cpu_checks_diff, list_registered_validators, run_builtin_cpu_checks, run_test_distiller, run_user_validators, triage_diff_manifest
 
@@ -778,40 +773,50 @@ def _run_arch_c_chunks(
         if ver_c > 0 else f"No matching spans located in {scope_lbl} across {len(active_chunks)} chunk(s) ({hunks['coverage']})."
     )
 
-    # D-3 (3D): Zero-cost (<2ms) AST outline_anchors ONLY when untargeted code Arch-C is partial or >=24KB (public-only when complete)!
+    # D-3 (3D): Zero-cost (<2ms) AST outline_anchors on partial single-file code reads or untargeted >=24KB (hard <8.8KB wire cap)
     outline_anchors: list[str] = []
     if (
-        not has_targets and max_hunk_budget >= 4000 and len(context_items) == 1
+        max_hunk_budget >= 4000 and len(context_items) == 1
         and context_items[0][0].suffix.lower() in _AST_OUTLINE_SUFFIXES
-        and (hunks.get("coverage") != "complete" or plan.raw_input_bytes >= 24_576)
+        and (hunks.get("coverage") != "complete" or (not has_targets and plan.raw_input_bytes >= 24_576))
     ):
         try:
             ol = build_code_outline(
                 context_items[0][0], repo_root=repo_root, include_doc=False,
-                line_slice=context_items[0][1], query="",
-                public_only=(hunks.get("coverage") == "complete"),
+                line_slice=context_items[0][1], query="", public_only=(hunks.get("coverage") == "complete"),
             )
-            outline_anchors = list(ol.get("items") or [])
+            raw_ol = list(ol.get("items") or [])
+            approx_b = len(json.dumps(hunks["blocks"]).encode("utf-8")) + 900
+            rem_ol_b = min(2200, max(0, 8800 - approx_b)) if has_targets else max(0, 8800 - approx_b)
+            if raw_ol and rem_ol_b >= 120:
+                if len(json.dumps(raw_ol).encode("utf-8")) <= rem_ol_b:
+                    outline_anchors = raw_ol
+                else:
+                    blk_lns = [int(m.group(1)) for b in hunks["blocks"] if (m := re.match(r"^L(\d+)", str(b.get("lines") or "")))]
+                    def _ol_dist(it: str) -> int:
+                        ln0 = int(m.group(1)) if (m := re.match(r"^L(\d+)", it)) else 0
+                        return min((abs(ln0 - bl) for bl in blk_lns), default=ln0)
+                    picked, used_ol = [], 2
+                    for it in sorted(raw_ol, key=_ol_dist):
+                        add_b = len(it.encode("utf-8")) + 4
+                        if used_ol + add_b > rem_ol_b:
+                            continue
+                        picked.append(it); used_ol += add_b
+                    outline_anchors = sorted(picked, key=lambda x: int(m.group(1)) if (m := re.match(r"^L(\d+)", x)) else 0)
         except ValueError:
             outline_anchors = []
 
     resp: dict[str, Any] = {
         "status": status, "mode": "answer", "wave": wave, "tier": prof.tier, "model_id": prof.model_id,
         "provenance": "disk_verbatim", "coverage": hunks["coverage"], "summary": summary_txt,
-        **({"file": single_file} if single_file else {"files": all_file_labels}),
-        "blocks": hunks["blocks"],
-        **({"diff_blocks": diff_blocks} if diff_blocks else {}),
-        **({"items": hunks["items"]} if hunks["items"] else {}),
+        **({"file": single_file} if single_file else {"files": all_file_labels}), "blocks": hunks["blocks"],
+        **({"diff_blocks": diff_blocks} if diff_blocks else {}), **({"items": hunks["items"]} if hunks["items"] else {}),
         **({"outline_anchors": outline_anchors} if outline_anchors else {}),
         **({"overflow_more": hunks["overflow_more"]} if hunks.get("overflow_more") else {}),
         **({"missed_task_terms": hunks["missed_task_terms"]} if hunks["missed_task_terms"] else {}),
         **({"partial_reasons": hunks["partial_reasons"]} if hunks["partial_reasons"] else {}),
-        **({"routed_from": routed_from} if routed_from else {}),
-        **({"route_reason": route_reason} if routed_from else {}),
-        "grounding": {
-            "verified_count": ver_c, "flagged_count": flag_c,
-            "verified_pct": vrf["verified_pct"], "verify_ms": vrf["elapsed_ms"],
-        },
+        **({"routed_from": routed_from, "route_reason": route_reason} if routed_from else {}),
+        "grounding": {"verified_count": ver_c, "flagged_count": flag_c, "verified_pct": vrf["verified_pct"], "verify_ms": vrf["elapsed_ms"]},
     }
     quota = _compute_wave0_metrics(plan.raw_input_bytes, resp)
     resp["metrics"] = {
@@ -819,20 +824,16 @@ def _run_arch_c_chunks(
         "prompt_tokens": prompt_tok, "completion_tokens": comp_tok, "chunks": len(active_chunks),
         "chunks_done": chunks_done, "chunks_failed": chunks_failed,
         **({"chunks_prefiltered": chunks_prefiltered} if chunks_prefiltered else {}),
-        **({"slots_used": chunk_workers} if chunk_workers > 1 else {}),
-        **({"async_job": True} if is_async else {}),
+        **({"slots_used": chunk_workers} if chunk_workers > 1 else {}), **({"async_job": True} if is_async else {}),
         "mode": "answer", "wave": wave, "tier": prof.tier, **quota,
     }
     if emit_telemetry:
         record_telemetry_event({
-            "tool": "read", "mode": "answer", "status": status, "wave": wave, "tier": prof.tier,
-            "model_id": prof.model_id, "deep": False, "elapsed_s": elapsed_s, "gpu_elapsed_s": gpu_elapsed_s,
-            "verified_count": ver_c, "flagged_count": flag_c, "coverage": hunks["coverage"],
-            "partial_reasons": hunks["partial_reasons"], "missed_task_terms_count": len(hunks["missed_task_terms"]),
-            "route_reason": route_reason, **({"routed_from": routed_from} if routed_from else {}),
-            **({"async_job": True} if is_async else {}),
-            "net_tokens_saved": int(quota.get("net_tokens_saved") or 0),
-            "weighted_tokens_saved": int(quota.get("weighted_tokens_saved") or 0),
+            "tool": "read", "mode": "answer", "status": status, "wave": wave, "tier": prof.tier, "model_id": prof.model_id,
+            "deep": False, "elapsed_s": elapsed_s, "gpu_elapsed_s": gpu_elapsed_s, "verified_count": ver_c, "flagged_count": flag_c,
+            "coverage": hunks["coverage"], "partial_reasons": hunks["partial_reasons"], "missed_task_terms_count": len(hunks["missed_task_terms"]),
+            "route_reason": route_reason, **({"routed_from": routed_from} if routed_from else {}), **({"async_job": True} if is_async else {}),
+            "net_tokens_saved": int(quota.get("net_tokens_saved") or 0), "weighted_tokens_saved": int(quota.get("weighted_tokens_saved") or 0),
             "native_baseline_tokens": int(quota.get("native_baseline_tokens") or 0),
         })
     if status == "ok" and chunks_failed == 0 and all_parsed_json:
@@ -849,15 +850,11 @@ def _execute_wave1_arch_c_read(
 ) -> dict[str, Any]:
     """Wave 1/2 1-file & Wave 3A multi-file/git-diff Architecture C Span-Locator Read."""
     t0 = time.perf_counter()
-    # Strict Wave-1/2 single-file aperture: multi-file GPU remains Wave 3A (`0 ms`, `0` backend probes!)
     if len(context_items) > 1 and not is_wave_enabled("3A", wave=wave):
         _, rej_mf = check_allowed("read.multi_file_gpu", tier="M", wave=wave)
         return {
             **(rej_mf or {"status": "wave_disabled", "capability": "read.multi_file_gpu", "active_wave": wave, "required_wave": "3A"}),
-            "reason": (
-                f"Capability 'read.multi_file_gpu' requires Wave 3A (active: Wave {wave}). "
-                "Use Wave 0 mode='extract'|'outline'|'slice' for multi-file batches, or pass 1 file per mode='answer' call."
-            ),
+            "reason": f"Capability 'read.multi_file_gpu' requires Wave 3A (active: Wave {wave}). Use Wave 0 mode='extract'|'outline'|'slice' for multi-file batches, or pass 1 file per mode='answer' call.",
         }
     if include_git_diff and repo_root is None:
         raise SafetyFirewallError("[MISSING_REPO] `repo` is required when `include_git_diff=True`.")
@@ -867,11 +864,7 @@ def _execute_wave1_arch_c_read(
     eff_tier = prof.tier if prof.state == "ONLINE_READY" else "0-GPU"
     if prof.state != "ONLINE_READY" or prof.vram_regime == "degraded_offload":
         if routed_from == "auto" and not include_git_diff:
-            fb_reason = (
-                "fallback_degraded_offload"
-                if (prof.state == "ONLINE_READY" and prof.vram_regime == "degraded_offload")
-                else f"fallback_backend_{prof.state.lower()}"
-            )
+            fb_reason = "fallback_degraded_offload" if (prof.state == "ONLINE_READY" and prof.vram_regime == "degraded_offload") else f"fallback_backend_{prof.state.lower()}"
             excl_fb = {p.name for p, _ in context_items}
             fb_has_t = bool(_extract_recall_terms(task, exclude_files=excl_fb))
             fb_mode = "extract" if (fb_has_t or not all(p.suffix.lower() in _AST_OUTLINE_SUFFIXES for p, _ in context_items)) else "outline"
@@ -882,23 +875,14 @@ def _execute_wave1_arch_c_read(
                     fb_hit["metrics"].update({"elapsed_s": 0.0, "gpu_elapsed_s": 0.0, "cached": True})
                 fb_resp = fb_hit
             else:
-                fb_task = "" if fb_mode == "outline" else task
-                fb_resp = _execute_wave0_read(eff_mode=fb_mode, task=fb_task, context_items=context_items, repo_root=repo_root, emit_telemetry=emit_telemetry)
-                fb_resp.update({
-                    "routed_from": "auto", "fallback_from": "answer", "route_reason": fb_reason,
-                    "backend_state": prof.state, "vram_regime": prof.vram_regime,
-                })
+                fb_resp = _execute_wave0_read(eff_mode=fb_mode, task=("" if fb_mode == "outline" else task), context_items=context_items, repo_root=repo_root, emit_telemetry=emit_telemetry)
+                fb_resp.update({"routed_from": "auto", "fallback_from": "answer", "route_reason": fb_reason, "backend_state": prof.state, "vram_regime": prof.vram_regime})
                 if fb_resp.get("status") == "ok":
                     _cache_put(fb_key, fb_resp)
-            if async_job:
-                return {**mgr.register_instant_job("read", fb_resp), "wave": wave, "mode": fb_mode, "routed_from": "auto", "fallback_from": "answer"}
-            return fb_resp
+            return {**mgr.register_instant_job("read", fb_resp), "wave": wave, "mode": fb_mode, "routed_from": "auto", "fallback_from": "answer"} if async_job else fb_resp
         cap_fail = "read.git_diff" if include_git_diff else "read.answer"
         _, rej = check_allowed(cap_fail, tier=eff_tier, wave=wave, vram_regime=prof.vram_regime)
-        return {
-            **(rej or {"status": "handoff_to_cloud", "capability": cap_fail, "active_wave": wave}),
-            "mode": "answer", "backend_state": prof.state, "vram_regime": prof.vram_regime,
-        }
+        return {**(rej or {"status": "handoff_to_cloud", "capability": cap_fail, "active_wave": wave}), "mode": "answer", "backend_state": prof.state, "vram_regime": prof.vram_regime}
 
     ok_ans, rej_ans = check_allowed("read.answer", tier=prof.tier, wave=wave, vram_regime=prof.vram_regime)
     if not ok_ans:
@@ -1481,6 +1465,28 @@ def run_review(
             extra={"reason": "Git diff truncated; refusing partial diff review."},
         )
     diff_secs = format_diff_with_real_lines(diff_txt) if diff_txt.strip() else []
+    # Tightened P2: strictly inside Git repos when caller explicitly named untracked (`?? `) code files, synthesize pre-redacted '+' diff!
+    if explicit_files and (repo_root / ".git").exists():
+        untracked = {ln[3:].strip().strip('"') for ln in _git_porcelain_lines(repo_root) if ln.startswith("?? ")}
+        seen_rels, r_res = {s[0] for s in diff_secs}, repo_root.resolve(strict=False)
+        for p in target_paths:
+            try:
+                rel = p.resolve(strict=False).relative_to(r_res).as_posix()
+            except ValueError:
+                continue
+            if rel not in untracked or rel in seen_rels or not p.is_file():
+                continue
+            if is_binary_file(p):
+                pre_skipped.append({"file": rel, "reason": "non_code_diff:binary", "changed_lines": 0}); continue
+            if (pskip := classify_path_diff_skip(rel)) is not None:
+                pre_skipped.append({"file": rel, "reason": f"non_code_diff:{pskip}", "changed_lines": 0}); continue
+            enc = detect_text_encoding(p)
+            if enc is None or p.stat().st_size > MAX_DIFF_CAPTURE_BYTES:
+                continue
+            raw_lns = redact_secrets(p.read_text(encoding=enc, errors="replace")).splitlines()
+            if raw_lns:
+                sec = [f"=== FILE: {rel} ===", f"# @@ +1,{len(raw_lns)} @@", *(f"{i}: +{l}" for i, l in enumerate(raw_lns, 1))]
+                diff_secs.append((rel, sec, len("\n".join(sec).encode("utf-8")))); seen_rels.add(rel)
     if not diff_secs and not pre_skipped:
         resp_skip = _inline_return("ok", tier="0-GPU", gpu_review={"status": "skipped", "reason": "no_git_diff_changes", "findings": []})
         return {**mgr.register_instant_job("review", resp_skip), "wave": wave, "tier": "0-GPU", "focus": "gpu"} if async_job else resp_skip

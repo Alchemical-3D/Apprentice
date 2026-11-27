@@ -1639,6 +1639,65 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
         ch_c, pf_c = _micro_prefilter_and_repack(prof=pm_c, plan=plan_c, task="how does this stop slow CPU-offloaded models from running critiques?", context_items=ctx_c, repo_root=self.root, exclude_names=["mod_a.py", "mod_b.py"], has_targets=False)
         self.assertEqual((len(ch_c), pf_c), (2, 0))
 
+        # 7) Tightened P2: explicit untracked code file in Git repo gets pre-redacted synthetic '+' GPU diff; tracked clean & non-git stay skipped; clean cpu_checks emits passed='ast,json,secrets'
+        from apprentice.grounding import slim_wire_dict
+        p2_repo = self.root / "p2_untracked_repo"
+        p2_repo.mkdir()
+        _git(p2_repo, "init")
+        (p2_repo / "tracked_clean.py").write_text("X = 1\n", encoding="utf-8")
+        _git(p2_repo, "add", "-A"); _git(p2_repo, "commit", "-m", "init")
+        (p2_repo / "new_untracked.py").write_text('TOKEN = "ghp_' + ("a" * 36) + '"\ndef div(a, b):\n    return a / b\n', encoding="utf-8")
+        (p2_repo / "new_doc.md").write_text("# Untracked docs\n", encoding="utf-8")
+        seen_prompts: list[str] = []
+
+        def _fake_review_chat(_prof, *, user_prompt, **_kw):
+            seen_prompts.append(user_prompt)
+            return {"content": json.dumps({"items": [{"file": "new_untracked.py", "start_line": 3, "end_line": 3, "severity": "error", "quote": "return a / b", "finding": "ZeroDivisionError if b==0"}]}), "elapsed_s": 0.1, "prompt_tokens": 80, "completion_tokens": 30}
+
+        with mock.patch("apprentice.core.discover_backend", return_value=pm_c), mock.patch("apprentice.core.chat_completion", side_effect=_fake_review_chat):
+            rv_new = run_review(repo=str(p2_repo), files=["new_untracked.py"], focus="gpu")
+            rv_clean = run_review(repo=str(p2_repo), files=["tracked_clean.py"], focus="gpu")
+            rv_doc = run_review(repo=str(p2_repo), files=["new_doc.md"], focus="gpu")
+        self.assertEqual(rv_new["gpu_review"]["status"], "ok")
+        self.assertEqual(len(rv_new["gpu_review"]["findings"]), 1)
+        self.assertTrue(seen_prompts and "ghp_" not in seen_prompts[0] and "[REDACTED:SECRET]" in seen_prompts[0])
+        self.assertEqual(rv_clean["gpu_review"]["reason"], "no_git_diff_changes")
+        self.assertEqual(rv_doc["gpu_review"]["reason"], "non_code_diff:doc_only")
+        self.assertEqual(slim_wire_dict(rv_clean)["cpu_checks"].get("passed"), "ast,json,secrets")
+        # Non-git directory MUST NOT synthesize full-file GPU diff!
+        nongit = self.root / "p2_nongit"
+        nongit.mkdir()
+        (nongit / "solo.py").write_text("def f(x): return 1 / x\n", encoding="utf-8")
+        rv_ng = run_review(repo=str(nongit), files=["solo.py"], focus="gpu")
+        self.assertEqual(rv_ng["gpu_review"]["reason"], "no_git_diff_changes")
+
+        # 8) Budget-Capped P4: partial targeted .py read emits outline_anchors (incl. private helpers, <9.2KB wire); complete targeted read emits 0 outline_anchors!
+        p4_f = self.root / "p4_big_mod.py"
+        p4_lines = [f"def _helper_{i}(x: int) -> int:\n    return x + {i}\n" for i in range(70)]
+        p4_lines.append("def _update_profile_ema_locked(p):\n" + "".join(f"    p.metric_{j:03d} = p.x + {j}  # telemetry sample window adjustment padding\n" for j in range(110)) + "    return p\n")
+        p4_lines.append("def get_effective_slots(p):\n    return p.slots\n")
+        p4_f.write_text("\n".join(p4_lines), encoding="utf-8")
+        clear_read_cache()
+        p4_all = p4_f.read_text(encoding="utf-8").splitlines()
+        ema_ln = next(i for i, l in enumerate(p4_all, 1) if l.startswith("def _update_profile_ema_locked("))
+        slot_ln = next(i for i, l in enumerate(p4_all, 1) if l.startswith("def get_effective_slots("))
+
+        def _fake_ans_partial(_prof, **_kw):
+            return {"content": json.dumps({"items": [{"file": "p4_big_mod.py", "start_line": ema_ln, "end_line": ema_ln + 109, "quote": "def _update_profile_ema_locked(p):", "finding": "ema update"}]}), "elapsed_s": 0.1, "prompt_tokens": 200, "completion_tokens": 30}
+
+        def _fake_ans_complete(_prof, **_kw):
+            return {"content": json.dumps({"items": [{"file": "p4_big_mod.py", "start_line": slot_ln, "end_line": slot_ln + 1, "quote": "def get_effective_slots(p):", "finding": "slots"}]}), "elapsed_s": 0.1, "prompt_tokens": 200, "completion_tokens": 30}
+
+        with mock.patch("apprentice.core.discover_backend", return_value=pm_c), mock.patch("apprentice.core.chat_completion", side_effect=_fake_ans_partial):
+            r_p4_part = run_read(task="Explain _update_profile_ema_locked and get_effective_slots", mode="answer", files=["p4_big_mod.py"], repo=str(self.root))
+        self.assertEqual(r_p4_part["coverage"], "partial")
+        self.assertTrue(any("_update_profile_ema_locked" in x for x in r_p4_part.get("outline_anchors") or []))
+        self.assertLess(len(json.dumps(slim_wire_dict(r_p4_part), separators=(",", ":")).encode("utf-8")), 9200)
+        with mock.patch("apprentice.core.discover_backend", return_value=pm_c), mock.patch("apprentice.core.chat_completion", side_effect=_fake_ans_complete):
+            r_p4_comp = run_read(task="Locate get_effective_slots", mode="answer", files=["p4_big_mod.py"], repo=str(self.root))
+        self.assertEqual(r_p4_comp["coverage"], "complete")
+        self.assertNotIn("outline_anchors", r_p4_comp)
+
 
 if __name__ == "__main__":
     unittest.main()
