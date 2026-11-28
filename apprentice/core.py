@@ -1,4 +1,4 @@
-"""Wave-gated core orchestration for Apprentice v5.0 (Wave 0: 0-GPU; Wave 1: Single-File Arch-C Read)."""
+"""Wave-gated core orchestration for Apprentice v5.0 (Waves 0-3B: 0-GPU, Arch-C read, diff critic, bounded draft & runtime)."""
 from __future__ import annotations
 
 import hashlib, json, threading, time

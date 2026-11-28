@@ -35,10 +35,10 @@ Fast, inexpensive cloud tiers (`Hydrogen`, `Haiku`, `Sonnet`, `Flash`, `Mini`) a
 
 | Host Model Bracket | Examples | Default Behavior (`OFF`) | When Engaged (`action="on"`) |
 | :--- | :--- | :--- | :--- |
-| **Mid-Deep** *(Target)* | `Neon`, `Carbon`, `Argon`, `Opus`, `Fable` | Silent on trivial Q&A; offers **once** when large work warrants offloading | Active Wave-2 automation: inline tier contract, uniform `>= 4 KB` read routing, `[APPRENTICE READY]` job wakeup, `Conv:` ledger |
+| **Mid-Deep** *(Target)* | `Neon`, `Carbon`, `Argon`, `Opus`, `Fable` | Silent on trivial Q&A; offers **once** when large work warrants offloading | Active Wave-3B automation: inline tier contract (0-GPU degraded-aware), uniform `>= 4 KB` read routing, `[APPRENTICE READY]` job wakeup, `Conv:` ledger |
 | **Light / Fast** *(Excluded)* | `Hydrogen`, `Haiku`, `Sonnet`, `Flash`, `Mini`, `Nano` | **100% silent** (`0` GPU probes, `0` offers) | Auto-pauses if swapped mid-chat; stays active **only** with explicit `user_confirmed=True` override |
 | **Orchestrator** *(Excluded)* | `gemini-pro-orchestrator*` | **100% silent** (`0` GPU probes, `0` offers) | Auto-pauses unless explicitly overridden (`user_confirmed=True`) |
-| **`"auto"` / Unknown** | Antigravity `"auto"` or generic MCP hosts | Silent on Turn 1; resolves from Turn-2 transcript `model` | Full Wave-2 contract returned directly by `apprentice_runtime(action="on")` |
+| **`"auto"` / Unknown** | Antigravity `"auto"` or generic MCP hosts | Silent on Turn 1; resolves from Turn-2 transcript `model` | Full Wave-3B contract returned directly by `apprentice_runtime(action="on")` |
 
 > [!NOTE]
 > **Self-Calibrating Local Tiers (`0-GPU`, `S`, `M`, `L`)**
@@ -117,7 +117,7 @@ python3 -B -m apprentice review --repo .
 ## 📊 Structural Ceilings & Verified Controls
 
 - **Hard Cloud-Surface Ceilings**: `plugin/rules/AGENTS.md <= 800 B` (permanent), `plugin/skills/apprentice/SKILL.md <= 2,300 B` (Wave `3B`; hard cap `3,500 B` through Wave `4`), `<= 4` MCP tools and `<= 26` parameters (`4` tools / `24` parameters active in Wave `3B`).
-- **Modular Codebase Guardrails**: Pure Python `3.10+` stdlib across `apprentice/` (`<= 10,000` recursive LOC soft advisory tripwire; `<= 200` lines per tier module in `apprentice/tiers/tier_0gpu.py`, `tier_s.py`, `tier_m.py`, `tier_l.py`).
+- **Modular Codebase Guardrails**: Pure Python `3.10+` stdlib across `apprentice/` (`<= 10,500` recursive LOC soft advisory tripwire; `<= 200` lines per tier module in `apprentice/tiers/tier_0gpu.py`, `tier_s.py`, `tier_m.py`, `tier_l.py`).
 
 ---
 

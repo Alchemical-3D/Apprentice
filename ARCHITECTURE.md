@@ -17,7 +17,7 @@ Apprentice `v5.0.0` is a wave-gated, standalone, pure-Python `3.10+` stdlib loca
 
 ## 2. Prompt Token Ceilings & Module Map
 
-Cloud-facing prompt surfaces remain strictly byte-capped (`plugin/rules/AGENTS.md <= 800 B`, `plugin/skills/apprentice/SKILL.md <= 2,300 B` in Wave `3B` / hard cap `3,500 B` through Wave `4`, `<= 26` MCP parameters). Recursive Python LOC (`10,000` lines) and per-tier module size (`<= 200` lines per `tier_*.py`) are tracked as **soft advisory review tripwires** so clarity and safety never yield to destructive code-golfing:
+Cloud-facing prompt surfaces remain strictly byte-capped (`plugin/rules/AGENTS.md <= 800 B`, `plugin/skills/apprentice/SKILL.md <= 2,300 B` in Wave `3B` / hard cap `3,500 B` through Wave `4`, `<= 26` MCP parameters). Recursive Python LOC (`10,500` lines) and per-tier module size (`<= 200` lines per `tier_*.py`) are tracked as **soft advisory review tripwires** so clarity and safety never yield to destructive code-golfing:
 
 | Surface / Module | Responsibility | Policy / Ceiling |
 | :--- | :--- | :---: |
@@ -37,8 +37,9 @@ Cloud-facing prompt surfaces remain strictly byte-capped (`plugin/rules/AGENTS.m
 | `apprentice/planner.py` | Structural chunker, scope breadcrumbs, 2-Law chunk/token budgets, roofline ETA guard | Standalone stdlib |
 | `apprentice/grounding.py` | `raw_decode` JSON parser, `verify_grounded_items()`, `SPAN_TOO_WIDE`/`CLAMPED_LONG_SPAN`, fair hunk water-filling, single-source `slim_wire_dict()`, `sanitize_untrusted_label()` | Standalone stdlib |
 | `apprentice/sprint.py` | Per-chunk slot-counting GPU gate (`gpu_gate.lock`), `submit_cpu` (`0` GPU slots), session-scoped `active_jobs/` | Standalone stdlib |
-| `apprentice/core.py` | Unified orchestration for `read`, `draft`, `review`, `runtime`, Prefilter-First micro-chunking & gap-aware repack | Standalone stdlib |
-| `apprentice/hook.py` | Portable Antigravity + Claude Code hook adapter, Mid-Deep bar, `PreToolUse` HTTP guard, `[APPRENTICE READY]` wakeup | Standalone stdlib |
-| `apprentice/` total Python (`rglob`) | Full standalone engine, modular tiers, MCP server & portable hooks | `<= 10,000` lines *(soft advisory)* |
+| `apprentice/read_pipeline.py` | Stateless Arch-C micro-prefilter, per-file `ALL_CAPS` constant hoisting, gap-aware chunk repack & bounded `outline_anchors` | Standalone stdlib |
+| `apprentice/core.py` | Unified orchestration for `read`, `draft`, `review`, `runtime`, Arch-C chunk batching & diff critic dispatch | Standalone stdlib |
+| `apprentice/hook.py` | Portable Antigravity + Claude Code hook adapter, Mid-Deep bar, `PreToolUse` HTTP guard, `vram_regime` flip detection, `[APPRENTICE READY]` wakeup | Standalone stdlib |
+| `apprentice/` total Python (`rglob`) | Full standalone engine, modular tiers, MCP server & portable hooks | `<= 10,500` lines *(soft advisory)* |
 
 See [`TIER_CAPABILITY_MATRIX.md`](TIER_CAPABILITY_MATRIX.md) for the full code-tested `23`-capability pass-through table and model-sizing cutoffs.
