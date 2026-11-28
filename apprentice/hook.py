@@ -431,6 +431,7 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
     cap_changed = bool(prev.get("state")) and (
         (prev.get("state"), prev.get("model_id"), prev.get("tier"), prev.get("ctx")) != (p_dict["state"], p_dict["model_id"], p_dict["tier"], p_dict["context_length"])
         or (prof is not None and prev.get("slots") is not None and int(prev.get("slots")) != int(prof.max_slots))
+        or ((prev.get("vram_regime") or "full_vram") != eff_vram)
     )
     just_delivered_on = bool(delta.get("on_contract_seen")) and first_or_pending and state_ready and not compacted and not cap_changed and not newly_done
     cur_step, last_step = norm["cur_step"], prev.get("last_notified_step")
@@ -488,7 +489,7 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
 
     _save_state(conv_id, _base(
         state=p_dict["state"], model_id=p_dict["model_id"], tier=p_dict["tier"], ctx=p_dict["context_length"],
-        slots=(prof.max_slots if prof is not None else 0), pending_notice=False, last_notified_at=last_notified_at,
+        slots=(prof.max_slots if prof is not None else 0), vram_regime=eff_vram, pending_notice=False, last_notified_at=last_notified_at,
         last_notified_step=last_step, invocations_since_notice=inv_since, invocations_since_nudge=inv_nudge,
         missed_reads=missed_reads, missed_drafts=missed_drafts, ignored_nudges=ignored_nudges,
         unreviewed_code_files=sorted(code_files)[-32:], mapped_files=sorted(mapped_files)[-32:], announced_done_jobs=sorted(announced_done)[-32:],

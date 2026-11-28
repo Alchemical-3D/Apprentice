@@ -1390,7 +1390,7 @@ def run_runtime(
                 "state": prof.state, "backend": prof.backend, "model_id": prof.model_id,
                 "tier": eff_t, "context_length": prof.context_length, "max_slots": prof.max_slots, "vram_regime": prof.vram_regime,
             },
-            **({"contract": build_inline_contract(wave, eff_t)} if act in {"start", "load"} and prof.state == "ONLINE_READY" else {}),
+            **({"contract": build_inline_contract(wave, eff_t, vram_regime=prof.vram_regime)} if act in {"start", "load"} and prof.state == "ONLINE_READY" else {}),
         }
     if act == "off":
         ctrl = set_session_control(target_sid, enabled=False, forced=False)
@@ -1402,18 +1402,19 @@ def run_runtime(
     sess_metrics = summarize_goal_metrics(session_id=target_sid)
     if is_wave_enabled("1", wave=wave):
         prof = discover_backend(api_url=api_url)
-        tier_eff = prof.tier if prof.state == "ONLINE_READY" else "0-GPU"
+        tier_eff, vram_eff = (prof.tier if prof.state == "ONLINE_READY" else "0-GPU"), prof.vram_regime
         p_dict: dict[str, Any] = {**asdict(prof), "wave": wave}
     else:
-        tier_eff = "0-GPU"
+        tier_eff, vram_eff = "0-GPU", "full_vram"
         p_dict = {"state": "WAVE_0_READY", "wave": "0", "tier": "0-GPU", "model_id": "0-gpu-python", "context_length": 0}
 
     if act == "on":
         ctrl = set_session_control(target_sid, enabled=True, forced=bool(user_confirmed), declined=False)
         return {
             "session_id": target_sid, "status": "ok", "wave": wave, "tier": tier_eff,
+            **({"vram_regime": vram_eff} if vram_eff == "degraded_offload" and tier_eff != "0-GPU" else {}),
             "enabled": True, "forced": bool(ctrl.get("forced")),
-            "contract": build_inline_contract(wave, tier_eff, validators=reg_vals),
+            "contract": build_inline_contract(wave, tier_eff, validators=reg_vals, vram_regime=vram_eff),
             **({"validator_config_error": val_err} if val_err else {}),
             "ledger": format_conversation_ledger(p_dict, sess_metrics),
         }

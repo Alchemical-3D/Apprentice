@@ -745,7 +745,8 @@ def _ledger_head_and_net(profile_dict: dict[str, Any], metrics: dict[str, Any]) 
     if str(profile_dict.get("wave") or "") == "0" or profile_dict.get("tier") == "0-GPU":
         head = "WAVE 0 (0-GPU)"
     else:
-        head = f"{profile_dict.get('state', 'OFFLINE')} ({profile_dict.get('model_id', 'none')}, Tier {profile_dict.get('tier', 'S')}, ctx={profile_dict.get('context_length', 0)})"
+        v_sfx = ", degraded_offload" if profile_dict.get("vram_regime") == "degraded_offload" else ""
+        head = f"{profile_dict.get('state', 'OFFLINE')} ({profile_dict.get('model_id', 'none')}, Tier {profile_dict.get('tier', 'S')}, ctx={profile_dict.get('context_length', 0)}{v_sfx})"
     net = int(metrics.get("net_tokens_saved", 0) or 0)
     wtok = int(metrics.get("weighted_tokens_saved", net) or 0)
     return head, net, wtok

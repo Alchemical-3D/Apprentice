@@ -347,21 +347,28 @@ def build_tier_routing_hint(
     return get_tier_strategy(norm).build_routing_hint(wave=cur, kb=kb, eff_slots=eff_slots)
 
 
-def build_inline_contract(wave: int | str | None = None, tier: str = "0-GPU", *, validators: list[str] | None = None) -> dict[str, Any]:
+def build_inline_contract(
+    wave: int | str | None = None, tier: str = "0-GPU", *, validators: list[str] | None = None, vram_regime: str = "full_vram",
+) -> dict[str, Any]:
     """Return compact, tier-specialized Cloud-Host contract (Plane 1) driven from active TierStrategy."""
     cur, norm = (get_active_wave() if wave is None else normalize_wave(wave)), normalize_tier(tier)
     has_w1, has_w2, has_w3a, has_w3b = (
         is_wave_enabled("1", wave=cur), is_wave_enabled("2", wave=cur),
         is_wave_enabled("3A", wave=cur), is_wave_enabled("3B", wave=cur),
     )
+    degraded = (vram_regime == "degraded_offload") and has_w1 and (norm != "0-GPU")
     spec = get_tier_profile(norm)
-    has_gpu = spec.max_slots > 0
+    has_gpu = (spec.max_slots > 0) and not degraded
+    eff_modes = [m for m in active_read_modes(cur, "0-GPU" if degraded else norm) if not (degraded and m in {"answer", "map"})]
     if has_w2:
-        rd_args = "(task,mode,files,repo,include_git_diff,tasks,async_job)" if (has_w3a and spec.max_slots >= 2) else "(task,mode,files,repo,async_job)"
-        rd_sig = f"mode={'|'.join(active_read_modes(cur, norm))}; default=auto; args={rd_args}"
+        rd_args = "(task,mode,files,repo,include_git_diff,tasks,async_job)" if (has_w3a and has_gpu and spec.max_slots >= 2) else "(task,mode,files,repo,async_job)"
+        rd_sig = f"mode={'|'.join(eff_modes)}; default=auto; args={rd_args}"
         rv_focus = "''|'gpu'|'tests:<a.py b.py>'|'validators:<a,b>'" if has_gpu else "''|'tests:<a.py b.py>'|'validators:<a,b>'"
         rv_sig = f"args=(repo,files,include_git_diff,focus={rv_focus},async_job)"
-        tier_rule = get_tier_strategy(norm).build_contract_rule(wave=cur)
+        tier_rule = (
+            f"Wave {cur} (degraded offload — 0-GPU): GPU paused; use mode='extract'|'outline'|'sieve'|'auto' & review CPU/tests; run runtime(action='calibrate') after freeing VRAM."
+            if degraded else get_tier_strategy(norm).build_contract_rule(wave=cur)
+        )
         rules = [
             "Call contract.tools directly with repo=<abs_path> (skip SKILL.md/.json/ls/stat). Keep task/prompt <=25w; known <4KB native, >=4KB/unknown mode='auto'.",
             tier_rule,
@@ -373,7 +380,7 @@ def build_inline_contract(wave: int | str | None = None, tier: str = "0-GPU", *,
             "Never re-read returned verbatim hunks/blocks/slices/sieves or pre-read apprentice_draft context_files. Lifecycle (start|load|unload|stop) requires user_confirmed=True.",
         ]
     else:
-        rd_sig = f"mode={'|'.join(active_read_modes(cur, norm))}" + ("; default=auto" if has_w1 else "") + "; args=(task,mode,files,repo)"
+        rd_sig = f"mode={'|'.join(eff_modes)}" + ("; default=auto" if has_w1 else "") + "; args=(task,mode,files,repo)"
         rv_sig = "args=(repo,files,include_git_diff,focus=''|'tests:<a.py b.py>'|'validators:<a,b>')"
         rules = (
             [
@@ -384,12 +391,16 @@ def build_inline_contract(wave: int | str | None = None, tier: str = "0-GPU", *,
             if not has_w1
             else [
                 "Pass repo=<abs_path> (never '.'). Read known <4KB single files natively with read_file; NEVER run ls/stat/wc just to check file size — if size is unknown, call apprentice_read(mode='auto') directly (<=4KB returns verbatim in 1ms on 0-GPU).",
-                "Wave 1 GPU (mode='auto'|'answer') is strictly 1-file sync (Tier S <=1 chunk; offline/unloaded/degraded auto falls back to 0-GPU extract). Batch multi-file reads via mode='extract' (0-GPU); NEVER pair outline+extract on the same file.",
+                (
+                    "Wave 1 (degraded offload — 0-GPU): GPU paused; use mode='extract'|'outline'|'sieve'|'auto' (falls back to 0-GPU); run runtime(action='calibrate') after freeing VRAM."
+                    if degraded
+                    else "Wave 1 GPU (mode='auto'|'answer') is strictly 1-file sync (Tier S <=1 chunk; offline/unloaded/degraded auto falls back to 0-GPU extract). Batch multi-file reads via mode='extract' (0-GPU); NEVER pair outline+extract on the same file."
+                ),
                 "Never re-read returned verbatim hunks/blocks/slices/sieves natively. Use apprentice_review(repo, include_git_diff=False, focus='tests:a.py b.py') for 1-call AST/secrets+tests.",
             ]
         )
     tools_map: dict[str, str] = {"apprentice_read": rd_sig}
-    if check_allowed("draft.bounded", tier=norm, wave=cur)[0]:
+    if check_allowed("draft.bounded", tier=norm, wave=cur, vram_regime=vram_regime)[0]:
         tools_map["apprentice_draft"] = "args=(target_file,prompt,context_files,repo,smoke_cmd,async_job,apply_on_ok); reads context_files internally; bounded <=80L brand-new files"
     tools_map["apprentice_review"] = rv_sig
     tools_map["apprentice_runtime"] = f"action={'|'.join(active_runtime_actions(cur))}"

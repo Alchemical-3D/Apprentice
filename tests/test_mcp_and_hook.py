@@ -559,6 +559,78 @@ class TestMcpAndHook(unittest.TestCase):
             tiers_mod.TIER_STRATEGIES["S"].spec = orig_s
             tiers_mod.TIER_PROFILES["S"] = orig_s
 
+    def test_degraded_offload_runtime_contract_ledger_and_hook_vram_flips(self) -> None:
+        import apprentice.hook as hook
+        from apprentice.core import run_runtime
+
+        pm_ok = ModelProfile("lmstudio", "http://127.0.0.1:1234/v1", "ONLINE_READY", "gemma-4-26b", 49152, "M", False, 2800.0, 90.0, 2, False, effective_slots=2, vram_regime="full_vram")
+        pm_deg = ModelProfile("lmstudio", "http://127.0.0.1:1234/v1", "ONLINE_READY", "gemma-4-26b", 49152, "M", False, 150.0, 12.0, 2, False, effective_slots=1, vram_regime="degraded_offload")
+
+        # 1) runtime(action='on'|'start'|'load') under degraded_offload emits honest 0-GPU degraded contract & ledger
+        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3B"}), \
+             mock.patch("apprentice.core.get_sprint_manager", return_value=SprintManager()), \
+             mock.patch("apprentice.core.discover_backend", return_value=pm_deg):
+            r_on = run_runtime(action="on")
+            self.assertEqual((r_on["tier"], r_on.get("vram_regime"), r_on["contract"]["gpu_calls"]), ("M", "degraded_offload", False))
+            self.assertNotIn("apprentice_draft", r_on["contract"]["tools"])
+            self.assertNotIn("'gpu'", r_on["contract"]["tools"]["apprentice_review"])
+            self.assertNotIn("tasks", r_on["contract"]["tools"]["apprentice_read"])
+            self.assertNotIn("answer", r_on["contract"]["tools"]["apprentice_read"].split(";")[0])
+            self.assertIn("calibrate", r_on["contract"]["rules"][1])
+            self.assertIn("degraded_offload", r_on["ledger"])
+            self.assertLessEqual(len(json.dumps(r_on["contract"], separators=(",", ":")).encode("utf-8")), 1180)
+            with mock.patch("apprentice.core.validate_lifecycle_request", return_value=(["echo", "ok"], None)), \
+                 mock.patch("apprentice.core.run_lifecycle_action", return_value={"status": "ok", "ok": True, "action": "load"}):
+                r_ld = run_runtime(action="load", user_confirmed=True)
+                self.assertFalse(r_ld["contract"]["gpu_calls"])
+                self.assertNotIn("apprentice_draft", r_ld["contract"]["tools"])
+
+        # 2) full_vram keeps vram_regime omitted on 'on', clean ledger, and full Tier M GPU contract
+        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3B"}), \
+             mock.patch("apprentice.core.get_sprint_manager", return_value=SprintManager()), \
+             mock.patch("apprentice.core.discover_backend", return_value=pm_ok):
+            r_ok = run_runtime(action="on")
+            self.assertNotIn("vram_regime", r_ok)
+            self.assertTrue(r_ok["contract"]["gpu_calls"])
+            self.assertIn("apprentice_draft", r_ok["contract"]["tools"])
+            self.assertNotIn("degraded_offload", r_ok["ledger"])
+
+        # 3) Hook detects mid-session full_vram <-> degraded_offload flips & stays silent on legacy-state upgrade
+        with tempfile.TemporaryDirectory() as td, mock.patch.dict(os.environ, {"APPRENTICE_CACHE_DIR": td, "APPRENTICE_WAVE_OVERRIDE": "3B"}):
+            tr_p = Path(td) / "tr_bga6.jsonl"
+            sid = "SES-bga6flip"
+            set_session_control(sid, enabled=True)
+            on_line = json.dumps({"step_index": 0, "type": "GENERIC", "content": json.dumps({"session_id": sid, "status": "ok", "enabled": True, "wave": "3B", "contract": {"gpu_calls": True}})})
+            tr_p.write_text(on_line + "\n", encoding="utf-8")
+
+            def _hmsg(res: dict) -> str:
+                st = res.get("injectSteps") or []
+                return st[0]["systemMessage"]["systemMessage"] if st else ""
+
+            with mock.patch("apprentice.hook.discover_backend", return_value=pm_ok):
+                m1 = _hmsg(hook.evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c-bga6", "transcriptPath": str(tr_p), "initialNumSteps": 5, "modelName": "gemini-4-neon-high"}, now_override=1000.0))
+            with mock.patch("apprentice.hook.discover_backend", return_value=pm_deg):
+                m2 = _hmsg(hook.evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c-bga6", "transcriptPath": str(tr_p), "initialNumSteps": 7, "modelName": "gemini-4-neon-high"}, now_override=1010.0))
+                m3 = _hmsg(hook.evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c-bga6", "transcriptPath": str(tr_p), "initialNumSteps": 9, "modelName": "gemini-4-neon-high"}, now_override=1020.0))
+            with mock.patch("apprentice.hook.discover_backend", return_value=pm_ok):
+                m4 = _hmsg(hook.evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c-bga6", "transcriptPath": str(tr_p), "initialNumSteps": 11, "modelName": "gemini-4-neon-high"}, now_override=1030.0))
+            self.assertEqual(m1, "")
+            self.assertIn("DEGRADED OFFLOAD", m2)
+            self.assertIn("degraded_offload", m2)
+            self.assertEqual(m3, "")
+            self.assertIn("[APPRENTICE TIER M]", m4)
+            # Legacy persisted state without vram_regime key stays silent on healthy full_vram
+            hook._save_state("c-bga6-upg", {
+                "session_started_at": 900.0, "last_reported_ts": 950.0, "enabled": True, "forced": False, "declined": False,
+                "offered": True, "control_updated_at": 900.0, "host_model": "gemini-4-neon-high", "host_tier": "mid_deep",
+                "pending_compaction": False, "session_ids": [sid], "owned_job_ids": [], "transcript_offset": tr_p.stat().st_size,
+                "updated_at": 950.0, "state": "ONLINE_READY", "model_id": "gemma-4-26b", "tier": "M", "ctx": 49152, "slots": 2,
+                "pending_notice": False, "last_notified_at": 950.0, "last_notified_step": 10, "invocations_since_notice": 1, "invocations_since_nudge": 1,
+            })
+            with mock.patch("apprentice.hook.discover_backend", return_value=pm_ok):
+                m_upg = _hmsg(hook.evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c-bga6-upg", "transcriptPath": str(tr_p), "initialNumSteps": 12, "modelName": "gemini-4-neon-high"}, now_override=1000.0))
+            self.assertEqual(m_upg, "")
+
 
 if __name__ == "__main__":
     unittest.main()
