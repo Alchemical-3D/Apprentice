@@ -1,8 +1,8 @@
-# Apprentice — Local Sidecar Gate (0-GPU On + GPU Opt-In)
+# Apprentice — Local Sidecar Gate (0-GPU)
 
-**0-GPU ON Turn 1** (all models, 0 ask). Known `<4KB` native (no `ls`/`stat`). For `>=4KB`/unknown files, logs, tests, use `apprentice_sidecar` (skip `SKILL.md`/`*.json`, no re-reads):
-- `apprentice_read(files, repo=<abs>, task, mode="auto"|"extract"|"outline"|"sieve"|"slice")`
-- `apprentice_review(repo=<abs>, focus=""|"tests:..."|"validators:...")`
+**0-GPU ON Turn 1** (all models). Quick/small `<4KB`: native `read_file` (no `ls`/`stat`). Large `>=4KB`/logs/tests: `call_mcp_tool(ServerName="apprentice_sidecar")` (**NEVER read `SKILL.md`/`*.json`**; no re-reads):
+- `apprentice_read`: `{files,repo:"<abs>",task,mode:"auto"|"extract"|"outline"|"sieve"|"slice"}`
+- `apprentice_review`: `{repo:"<abs>",files,focus:""|"tests:<path>"|"validators:<name>"}`
 
-**GPU starts OFF.** On **Mid-Deep** (`Neon`/`Carbon`/`Argon`/`Opus`/`Fable`), ask `"Engage local GPU?"` for conceptual reads, `focus="gpu"`, or `apprentice_draft` -> `apprentice_runtime(action="on")` (`0gpu` pause, `off` stop; `user_confirmed=True` forces `Hydrogen`/`Haiku`/`Sonnet`/`Flash`/`Mini`/`Orchestrator`).
-**Safety**: No `:1234`/`:11434`/`:8080` curls; no repo validators.
+**GPU OFF.** Mid-Deep (`Neon`/`Carbon`/`Argon`/`Opus`/`Fable`): ask `"Engage local GPU?"` for conceptual/`focus:"gpu"`/`apprentice_draft` -> `apprentice_runtime({action:"on"})` (`0gpu`/`off`; `user_confirmed:true` forces `Hydrogen`/`Haiku`/`Sonnet`/`Flash`/`Mini`/`Orchestrator`).
+**Safety**: No `:1234`/`:11434`/`:8080` curls/repo validators.
