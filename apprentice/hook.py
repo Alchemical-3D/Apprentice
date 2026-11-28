@@ -13,8 +13,8 @@ from typing import Any
 from .backends import ModelProfile, atomic_write_json, discover_backend, get_effective_slots, resolve_cache_dir
 from .capabilities import build_tier_routing_hint, check_allowed, get_active_wave, get_tier_profile, is_wave_enabled
 from .planner import compute_context_budgets, compute_effective_chunk_cap
-from .safety import load_apprentice_config, strip_dot_slash
-from .sprint import format_conversation_ledger, get_session_control, read_live_active_jobs, resolve_gpu_gate, set_session_control, summarize_goal_metrics
+from .safety import load_apprentice_config, strip_context_slice, strip_dot_slash
+from .sprint import format_conversation_ledger, get_session_control, is_pid_alive, read_live_active_jobs, resolve_gpu_gate, set_session_control, summarize_goal_metrics
 
 IDLE_RENOTIFY_S = 900.0
 STEP_CADENCE = 80
@@ -173,7 +173,7 @@ def _extract_mapped_files(args: dict[str, Any]) -> list[str]:
             specs.extend((sr, str(f)) for f in (sub.get("files") or []))
     out: list[str] = []
     for r, s in specs:
-        if (base := s.split("#", 1)[0].strip().replace("\\", "/")):
+        if (base := strip_context_slice(s).replace("\\", "/")):
             is_abs = base.startswith("/") or bool(re.match(r"^[A-Za-z]:/", base))
             out.append(base if (is_abs or not r) else f"{r}/{strip_dot_slash(base)}")
     return out
@@ -424,6 +424,16 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
         _save_state(conv_id, _base(gpu_enabled=False, forced=False, state=None, pending_notice=True))
         return {}
 
+    if gpu_enabled and gpu_gate == "ask" and bound_sids:
+        gpu_ctrls = [sc for sid in bound_sids if (sc := get_session_control(sid)) and bool(sc.get("gpu_enabled", sc.get("enabled", False)))]
+        if gpu_ctrls and all(isinstance(sc.get("pid"), int) and sc["pid"] > 0 and not is_pid_alive(int(sc["pid"])) for sc in gpu_ctrls):
+            rebind_msg = None
+            if float(prev.get("rebind_notified_ts") or 0.0) != ctrl_ts or ctrl_ts <= 0.0:
+                args_s = '{"action":"on","user_confirmed":true}' if forced else '{"action":"on"}'
+                rebind_msg = f'[APPRENTICE GPU REBIND] MCP server restarted after user GPU approval. Call `call_mcp_tool(ServerName="apprentice_sidecar", ToolName="apprentice_runtime", Arguments={args_s})` once to restore GPU (0 ask-first).'
+            _save_state(conv_id, _base(state=None, pending_notice=True, rebind_notified_ts=ctrl_ts))
+            return _format_hook_output(dialect, msg=rebind_msg)
+
     if not (gpu_enabled or (wave == "0" and ctrl_ts > 0.0 and enabled)):
         mapped_files = set(prev.get("mapped_files") or []) | set(delta["mapped_files"])
         used_any = bool(prev.get("used_any", False)) or bool(delta["apprentice_used"]) or bool(mapped_files)
@@ -444,7 +454,12 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
             announced_done.update(j["job_id"] for j in newly_done if j.get("job_id"))
         elif host_tier == "mid_deep" and not offered and not declined and wave != "0" and gpu_gate == "ask" and _should_offer_apprentice(norm["prompt"], delta):
             offered = True
-            msg = f'[APPRENTICE 0-GPU ACTIVE | GPU OFF] Mid-Deep host ({host_model}): 0-GPU tools (`apprentice_read`, `apprentice_review`) are LIVE now (0 ask-first). Ask once `"Engage local GPU?"` only when GPU adds value (conceptual >=4KB reads, `focus="gpu"` diff critic, `apprentice_draft`), then call `call_mcp_tool(ServerName="apprentice_sidecar", ToolName="apprentice_runtime", Arguments={{"action":"on"}})` directly (skip SKILL.md/*.json).'
+            msg = (
+                f'[APPRENTICE 0-GPU ACTIVE | GPU OFF] Mid-Deep host ({host_model}): 0-GPU `apprentice_read`/`apprentice_review` are LIVE now (0 ask-first). '
+                'Stay 0-GPU/native for <4KB files & exact lookups; ask once `"Engage local GPU?"` only for multi-file >=4KB conceptual synthesis, '
+                'large code-diff critic (`focus="gpu"`), or >=4KB-grounded `apprentice_draft`, then call '
+                '`call_mcp_tool(ServerName="apprentice_sidecar", ToolName="apprentice_runtime", Arguments={"action":"on"})` directly (skip SKILL.md/*.json).'
+            )
         elif inv_nudge >= 20 * (2 ** min(ignored_nudges, 2)) and missed_reads >= 3:
             msg = "[APPRENTICE NUDGE] Wide native reads detected: offload via 0-GPU `apprentice_read(mode='extract'|'outline'|'sieve')`."
             missed_reads = 0; ignored_nudges += 1; inv_nudge = 0

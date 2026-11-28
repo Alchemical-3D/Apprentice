@@ -1,7 +1,7 @@
 """Wave-gated core orchestration for Apprentice v5.0 (Waves 0-3B: 0-GPU, Arch-C read, diff critic, bounded draft & runtime)."""
 from __future__ import annotations
 
-import hashlib, json, threading, time
+import hashlib, json, os, threading, time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import asdict
@@ -25,7 +25,7 @@ from .read_pipeline import (
     build_bounded_outline_anchors,
 )
 from .review_critic import MAX_DIFF_CAPTURE_BYTES, MAX_REVIEW_GPU_FILES, REVIEW_CRITIC_MAX_OUTPUT_TOKENS, _ground_diff_removed_fallbacks, _pack_skipped_files, build_verbatim_diff_blocks, check_tier_diff_ceiling, run_gpu_1file_critic, run_gpu_multifile_critic
-from .safety import SafetyFirewallError, detect_text_encoding, env_float, has_untrusted_repo_validators, inspect_path_security, resolve_context_items
+from .safety import SafetyFirewallError, detect_text_encoding, env_float, has_untrusted_repo_validators, inspect_path_security, resolve_context_items, strip_context_slice
 from .sprint import format_conversation_ledger, format_ledger_status_line, get_session_control, get_sprint_manager, is_session_gpu_allowed, record_telemetry_event, resolve_gpu_gate, set_session_control, summarize_goal_metrics
 from .validators import classify_diff_risk, classify_path_diff_skip, compact_cpu_checks_diff, list_registered_validators, run_builtin_cpu_checks, run_test_distiller, run_user_validators, triage_diff_manifest
 
@@ -107,7 +107,7 @@ def _resolve_repo(repo: str | None, files: list[str] | None = None) -> Path | No
     raw, inferred = repo.strip(), None
     if raw in {".", "./"} and files:
         for f in files:
-            fp = Path(str(f).split("#", 1)[0]).expanduser()
+            fp = Path(strip_context_slice(str(f))).expanduser()
             if fp.is_absolute():
                 cur = fp.parent.resolve(strict=False)
                 inferred = next((a for a in (cur, *cur.parents) if (a / ".git").exists()), cur)
@@ -118,7 +118,7 @@ def _resolve_repo(repo: str | None, files: list[str] | None = None) -> Path | No
     if not p.is_dir():
         raise SafetyFirewallError(f"[MISSING_REPO] Repository directory not found: {p}")
     if inferred is None and raw in {".", "./"} and (p / "plugin.json").is_file() and files:
-        if any(not (p / str(f).split("#", 1)[0]).exists() for f in files):
+        if any(not (p / strip_context_slice(str(f))).exists() for f in files):
             raise SafetyFirewallError("[MISSING_REPO] repo='.' resolves to Apprentice plugin dir; pass the absolute workspace path.")
     return p
 
@@ -204,8 +204,16 @@ def _execute_wave0_read(
 
 def _pick_0gpu_fallback_mode(task: str, context_items: list[tuple[Path, tuple[int, int] | None]]) -> str:
     excl = {p.name for p, _ in context_items}
-    has_t = bool(_extract_recall_terms(task, exclude_files=excl))
+    tok = (task or "").strip().strip("`'\"()")
+    is_bare_sym = bool(tok) and (" " not in tok) and tok.replace("_", "").replace(".", "").isalnum() and not tok[0].isdigit()
+    has_t = bool(_extract_recall_terms(task, exclude_files=excl)) or is_bare_sym
     return "extract" if (has_t or not all(p.suffix.lower() in AST_OUTLINE_SUFFIXES for p, _ in context_items)) else "outline"
+
+
+def _maybe_stamp_0gpu_fallback(resp: dict[str, Any], *, eff_mode: str, route_reason: str) -> dict[str, Any]:
+    if route_reason == "in:0gpu_mode" and resolve_gpu_gate() == "ask" and (eff_mode == "outline" or not resp.get("blocks")):
+        return {**resp, "gpu_fallback": "GPU OFF (0-GPU outline/anchors only; Mid-Deep may ask 'Engage local GPU?' for conceptual synthesis)."}
+    return resp
 
 
 def _gpu_gate_handoff(capability: str, *, wave: str, mode: str | None = None) -> dict[str, Any]:
@@ -802,7 +810,7 @@ def _run_read_tasks_fanout(
             try:
                 ck = _read_cache_key(wave, f"{item['eff_mode']}:{per_wire or 0}", item["task"], item["context_items"], item["repo_root"], backend_key="0-GPU")
                 if (hit := _cache_get(ck)) is not None:
-                    return _stamp_cache_hit(hit)
+                    return _maybe_stamp_0gpu_fallback(_stamp_cache_hit(hit, routed_from=item["routed_from"], route_reason=item["route_reason"]), eff_mode=item["eff_mode"], route_reason=item["route_reason"])
                 r0 = _execute_wave0_read(
                     eff_mode=item["eff_mode"], task=item["task"], context_items=item["context_items"],
                     repo_root=item["repo_root"], emit_telemetry=False, max_wire_chars=per_wire,
@@ -811,7 +819,7 @@ def _run_read_tasks_fanout(
                     r0["routed_from"], r0["route_reason"] = item["routed_from"], item["route_reason"]
                 if r0.get("status") == "ok":
                     _cache_put(ck, r0)
-                return r0
+                return _maybe_stamp_0gpu_fallback(r0, eff_mode=item["eff_mode"], route_reason=item["route_reason"])
             except Exception as exc:
                 return {"status": "error", "mode": item["eff_mode"], "wave": wave, "tier": "0-GPU", "error": str(exc)[:240]}
 
@@ -964,6 +972,7 @@ def run_read(
     cache_key = _read_cache_key(wave, eff_mode, task, context_items, repo_root, backend_key="0-GPU")
     if (cached := _cache_get(cache_key)) is not None:
         _stamp_cache_hit(cached, routed_from=routed_from, route_reason=route_reason)
+        cached = _maybe_stamp_0gpu_fallback(cached, eff_mode=eff_mode, route_reason=route_reason)
         if async_job:
             return {**get_sprint_manager().register_instant_job("read", cached), "wave": wave, "mode": eff_mode, "cached": True}
         return cached
@@ -973,6 +982,7 @@ def run_read(
         resp["route_reason"] = route_reason
     if resp.get("status") == "ok":
         _cache_put(cache_key, resp)
+    resp = _maybe_stamp_0gpu_fallback(resp, eff_mode=eff_mode, route_reason=route_reason)
     if async_job:
         return {**get_sprint_manager().register_instant_job("read", resp), "wave": wave, "mode": eff_mode, **({"routed_from": routed_from} if routed_from else {})}
     return resp
@@ -1479,7 +1489,8 @@ def run_runtime(
 
     if act == "on":
         allow_g = (gate != "off") and is_wave_enabled("1", wave=wave)
-        ctrl = set_session_control(target_sid, enabled=True, gpu_enabled=allow_g, forced=bool(user_confirmed) and allow_g, declined=False)
+        own_pid = os.getpid() if not (session_id or "").strip() else None
+        ctrl = set_session_control(target_sid, enabled=True, gpu_enabled=allow_g, forced=bool(user_confirmed) and allow_g, declined=False, pid=own_pid)
         return {
             "session_id": target_sid, "status": "ok", "wave": wave, "tier": tier_eff,
             **({"vram_regime": vram_eff} if vram_eff == "degraded_offload" and tier_eff != "0-GPU" else {}),

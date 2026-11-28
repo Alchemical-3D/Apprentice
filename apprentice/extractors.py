@@ -405,7 +405,7 @@ def _extract_python(
                     fn = ch.func
                     cn = fn.id if isinstance(fn, ast.Name) else (fn.attr if isinstance(fn, ast.Attribute) else "")
                     if cn and cn.lower() in targets and sl <= ch.lineno <= el:
-                        call_hits.append(redact_secrets(f"L{ch.lineno}: [{encl}] {lines[ch.lineno - 1].strip()[:140]}"))
+                        call_hits.append(redact_secrets(f"L{ch.lineno}: [call:{encl}] {lines[ch.lineno - 1].strip()[:140]}"))
                 _walk(ch, nxt)
 
         _walk(tree, "<module>")

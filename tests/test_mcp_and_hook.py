@@ -752,6 +752,93 @@ class TestMcpAndHook(unittest.TestCase):
             cli_mod.main(["0gpu", "--session-id", "SES-cli0gpu1"])
             m_rt.assert_called_once_with(action="0gpu", session_id="SES-cli0gpu1")
 
+    def test_mode2_micro_polish_callhits_rebind_and_conceptual_fallback(self) -> None:
+        import apprentice.core as core
+        import apprentice.hook as hook
+        import apprentice.sprint as sprint
+
+        def _hmsg(res: dict) -> str:
+            st = res.get("injectSteps") or []
+            return st[0]["systemMessage"]["systemMessage"] if st else ""
+
+        repo = Path(self._tmp.name) / "mp_repo"
+        repo.mkdir()
+        mod_src = (
+            "def target_fn(x: int) -> int:\n    return x * 2\n\n"
+            "def caller_fn(v: int) -> int:\n    return target_fn(v)\n\n"
+            "def func(v: int) -> int:\n    return target_fn(v + 1)\n\n"
+            + "".join(f"def pad_{i}(n: int) -> int:\n    return n + {i}\n" for i in range(220))
+        )
+        (repo / "mod.py").write_text(mod_src, encoding="utf-8")
+
+        # 1) extract + callers preserves [call:caller_fn] and adversarial [call:func] through slim_wire_dict while stripping [func] mirror
+        mgr1 = SprintManager()
+        core.clear_read_cache()
+        with mock.patch("apprentice.core.get_sprint_manager", return_value=mgr1), mock.patch("apprentice.mcp_stdio.get_sprint_manager", return_value=mgr1):
+            r_call = mcp_stdio.dispatch_tool_call(
+                "apprentice_read",
+                {"repo": str(repo), "files": ["mod.py"], "mode": "extract", "task": "Show target_fn and all callers of target_fn"},
+            )
+            self.assertEqual(r_call["status"], "ok")
+            self.assertTrue(any(b.get("name") == "target_fn" for b in (r_call.get("blocks") or [])))
+            items_s = "\n".join(r_call.get("items") or [])
+            self.assertIn("[call:caller_fn]", items_s)
+            self.assertIn("[call:func]", items_s)
+            self.assertNotIn("[func] target_fn", items_s)
+            # Colon-slice end-to-end through MCP dispatch
+            r_sl = mcp_stdio.dispatch_tool_call(
+                "apprentice_read", {"repo": str(repo), "files": ["mod.py:1-6"], "mode": "slice", "task": "Read lines 1-6"}
+            )
+            self.assertEqual((r_sl["status"], r_sl["mode"], r_sl["slices"][0]["lines"]), ("ok", "slice", "L1-L6"))
+
+            # 2) Conceptual auto fallback under GPU OFF stamps gpu_fallback (fresh + cached); exact extract & gate=off omit it
+            r_conc1 = mcp_stdio.dispatch_tool_call(
+                "apprentice_read", {"repo": str(repo), "files": ["mod.py"], "mode": "auto", "task": "Explain the architecture of this module"}
+            )
+            r_conc2 = mcp_stdio.dispatch_tool_call(
+                "apprentice_read", {"repo": str(repo), "files": ["mod.py"], "mode": "auto", "task": "Explain the architecture of this module"}
+            )
+            r_exact = mcp_stdio.dispatch_tool_call(
+                "apprentice_read", {"repo": str(repo), "files": ["mod.py"], "mode": "auto", "task": "target_fn"}
+            )
+            self.assertEqual(r_conc1["mode"], "outline")
+            self.assertIn("Engage local GPU?", r_conc1.get("gpu_fallback") or "")
+            self.assertIn("Engage local GPU?", r_conc2.get("gpu_fallback") or "")
+            self.assertNotIn("gpu_fallback", r_exact)
+            with mock.patch.dict(os.environ, {"APPRENTICE_GPU_GATE": "off"}):
+                r_off_g = mcp_stdio.dispatch_tool_call(
+                    "apprentice_read", {"repo": str(repo), "files": ["mod.py"], "mode": "auto", "task": "Explain the architecture of this module"}
+                )
+                self.assertNotIn("gpu_fallback", r_off_g)
+
+        # 3) MCP server restart rebind: dead SES-A PID emits [APPRENTICE GPU REBIND] once, deduplicates, honors Hydrogen swap, and CLI --session-id omits PID
+        pm = ModelProfile("lmstudio", "http://127.0.0.1:1234/v1", "ONLINE_READY", "gemma-4-26b", 49152, "M", False, 2800.0, 90.0, 2, False, effective_slots=2)
+        with mock.patch("apprentice.core.discover_backend", return_value=pm):
+            cli_on = core.run_runtime(action="on", session_id="SES-cli999")
+            self.assertNotIn("pid", sprint.get_session_control("SES-cli999"))
+            self.assertEqual(cli_on["status"], "ok")
+
+        sid_dead, sid_live = "SES-dead0001", "SES-live0002"
+        sprint.set_session_control(sid_dead, enabled=True, gpu_enabled=True, forced=False, pid=999999)
+        tr_rb = Path(self._tmp.name) / "tr_rebind.jsonl"
+        tr_rb.write_text(json.dumps({"step_index": 0, "type": "GENERIC", "content": json.dumps({"session_id": sid_dead, "status": "ok", "enabled": True, "gpu_enabled": True})}) + "\n", encoding="utf-8")
+        with mock.patch("apprentice.hook.is_pid_alive", side_effect=lambda p: p != 999999), mock.patch("apprentice.hook.discover_backend", return_value=pm):
+            m_rb1 = _hmsg(hook.evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_rb1", "modelName": "gemini-4-neon-high", "transcriptPath": str(tr_rb)}, now_override=400.0))
+            m_rb2 = _hmsg(hook.evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_rb1", "modelName": "gemini-4-neon-high", "transcriptPath": str(tr_rb)}, now_override=405.0))
+            self.assertIn("[APPRENTICE GPU REBIND]", m_rb1)
+            self.assertNotIn("user_confirmed", m_rb1)
+            self.assertEqual(m_rb2, "")
+            # Hydrogen swap after dead GPU session pauses GPU cleanly instead of rebinding!
+            m_sw = _hmsg(hook.evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_rb_sw", "modelName": "gemini-4-hydrogen-high", "transcriptPath": str(tr_rb)}, now_override=410.0))
+            self.assertIn("GPU PAUSED — 0-GPU ACTIVE", m_sw)
+            # Re-enable dead sid and rebind with live SES-B -> returns to normal ONLINE_READY flow
+            sprint.set_session_control(sid_dead, enabled=True, gpu_enabled=True, forced=False, pid=999999)
+            sprint.set_session_control(sid_live, enabled=True, gpu_enabled=True, forced=False, pid=os.getpid())
+            with tr_rb.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"step_index": 1, "type": "GENERIC", "content": json.dumps({"session_id": sid_live, "status": "ok", "enabled": True, "gpu_enabled": True, "contract": {"gpu_calls": True}})}) + "\n")
+            m_ok = _hmsg(hook.evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_rb1", "modelName": "gemini-4-neon-high", "transcriptPath": str(tr_rb)}, now_override=420.0))
+            self.assertNotIn("[APPRENTICE GPU REBIND]", m_ok)
+
 
 if __name__ == "__main__":
     unittest.main()

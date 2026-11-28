@@ -34,6 +34,35 @@ def _active_jobs_dir() -> Path:
     return resolve_cache_dir() / "active_jobs"
 
 
+def is_pid_alive(pid: int) -> bool:
+    """Return False only when `pid` is confirmed dead (cross-OS stdlib; fail-open on permission/unknown)."""
+    if not isinstance(pid, int) or pid <= 0:
+        return True
+    if os.name == "posix":
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+    if os.name == "nt":
+        try:
+            import ctypes
+            h = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)
+            if not h:
+                return False
+            try:
+                code = ctypes.c_ulong()
+                ok = ctypes.windll.kernel32.GetExitCodeProcess(h, ctypes.byref(code))
+                return (not ok) or (code.value == 259)
+            finally:
+                ctypes.windll.kernel32.CloseHandle(h)
+        except Exception:
+            return True
+    return True
+
+
 def read_live_active_jobs(
     *, now: float | None = None, ttl_s: float = 600.0,
     session_ids: set[str] | None = None, job_ids: set[str] | None = None,
@@ -60,13 +89,8 @@ def read_live_active_jobs(
             if upd > 0 and (ts - upd) > ttl_s:
                 continue
             pid = j.get("pid")
-            if isinstance(pid, int) and pid > 0 and os.name == "posix":
-                try:
-                    os.kill(pid, 0)
-                except ProcessLookupError:
-                    continue
-                except PermissionError:
-                    pass
+            if isinstance(pid, int) and pid > 0 and not is_pid_alive(pid):
+                continue
             file_live += 1
             sid = j.get("session_id")
             if sid and (job_ids is not None or session_ids is not None):
@@ -587,7 +611,7 @@ def is_session_gpu_allowed(session_id: str, *, via_mcp: bool = False) -> bool:
 
 def set_session_control(
     session_id: str, *, enabled: bool | None = None, gpu_enabled: bool | None = None,
-    forced: bool | None = None, declined: bool | None = None,
+    forced: bool | None = None, declined: bool | None = None, pid: int | None = None,
 ) -> dict[str, Any]:
     """Persist per-session 2-axis (`enabled`, `gpu_enabled`) state atomically (0600, RO-safe)."""
     safe = "".join(ch for ch in (session_id or "") if ch.isalnum() or ch in "._-")[:64]
@@ -602,6 +626,8 @@ def set_session_control(
         cur["forced"] = bool(forced)
     if declined is not None:
         cur["declined"] = bool(declined)
+    if pid is not None and int(pid) > 0:
+        cur["pid"] = int(pid)
     cur["session_id"] = safe
     cur["updated_at"] = round(time.time(), 3)
     p = _sessions_dir() / f"{safe}.json"

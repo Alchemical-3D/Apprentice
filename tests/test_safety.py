@@ -282,6 +282,51 @@ class TestSafetyFirewalls(unittest.TestCase):
                 self.assertEqual(dst.stat().st_ino, ino_before, "install.sh broke target_dir inode!")
                 self.assertFalse(stale_f.exists(), "install.sh failed to clean stale file inside target_dir")
 
+    def test_colon_and_hash_slice_parsing_windows_literal_colons_and_firewalls(self) -> None:
+        from apprentice.core import _resolve_repo
+        from apprentice.hook import _extract_mapped_files
+        from apprentice.safety import strip_context_slice
+
+        # 1) Canonical #L, shorthand #, colon :start-end, :Lstart-Lend, single-line, Windows drive & guards
+        self.assertEqual(parse_context_spec("apprentice/review_critic.py:340-375"), ("apprentice/review_critic.py", (340, 375)))
+        self.assertEqual(parse_context_spec("apprentice/review_critic.py:L340-L375"), ("apprentice/review_critic.py", (340, 375)))
+        self.assertEqual(parse_context_spec("apprentice/review_critic.py:340"), ("apprentice/review_critic.py", (340, 340)))
+        self.assertEqual(parse_context_spec("apprentice/review_critic.py#340-375"), ("apprentice/review_critic.py", (340, 375)))
+        self.assertEqual(parse_context_spec(r"C:\proj\app.py:10-25"), (r"C:\proj\app.py", (10, 25)))
+        self.assertEqual(parse_context_spec(r"C:\proj\app.py"), (r"C:\proj\app.py", None))
+        self.assertEqual(parse_context_spec("C:10"), ("C:10", None))
+        self.assertEqual(parse_context_spec("foo::10"), ("foo::10", None))
+        self.assertEqual(strip_context_slice("src/app.py:30-10"), "src/app.py")
+        for bad_spec in ("src/app.py:30-10", "src/app.py:0-10", "src/app.py#30-10"):
+            with self.assertRaises(SafetyFirewallError):
+                parse_context_spec(bad_spec)
+
+        # 2) Real repo resolution: colon-slice works, literal POSIX 'backup_12:30' preserved, firewalls still hold
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            repo = root / "repo"
+            repo.mkdir()
+            (repo / ".git").mkdir()
+            app = repo / "app.py"
+            app.write_text("a = 1\nb = 2\nc = 3\nd = 4\ne = 5\n", encoding="utf-8")
+            (repo / ".env").write_text("SECRET=1\n", encoding="utf-8")
+            (repo / "part.step").write_text("ISO-10303-21;\n", encoding="utf-8")
+            outside = root / "outside.py"
+            outside.write_text("x = 1\n", encoding="utf-8")
+
+            self.assertEqual(resolve_context_items(["app.py:2-4"], repo_root=repo), [(app.resolve(), (2, 4))])
+            self.assertEqual(_resolve_repo(".", [f"{app}:2-4"]), repo.resolve())
+            self.assertEqual(_extract_mapped_files({"repo": str(repo), "files": ["app.py:2-4"]}), [f"{str(repo).replace(chr(92), '/')}/app.py"])
+
+            if os.name == "posix":
+                lit = repo / "backup_12:30"
+                lit.write_text("snapshot\n", encoding="utf-8")
+                self.assertEqual(resolve_context_items(["backup_12:30"], repo_root=repo), [(lit.resolve(), None)])
+
+            for blocked in (".env:1-2", "part.step:1-2", f"{outside}:1-2"):
+                with self.assertRaises(SafetyFirewallError):
+                    resolve_context_items([blocked], repo_root=repo)
+
 
 if __name__ == "__main__":
     unittest.main()

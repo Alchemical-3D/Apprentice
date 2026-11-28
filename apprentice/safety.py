@@ -52,7 +52,7 @@ SECRET_TEXT_EXTENSIONS = frozenset(
 )
 
 CONTEXT_SLICE_RE = re.compile(
-    r"^(?P<path>.+?)#L(?P<start>\d+)(?:-L?(?P<end>\d+))?$", re.IGNORECASE
+    r"^(?P<path>.+?)(?P<sep>[#:])L?(?P<start>\d+)(?:-L?(?P<end>\d+))?$", re.IGNORECASE
 )
 VALIDATOR_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$")
 
@@ -213,17 +213,31 @@ def is_binary_file(path: Path, *, sample_bytes: int = 8192) -> bool:
     return detect_text_encoding(path, sample_bytes=sample_bytes) is None
 
 
-def parse_context_spec(spec: str) -> tuple[str, tuple[int, int] | None]:
-    """Parse 'path/to/file.py#L10-L40' into (path_str, (start, end) | None)."""
+def _match_context_slice(spec: str) -> tuple[str, re.Match[str] | None]:
     raw = (spec or "").strip()
     m = CONTEXT_SLICE_RE.match(raw)
     if not m:
         return raw, None
-    start = int(m.group("start"))
-    end = int(m.group("end")) if m.group("end") else start
+    path_part = m.group("path").strip()
+    if m.group("sep") == ":" and ((len(path_part) == 1 and path_part.isalpha()) or path_part.endswith(":")):
+        return raw, None
+    return path_part, m
+
+
+def strip_context_slice(spec: str) -> str:
+    """Return path portion of a file/slice spec (`#L` or `:start-end`) without raising on bad bounds."""
+    return _match_context_slice(spec)[0]
+
+
+def parse_context_spec(spec: str) -> tuple[str, tuple[int, int] | None]:
+    """Parse 'path/to/file.py#L10-L40' or 'path/to/file.py:10-40' into (path_str, (start, end) | None)."""
+    path_part, m = _match_context_slice(spec)
+    if m is None:
+        return path_part, None
+    start, end = int(m.group("start")), int(m.group("end") or m.group("start"))
     if start < 1 or end < start:
         raise SafetyFirewallError(f"Invalid line slice in {spec!r} (start={start}, end={end}).")
-    return m.group("path").strip(), (start, end)
+    return path_part, (start, end)
 
 
 def resolve_context_items(
@@ -245,19 +259,35 @@ def resolve_context_items(
     forbid = load_forbidden_segments(repo_res)
     items: list[tuple[Path, tuple[int, int] | None]] = []
 
-    for raw in specs:
-        path_part, line_slice = parse_context_spec(raw)
-        if not path_part:
-            continue
-        p = Path(os.path.expanduser(path_part))
+    def _to_resolved(path_str: str, raw_label: str) -> Path:
+        p = Path(os.path.expanduser(path_str))
         if not p.is_absolute():
             base_dir = repo_res if repo_res is not None else cwd_res
             if base_dir is None:
                 raise SafetyFirewallError(
-                    f"[MISSING_REPO] Relative path {raw!r} requires explicit `repo` (process cwd unavailable)."
+                    f"[MISSING_REPO] Relative path {raw_label!r} requires explicit `repo` (process cwd unavailable)."
                 )
             p = base_dir / p
-        res = p.resolve(strict=False)
+        return p.resolve(strict=False)
+
+    def _in_boundary(res_p: Path) -> bool:
+        if repo_res is not None:
+            return is_path_within(res_p, repo_res)
+        return allow_outside or (cwd_res is not None and is_path_within(res_p, cwd_res)) or any(is_path_within(res_p, r) for r in extra_roots)
+
+    for raw in specs:
+        raw_s = (raw or "").strip()
+        if not raw_s:
+            continue
+        if ":" in raw_s and "#l" not in raw_s.lower():
+            lit_res = _to_resolved(raw_s, raw)
+            if _in_boundary(lit_res) and not inspect_path_security(lit_res, forbidden_segments=forbid) and lit_res.is_file():
+                items.append((lit_res, None))
+                continue
+        path_part, line_slice = parse_context_spec(raw_s)
+        if not path_part:
+            continue
+        res = _to_resolved(path_part, raw)
 
         reason = inspect_path_security(res, forbidden_segments=forbid)
         if reason:
@@ -268,7 +298,7 @@ def resolve_context_items(
                 raise SafetyFirewallError(
                     f"[REPO_BOUNDARY] Path escapes target repo {repo_res}: {raw}"
                 )
-        elif not allow_outside and not (cwd_res is not None and is_path_within(res, cwd_res)) and not any(is_path_within(res, r) for r in extra_roots):
+        elif not _in_boundary(res):
             raise SafetyFirewallError(
                 f"[REPO_BOUNDARY] Path outside cwd {cwd_res or '<unavailable>'} without `repo` or APPRENTICE_ALLOW_PATHS: {raw}"
             )

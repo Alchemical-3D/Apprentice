@@ -1147,7 +1147,9 @@ def run_deterministic_review_checks(
 
 
 _WIRE_KEEP_METRIC_KEYS = frozenset({"elapsed_s", "net_tokens_saved", "cached"})
-_MIRROR_ITEM_RE = re.compile(r"^(?:[^#]+#)?L\d+(?:-\d+)?: \[[^\]]+\] ")
+_MIRROR_ITEM_RE = re.compile(
+    r"^(?:[^#]+#)?L\d+(?:-\d+)?: \[(?:func|method|class|const|def|literal_hit|table|alert:[A-Z]+|matched_lines)\] "
+)
 _WIRE_SKIPPED_SAMPLE_CAP = 5
 _SMOKE_UT_RAN_RE = re.compile(r"Ran\s+\d+\s+tests?\s+in\s+[\d.]+s")
 _SMOKE_UT_OK_RE = re.compile(r"(?m)^OK(?:\s*\([^)\n]{1,40}\))?$")
@@ -1202,8 +1204,12 @@ def slim_wire_dict(obj: Any) -> Any:
 
     top_f = out.get("file")
     if isinstance(out.get("blocks"), list) and out["blocks"]:
-        if isinstance(out.get("items"), list) and out["items"] and all(isinstance(x, str) and _MIRROR_ITEM_RE.match(x) for x in out["items"]):
-            out.pop("items", None)
+        if isinstance(out.get("items"), list) and out["items"]:
+            kept_items = [x for x in out["items"] if not (isinstance(x, str) and _MIRROR_ITEM_RE.match(x))]
+            if kept_items:
+                out["items"] = kept_items
+            else:
+                out.pop("items", None)
         slim_blocks = []
         for b in out["blocks"]:
             if not isinstance(b, dict):
