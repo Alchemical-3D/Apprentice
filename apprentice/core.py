@@ -26,7 +26,7 @@ from .read_pipeline import (
 )
 from .review_critic import MAX_DIFF_CAPTURE_BYTES, MAX_REVIEW_GPU_FILES, REVIEW_CRITIC_MAX_OUTPUT_TOKENS, _ground_diff_removed_fallbacks, _pack_skipped_files, build_verbatim_diff_blocks, check_tier_diff_ceiling, run_gpu_1file_critic, run_gpu_multifile_critic
 from .safety import SafetyFirewallError, detect_text_encoding, env_float, has_untrusted_repo_validators, inspect_path_security, resolve_context_items
-from .sprint import format_conversation_ledger, format_ledger_status_line, get_session_control, get_sprint_manager, record_telemetry_event, set_session_control, summarize_goal_metrics
+from .sprint import format_conversation_ledger, format_ledger_status_line, get_session_control, get_sprint_manager, is_session_gpu_allowed, record_telemetry_event, resolve_gpu_gate, set_session_control, summarize_goal_metrics
 from .validators import classify_diff_risk, classify_path_diff_skip, compact_cpu_checks_diff, list_registered_validators, run_builtin_cpu_checks, run_test_distiller, run_user_validators, triage_diff_manifest
 
 SYNC_TURN_BUDGET_S = env_float("APPRENTICE_SYNC_BUDGET_S", 65.0, minimum=15.0)
@@ -200,6 +200,26 @@ def _execute_wave0_read(
     if emit_telemetry:
         _emit_wave0_telemetry("read", mode=eff_mode, status="ok", elapsed_s=elapsed_s, verified_count=ver_cnt, quota=quota)
     return resp
+
+
+def _pick_0gpu_fallback_mode(task: str, context_items: list[tuple[Path, tuple[int, int] | None]]) -> str:
+    excl = {p.name for p, _ in context_items}
+    has_t = bool(_extract_recall_terms(task, exclude_files=excl))
+    return "extract" if (has_t or not all(p.suffix.lower() in AST_OUTLINE_SUFFIXES for p, _ in context_items)) else "outline"
+
+
+def _gpu_gate_handoff(capability: str, *, wave: str, mode: str | None = None) -> dict[str, Any]:
+    gate = resolve_gpu_gate()
+    hint = (
+        "APPRENTICE_GPU_GATE=off locks 0-GPU mode."
+        if gate == "off"
+        else "Call apprentice_runtime(action='on') after user confirmation to engage local GPU, or use 0-GPU extract/outline/sieve/slice."
+    )
+    return {
+        "status": "handoff_to_cloud", "capability": capability, "active_wave": wave, "tier": "0-GPU",
+        "gpu_gate": gate, **({"mode": mode} if mode else {}),
+        "reason": f"Local GPU is not engaged for this session (0-GPU mode active). {hint}",
+    }
 
 
 def _resolve_auto_route(
@@ -543,9 +563,7 @@ def _execute_wave1_arch_c_read(
     if prof.state != "ONLINE_READY" or prof.vram_regime == "degraded_offload":
         if routed_from == "auto" and not include_git_diff:
             fb_reason = "fallback_degraded_offload" if (prof.state == "ONLINE_READY" and prof.vram_regime == "degraded_offload") else f"fallback_backend_{prof.state.lower()}"
-            excl_fb = {p.name for p, _ in context_items}
-            fb_has_t = bool(_extract_recall_terms(task, exclude_files=excl_fb))
-            fb_mode = "extract" if (fb_has_t or not all(p.suffix.lower() in AST_OUTLINE_SUFFIXES for p, _ in context_items)) else "outline"
+            fb_mode = _pick_0gpu_fallback_mode(task, context_items)
             fb_key = _read_cache_key(wave, fb_mode, task, context_items, repo_root, backend_key=f"{prof.state}:{prof.vram_regime}:0-GPU")
             if (fb_hit := _cache_get(fb_key)) is not None:
                 fb_resp = _stamp_cache_hit(fb_hit)
@@ -700,6 +718,7 @@ _MAX_TASKS_BATCH = 8
 
 def _run_read_tasks_fanout(
     *, tasks: list[dict[str, Any]], default_repo: str | None, wave: str, async_job: bool, api_url: str | None,
+    gpu_allowed: bool = True,
 ) -> dict[str, Any]:
     """Wave 3A Tier M/L parallel sub-task fan-out (`<=eff_slots` sync GPU tasks, `<=8` async; 0-GPU tasks consume 0 slots)."""
     t0 = time.perf_counter()
@@ -739,6 +758,11 @@ def _run_read_tasks_fanout(
         if sub_mode == "auto":
             r_from = "auto"
             eff_m, r_reason = _resolve_auto_route(sub_ctx, task=sub_task, include_git_diff=sub_diff)
+            if eff_m == "answer" and not gpu_allowed and not sub_diff:
+                eff_m = _pick_0gpu_fallback_mode(sub_task, sub_ctx)
+                r_reason = "in:0gpu_mode"
+                if eff_m == "outline":
+                    sub_task = ""
         prepared.append({
             "idx": idx, "task": sub_task, "mode": sub_mode, "eff_mode": eff_m,
             "routed_from": r_from, "route_reason": r_reason, "repo_root": sub_repo_root,
@@ -749,6 +773,8 @@ def _run_read_tasks_fanout(
     gpu_indices = [p["idx"] for p in prepared if p["eff_mode"] == "answer"]
     prof: Any = None
     if gpu_indices:
+        if not gpu_allowed:
+            return _gpu_gate_handoff("read.tasks", wave=wave, mode="tasks")
         prof = discover_backend(api_url=api_url)
         eff_tier = prof.tier if prof.state == "ONLINE_READY" else "0-GPU"
         ok_tk, rej_tk = check_allowed("read.tasks", tier=eff_tier, wave=wave, vram_regime=prof.vram_regime)
@@ -875,7 +901,7 @@ def _run_read_tasks_fanout(
 def run_read(
     *, task: str = "", mode: str = "extract", tasks: list[dict[str, Any]] | None = None,
     files: list[str] | None = None, repo: str | None = None, include_git_diff: bool = False,
-    deep: bool = False, async_job: bool = False, api_url: str | None = None,
+    deep: bool = False, async_job: bool = False, api_url: str | None = None, gpu_allowed: bool | None = None,
 ) -> dict[str, Any]:
     """Wave-gated file reader: W0 0-GPU; W1 1-file Arch-C; W2 1-slot async; W3A 2-slot tasks, multi-file & git diff."""
     wave = get_active_wave()
@@ -887,8 +913,9 @@ def run_read(
         _, rej = check_allowed("read.async", tier="0-GPU", wave=wave)
         return rej  # type: ignore[return-value]
 
+    eff_gpu_ok = is_session_gpu_allowed(get_sprint_manager().session_id, via_mcp=False) if gpu_allowed is None else bool(gpu_allowed)
     if tasks is not None:
-        return _run_read_tasks_fanout(tasks=tasks, default_repo=repo, wave=wave, async_job=async_job, api_url=api_url)
+        return _run_read_tasks_fanout(tasks=tasks, default_repo=repo, wave=wave, async_job=async_job, api_url=api_url, gpu_allowed=eff_gpu_ok)
 
     m_norm = (mode or ("auto" if is_wave_enabled("1", wave=wave) else "extract")).strip().lower()
     cap = _READ_MODE_TO_CAP.get(m_norm)
@@ -911,6 +938,21 @@ def run_read(
     if m_norm == "auto":
         routed_from = "auto"
         eff_mode, route_reason = _resolve_auto_route(context_items, task=task, include_git_diff=include_git_diff)
+
+    if eff_mode == "answer" and len(context_items) > 1 and not is_wave_enabled("3A", wave=wave):
+        _, rej_mf = check_allowed("read.multi_file_gpu", tier="M", wave=wave)
+        return {
+            **(rej_mf or {"status": "wave_disabled", "capability": "read.multi_file_gpu", "active_wave": wave, "required_wave": "3A"}),
+            "reason": f"Capability 'read.multi_file_gpu' requires Wave 3A (active: Wave {wave}). Use Wave 0 mode='extract'|'outline'|'slice' for multi-file batches, or pass 1 file per mode='answer' call.",
+        }
+    if eff_mode == "answer" and not eff_gpu_ok:
+        if routed_from == "auto" and not include_git_diff:
+            eff_mode = _pick_0gpu_fallback_mode(task, context_items)
+            route_reason = "in:0gpu_mode"
+            if eff_mode == "outline":
+                task = ""
+        else:
+            return _gpu_gate_handoff("read.git_diff" if include_git_diff else "read.answer", wave=wave, mode="answer")
 
     if eff_mode == "answer":
         return _execute_wave1_arch_c_read(
@@ -939,7 +981,7 @@ def run_read(
 def run_draft(
     *, target_file: str = "", prompt: str = "", context_files: list[str] | None = None,
     repo: str | None = None, staging_dir: str | None = None, smoke_cmd: list[str] | str | None = None,
-    async_job: bool = False, apply_on_ok: bool = True, api_url: str | None = None,
+    async_job: bool = False, apply_on_ok: bool = True, api_url: str | None = None, gpu_allowed: bool | None = None,
 ) -> dict[str, Any]:
     """Wave 3B Tier M/L bounded file-grounded draft engine (hard-rejected with 0 probes until Wave 3B)."""
     t0, wave = time.perf_counter(), get_active_wave()
@@ -956,6 +998,9 @@ def run_draft(
         target_file=target_file, prompt=prompt, context_files=context_files,
         repo_root=repo_root, staging_dir=staging_dir,
     )
+    eff_gpu_ok = is_session_gpu_allowed(get_sprint_manager().session_id, via_mcp=False) if gpu_allowed is None else bool(gpu_allowed)
+    if not eff_gpu_ok:
+        return _gpu_gate_handoff("draft.bounded", wave=wave)
     prof = discover_backend(api_url=api_url)
     eff_tier = prof.tier if prof.state == "ONLINE_READY" else "0-GPU"
     if prof.state != "ONLINE_READY" or prof.vram_regime == "degraded_offload":
@@ -1147,7 +1192,7 @@ def _dispatch_gpu_review_multifile(
 def run_review(
     *, repo: str, files: list[str] | None = None, include_git_diff: bool = True, focus: str = "",
     deep: bool = False, async_job: bool = False, api_url: str | None = None,
-    _error_only: bool = False,
+    _error_only: bool = False, gpu_allowed: bool | None = None,
 ) -> dict[str, Any]:
     """Wave 0 CPU verification + Wave 2/3A hardened 1-file & multi-file diff GPU critic & CPU/GPU async jobs."""
     wave = get_active_wave()
@@ -1295,9 +1340,19 @@ def run_review(
         resp_tri = _inline_return("ok", tier="0-GPU", gpu_review=gr_skip, cpu_override=compact_cpu_checks_diff(cpu_checks))
         return {**mgr.register_instant_job("review", resp_tri), "wave": wave, "tier": "0-GPU", "focus": "gpu"} if async_job else resp_tri
 
+    eff_gpu_ok = is_session_gpu_allowed(mgr.session_id, via_mcp=False) if gpu_allowed is None else bool(gpu_allowed)
+    req_cap = "review.gpu" if len(risky_items) > 1 else "review.gpu_1file"
+    if not eff_gpu_ok:
+        ho = _gpu_gate_handoff(req_cap, wave=wave)
+        gr_off = (
+            {"status": "handoff_to_cloud", "file": risky_items[0][0], "reason": ho["reason"], "findings": []}
+            if len(risky_items) == 1
+            else {"status": "handoff_to_cloud", "files": [r[0] for r in risky_items], "reason": ho["reason"], "findings": []}
+        )
+        return _inline_return("handoff_to_cloud", tier="0-GPU", gpu_review=gr_off, extra={k: v for k, v in ho.items() if k not in {"status", "tier"}})
+
     prof = discover_backend(api_url=api_url)
     eff_tier = prof.tier if prof.state == "ONLINE_READY" else "0-GPU"
-    req_cap = "review.gpu" if len(risky_items) > 1 else "review.gpu_1file"
     ok_cap, rej_cap = check_allowed(req_cap, tier=eff_tier, wave=wave, vram_regime=prof.vram_regime)
     if not ok_cap:
         rej_d = dict(rej_cap or {"status": "handoff_to_cloud", "capability": req_cap})
@@ -1392,28 +1447,43 @@ def run_runtime(
             },
             **({"contract": build_inline_contract(wave, eff_t, vram_regime=prof.vram_regime)} if act in {"start", "load"} and prof.state == "ONLINE_READY" else {}),
         }
+    if act == "0gpu":
+        if not is_wave_enabled("1", wave=wave):
+            return {"status": "error", "error": f"Unknown runtime action '{action}'. Use: {', '.join(active_runtime_actions(wave))}."}
+        ctrl = set_session_control(target_sid, enabled=True, gpu_enabled=False, forced=False, declined=True)
+        return {
+            "session_id": target_sid, "status": "ok", "wave": wave, "tier": "0-GPU",
+            "enabled": True, "gpu_enabled": False, "control": ctrl,
+            "message": "Local GPU paused for this session; 0-GPU tools remain active.",
+        }
     if act == "off":
-        ctrl = set_session_control(target_sid, enabled=False, forced=False)
-        return {"session_id": target_sid, "status": "ok", "wave": wave, "enabled": False, "control": ctrl, "message": "Apprentice disabled for this session. Work natively."}
+        ctrl = set_session_control(target_sid, enabled=False, gpu_enabled=False, forced=False, declined=True)
+        return {
+            "session_id": target_sid, "status": "ok", "wave": wave,
+            "enabled": False, "gpu_enabled": False, "control": ctrl,
+            "message": "Apprentice disabled for this session. Work natively.",
+        }
     if act not in {"on", "status"}:
         return {"status": "error", "error": f"Unknown runtime action '{action}'. Use: {', '.join(active_runtime_actions(wave))}."}
 
     reg_vals, val_err = list_registered_validators()
     sess_metrics = summarize_goal_metrics(session_id=target_sid)
-    if is_wave_enabled("1", wave=wave):
+    gate = resolve_gpu_gate()
+    if is_wave_enabled("1", wave=wave) and gate != "off":
         prof = discover_backend(api_url=api_url)
         tier_eff, vram_eff = (prof.tier if prof.state == "ONLINE_READY" else "0-GPU"), prof.vram_regime
         p_dict: dict[str, Any] = {**asdict(prof), "wave": wave}
     else:
         tier_eff, vram_eff = "0-GPU", "full_vram"
-        p_dict = {"state": "WAVE_0_READY", "wave": "0", "tier": "0-GPU", "model_id": "0-gpu-python", "context_length": 0}
+        p_dict = {"state": "WAVE_0_READY", "wave": ("0" if wave == "0" else wave), "tier": "0-GPU", "model_id": "0-gpu-python", "context_length": 0}
 
     if act == "on":
-        ctrl = set_session_control(target_sid, enabled=True, forced=bool(user_confirmed), declined=False)
+        allow_g = (gate != "off") and is_wave_enabled("1", wave=wave)
+        ctrl = set_session_control(target_sid, enabled=True, gpu_enabled=allow_g, forced=bool(user_confirmed) and allow_g, declined=False)
         return {
             "session_id": target_sid, "status": "ok", "wave": wave, "tier": tier_eff,
             **({"vram_regime": vram_eff} if vram_eff == "degraded_offload" and tier_eff != "0-GPU" else {}),
-            "enabled": True, "forced": bool(ctrl.get("forced")),
+            "enabled": True, "gpu_enabled": allow_g, "gpu_gate": gate, "forced": bool(ctrl.get("forced")),
             "contract": build_inline_contract(wave, tier_eff, validators=reg_vals, vram_regime=vram_eff),
             **({"validator_config_error": val_err} if val_err else {}),
             "ledger": format_conversation_ledger(p_dict, sess_metrics),
@@ -1421,7 +1491,9 @@ def run_runtime(
 
     metrics = summarize_goal_metrics()
     return {
-        "status": "ok", "wave": wave, "tier": tier_eff, "profile": p_dict, "control": get_session_control(target_sid),
+        "status": "ok", "wave": wave, "tier": tier_eff, "gpu_gate": gate,
+        "gpu_enabled": is_session_gpu_allowed(target_sid, via_mcp=True),
+        "profile": p_dict, "control": get_session_control(target_sid),
         "registered_validators": reg_vals, **({"validator_config_error": val_err} if val_err else {}),
         "session_metrics": sess_metrics, "goal_metrics": metrics,
         **({"active_jobs": mgr.list_jobs()} if is_wave_enabled("2", wave=wave) else {}),

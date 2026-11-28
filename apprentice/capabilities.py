@@ -135,7 +135,7 @@ def active_runtime_actions(wave: int | str | None = None) -> list[str]:
     cur = get_active_wave() if wave is None else normalize_wave(wave)
     actions = ["status", "on", "off"]
     if is_wave_enabled("1", wave=cur):
-        actions.append("calibrate")
+        actions.extend(["0gpu", "calibrate"])
     if is_wave_enabled("2", wave=cur):
         actions.extend(["collect", "jobs", "start", "load", "unload", "stop"])
     return actions
@@ -306,33 +306,28 @@ def server_instructions(wave: int | str | None = None) -> str:
     cur = get_active_wave() if wave is None else normalize_wave(wave)
     if cur == "0":
         return (
-            "Apprentice v5 Wave 0 (0-GPU Deterministic Python; starts OFF per session; Mid-Deep hosts). "
-            "Call apprentice_runtime(action='on') for the compact inline tool contract: "
+            "Apprentice v5 Wave 0 (0-GPU Deterministic Python ALWAYS ON Turn 1 for all models): "
             "apprentice_read(outline|extract|sieve|slice) and apprentice_review(AST/secrets/diff, focus='tests'|'validators:<name>')."
         )
     if cur == "1":
         return (
-            "Apprentice v5 Wave 1 (0-GPU Python + 1-file grounded local GPU reader; starts OFF per session; Mid-Deep hosts). "
-            "Call apprentice_runtime(action='on') for the compact inline tool contract: "
+            "Apprentice v5 Wave 1 (0-GPU Python ALWAYS ON Turn 1 for all models; 1-file grounded local GPU starts OFF, opt-in via apprentice_runtime(action='on') on Mid-Deep hosts): "
             "apprentice_read(auto|answer|outline|extract|sieve|slice), apprentice_review(AST/secrets/diff/tests/validators), "
-            "apprentice_runtime(on|off|status|calibrate)."
+            "apprentice_runtime(on|0gpu|off|status|calibrate)."
         )
     if cur == "2":
         return (
-            "Apprentice v5 Wave 2 (0-GPU Python + 1-file grounded GPU reader + per-chunk 1-slot async/CPU pool + opt-in lifecycle + 1-file diff critic; starts OFF per session; Mid-Deep hosts). "
-            "Call apprentice_runtime(action='on') for the tier-specific inline tool contract."
+            "Apprentice v5 Wave 2 (0-GPU Python ALWAYS ON Turn 1 for all models; local GPU starts OFF and unlocks via apprentice_runtime(action='on') on Mid-Deep hosts for 1-file grounded GPU reads, 1-slot async/CPU pool, opt-in lifecycle & 1-file diff critic)."
         )
     if cur == "3A":
         return (
-            "Apprentice v5 Wave 3A (0-GPU Python + Tier M/L 2-slot parallel tasks=, multi-file GPU reads, include_git_diff, async/CPU pool, opt-in lifecycle & multi-file code diff critic; starts OFF per session; Mid-Deep hosts). "
-            "Call apprentice_runtime(action='on') for the tier-specific inline tool contract."
+            "Apprentice v5 Wave 3A (0-GPU Python ALWAYS ON Turn 1 for all models; local GPU starts OFF and unlocks via apprentice_runtime(action='on') on Mid-Deep hosts for Tier M/L 2-slot parallel tasks=, multi-file GPU reads, include_git_diff, async/CPU pool & multi-file code diff critic)."
         )
     if cur == "3B":
         return (
-            "Apprentice v5 Wave 3B (0-GPU Python + Tier M/L 2-slot parallel reads/reviews, include_git_diff, async/CPU pool, opt-in lifecycle & bounded 30-80L apprentice_draft; starts OFF per session; Mid-Deep hosts). "
-            "Call apprentice_runtime(action='on') for the tier-specific inline tool contract."
+            "Apprentice v5 Wave 3B (0-GPU Python ALWAYS ON Turn 1 for all models; local GPU starts OFF and unlocks via apprentice_runtime(action='on') on Mid-Deep hosts for Tier M/L 2-slot reads/reviews, include_git_diff, async pool & bounded 30-80L apprentice_draft)."
         )
-    return f"Apprentice v5 Wave {cur} (starts OFF per session; Mid-Deep hosts). Call apprentice_runtime(action='on') for active contract."
+    return f"Apprentice v5 Wave {cur} (0-GPU ALWAYS ON Turn 1; local GPU starts OFF, call apprentice_runtime(action='on') on Mid-Deep hosts for GPU contract)."
 
 
 def build_tier_routing_hint(

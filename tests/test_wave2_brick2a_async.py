@@ -91,7 +91,14 @@ class TestWave2Brick2AAsync(unittest.TestCase):
              mock.patch("apprentice.mcp_stdio.get_sprint_manager", return_value=mgr), \
              mock.patch("apprentice.core.discover_backend", return_value=pm), \
              mock.patch("apprentice.core.chat_completion", side_effect=_fake_chat):
-            # Submit via MCP dispatch -> returns immediately while GPU runs in background (0 deadlock!)
+            # Mode 2: before action="on", MCP async mode="auto" routes to instant 0-GPU (0 GPU slots)
+            pre_sub = mcp_stdio.dispatch_tool_call("apprentice_read", {
+                "task": "Find validate_loopback_url", "mode": "auto", "files": ["engine.py"], "repo": str(self.repo), "async_job": True,
+            })
+            self.assertEqual((pre_sub["status"], pre_sub["cpu_instant"], pre_sub["mode"]), ("submitted", True, "extract"))
+            mcp_stdio.dispatch_tool_call("apprentice_runtime", {"action": "collect", "job_ids": [pre_sub["job_id"]]})
+            # Engage GPU via action="on" -> MCP async dispatch now runs on local GPU without deadlock!
+            mcp_stdio.dispatch_tool_call("apprentice_runtime", {"action": "on"})
             sub = mcp_stdio.dispatch_tool_call("apprentice_read", {
                 "task": "Find validate_loopback_url", "mode": "auto", "files": ["engine.py"], "repo": str(self.repo), "async_job": True,
             })

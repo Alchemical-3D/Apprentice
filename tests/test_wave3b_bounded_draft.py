@@ -298,10 +298,20 @@ class Wave3BBoundedDraftTests(unittest.TestCase):
         self.assertEqual(mgr.active_slots(), 0)
         self.assertFalse(mgr.has_running_gpu_jobs())
 
-        # Async draft via MCP dispatch + collect
+        # Async draft via MCP dispatch + collect (Mode 2: fails closed before action="on", succeeds after!)
         with mock.patch("apprentice.core.discover_backend", return_value=pm), \
              mock.patch("apprentice.core.get_sprint_manager", return_value=mgr), \
+             mock.patch("apprentice.mcp_stdio.get_sprint_manager", return_value=mgr), \
              mock.patch("apprentice.core.chat_completion", return_value=_comp(good_json)):
+            pre_msg = mcp_stdio.handle_jsonrpc_message({
+                "jsonrpc": "2.0", "id": 0, "method": "tools/call",
+                "params": {"name": "apprentice_draft", "arguments": {
+                    "target_file": "async_fixture.json", "prompt": "draft json",
+                    "repo": str(self.repo), "staging_dir": str(self.stage), "async_job": True,
+                }},
+            })
+            self.assertEqual(json.loads(pre_msg["result"]["content"][0]["text"])["status"], "handoff_to_cloud")
+            mcp_stdio.dispatch_tool_call("apprentice_runtime", {"action": "on"})
             raw_msg = mcp_stdio.handle_jsonrpc_message({
                 "jsonrpc": "2.0", "id": 1, "method": "tools/call",
                 "params": {"name": "apprentice_draft", "arguments": {

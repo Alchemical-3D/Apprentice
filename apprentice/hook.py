@@ -14,7 +14,7 @@ from .backends import ModelProfile, atomic_write_json, discover_backend, get_eff
 from .capabilities import build_tier_routing_hint, check_allowed, get_active_wave, get_tier_profile, is_wave_enabled
 from .planner import compute_context_budgets, compute_effective_chunk_cap
 from .safety import load_apprentice_config, strip_dot_slash
-from .sprint import format_conversation_ledger, get_session_control, read_live_active_jobs, summarize_goal_metrics
+from .sprint import format_conversation_ledger, get_session_control, read_live_active_jobs, resolve_gpu_gate, set_session_control, summarize_goal_metrics
 
 IDLE_RENOTIFY_S = 900.0
 STEP_CADENCE = 80
@@ -338,26 +338,40 @@ def _format_hook_output(dialect: str, *, msg: str | None = None, deny_reason: st
     return {"systemMessage": msg} if dialect == "claude" else {"injectSteps": [{"systemMessage": {"systemMessage": msg}}]}
 
 
-def _sync_session_control(prev: dict[str, Any], bound_sids: list[str]) -> tuple[bool, bool, bool, float]:
-    enabled, forced, declined, ctrl_ts = bool(prev.get("enabled", False)), bool(prev.get("forced", False)), bool(prev.get("declined", False)), float(prev.get("control_updated_at") or 0.0)
+def _sync_session_control(prev: dict[str, Any], bound_sids: list[str], *, gpu_gate: str) -> tuple[bool, bool, bool, bool, float]:
+    enabled = bool(prev.get("enabled", True))
+    default_gpu = (gpu_gate == "auto")
+    gpu_enabled = bool(prev.get("gpu_enabled", default_gpu)) if "gpu_enabled" in prev else (bool(prev.get("enabled")) if "enabled" in prev else default_gpu)
+    forced, declined, ctrl_ts = bool(prev.get("forced", False)), bool(prev.get("declined", False)), float(prev.get("control_updated_at") or 0.0)
     for sid in bound_sids:
         sc = get_session_control(sid)
         sc_ts = float(sc.get("updated_at") or 0.0)
         if sc and sc_ts > ctrl_ts:
             ctrl_ts = sc_ts
-            enabled = bool(sc["enabled"]) if "enabled" in sc else enabled
-            forced = bool(sc["forced"]) if "forced" in sc else forced
-            declined = bool(sc["declined"]) if "declined" in sc else declined
-    return enabled, forced, declined, ctrl_ts
+            if "enabled" in sc:
+                enabled = bool(sc["enabled"])
+            if "gpu_enabled" in sc:
+                gpu_enabled = bool(sc["gpu_enabled"])
+            elif "enabled" in sc:
+                gpu_enabled = bool(sc["enabled"])
+            if "forced" in sc:
+                forced = bool(sc["forced"])
+            if "declined" in sc:
+                declined = bool(sc["declined"])
+    if gpu_gate == "off":
+        gpu_enabled = False
+    return enabled, gpu_enabled, forced, declined, ctrl_ts
 
 
 def _should_offer_apprentice(prompt: str, delta: dict[str, Any]) -> bool:
     if delta["wide_read_paths"] or delta["scratch_drafts"] or len(delta["code_edits"]) >= 2:
         return True
     p = (prompt or "").strip()
+    if _QUICK_LOOKUP_RE.search(p):
+        return False
     if _OFFER_WORK_RE.search(p) or (_OFFER_CODE_FILE_RE.search(p) and _OFFER_CODE_VERB_RE.search(p)):
         return True
-    return (not _QUICK_LOOKUP_RE.search(p)) and len(_OFFER_PATH_RE.sub("", p).strip()) >= 140
+    return len(_OFFER_PATH_RE.sub("", p).strip()) >= 140
 
 
 def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, now_override: float | None = None) -> dict[str, Any]:
@@ -382,23 +396,60 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
     owned_jids = sorted(set(prev.get("owned_job_ids") or []) | set(delta["owned_job_ids"]))[-64:]
     raw_model = norm["model_raw"] if (norm["model_raw"] and norm["model_raw"].lower() != "auto") else (delta["latest_host_model"] or str(prev.get("host_model") or "") or os.environ.get("APPRENTICE_HOST_MODEL", "").strip())
     host_tier, host_model = classify_host_model(raw_model)
-    enabled, forced, declined, ctrl_ts = _sync_session_control(prev, bound_sids)
+    gpu_gate = resolve_gpu_gate()
+    enabled, gpu_enabled, forced, declined, ctrl_ts = _sync_session_control(prev, bound_sids, gpu_gate=gpu_gate)
     offered, compacted, wave = bool(prev.get("offered", False)), delta["compacted"] or bool(prev.get("pending_compaction")), get_active_wave()
+    prev_gpu_enabled = bool(prev.get("gpu_enabled", False))
 
     def _base(**extra: Any) -> dict[str, Any]:
-        return {**prev, "session_started_at": started_at, "last_reported_ts": last_reported_ts, "enabled": enabled, "forced": forced, "declined": declined, "offered": offered, "control_updated_at": ctrl_ts, "host_model": host_model, "host_tier": host_tier, "pending_compaction": False, "session_ids": bound_sids, "owned_job_ids": owned_jids, "transcript_offset": delta["new_offset"], "updated_at": now, **extra}
+        return {**prev, "session_started_at": started_at, "last_reported_ts": last_reported_ts, "enabled": enabled, "gpu_enabled": gpu_enabled, "forced": forced, "declined": declined, "offered": offered, "control_updated_at": ctrl_ts, "host_model": host_model, "host_tier": host_tier, "pending_compaction": False, "session_ids": bound_sids, "owned_job_ids": owned_jids, "transcript_offset": delta["new_offset"], "updated_at": now, **extra}
 
     if not enabled:
-        msg = None
-        if host_tier == "mid_deep" and not offered and not declined and _should_offer_apprentice(norm["prompt"], delta):
-            offered = True
-            msg = f'[APPRENTICE OFF] Mid-Deep host ({host_model}) detected. If this task involves >=4KB/unknown-size files, PR diffs, logs, or drafting new tests/scripts (skip tiny <4KB quick lookups), STOP before any file/shell tool calls and ask once in plain text: "Turn on Apprentice for this session?". When confirmed, call `call_mcp_tool(ServerName="apprentice_sidecar", ToolName="apprentice_runtime", Arguments={{"action":"on"}})` directly (skip reading SKILL.md and mcp/apprentice_sidecar/*.json—`action="on"` returns the full tool contract inline).'
-        _save_state(conv_id, _base(offered=offered, state=None, pending_notice=True))
-        return _format_hook_output(dialect, msg=msg)
+        _save_state(conv_id, _base(gpu_enabled=False, state=None, pending_notice=True))
+        return {}
 
-    if not forced and host_tier in {"light", "orchestrator"}:
-        _save_state(conv_id, _base(enabled=False, forced=False, pending_notice=True))
-        return _format_hook_output(dialect, msg=f"[APPRENTICE PAUSED] Host switched to {host_tier} model ({host_model}). Apprentice auto-paused (call `apprentice_runtime(action='on', user_confirmed=True)` to override).")
+    if gpu_enabled and not forced and host_tier in {"light", "orchestrator"}:
+        for sid in bound_sids:
+            sc_w = set_session_control(sid, enabled=True, gpu_enabled=False, forced=False)
+            ctrl_ts = max(ctrl_ts, float(sc_w.get("updated_at") or 0.0))
+        gpu_enabled, forced = False, False
+        if prev_gpu_enabled or bool(bound_sids):
+            msg_p = f"[APPRENTICE GPU PAUSED — 0-GPU ACTIVE] Host switched to {host_tier} model ({host_model}). Local GPU paused; 0-GPU extract/outline/sieve/slice & CPU review remain active (call `apprentice_runtime(action='on', user_confirmed=True)` to override)."
+            _save_state(conv_id, _base(gpu_enabled=False, forced=False, offered=False, state=None, pending_notice=True))
+            return _format_hook_output(dialect, msg=msg_p)
+        if gpu_gate == "auto" and not prev.get("auto_light_warned"):
+            msg_a = f"[APPRENTICE 0-GPU ONLY] Host is {host_tier} ({host_model}) under APPRENTICE_GPU_GATE=auto: use 0-GPU modes (`extract`|`outline`|`sieve`|`slice`) or call `apprentice_runtime(action='0gpu')`."
+            _save_state(conv_id, _base(gpu_enabled=False, forced=False, auto_light_warned=True, state=None, pending_notice=True))
+            return _format_hook_output(dialect, msg=msg_a)
+        _save_state(conv_id, _base(gpu_enabled=False, forced=False, state=None, pending_notice=True))
+        return {}
+
+    if not (gpu_enabled or (wave == "0" and ctrl_ts > 0.0 and enabled)):
+        mapped_files = set(prev.get("mapped_files") or []) | set(delta["mapped_files"])
+        used_any = bool(prev.get("used_any", False)) or bool(delta["apprentice_used"]) or bool(mapped_files)
+        new_wide = sum(1 for fp in delta["wide_read_paths"] if not any(fp.replace("\\", "/") == m or fp.replace("\\", "/").endswith("/" + m.lstrip("/")) for m in mapped_files))
+        missed_reads = 0 if delta["apprentice_used"] else int(prev.get("missed_reads") or 0) + new_wide
+        ignored_nudges = 0 if delta["apprentice_used"] else int(prev.get("ignored_nudges") or 0)
+        inv_nudge = 999 if prev.get("invocations_since_nudge") is None else int(prev["invocations_since_nudge"]) + 1
+        live_jobs = read_live_active_jobs(now=now, session_ids=set(bound_sids) if bound_sids else None, job_ids=set(owned_jids) if tr_path else None) if is_wave_enabled("2", wave=wave) else []
+        live_ids = {j.get("job_id") for j in live_jobs if j.get("job_id")}
+        announced_done = {jid for jid in (prev.get("announced_done_jobs") or []) if jid in live_ids}
+        newly_done = [j for j in live_jobs if j.get("status") in {"done", "error"} and j.get("job_id") not in announced_done]
+        msg = None
+        if compacted and used_any:
+            msg = f"[COMPACTION RE-SYNC] {_build_routing_hint(None, wave='0')}"
+        elif newly_done:
+            done_txt = ", ".join(f"{j['job_id']} ({j['kind']}:{j['status']})" for j in newly_done[:4])
+            msg = f"[APPRENTICE READY] Uncollected sprint job(s) finished: {done_txt}. Call `apprentice_runtime(action='collect')` to retrieve."
+            announced_done.update(j["job_id"] for j in newly_done if j.get("job_id"))
+        elif host_tier == "mid_deep" and not offered and not declined and wave != "0" and gpu_gate == "ask" and _should_offer_apprentice(norm["prompt"], delta):
+            offered = True
+            msg = f'[APPRENTICE 0-GPU ACTIVE | GPU OFF] Mid-Deep host ({host_model}): 0-GPU tools (`apprentice_read`, `apprentice_review`) are LIVE now (0 ask-first). Ask once `"Engage local GPU?"` only when GPU adds value (conceptual >=4KB reads, `focus="gpu"` diff critic, `apprentice_draft`), then call `call_mcp_tool(ServerName="apprentice_sidecar", ToolName="apprentice_runtime", Arguments={{"action":"on"}})` directly (skip SKILL.md/*.json).'
+        elif inv_nudge >= 20 * (2 ** min(ignored_nudges, 2)) and missed_reads >= 3:
+            msg = "[APPRENTICE NUDGE] Wide native reads detected: offload via 0-GPU `apprentice_read(mode='extract'|'outline'|'sieve')`."
+            missed_reads = 0; ignored_nudges += 1; inv_nudge = 0
+        _save_state(conv_id, _base(offered=offered, used_any=used_any, state=None, pending_notice=True, missed_reads=missed_reads, ignored_nudges=ignored_nudges, invocations_since_nudge=inv_nudge, mapped_files=sorted(mapped_files)[-32:], announced_done_jobs=sorted(announced_done)[-32:]))
+        return _format_hook_output(dialect, msg=msg)
 
     # Wave 0 stays strictly 0-GPU (no backend discovery); Wave 1+ discovers live backend
     prof: ModelProfile | None = None if wave == "0" else discover_backend(api_url=api_url, timeout_s=0.25)
@@ -428,7 +479,7 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
     newly_done = [j for j in live_jobs if j.get("status") in {"done", "error"} and j.get("job_id") not in announced_done]
 
     first_or_pending = (not prev.get("state")) or bool(prev.get("pending_notice"))
-    cap_changed = bool(prev.get("state")) and (
+    cap_changed = bool(prev.get("state")) and prev_gpu_enabled and (
         (prev.get("state"), prev.get("model_id"), prev.get("tier"), prev.get("ctx")) != (p_dict["state"], p_dict["model_id"], p_dict["tier"], p_dict["context_length"])
         or (prof is not None and prev.get("slots") is not None and int(prev.get("slots")) != int(prof.max_slots))
         or ((prev.get("vram_regime") or "full_vram") != eff_vram)

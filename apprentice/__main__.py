@@ -27,6 +27,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_on.add_argument("--confirm", action="store_true", help="Mark explicit user override (e.g. fast model).")
     p_on.add_argument("--api-url", default=None)
 
+    p_0g = sub.add_parser("0gpu", help="Pause local GPU for a session ID while keeping 0-GPU tools active.")
+    p_0g.add_argument("--session-id", default=None)
+
     p_off = sub.add_parser("off", help="Disengage Apprentice for a session ID.")
     p_off.add_argument("--session-id", default=None)
 
@@ -104,6 +107,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_hook_cli()
     if args.cmd == "on":
         res = run_runtime(action="on", user_confirmed=args.confirm, api_url=args.api_url, session_id=args.session_id)
+    elif args.cmd == "0gpu":
+        res = run_runtime(action="0gpu", session_id=args.session_id)
     elif args.cmd == "off":
         res = run_runtime(action="off", session_id=args.session_id)
     elif args.cmd == "status":

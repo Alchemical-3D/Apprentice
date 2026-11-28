@@ -6,7 +6,7 @@ Apprentice `v5.0.0` is a wave-gated, standalone, pure-Python `3.10+` stdlib loca
 
 | Governing Pillar | Architectural Treaty in Apprentice v5.0 |
 | :--- | :--- |
-| **User-Engaged `OFF` Control** | Every conversation starts **`OFF`** (`0` hook GPU probes, `0` nudges, `plugin/rules/AGENTS.md <= 800 B`). On qualifying Mid-Deep work, the AI offers **once** to engage `apprentice_runtime(action="on")`; fast/excluded models (`Hydrogen`, `Haiku`, `Sonnet`, `Flash`, `Mini`, `Orchestrator`) remain silent unless explicitly forced (`user_confirmed=True`). |
+| **0-GPU Always-On + GPU Opt-In** | `0-GPU` tools (`extract`, `outline`, `sieve`, `slice`, CPU `review`, `tests`, `validators`, and `mode="auto"`/`tasks=[auto]` `0-GPU` routing) are **ON from Turn 1** across all host models (`0` probes, `plugin/rules/AGENTS.md <= 800 B`). Local GPU starts **`OFF`** per MCP session (`APPRENTICE_GPU_GATE=ask`, configurable `ask\|auto\|off`): Mid-Deep hosts (`Neon`, `Carbon`, `Argon`, `Opus`, `Fable`) offer **once** to engage `apprentice_runtime(action="on")`, `action="0gpu"` pauses GPU only, `action="off"` disables all hooks/GPU, and mid-session swaps to fast models (`Hydrogen`, `Haiku`, `Sonnet`, `Flash`, `Mini`, `Orchestrator`) write back `gpu_enabled=False` to `session_control` unless `user_confirmed=True`. |
 | **Wave-Gated Capability Matrix** | `ENABLED_WAVE = "3B"` in `apprentice/capabilities.py` governs `23` registered capabilities across Waves `0`–`4`. Wave `0`–`3B` capabilities are live (`Tier S` stays scoped to Wave-2 1-file limits; `Tier M/L` unlock 2-slot `tasks=`, multi-file GPU reads, `include_git_diff`, multi-file diff critic, and bounded `30–80L` `apprentice_draft`); Wave `4` (`mode="map"`, `draft.large`, `deep=True`) fails closed with `status="wave_disabled"` and `0` backend probes. `APPRENTICE_WAVE_OVERRIDE=0|1|2|3A` provides instant rollback. |
 | **Scalpel Tool Surface (`<= 26` Params)** | Wave `3B` exposes **4 orthogonal tools** (`apprentice_read`, `apprentice_draft`, `apprentice_review`, `apprentice_runtime`) totaling `[CALC: 7 + 7 + 5 + 5 = 24]` parameters. Permanent hard ceiling across all waves through Wave `4`: `<= 4` tools and `<= 26` schema parameters. |
 | **Uniform `4 KB` (`4096 B`) Entry Floor** | `MIN_READ_FLOOR_BYTES = 4096` applies uniformly across `0-GPU` and GPU modes (`<= 4096 B` or `#L` slices return verbatim via `slice`; `.log` routes to `sieve`; empty `task` routes to `outline`; `>= 4096 B` tasks route to grounded GPU `answer` with zero-turn-loss `0-GPU` fallback). |
@@ -21,10 +21,10 @@ Cloud-facing prompt surfaces remain strictly byte-capped (`plugin/rules/AGENTS.m
 
 | Surface / Module | Responsibility | Policy / Ceiling |
 | :--- | :--- | :---: |
-| `plugin/rules/AGENTS.md` | Always-on `OFF`-default & Mid-Deep engagement gate (cloud prompt tax every turn) | **`<= 800 B` (hard)** |
+| `plugin/rules/AGENTS.md` | Always-on `0-GPU` Turn-1 signatures & Mid-Deep GPU opt-in gate (cloud prompt tax every turn) | **`<= 800 B` (hard)** |
 | `plugin/skills/apprentice/SKILL.md` | On-demand Wave `0–3B` tool, draft & async hiding runbook | **`<= 2,300 B` W3B / `<= 3,500 B` (hard)** |
-| `apprentice/mcp_stdio.py` | Pure-stdlib JSON-RPC 2.0 MCP stdio server (`24` Wave-3B params, `<= 26` max) | **`<= 26` params (hard)** |
-| `apprentice/__init__.py`, `__main__.py` | Package version (`5.0.0`) & CLI (`mcp`, `hook`, `on`, `off`, `status`, `calibrate`, `read`, `draft`, `review`, `lifecycle`) | Standalone stdlib |
+| `apprentice/mcp_stdio.py` | Pure-stdlib JSON-RPC 2.0 MCP stdio server (`24` Wave-3B params, `<= 26` max; fail-closed Turn-1 GPU gate) | **`<= 26` params (hard)** |
+| `apprentice/__init__.py`, `__main__.py` | Package version (`5.0.0`) & CLI (`mcp`, `hook`, `on`, `0gpu`, `off`, `status`, `calibrate`, `read`, `draft`, `review`, `lifecycle`) | Standalone stdlib |
 | `apprentice/capabilities.py` | `ENABLED_WAVE = "3B"`, `23`-capability Wave x Tier matrix, wave-filtered MCP schemas, inline contracts | Standalone stdlib |
 | `apprentice/tiers/__init__.py`, `base.py` | `TIER_STRATEGIES` / `TIER_PROFILES` registry, frozen `TierProfileSpec`, `__init_subclass__` sealed security template | Sealed security base |
 | `apprentice/tiers/tier_0gpu.py`, `tier_s.py`, `tier_m.py`, `tier_l.py` | Isolated `0-GPU`, `Tier S`, `Tier M`, and `Tier L` limits, schemas, task rules, hints & contracts | `<= 200` lines/tier *(soft advisory)* |

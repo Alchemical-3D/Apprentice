@@ -26,7 +26,7 @@ from .capabilities import (
 )
 from .core import run_draft, run_read, run_review, run_runtime
 from .grounding import slim_wire_dict as _slim_wire_dict
-from .sprint import format_conv_summary_clause, get_sprint_manager, summarize_goal_metrics
+from .sprint import format_conv_summary_clause, get_sprint_manager, is_session_gpu_allowed, summarize_goal_metrics
 
 
 def get_tool_definitions(wave: str | int | None = None, tier: str | None = None) -> list[dict[str, Any]]:
@@ -50,6 +50,7 @@ def dispatch_tool_call(name: str, arguments: dict[str, Any] | None) -> dict[str,
     args = dict(arguments or {})
     wave = get_active_wave()
     sid = get_sprint_manager().session_id
+    gpu_ok = is_session_gpu_allowed(sid, via_mcp=True)
 
     if name == "apprentice_draft":
         if not is_wave_enabled("3B", wave=wave):
@@ -64,6 +65,7 @@ def dispatch_tool_call(name: str, arguments: dict[str, Any] | None) -> dict[str,
             smoke_cmd=args.get("smoke_cmd"),
             async_job=bool(args.get("async_job", False)),
             apply_on_ok=bool(args.get("apply_on_ok", True)),
+            gpu_allowed=gpu_ok,
         )
     elif name == "apprentice_read":
         default_mode = "auto" if is_wave_enabled("1", wave=wave) else "extract"
@@ -76,6 +78,7 @@ def dispatch_tool_call(name: str, arguments: dict[str, Any] | None) -> dict[str,
             include_git_diff=bool(args.get("include_git_diff", False)),
             deep=bool(args.get("deep", False)),
             async_job=bool(args.get("async_job", False)),
+            gpu_allowed=gpu_ok,
         )
     elif name == "apprentice_review":
         res = run_review(
@@ -85,6 +88,7 @@ def dispatch_tool_call(name: str, arguments: dict[str, Any] | None) -> dict[str,
             focus=str(args.get("focus") or ""),
             deep=bool(args.get("deep", False)),
             async_job=bool(args.get("async_job", False)),
+            gpu_allowed=gpu_ok,
         )
     elif name == "apprentice_runtime":
         raw_wait = args.get("wait_seconds")

@@ -9,6 +9,7 @@ from typing import Any, Callable
 
 from .backends import atomic_write_json, resolve_cache_dir
 from .capabilities import get_active_wave
+from .safety import load_apprentice_config
 
 
 @dataclass
@@ -563,16 +564,40 @@ def get_session_control(session_id: str) -> dict[str, Any]:
         return {}
 
 
+def resolve_gpu_gate() -> str:
+    """Resolve Mode 2 GPU gate policy (`ask` default, `auto`, or `off`) fail-closed."""
+    raw = (os.environ.get("APPRENTICE_GPU_GATE") or "").strip().lower()
+    if not raw:
+        raw = str((load_apprentice_config() or {}).get("gpu_gate") or "").strip().lower()
+    return raw if raw in {"ask", "auto", "off"} else "ask"
+
+
+def is_session_gpu_allowed(session_id: str, *, via_mcp: bool = False) -> bool:
+    """Single-source GPU execution gate: fail-closed `False` on MCP Turn 1 under `ask`, `True` for direct Python/CLI unless `off`."""
+    gate = resolve_gpu_gate()
+    if gate == "off":
+        return False
+    ctrl = get_session_control(session_id)
+    if "gpu_enabled" in ctrl:
+        return bool(ctrl["gpu_enabled"])
+    if "enabled" in ctrl:
+        return bool(ctrl["enabled"])
+    return False if (via_mcp and gate == "ask") else True
+
+
 def set_session_control(
-    session_id: str, *, enabled: bool | None = None, forced: bool | None = None, declined: bool | None = None,
+    session_id: str, *, enabled: bool | None = None, gpu_enabled: bool | None = None,
+    forced: bool | None = None, declined: bool | None = None,
 ) -> dict[str, Any]:
-    """Persist per-session On/Off engagement state atomically (0600, RO-safe)."""
+    """Persist per-session 2-axis (`enabled`, `gpu_enabled`) state atomically (0600, RO-safe)."""
     safe = "".join(ch for ch in (session_id or "") if ch.isalnum() or ch in "._-")[:64]
     if not safe:
         return {}
     cur = get_session_control(safe)
     if enabled is not None:
         cur["enabled"] = bool(enabled)
+    if gpu_enabled is not None:
+        cur["gpu_enabled"] = bool(gpu_enabled)
     if forced is not None:
         cur["forced"] = bool(forced)
     if declined is not None:

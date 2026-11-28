@@ -91,7 +91,7 @@ class TestWave1Brick1CRead(unittest.TestCase):
         by_n = {t["name"]: t for t in w1_defs}
         self.assertNotIn("include_git_diff", by_n["apprentice_read"]["inputSchema"]["properties"])
         self.assertNotIn("profile", by_n["apprentice_runtime"]["inputSchema"]["properties"])
-        self.assertEqual(by_n["apprentice_runtime"]["inputSchema"]["properties"]["action"]["enum"], ["status", "on", "off", "calibrate"])
+        self.assertEqual(by_n["apprentice_runtime"]["inputSchema"]["properties"]["action"]["enum"], ["status", "on", "off", "0gpu", "calibrate"])
         self.assertNotIn("collect", by_n["apprentice_runtime"]["description"].lower())
         self.assertNotIn("lifecycle", by_n["apprentice_runtime"]["description"].lower())
 

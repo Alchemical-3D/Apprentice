@@ -95,7 +95,7 @@ class TestWave1Brick1DSurfaceAndLocks(unittest.TestCase):
             self.assertNotIn(hidden, rv_props)
 
         rt_props = by_n["apprentice_runtime"]["inputSchema"]["properties"]
-        self.assertEqual(rt_props["action"]["enum"], ["status", "on", "off", "calibrate"])
+        self.assertEqual(rt_props["action"]["enum"], ["status", "on", "off", "0gpu", "calibrate"])
         for hidden in ("job_ids", "wait_seconds", "profile"):
             self.assertNotIn(hidden, rt_props)
 

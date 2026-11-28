@@ -81,7 +81,7 @@ class TestWave2Brick2DSurfaceAndLocks(unittest.TestCase):
         self.assertNotIn("deep", by_name["apprentice_review"])
         self.assertEqual(
             by_name["apprentice_runtime"]["action"]["enum"],
-            ["status", "on", "off", "calibrate", "collect", "jobs", "start", "load", "unload", "stop"],
+            ["status", "on", "off", "0gpu", "calibrate", "collect", "jobs", "start", "load", "unload", "stop"],
         )
         self.assertIn("Wave 2", capabilities.server_instructions("2"))
 
