@@ -996,7 +996,7 @@ class TestBackendsAndPlanner(unittest.TestCase):
         env_bad = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parent.parent), "APPRENTICE_SYNC_BUDGET_S": "nan", "APPRENTICE_MAX_FILE_BYTES": "not_a_number"}
         proc = subprocess.run([sys.executable, "-B", "-c", "import apprentice.core as c, apprentice.planner as p; print(c.SYNC_TURN_BUDGET_S, p.MAX_FILE_READ_BYTES)"], env=env_bad, capture_output=True, text=True, timeout=10, check=False)
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("65.0 4194304", proc.stdout)
+        self.assertIn("90.0 4194304", proc.stdout)
 
         p_st = ModelProfile("lmstudio", "http://127.0.0.1:1234/v1", "ONLINE_READY", "gemma-4-26b-a4b-it", 49152, "M", True, 1600.0, 55.0, 2, False, samples=0, effective_slots=2)
         with mock.patch("apprentice.backends.http_json", return_value={"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 100, "completion_tokens": 50}, "stats": {"tokens_per_second": 74.5, "time_to_first_token": 0.08}}):
@@ -1102,6 +1102,34 @@ class TestBackendsAndPlanner(unittest.TestCase):
         with mock.patch.object(bmod, "_probe_single_endpoint", return_value=probe_ol):
             p_ol = discover_backend(api_url="http://127.0.0.1:11434/v1", backend="ollama")
         self.assertEqual((p_ol.vram_regime, p_ol.effective_slots), ("degraded_offload", 1))
+
+    def test_issue3_concurrent_sibling_timeout_coalescing(self) -> None:
+        # Vector 1: Two large siblings in same parallel batch (23ms apart) count as 1 strike, keep eff_slots=2 & halve ONCE (not 0.25x)
+        p1 = ModelProfile("lmstudio", "http://127.0.0.1:1234/v1", "ONLINE_READY", "gemma-4-26b-a4b-it", 49152, "M", True, 1600.0, 55.0, 2, False, effective_slots=2)
+        record_profile_timeout(p1, prompt_tokens=19077, elapsed_s=55.0, workers=2, now=1000.0)
+        safe_after_1 = p1.safe_chunk_tokens
+        record_profile_timeout(p1, prompt_tokens=20873, elapsed_s=55.02, workers=2, now=1000.023)
+        self.assertEqual(get_effective_slots(p1, deep=False, now=1001.0), 2)
+        self.assertEqual(len(p1.recent_conc_timeouts or []), 1)
+        self.assertEqual(p1.safe_chunk_tokens, safe_after_1)
+
+        # Vector 2: Second distinct parallel batch (>=2s later, within 600s) legitimately steps down eff_slots 2->1
+        record_profile_timeout(p1, prompt_tokens=15000, elapsed_s=55.0, workers=2, now=1060.0)
+        self.assertEqual(get_effective_slots(p1, deep=False, now=1061.0), 1)
+        self.assertEqual(len(p1.recent_conc_timeouts or []), 2)
+
+        # Vector 3: Tier L 3-slot small-contention siblings 20ms apart step 3->2 (not 3->1) AND tiny bystander never crushes timeout_ceiling
+        p_l = ModelProfile("lmstudio", "http://127.0.0.1:1234/v1", "ONLINE_READY", "qwen3-32b", 65536, "L", False, 1400.0, 45.0, 3, True, effective_slots=3)
+        record_profile_timeout(p_l, prompt_tokens=4000, elapsed_s=55.0, workers=3, now=2000.0)
+        record_profile_timeout(p_l, prompt_tokens=4000, elapsed_s=55.02, workers=3, now=2000.02)
+        record_profile_timeout(p_l, prompt_tokens=4000, elapsed_s=55.04, workers=3, now=2000.04)
+        self.assertEqual(get_effective_slots(p_l, deep=False, now=2001.0), 2)
+
+        p_by = ModelProfile("lmstudio", "http://127.0.0.1:1234/v1", "ONLINE_READY", "gemma-4-26b-a4b-it", 49152, "M", True, 1600.0, 55.0, 2, False, effective_slots=2)
+        record_profile_timeout(p_by, prompt_tokens=20000, elapsed_s=55.0, workers=2, now=3000.0)
+        ceil_1 = p_by.timeout_ceiling
+        record_profile_timeout(p_by, prompt_tokens=3000, elapsed_s=55.02, workers=2, now=3000.02)
+        self.assertEqual(p_by.timeout_ceiling, ceil_1)
 
 
 if __name__ == "__main__":

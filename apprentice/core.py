@@ -29,7 +29,7 @@ from .safety import SafetyFirewallError, detect_text_encoding, env_float, has_un
 from .sprint import format_conversation_ledger, format_ledger_status_line, get_session_control, get_sprint_manager, is_session_gpu_allowed, record_telemetry_event, resolve_gpu_gate, set_session_control, summarize_goal_metrics
 from .validators import classify_diff_risk, classify_path_diff_skip, compact_cpu_checks_diff, list_registered_validators, run_builtin_cpu_checks, run_test_distiller, run_user_validators, triage_diff_manifest
 
-SYNC_TURN_BUDGET_S = env_float("APPRENTICE_SYNC_BUDGET_S", 65.0, minimum=15.0)
+SYNC_TURN_BUDGET_S = env_float("APPRENTICE_SYNC_BUDGET_S", 90.0, minimum=15.0)
 ASYNC_JOB_BUDGET_S = env_float("APPRENTICE_ASYNC_BUDGET_S", 180.0, minimum=30.0)
 ARCH_C_MAX_OUTPUT_TOKENS = TIER_PROFILES["M"].arch_c_max_out
 ARCH_C_SYSTEM = build_arch_c_system("M")
@@ -280,7 +280,7 @@ def _exec_arch_c_chunk_batch(
     sys_prompt = strat.build_arch_c_system()
     max_out_tok = strat.spec.arch_c_max_out or ARCH_C_MAX_OUTPUT_TOKENS
     turn_deadline = time.monotonic() + turn_budget_s
-    per_chunk_cap = 60.0 if is_async else 45.0
+    per_chunk_cap = 75.0 if is_async else 55.0
 
     def _run_single_chunk(idx: int, ch: Any) -> dict[str, Any]:
         rem_s = turn_deadline - time.monotonic()
@@ -303,17 +303,18 @@ def _exec_arch_c_chunk_batch(
             if idx > 0 and rem_exec < 8.0:
                 return {"status": "budget_skip", "err": f"{'Async' if is_async else 'Sync'} budget ({turn_budget_s:.0f}s) reached after queue wait before chunk {idx + 1}/{len(active_chunks)}."}
             ch_t0 = time.perf_counter()
+            req_to = max(12.0, min(per_chunk_cap, rem_exec))
             try:
                 res = chat_completion(
                     prof, system_prompt=sys_prompt, user_prompt=user_p, max_tokens=max_out_tok,
-                    deep=False, temperature=0.1, timeout_s=max(12.0, min(per_chunk_cap, rem_exec)), workers=req_workers,
+                    deep=False, temperature=0.1, timeout_s=req_to, workers=req_workers,
                     response_format=strat.build_arch_c_schema(ch_files),
                 )
             except RuntimeError as exc:
                 ch_dt = round(time.perf_counter() - ch_t0, 3)
                 err_s = str(exc)
                 is_to = "timed out" in err_s.lower() or "timeout" in err_s.lower()
-                if is_to:
+                if is_to and req_to >= min(25.0, per_chunk_cap):
                     record_profile_timeout(prof, prompt_tokens=ch.est_tokens, elapsed_s=ch_dt, workers=req_workers)
                 return {"status": "error", "err": err_s[:240], "timeout": is_to, "conn_fail": ("connection failed" in err_s.lower() and not is_to), "gpu_s": ch_dt}
         parsed = parse_structured_response(str(res.get("content") or ""))
@@ -508,6 +509,11 @@ def _run_arch_c_chunks(
     strat = get_tier_strategy(prof.tier)
     use_parallel = is_wave_enabled("3A", wave=wave) and eff_slots >= 2 and len(active_chunks) >= 2
     chunk_workers = min(eff_slots, len(active_chunks)) if use_parallel else 1
+    if chunk_workers > 1:
+        top_toks = sorted((int(c.est_tokens) for c in active_chunks), reverse=True)
+        while chunk_workers > 1 and (sum(top_toks[:chunk_workers]) / max(50.0, prof.pp_tok_s)) > 18.0:
+            chunk_workers -= 1
+        use_parallel = chunk_workers >= 2
     gate_max_slots = max(1, int(slot_cap if slot_cap is not None else eff_slots))
     req_workers = max(chunk_workers, int(workers_hint or 1))
 
@@ -823,7 +829,7 @@ def _run_read_tasks_fanout(
                 return {
                     "status": "handoff_to_cloud", "capability": "read.tasks", "mode": "tasks", "wave": wave, "tier": prof.tier,
                     "gpu_tasks": len(gpu_indices), "raw_input_bytes": tot_gpu_b,
-                    "reason": f"Sync multi-task GPU batch ({tot_gpu_b:,} B > 80KB) risks 65s sync timeout; pass async_job=True or narrow files/#L slices.",
+                    "reason": f"Sync multi-task GPU batch ({tot_gpu_b:,} B > 80KB) risks sync timeout; pass async_job=True or narrow files/#L slices.",
                 }
         batch_tier, batch_model = prof.tier, prof.model_id
     else:

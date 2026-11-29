@@ -2078,6 +2078,84 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
         plan_l = build_execution_plan(p_l, prompt="Summarize", context_items=[(fa, None)], repo_root=self.root, multi_slot=True, max_output_tokens=2048)
         self.assertEqual(_effective_repack_cap(p_l, plan_l, 50000), 14000)
 
+    def test_issue3_prefill_dominance_concurrency_stepdown(self) -> None:
+        import time as _time
+        from apprentice.core import _run_arch_c_chunks
+        from apprentice.planner import ContextChunk, ExecutionPlan
+
+        f_src = self.root / "issue3_d2.py"
+        f_src.write_text("def alpha():\n    return 1\ndef beta():\n    return 2\n", encoding="utf-8")
+        seen: list[tuple[bool, int, int]] = []
+
+        def _fake_batch(**kw: object) -> dict[str, object]:
+            seen.append((bool(kw["use_parallel"]), int(kw["chunk_workers"]), int(kw["req_workers"])))
+            return {
+                "raw_items": [], "gpu_elapsed_s": 0.1, "prompt_tok": 100, "comp_tok": 10,
+                "chunks_done": len(kw["active_chunks"]), "chunks_failed": 0,
+                "all_parsed_json": True, "last_err": "", "had_timeout": False, "busy_owner": None,
+            }
+
+        def _run_case(pp: float, slots: int, toks: list[int], tier: str = "M", workers_hint: int | None = None) -> tuple[bool, int, int]:
+            seen.clear()
+            p = _prof(tier=tier, ctx=(49152 if tier == "M" else 65536), max_slots=slots)
+            p.pp_tok_s, p.tg_tok_s = pp, 57.5
+            chs = [ContextChunk(i + 1, len(toks), "=== FILE: issue3_d2.py (lines 1-4) ===\n1: def alpha():\n2:     return 1", t, t * 3, ["issue3_d2.py#L1-L4"]) for i, t in enumerate(toks)]
+            pl = ExecutionPlan(True, None, False, tier, 1536, 44000, sum(toks), 10.0, chs, sum(toks) * 3, chunk_token_cap=21000)
+            with mock.patch("apprentice.core._exec_arch_c_chunk_batch", side_effect=_fake_batch):
+                _run_arch_c_chunks(
+                    prof=p, plan=pl, task="t", context_items=[(f_src, None)], repo_root=self.root,
+                    wave="3B", cache_key=None, routed_from=None, route_reason="x",
+                    turn_budget_s=90.0, is_async=False, t0=_time.perf_counter(),
+                    pre_chunks=chs, eff_slots=slots, workers_hint=workers_hint, emit_telemetry=False,
+                )
+            return seen[-1]
+
+        # V2a: B60 cold 2x20K (wave_pf=25s > 18s) serializes to (False, 1, 1), enabling workers=1 EMA calibration
+        self.assertEqual(_run_case(1600.0, 2, [19056, 20871]), (False, 1, 1))
+        # V2b: RX 9070 XT 2x19.5K (13.9s <= 18s) & B60 OV03 2x6K (9.6s <= 18s) keep full 2-slot parallelism
+        self.assertEqual(_run_case(2800.0, 2, [19500, 19500]), (True, 2, 2))
+        self.assertEqual(_run_case(1250.6, 2, [6000, 6000]), (True, 2, 2))
+        # V2c: Tier L 3-slot 3x10K steps 3->2 cleanly (14.3s <= 18s) AND tasks workers_hint=2 is preserved
+        self.assertEqual(_run_case(1400.0, 3, [10000, 10000, 10000], tier="L"), (True, 2, 2))
+        self.assertEqual(_run_case(1250.6, 2, [15000, 15000], workers_hint=2), (False, 1, 2))
+
+    def test_issue3_per_chunk_caps_sync_budget_and_tail_non_poisoning(self) -> None:
+        import time as _time
+        from apprentice.capabilities import get_tier_strategy
+        from apprentice.core import SYNC_TURN_BUDGET_S, _exec_arch_c_chunk_batch
+        from apprentice.planner import ContextChunk
+
+        # V3a: SYNC_TURN_BUDGET_S=90s and per_chunk_cap passes 55.0s sync / 75.0s async
+        self.assertEqual(SYNC_TURN_BUDGET_S, 90.0)
+        f_src = self.root / "issue3_d3.py"
+        f_src.write_text("def alpha():\n    return 1\n", encoding="utf-8")
+        p3 = _prof(tier="M", ctx=49152, max_slots=2)
+        p3.pp_tok_s, p3.tg_tok_s = 1250.6, 57.5
+        ch_a = ContextChunk(1, 1, "=== FILE: issue3_d3.py ===\n1: def alpha():\n2:     return 1", 10000, 30000, ["issue3_d3.py#L1-L2"])
+        seen_tos: list[float] = []
+
+        def _cap_chat(_p: object, *, timeout_s: float, **_kw: object) -> dict[str, object]:
+            seen_tos.append(round(float(timeout_s), 1))
+            return {"content": json.dumps({"items": []}), "elapsed_s": 0.1, "prompt_tokens": 100, "completion_tokens": 10}
+
+        with mock.patch("apprentice.core.chat_completion", side_effect=_cap_chat):
+            _exec_arch_c_chunk_batch(prof=p3, strat=get_tier_strategy("M"), active_chunks=[ch_a], task="t", context_items=[(f_src, None)], wave="3B", route_reason="x", turn_budget_s=90.0, is_async=False, t0=_time.perf_counter(), mgr=None, gate_wait_s=15.0, use_parallel=False, chunk_workers=1, gate_max_slots=1, req_workers=1, emit_telemetry=False)
+            _exec_arch_c_chunk_batch(prof=p3, strat=get_tier_strategy("M"), active_chunks=[ch_a], task="t", context_items=[(f_src, None)], wave="3B", route_reason="x", turn_budget_s=180.0, is_async=True, t0=_time.perf_counter(), mgr=None, gate_wait_s=15.0, use_parallel=False, chunk_workers=1, gate_max_slots=1, req_workers=1, emit_telemetry=False)
+        self.assertEqual(seen_tos, [55.0, 75.0])
+
+        # V3b: Tail chunk truncated to rem_exec=15s (<25s) timing out MUST NOT poison safe_chunk_tokens or timeout_ceiling
+        with mock.patch("apprentice.core.chat_completion", side_effect=RuntimeError("Connection failed: timed out")):
+            b_tail = _exec_arch_c_chunk_batch(prof=p3, strat=get_tier_strategy("M"), active_chunks=[ch_a], task="t", context_items=[(f_src, None)], wave="3B", route_reason="x", turn_budget_s=15.0, is_async=False, t0=_time.perf_counter(), mgr=None, gate_wait_s=15.0, use_parallel=False, chunk_workers=1, gate_max_slots=1, req_workers=1, emit_telemetry=False)
+        self.assertTrue(b_tail["had_timeout"])
+        self.assertEqual((p3.safe_chunk_tokens, p3.timeout_ceiling), (0, 0))
+
+        # V3c: Real >=25s chunk timeout STILL calls record_profile_timeout cleanly
+        with mock.patch("apprentice.core.chat_completion", side_effect=RuntimeError("Connection failed: timed out")):
+            b_real = _exec_arch_c_chunk_batch(prof=p3, strat=get_tier_strategy("M"), active_chunks=[ch_a], task="t", context_items=[(f_src, None)], wave="3B", route_reason="x", turn_budget_s=90.0, is_async=False, t0=_time.perf_counter(), mgr=None, gate_wait_s=15.0, use_parallel=False, chunk_workers=1, gate_max_slots=1, req_workers=1, emit_telemetry=False)
+        self.assertTrue(b_real["had_timeout"])
+        self.assertGreater(p3.safe_chunk_tokens, 0)
+        self.assertEqual(p3.timeout_ceiling, 8500)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -773,10 +773,20 @@ def _record_profile_timeout_locked(
     eff_w = max(1, int(workers))
     slot_div = (1.0 + 0.5 * (eff_w - 1)) if eff_w > 1 else 1.0
 
+    ceil_tok = max(2048, int(prompt_tokens * 0.85))
     if eff_w > 1:
         _, default_multi = _std_chunk_bounds(profile, workers=eff_w)
         ref_multi = min(default_multi, int(profile.safe_chunk_tokens / slot_div)) if profile.safe_chunk_tokens > 0 else default_multi
         recent = [t for t in (profile.recent_conc_timeouts or []) if (ts - t) <= 600.0]
+        if recent and 0.0 <= (ts - recent[-1]) < 2.0:
+            profile.recent_conc_timeouts = recent
+            if profile.timeout_ceiling > 0 and prompt_tokens > int(0.75 * ref_multi):
+                profile.timeout_ceiling = min(profile.timeout_ceiling, ceil_tok)
+                profile.timeout_ceiling_at = ts
+                if profile.safe_chunk_tokens > 0:
+                    profile.safe_chunk_tokens = max(2048, min(profile.safe_chunk_tokens, profile.timeout_ceiling))
+            _persist_profile(profile, now=ts)
+            return profile
         recent.append(ts)
         profile.recent_conc_timeouts = recent
         is_small_contention = prompt_tokens <= int(0.75 * ref_multi)
@@ -787,8 +797,6 @@ def _record_profile_timeout_locked(
             if is_small_contention:
                 _persist_profile(profile, now=ts)
                 return profile
-
-    ceil_tok = max(2048, int(prompt_tokens * 0.85))
     profile.timeout_ceiling = min(profile.timeout_ceiling, ceil_tok) if profile.timeout_ceiling > 0 else ceil_tok
     profile.timeout_ceiling_at = ts
     implied_25s = max(2048, int(prompt_tokens * slot_div * (25.0 / max(30.0, elapsed_s))))
