@@ -48,6 +48,7 @@ class TierMStrategy(BaseTierStrategy):
         parts = [f"Wave {wave} Tier M ({slot_lbl}, <~{kb}KB/chunk): use `apprentice_read`", f"`tasks=[<= {eff_slots} sync]` & diff-only `apprentice_review`"]
         if wave in {"3B", "4"}:
             parts.append("bounded 30-80L `apprentice_draft`")
+        parts.append("overlap heavy/multi-file GPU calls via `async_job=True` (collect on `ready_jobs`)")
         return "[APPRENTICE TIER M] " + "; ".join(parts) + "."
 
     def build_contract_rule(self, *, wave: str) -> str:

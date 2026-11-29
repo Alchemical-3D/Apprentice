@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .backends import ModelProfile, atomic_write_json, discover_backend, get_effective_slots, resolve_cache_dir
-from .capabilities import build_tier_routing_hint, check_allowed, get_active_wave, get_tier_profile, is_wave_enabled
+from .capabilities import build_inline_contract, build_tier_routing_hint, check_allowed, get_active_wave, get_tier_profile, is_wave_enabled
 from .planner import compute_context_budgets, compute_effective_chunk_cap
 from .safety import load_apprentice_config, strip_context_slice, strip_dot_slash
 from .sprint import format_conversation_ledger, get_session_control, is_pid_alive, read_live_active_jobs, resolve_gpu_gate, set_session_control, summarize_goal_metrics
@@ -181,7 +181,7 @@ def _extract_mapped_files(args: dict[str, Any]) -> list[str]:
 
 def _is_substantial_draft(fp: str, args: dict[str, Any]) -> bool:
     norm = fp.replace("\\", "/")
-    if "/memory/" in norm:
+    if "/memory/" in norm or "/.gemini/" in norm or "/brain/" in norm:
         return False
     draft_path = (
         (bool(re.search(r"(?:^|/)(?:scratch|tools)/", norm)) and norm.endswith((".py", ".sh", ".json", ".yaml", ".yml")))
@@ -192,8 +192,12 @@ def _is_substantial_draft(fp: str, args: dict[str, Any]) -> bool:
         return False
     txt = args.get("Content") if "Content" in args else args.get("content")
     if isinstance(txt, str) and txt:
-        return len(txt) >= 2000 or len(txt.splitlines()) >= 60
-    return os.path.exists(fp) and (os.path.getsize(fp) >= 2000 or _file_line_count(fp) >= 60)
+        lns = len(txt.splitlines())
+        return (len(txt) >= 2000 or lns >= 60) and lns <= 95
+    if not os.path.exists(fp):
+        return False
+    lns = _file_line_count(fp)
+    return (os.path.getsize(fp) >= 2000 or lns >= 60) and lns <= 95
 
 
 def _iter_transcript_tool_calls(obj: dict[str, Any]) -> tuple[str | None, list[tuple[str, dict[str, Any]]]]:
@@ -210,7 +214,7 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
     """Incremental JSONL scan (<0.3ms) across Antigravity & Claude Code transcripts."""
     out: dict[str, Any] = {
         "compacted": False, "new_offset": prev_offset, "wide_read_paths": [], "mapped_files": [], "scratch_drafts": 0,
-        "code_edits": [], "precommit_seen": False, "committed": False, "apprentice_used": False, "review_used": False,
+        "code_edits": [], "precommit_seen": False, "committed": False, "apprentice_used": False, "review_used": False, "draft_used": False,
         "session_ids": [], "owned_job_ids": [], "latest_host_model": None, "on_contract_seen": False,
     }
     if not transcript_path:
@@ -269,6 +273,8 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
                             out["mapped_files"].extend(_extract_mapped_files(args))
                         if "review" in tname:
                             out["review_used"] = True
+                        if "draft" in tname:
+                            out["draft_used"] = True
                     elif name in READ_TOOLS:
                         fp = _clean_arg(args.get("Path") or args.get("file_path"))
                         if "pre-commit-gate" in fp:
@@ -310,6 +316,15 @@ def _build_routing_hint(prof: ModelProfile | None, *, wave: str | None = None) -
         return build_tier_routing_hint(wave=cur, tier="0-GPU", kb=0, eff_slots=0)
     kb, eff_slots = _single_chunk_hint_kb(prof), max(1, get_effective_slots(prof, deep=False))
     return build_tier_routing_hint(wave=cur, tier=prof.tier, kb=kb, eff_slots=eff_slots, vram_regime=prof.vram_regime)
+
+
+def _build_compaction_recap(prof: ModelProfile | None, *, wave: str) -> str:
+    base = _build_routing_hint(prof, wave=wave)
+    if wave == "0" or prof is None or prof.state != "ONLINE_READY" or prof.vram_regime == "degraded_offload":
+        return base
+    tools = build_inline_contract(wave=wave, tier=prof.tier, vram_regime=prof.vram_regime).get("tools") or {}
+    sigs = " | ".join(f"{k}: {v}" for k, v in tools.items() if k != "apprentice_runtime")
+    return f"{base}\n[CONTRACT RECAP] {sigs} | collect: apprentice_runtime(action='collect')"
 
 
 def _normalize_hook_payload(payload: dict[str, Any]) -> dict[str, Any]:
@@ -485,7 +500,7 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
     eff_vram = prof.vram_regime if prof is not None else "full_vram"
     can_draft = check_allowed("draft.bounded", tier=eff_tier, wave=wave, vram_regime=eff_vram)[0]
     missed_reads = 0 if delta["apprentice_used"] else int(prev.get("missed_reads") or 0) + new_wide
-    missed_drafts = 0 if (delta["apprentice_used"] or not can_draft) else int(prev.get("missed_drafts") or 0) + delta["scratch_drafts"]
+    missed_drafts = 0 if (delta["draft_used"] or not can_draft) else int(prev.get("missed_drafts") or 0) + delta["scratch_drafts"]
     ignored_nudges = 0 if delta["apprentice_used"] else int(prev.get("ignored_nudges") or 0)
     code_files = (set() if (delta["review_used"] or delta["committed"] or not is_wave_enabled("3A", wave=wave)) else set(prev.get("unreviewed_code_files") or [])) | (set(delta["code_edits"]) if is_wave_enabled("3A", wave=wave) else set())
 
@@ -524,7 +539,7 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
         if not state_ready and prof is not None:
             out_msg, emitted_notice = f"APPRENTICE={prof.state} ({prof.backend} at {prof.api_url}). Wave 0 0-GPU tools remain active; start/load model for GPU waves.", True
         elif compacted:
-            out_msg, emitted_notice, emitted_conv_ledger = f"APPRENTICE={ledger_line}{job_sfx}\n[COMPACTION RE-SYNC] {_build_routing_hint(prof, wave=wave)}", True, True
+            out_msg, emitted_notice, emitted_conv_ledger = f"APPRENTICE={ledger_line}{job_sfx}\n[COMPACTION RE-SYNC] {_build_compaction_recap(prof, wave=wave)}", True, True
         elif first_or_pending or cap_changed:
             out_msg, emitted_notice, emitted_conv_ledger = f"APPRENTICE={ledger_line}{job_sfx}\n{_build_routing_hint(prof, wave=wave)}", True, True
         elif newly_done:
@@ -533,7 +548,7 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
             out_msg = f"{f'APPRENTICE={ledger_line}\n' if drift_due else ''}[APPRENTICE READY] Uncollected sprint job(s) finished: {done_txt}. Call `apprentice_runtime(action='collect')` to retrieve."
         elif nudge_due and not drift_due:
             if second_eyes_due:
-                out_msg = f"[APPRENTICE SECOND-EYES] {len(code_files)} modified code file(s) with 0 reviews. Launch `apprentice_review(repo=..., focus='gpu')` before committing."
+                out_msg = f"[APPRENTICE SECOND-EYES] {len(code_files)} modified code file(s) with 0 reviews. Launch `apprentice_review(repo=..., focus='gpu', async_job=True)` while finishing tests/edits."
                 code_files.clear()
             else:
                 r_hint = "offload via Wave 0 `apprentice_read(mode='outline'|'extract'|'sieve')`" if wave == "0" else "offload via `apprentice_read`"

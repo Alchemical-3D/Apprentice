@@ -367,7 +367,7 @@ def build_inline_contract(
         rules = [
             "Call contract.tools directly with repo=<abs_path> (skip SKILL.md/.json/ls/stat). Keep task/prompt <=25w; known <4KB native, >=4KB/unknown mode='auto'.",
             tier_rule,
-            "Never double-call one file (no outline/extract+auto pairs) or chase omitted tails once answered. Trust returned blocks & passing draft.validation.smoke without re-running/re-reading; async_job=True only when overlapping.",
+            "Never double-call one file (no outline/extract+auto) or chase omitted tails. Trust returned blocks & passing draft.validation.smoke without re-reading; overlap heavy/multi-file GPU via async_job=True & collect on ready_jobs.",
         ] if has_w3a else [
             "Pass repo=<abs_path>; call tools directly from contract.tools (skip .json schema reads). Read known <4KB natively; never ls/stat/wc—auto returns <=4KB verbatim (1ms).",
             tier_rule,

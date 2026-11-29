@@ -839,6 +839,39 @@ class TestMcpAndHook(unittest.TestCase):
             m_ok = _hmsg(hook.evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_rb1", "modelName": "gemini-4-neon-high", "transcriptPath": str(tr_rb)}, now_override=420.0))
             self.assertNotIn("[APPRENTICE GPU REBIND]", m_ok)
 
+    def test_h5_slim_stage6_rt12_hook_precision_compaction_recap_and_schema_lock(self) -> None:
+        import apprentice.capabilities as cap_mod
+        import apprentice.hook as hook_mod
+
+        # Contract size ceiling <= 1,180 B & MCP schema lock (4 tools / 24 params)
+        c3b_bytes = len(json.dumps(cap_mod.build_inline_contract("3B", "M"), separators=(",", ":")))
+        self.assertLessEqual(c3b_bytes, 1180, f"contract={c3b_bytes}B")
+        defs = get_tool_definitions()
+        self.assertEqual(len(defs), 4)
+        self.assertEqual(sum(len((d.get("inputSchema") or {}).get("properties") or {}) for d in defs), 24)
+
+        # _is_substantial_draft excludes /.gemini/, /brain/, and >95L; accepts 70L test files
+        self.assertFalse(_is_substantial_draft("/workspace/.gemini/antigravity-cli/brain/x/scratch/a.py", {"Content": "x=1\n" * 70}))
+        self.assertFalse(_is_substantial_draft("tests/test_big.py", {"Content": "x=1\n" * 120}))
+        self.assertTrue(_is_substantial_draft("tests/test_ok.py", {"Content": "x=1\n" * 70}))
+
+        # DRY _build_compaction_recap restores [CONTRACT RECAP], async_job=True, and apprentice_draft
+        pm = ModelProfile("lmstudio", "http://127.0.0.1:1234/v1", "ONLINE_READY", "gemma-4-26b", 49152, "M", False, 2800.0, 90.0, 2, False, effective_slots=2)
+        recap = hook_mod._build_compaction_recap(pm, wave="3B")
+        self.assertIn("[CONTRACT RECAP]", recap)
+        self.assertIn("async_job=True", recap)
+        self.assertIn("apprentice_draft:", recap)
+
+        # 0-GPU apprentice_read sets apprentice_used=True without setting draft_used=True
+        tr_du = Path(self._tmp.name) / "tr_draft_used.jsonl"
+        tr_du.write_text(
+            json.dumps({"type": "PLANNER_RESPONSE", "tool_calls": [{"name": "apprentice_read", "args": {"files": ["a.py"]}}]}) + "\n",
+            encoding="utf-8",
+        )
+        d1 = hook_mod.scan_transcript_delta(tr_du, 0)
+        self.assertTrue(d1["apprentice_used"])
+        self.assertFalse(d1["draft_used"])
+
 
 if __name__ == "__main__":
     unittest.main()
