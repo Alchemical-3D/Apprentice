@@ -421,12 +421,22 @@ def run_gpu_multifile_critic(
 
     def _run_one(item: tuple[str, Path, list[str], int, set[int]]) -> dict[str, Any]:
         rel, fpath, d_lines, d_bytes, chg = item
+        batch_t0 = t0 if t0 > 0.0 else gpu_t0
+        rem_raw = sync_budget_s - (time.perf_counter() - batch_t0)
+        if not is_async and rem_raw < 10.0:
+            return {
+                "status": "timeout", "wave": wave, "tier": prof.tier, "model_id": prof.model_id,
+                "all_passed": bool(cpu_checks.get("ok")), "cpu_checks": cpu_checks,
+                "gpu_review": {"status": "timeout", "file": rel, "error": f"Sync review budget ({sync_budget_s:.0f}s) exhausted before `{rel}`.", "findings": []},
+            }
+        rem_b = max(12.0, rem_raw)
+        eff_gw = min(gate_wait_s, max(5.0, rem_b - 8.0)) if not is_async else gate_wait_s
         return run_gpu_1file_critic(
             prof=prof, repo_root=repo_root, target_path=fpath, target_rel=rel,
             diff_lines=d_lines, diff_bytes=d_bytes, changed_lines=chg,
             cpu_checks=cpu_checks, alerts=alerts, wave=wave, is_async=is_async,
-            t0=time.perf_counter(), sync_budget_s=sync_budget_s, error_only=error_only,
-            chat_fn=chat_fn, mgr=mgr, gate_wait_s=gate_wait_s,
+            t0=batch_t0, sync_budget_s=rem_b, error_only=error_only,
+            chat_fn=chat_fn, mgr=mgr, gate_wait_s=eff_gw,
             max_slots=slots, workers=slots, emit_telemetry=False,
         )
 

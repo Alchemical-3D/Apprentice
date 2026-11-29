@@ -357,6 +357,34 @@ class Wave3BBoundedDraftTests(unittest.TestCase):
                 self.assertEqual(res["status"], "wave_disabled")
             self.assertEqual(md.call_count, 0)
 
+    def test_h5_slim_stage2_rt09_async_draft_uses_300s_slot_wait(self) -> None:
+        from apprentice.draft_engine import execute_bounded_draft
+        seen_to: list[float | None] = []
+        mgr = SprintManager()
+        orig_gs = mgr.gpu_slot
+
+        def spy_gs(*a: object, **kw: object) -> object:
+            seen_to.append(kw.get("timeout_s"))  # type: ignore[arg-type]
+            return orig_gs(*a, **kw)  # type: ignore[arg-type]
+
+        class _FakePlan:
+            chunks: list[object] = []
+            raw_input_bytes = 256
+
+        prep = {
+            "target_file": "tools/x.py", "safe_name": "x.py", "prompt": "write hi",
+            "repo_root": self.repo, "stage_root": self.repo / ".stage_rt09", "plan": _FakePlan(),
+            "in_tok": 200, "draft_max_out": 800, "eff_ctx": 49152,
+            "eff_slots": 2, "need_exclusive": False,
+        }
+        with mock.patch.object(mgr, "gpu_slot", side_effect=spy_gs):
+            execute_bounded_draft(
+                prof=_tier_m_profile(), prepared=prep, wave="3B", smoke_cmd=None,
+                apply_on_ok=False, is_async=True, turn_budget_s=240.0, t0=time.perf_counter(), mgr=mgr,
+                chat_fn=lambda *a, **k: _comp("```python\nx = 1\n```"),
+            )
+        self.assertTrue(seen_to and float(seen_to[0] or 0.0) > 180.0, f"Async draft wait still clamped: {seen_to}")
+
 
 if __name__ == "__main__":
     unittest.main()

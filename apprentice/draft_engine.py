@@ -233,7 +233,8 @@ def execute_bounded_draft(
         if rem_budget < 8.0:
             return None, {"status": "timeout", "wave": wave, "tier": prof.tier, "model_id": prof.model_id, "error": "Draft turn budget exhausted before GPU call."}
         call_to = max(15.0, min(rem_budget, max(45.0, est_s + 15.0)))
-        with mgr.gpu_slot(priority=(1 if is_async else 0), is_deep=need_excl, timeout_s=min(gate_wait_s, rem_budget), max_slots=eff_slots) as (acq, owner):
+        slot_wait_s = min(300.0, rem_budget) if is_async else min(gate_wait_s, rem_budget)
+        with mgr.gpu_slot(priority=(1 if is_async else 0), is_deep=need_excl, timeout_s=slot_wait_s, max_slots=eff_slots) as (acq, owner):
             if not acq:
                 return None, {"status": "busy", "wave": wave, "tier": prof.tier, "owner": owner, "reason": f"Local GPU gate busy ({owner}); retry shortly or draft natively."}
             try:
