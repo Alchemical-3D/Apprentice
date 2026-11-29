@@ -1802,6 +1802,87 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
             )
             self.assertEqual((len(calls_seen), r_as.get("status"), calls_seen[0][1]), (2, "ok", 35.0))
 
+    def test_h5_slim_stage4_fastpath_zero_loss_and_wire_cap_invariants(self) -> None:
+        import time
+        import apprentice.core as core_mod
+        from apprentice.sprint import get_sprint_manager
+
+        pm = _prof(tier="M", ctx=49152, max_slots=2)
+        mgr = get_sprint_manager()
+        clear_read_cache()
+
+        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3B", "APPRENTICE_GPU_GATE": "auto"}):
+            # RT-02: include_git_diff=True NEVER hits fastpath or zero-loss fallback
+            with mgr.gpu_slot(priority=1, max_slots=2) as (a1, _), mgr.gpu_slot(priority=1, max_slots=2) as (a2, _):
+                self.assertTrue(a1 and a2 and mgr.open_slots(2) == 0)
+                with mock.patch.object(core_mod, "discover_backend", return_value=pm), \
+                     mock.patch.object(core_mod, "_estimate_gate_wait_s", return_value=0.08), \
+                     mock.patch.object(core_mod, "capture_git_diff", return_value="diff --git a/apprentice/safety.py b/apprentice/safety.py\n@@ -1,1 +1,1 @@\n-a\n+b\n"):
+                    r_gd = run_read(
+                        task="What changed in validate_loopback_url?", mode="auto",
+                        files=["apprentice/safety.py"], repo=str(REPO_ROOT), include_git_diff=True, gpu_allowed=True,
+                    )
+            self.assertNotIn(r_gd.get("route_reason"), {"gpu_busy_0gpu_fastpath", "gpu_busy_zero_loss_fallback"})
+            self.assertEqual(r_gd.get("status"), "busy")
+
+            # RT-03, RT-04a/b, RT-05, RT-22 under full 2-slot saturation
+            clear_read_cache()
+            seen_mw: list[int | None] = []
+            orig_w0 = core_mod._execute_wave0_read
+
+            def spy_w0(*a: object, **kw: object) -> dict[str, object]:
+                seen_mw.append(kw.get("max_wire_chars"))  # type: ignore[arg-type]
+                return orig_w0(*a, **kw)  # type: ignore[arg-type]
+
+            with mgr.gpu_slot(priority=1, max_slots=2), mgr.gpu_slot(priority=1, max_slots=2):
+                with mock.patch.object(core_mod, "discover_backend", return_value=pm), \
+                     mock.patch.object(core_mod, "_estimate_gate_wait_s", return_value=0.08):
+                    # RT-03: serial early_resp (safety.py) + parallel busy (core.py) both yield outline zero-loss
+                    r_ser = run_read(task="Summarize overall design.", mode="auto", files=["apprentice/safety.py"], repo=str(REPO_ROOT), gpu_allowed=True)
+                    r_par = run_read(task="Summarize overall design.", mode="auto", files=["apprentice/core.py"], repo=str(REPO_ROOT), gpu_allowed=True)
+                    # RT-04a/b: targeted hit -> fastpath; vocab miss -> falls through to zero-loss (never empty fastpath)
+                    r_hit = run_read(task="locate discover_backend", mode="auto", files=["apprentice/backends.py"], repo=str(REPO_ROOT), gpu_allowed=True)
+                    r_miss = run_read(task="explain xylophone_quantum_flux_budget", mode="auto", files=["apprentice/planner.py"], repo=str(REPO_ROOT), gpu_allowed=True)
+                    # RT-05: explicit mode="answer" stays busy
+                    r_ans = run_read(task="locate discover_backend", mode="answer", files=["apprentice/backends.py"], repo=str(REPO_ROOT), gpu_allowed=True)
+                    # RT-22: saturated tasks=[2] forwards per_wire=[3500, 3500] and stays < 9500 B
+                    with mock.patch.object(core_mod, "_execute_wave0_read", side_effect=spy_w0):
+                        r_t2 = run_read(
+                            repo=str(REPO_ROOT), async_job=False, gpu_allowed=True,
+                            tasks=[
+                                {"task": "locate discover_backend", "mode": "auto", "files": ["apprentice/backends.py"]},
+                                {"task": "Summarize overall flow.", "mode": "auto", "files": ["apprentice/safety.py"]},
+                            ],
+                        )
+            self.assertEqual((r_ser.get("status"), r_ser.get("mode"), r_ser.get("route_reason")), ("ok", "outline", "gpu_busy_zero_loss_fallback"))
+            self.assertEqual((r_par.get("status"), r_par.get("mode"), r_par.get("route_reason")), ("ok", "outline", "gpu_busy_zero_loss_fallback"))
+            self.assertEqual((r_hit.get("status"), r_hit.get("route_reason")), ("ok", "gpu_busy_0gpu_fastpath"))
+            self.assertTrue(bool(r_hit.get("blocks")))
+            self.assertEqual(r_miss.get("route_reason"), "gpu_busy_zero_loss_fallback")
+            self.assertEqual((r_ans.get("status"), r_ans.get("mode")), ("busy", "answer"))
+            self.assertEqual((r_t2.get("status"), r_t2.get("ok_count")), ("ok", 2))
+            self.assertEqual(seen_mw, [3500, 3500])
+            self.assertLess(len(json.dumps(r_t2, separators=(",", ":")).encode("utf-8")), 9500)
+
+            # RT-15: 2 sibling <=80KB tasks on idle 2-slot GPU BOTH run as GPU answer (no sibling fastpath bounce)
+            (self.root / "sm_a.py").write_text("def alpha_fn():\n    return 1\n" * 220, encoding="utf-8")
+            (self.root / "sm_b.py").write_text("def beta_fn():\n    return 2\n" * 220, encoding="utf-8")
+
+            def slow_chat(*_a: object, **_kw: object) -> dict[str, object]:
+                time.sleep(0.05)
+                return {"content": '{"answer":"ok","citations":[]}', "prompt_tokens": 80, "completion_tokens": 20, "elapsed_s": 0.05}
+
+            with mock.patch.object(core_mod, "discover_backend", return_value=pm), \
+                 mock.patch.object(core_mod, "chat_completion", side_effect=slow_chat):
+                r_sib = run_read(
+                    repo=str(self.root), async_job=False, gpu_allowed=True,
+                    tasks=[
+                        {"task": "locate alpha_fn", "mode": "auto", "files": ["sm_a.py"]},
+                        {"task": "locate beta_fn", "mode": "auto", "files": ["sm_b.py"]},
+                    ],
+                )
+            self.assertEqual([x.get("mode") for x in (r_sib.get("results") or [])], ["answer", "answer"])
+
 
 if __name__ == "__main__":
     unittest.main()

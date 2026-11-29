@@ -515,13 +515,26 @@ def _run_arch_c_chunks(
         mgr=mgr, gate_wait_s=gate_wait_s, use_parallel=use_parallel, chunk_workers=chunk_workers,
         gate_max_slots=gate_max_slots, req_workers=req_workers, emit_telemetry=emit_telemetry,
     )
+    def _busy_zero_loss(owner: Any) -> dict[str, Any] | None:
+        if routed_from != "auto" or diff_lines_all:
+            return None
+        fb_m = "extract" if has_targets else "outline"
+        fb_w = max_hunk_budget if max_hunk_budget < 4800 else None
+        fb_r = _execute_wave0_read(eff_mode=fb_m, task=("" if fb_m == "outline" else task), context_items=context_items, repo_root=repo_root, emit_telemetry=emit_telemetry, max_wire_chars=fb_w)
+        if fb_r.get("status") != "ok":
+            return None
+        return {**fb_r, "routed_from": "auto", "fallback_from": "answer", "route_reason": "gpu_busy_zero_loss_fallback", "busy_owner": owner}
+
     if "early_resp" in batch:
-        return batch["early_resp"]
+        er = batch["early_resp"]
+        return (zfb if (er.get("status") == "busy" and (zfb := _busy_zero_loss(er.get("owner"))) is not None) else er)
 
     elapsed_s = round(time.perf_counter() - t0, 4)
     gpu_elapsed_s = round(min(batch["gpu_elapsed_s"], elapsed_s) if use_parallel else batch["gpu_elapsed_s"], 3)
     if batch["chunks_done"] == 0 and batch["chunks_failed"] > 0:
         if batch["busy_owner"] is not None and not batch["had_timeout"]:
+            if (zfb := _busy_zero_loss(batch["busy_owner"])) is not None:
+                return zfb
             return {
                 "status": "busy", "mode": "answer", "wave": wave, "tier": prof.tier, "owner": batch["busy_owner"],
                 "reason": f"Local GPU gate busy ({batch['busy_owner']}); retry shortly or read natively.",
@@ -695,6 +708,12 @@ def _execute_wave1_arch_c_read(
             "reason": reason_txt, "chunks_needed": len(active_chunks), "max_chunks": max_ch_post,
             **({"chunks_prefiltered": chunks_prefiltered} if chunks_prefiltered else {}),
         }
+
+    if (not async_job) and (not is_async_context) and routed_from == "auto" and (not include_git_diff) and has_targets and mgr.open_slots(slot_cap or eff_slots) == 0:
+        fp_w = max_hunk_budget if max_hunk_budget < 4800 else None
+        fp_resp = _execute_wave0_read(eff_mode="extract", task=task, context_items=context_items, repo_root=repo_root, emit_telemetry=emit_telemetry, max_wire_chars=fp_w)
+        if fp_resp.get("status") == "ok" and fp_resp.get("blocks"):
+            return {**fp_resp, "routed_from": "auto", "fallback_from": "answer", "route_reason": "gpu_busy_0gpu_fastpath", "tier_attempted": spec.tier}
 
     # D-2a (2a-Arch-D): Inference-unit (per-chunk) GPU slot + adaptive 1-chunk sync floor + lifecycle job tracking!
     gate_wait_s = _estimate_gate_wait_s(prof, max((c.est_tokens for c in active_chunks), default=2000), out_tokens=350.0)
