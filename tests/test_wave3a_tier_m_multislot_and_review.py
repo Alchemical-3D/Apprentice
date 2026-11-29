@@ -2156,6 +2156,111 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
         self.assertGreater(p3.safe_chunk_tokens, 0)
         self.assertEqual(p3.timeout_ceiling, 8500)
 
+    def test_issue4_concurrent_chunks_false_preserves_kv_and_ceiling(self) -> None:
+        import time as _time
+        from apprentice.planner import compute_effective_chunk_cap
+
+        # V1a: Calibrated B60 pp=1050 49K 2-slot: concurrent=True -> 14000, concurrent=False -> 21000 (<= unified_slot_cap)
+        p_b60 = _prof(tier="M", ctx=49152, max_slots=2)
+        p_b60.pp_tok_s, p_b60.tg_tok_s = 1050.0, 57.5
+        c_par = compute_effective_chunk_cap(p_b60, input_budget=45000, deep=False, multi_slot=True, concurrent_chunks=True, max_output_tokens=1536)
+        c_ser = compute_effective_chunk_cap(p_b60, input_budget=45000, deep=False, multi_slot=True, concurrent_chunks=False, max_output_tokens=1536)
+        self.assertEqual(c_par, 14000)
+        self.assertTrue(20500 <= c_ser <= 21200, c_ser)
+
+        # V1b: 24K unified-KV 2-slot STILL enforces Law-1 unified_slot_cap (~9.5K) even with concurrent_chunks=False
+        p_24k = _prof(tier="M", ctx=24576, max_slots=2)
+        p_24k.pp_tok_s, p_24k.tg_tok_s = 900.0, 57.5
+        self.assertLessEqual(compute_effective_chunk_cap(p_24k, input_budget=21000, deep=False, multi_slot=True, concurrent_chunks=False, max_output_tokens=1536), 9700)
+
+        # V1c: Active timeout_ceiling STILL caps concurrent_chunks=False
+        p_ceil = _prof(tier="M", ctx=49152, max_slots=2)
+        p_ceil.pp_tok_s, p_ceil.timeout_ceiling, p_ceil.timeout_ceiling_at = 1050.0, 12000, _time.time()
+        self.assertEqual(compute_effective_chunk_cap(p_ceil, input_budget=45000, deep=False, multi_slot=True, concurrent_chunks=False, max_output_tokens=1536), 12000)
+
+    def test_issue4_post_prefilter_serial_replan_and_no_oscillation(self) -> None:
+        from apprentice.core import _execute_wave1_arch_c_read
+
+        big = self.root / "issue4_big_core.py"
+        big.write_text("\n".join(f"def fn_{i:04d}(x: int) -> int:\n    return x * {i} + 123456789\n" for i in range(740)), encoding="utf-8")
+        seen: list[tuple[int, list[int]]] = []
+
+        def _cap_chunks(**kw: object) -> dict[str, object]:
+            chs = list(kw["pre_chunks"])  # type: ignore[arg-type]
+            seen.append((len(chs), [int(c.est_tokens) for c in chs]))
+            return {"status": "ok", "mode": "answer", "grounding": {"verified_count": 1, "flagged_count": 0, "verified_pct": 100.0}, "blocks": [], "metrics": {}}
+
+        def _exec(p_in: ModelProfile, items: list[tuple[Path, None]], **kw: object) -> None:
+            clear_read_cache()
+            with mock.patch("apprentice.core._run_arch_c_chunks", side_effect=_cap_chunks):
+                _execute_wave1_arch_c_read(
+                    task="Audit every function in this module", context_items=items, repo_root=self.root,
+                    wave="3B", api_url=None, routed_from="auto", route_reason="in:arch_c_gpu",
+                    pre_prof=p_in, emit_telemetry=False, **kw,
+                )
+
+        # V2a: Calibrated B60 pp=1050 whole-file pf==0 drops 3+ chunks -> 2 clean chunks (<=21.2K)
+        p_b60 = _prof(tier="M", ctx=49152, max_slots=2)
+        p_b60.pp_tok_s, p_b60.tg_tok_s = 1050.0, 57.5
+        _exec(p_b60, [(big, None)])
+        self.assertEqual(seen[-1][0], 2, seen[-1])
+        self.assertTrue(all(t <= 21200 for t in seen[-1][1]), seen[-1])
+
+        # V2b: Mid-range GPU pp=650 shrinks over-split count cleanly (<=4 chunks, <=13.2K each)
+        p_mid = _prof(tier="M", ctx=49152, max_slots=2)
+        p_mid.pp_tok_s, p_mid.tg_tok_s = 650.0, 35.0
+        _exec(p_mid, [(big, None)])
+        self.assertLessEqual(seen[-1][0], 4, seen[-1])
+        self.assertTrue(all(t <= 13200 for t in seen[-1][1]), seen[-1])
+
+        # V2c: Anti-oscillation invariant — re-planned chunks ALWAYS satisfy top2/pp > 18s so D2 executes serially
+        self.assertGreater(sum(sorted(seen[-1][1], reverse=True)[:2]) / 650.0, 18.0)
+
+    def test_issue4_serial_replan_negative_guards_tasks_backoff_and_tierl(self) -> None:
+        from apprentice.core import _execute_wave1_arch_c_read
+
+        big = self.root / "issue4_guard_big.py"
+        big.write_text("\n".join(f"def gfn_{i:04d}(x: int) -> int:\n    return x * {i} + 123456789\n" for i in range(740)), encoding="utf-8")
+        seen: list[tuple[int, list[int]]] = []
+
+        def _cap_chunks(**kw: object) -> dict[str, object]:
+            chs = list(kw["pre_chunks"])  # type: ignore[arg-type]
+            seen.append((len(chs), [int(c.est_tokens) for c in chs]))
+            return {"status": "ok", "mode": "answer", "grounding": {"verified_count": 1, "flagged_count": 0, "verified_pct": 100.0}, "blocks": [], "metrics": {}}
+
+        def _exec(p_in: ModelProfile, items: list[tuple[Path, None]], **kw: object) -> None:
+            clear_read_cache()
+            with mock.patch("apprentice.core._run_arch_c_chunks", side_effect=_cap_chunks):
+                _execute_wave1_arch_c_read(
+                    task="Audit every function in this module", context_items=items, repo_root=self.root,
+                    wave="3B", api_url=None, routed_from="auto", route_reason="in:arch_c_gpu",
+                    pre_prof=p_in, emit_telemetry=False, **kw,
+                )
+
+        # V3a: multi_slot_hint=True (concurrent tasks=[t1, t2]) MUST NOT re-plan to serial cap
+        p_b60 = _prof(tier="M", ctx=49152, max_slots=2)
+        p_b60.pp_tok_s, p_b60.tg_tok_s = 1050.0, 57.5
+        _exec(p_b60, [(big, None)], multi_slot_hint=True)
+        self.assertGreaterEqual(seen[-1][0], 3, seen[-1])
+
+        # V3b: safe_chunk_tokens=8000 (post-timeout backoff) MUST NOT re-plan past 5333 cap
+        p_to = _prof(tier="M", ctx=49152, max_slots=2)
+        p_to.pp_tok_s, p_to.tg_tok_s, p_to.safe_chunk_tokens = 1050.0, 57.5, 8000
+        _exec(p_to, [(big, None)])
+        self.assertTrue(all(t <= 5500 for t in seen[-1][1]), seen[-1])
+
+        # V3c: Tier L 3-slot (pp=1400) with 3 moderate files (~8.5K each, top2/1400 <= 18s) keeps 3 chunks for 2-worker parallel!
+        p_l = _prof(tier="L", ctx=65536, max_slots=3)
+        p_l.pp_tok_s, p_l.tg_tok_s = 1400.0, 45.0
+        f3 = []
+        for idx in range(3):
+            fp = self.root / f"issue4_tl_{idx}.py"
+            fp.write_text("\n".join(f"def tl_{idx}_{i:03d}(x: int) -> int:\n    return x + {i} + 9999\n" for i in range(180)), encoding="utf-8")
+            f3.append((fp, None))
+        _exec(p_l, f3)
+        self.assertEqual(seen[-1][0], 3, seen[-1])
+        self.assertLessEqual(sum(sorted(seen[-1][1], reverse=True)[:2]) / 1400.0, 18.0)
+
 
 if __name__ == "__main__":
     unittest.main()

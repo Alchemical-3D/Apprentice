@@ -676,6 +676,17 @@ def _execute_wave1_arch_c_read(
         include_git_diff=bool(include_git_diff and diff_txt.strip()),
         diff_txt=(diff_txt if include_git_diff else ""),
     )
+    if eff_slots >= 2 and is_wave_enabled("3A", wave=wave) and not multi_slot_hint and chunks_prefiltered == 0 and len(active_chunks) >= 3 and prof.safe_chunk_tokens == 0:
+        top2 = sorted((int(c.est_tokens) for c in active_chunks), reverse=True)[:2]
+        if (sum(top2) / max(50.0, prof.pp_tok_s)) > 18.0:
+            ser_plan = build_execution_plan(
+                prof, prompt=task, context_items=context_items, repo_root=repo_root,
+                include_git_diff=include_git_diff, precomputed_diff=(diff_txt if include_git_diff else None),
+                multi_slot=True, concurrent_chunks=False, deep=False,
+                max_output_tokens=(spec.arch_c_max_out or ARCH_C_MAX_OUTPUT_TOKENS), max_chunks=raw_cap,
+            )
+            if ser_plan.allowed and 0 < len(ser_plan.chunks) < len(active_chunks):
+                plan, active_chunks = ser_plan, list(ser_plan.chunks)
     max_ch_post = (spec.max_post_pf_targeted if has_targets else spec.max_post_pf_untargeted) or 32
     est_post_s = (
         sum(c.est_tokens for c in active_chunks) / max(50.0, prof.pp_tok_s)

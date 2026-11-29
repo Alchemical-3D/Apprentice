@@ -80,7 +80,8 @@ def compute_context_budgets(profile: ModelProfile, *, deep: bool, system_prompt_
 
 def compute_effective_chunk_cap(
     profile: ModelProfile, *, input_budget: int, deep: bool, multi_slot: bool = False,
-    single_shot: bool = False, max_output_tokens: int | None = None, now: float | None = None,
+    concurrent_chunks: bool = True, single_shot: bool = False,
+    max_output_tokens: int | None = None, now: float | None = None,
 ) -> int:
     """Scale-invariant 2-Law chunk cap: min(Memory/KV Law, Prefill-Time Law, Reactive Timeout Guard)."""
     if deep:
@@ -96,10 +97,10 @@ def compute_effective_chunk_cap(
         max_out, std_in_b, _ = compute_context_budgets(profile, deep=False)
         eff_out = min(max_out, int(max_output_tokens)) if (max_output_tokens and max_output_tokens > 0) else max_out
         mem_cap = min(input_budget, unified_slot_cap(profile.context_length, eff_slots, eff_out, 320 + max(0, std_in_b + (max_out - eff_out) - input_budget)))
-    slot_div = (1.0 + 0.5 * (eff_slots - 1)) if (multi_slot and eff_slots > 1) else 1.0
+    slot_div = (1.0 + 0.5 * (eff_slots - 1)) if (multi_slot and concurrent_chunks and eff_slots > 1) else 1.0
     cap = min(mem_cap, max(2048, int((profile.pp_tok_s / slot_div) * 20.0)))
     if profile.safe_chunk_tokens > 0:
-        cap = min(cap, int(profile.safe_chunk_tokens / slot_div) if (multi_slot and eff_slots > 1) else profile.safe_chunk_tokens)
+        cap = min(cap, int(profile.safe_chunk_tokens / slot_div) if (slot_div > 1.0) else profile.safe_chunk_tokens)
     if active_ceil:
         cap = min(cap, active_ceil)
     return max(min(2048, mem_cap), min(mem_cap, cap))
@@ -638,7 +639,7 @@ def build_execution_plan(
     profile: ModelProfile, *, prompt: str, context_items: list[tuple[Path, tuple[int, int] | None]],
     repo_root: Path | None = None, include_git_diff: bool = False, deep: bool = False,
     system_prompt_tokens: int = 320, precomputed_diff: str | None = None, multi_slot: bool = False,
-    single_shot: bool = False, max_output_tokens: int | None = None,
+    concurrent_chunks: bool = True, single_shot: bool = False, max_output_tokens: int | None = None,
     overlap_lines: int = 6, max_chunks: int = 32,
 ) -> ExecutionPlan:
     """Build a dynamically sized, Tier-governed execution plan with structural-boundary chunking."""
@@ -701,13 +702,13 @@ def build_execution_plan(
     est_in_tok = prompt_tok + estimate_tokens(full_text, code_heavy=True, bytes_per_token=eff_full_bpt)
     base_cap = compute_effective_chunk_cap(
         profile, input_budget=payload_budget, deep=deep, multi_slot=(multi_slot and not single_shot),
-        single_shot=single_shot, max_output_tokens=max_out,
+        concurrent_chunks=concurrent_chunks, single_shot=single_shot, max_output_tokens=max_out,
     )
     will_split = est_in_tok > base_cap and bool(sections)
     eff_cap = compute_effective_chunk_cap(
         profile, input_budget=payload_budget, deep=deep,
         multi_slot=(not single_shot and (multi_slot or (will_split and get_effective_slots(profile, deep=deep) > 1))),
-        single_shot=single_shot, max_output_tokens=max_out,
+        concurrent_chunks=concurrent_chunks, single_shot=single_shot, max_output_tokens=max_out,
     )
 
     chunk_tok_cap = max(512, min(int(payload_budget * 0.85), eff_cap) if deep else min(payload_budget, eff_cap))
