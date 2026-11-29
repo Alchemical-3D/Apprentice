@@ -13,6 +13,7 @@ from .planner import (
     ContextChunk,
     _pack_section_chunks,
     _section_fit_bpt,
+    compute_effective_chunk_cap,
     estimate_tokens,
     format_diff_with_real_lines,
     format_line_numbered_block,
@@ -119,6 +120,20 @@ def _prefilter_chunks_for_targets(
     return kept, len(chunks) - len(kept)
 
 
+def _effective_repack_cap(prof: Any, plan: Any, payload_b: int) -> int:
+    """Compute 2-Law-aware repack cap honoring ExecutionPlan.chunk_token_cap, tier recall ceiling & payload_b."""
+    spec = get_tier_profile(prof.tier)
+    plan_cap = int(getattr(plan, "chunk_token_cap", 0) or 0)
+    if plan_cap <= 0:
+        plan_cap = compute_effective_chunk_cap(
+            prof, input_budget=payload_b, deep=bool(getattr(plan, "deep", False)),
+            multi_slot=(tier_effective_slots(prof, spec.max_slots) > 1),
+            max_output_tokens=(getattr(plan, "max_output_tokens", None) or spec.arch_c_max_out),
+        )
+    tier_cap = spec.repack_chunk_tokens or payload_b
+    return max(512, min(tier_cap, plan_cap, payload_b))
+
+
 def _repack_kept_chunks(
     kept: list[ContextChunk], *, cap_tok: int, prompt_tok: int, max_line_gap: int = 1000, allow_cross_file: bool = False,
 ) -> list[ContextChunk]:
@@ -188,23 +203,29 @@ def _scope_untargeted_git_diff_chunks(
     diff_rels = {d_rel for d_rel, _, _ in diff_secs}
     prompt_tok = estimate_tokens(task)
     payload_b = max(1024, plan.single_shot_input_budget - prompt_tok - 128)
+    repack_cap = _effective_repack_cap(prof, plan, payload_b)
+    body_cap = max(512, min(payload_b, repack_cap - prompt_tok))
     fit_bpt = stable_fit_bpt(prof)
     scoped: list[ContextChunk] = []
     for d_rel, d_lns, _d_b in diff_secs:
         d_bpt = _section_fit_bpt(fit_bpt, d_lns[1:])
-        d_ch = _pack_section_chunks(
-            d_rel, d_lns[0], d_lns[1:], suffix=Path(d_rel).suffix.lower(), is_diff=True,
-            chunk_tok_cap=payload_b, fit_bpt=d_bpt, prompt_tok=prompt_tok, overlap_lines=6,
-        )
-        if d_ch and d_rel in by_rel and (pre := _hoist_diff_consts(by_rel[d_rel], d_rel, d_lns[1:])):
-            pre_b = len(pre.encode("utf-8", errors="ignore"))
-            pre_tok = max(1, math.ceil(pre_b / d_bpt))
+        pre = _hoist_diff_consts(by_rel[d_rel], d_rel, d_lns[1:]) if d_rel in by_rel else ""
+        pre_b = len(pre.encode("utf-8", errors="ignore")) if pre else 0
+        pre_tok = max(1, math.ceil(pre_b / d_bpt)) if pre else 0
+        diff_cap = max(512, body_cap - pre_tok) if (pre and (body_cap - pre_tok) >= 512) else body_cap
+        try:
+            d_ch = _pack_section_chunks(
+                d_rel, d_lns[0], d_lns[1:], suffix=Path(d_rel).suffix.lower(), is_diff=True,
+                chunk_tok_cap=diff_cap, fit_bpt=d_bpt, prompt_tok=prompt_tok, overlap_lines=6,
+            )
+        except ValueError:
+            return None
+        if d_ch and pre and (d_ch[0].est_tokens + pre_tok) <= repack_cap:
             c0 = d_ch[0]
-            if (c0.est_tokens + pre_tok) <= payload_b:
-                d_ch[0] = ContextChunk(
-                    c0.chunk_index, c0.total_chunks, pre + "\n\n" + c0.text,
-                    c0.est_tokens + pre_tok, c0.raw_bytes + pre_b, list(c0.slices),
-                )
+            d_ch[0] = ContextChunk(
+                c0.chunk_index, c0.total_chunks, pre + "\n\n" + c0.text,
+                c0.est_tokens + pre_tok, c0.raw_bytes + pre_b, list(c0.slices),
+            )
         scoped.extend(d_ch)
     for rel, p in by_rel.items():
         if rel in diff_rels:
@@ -215,13 +236,11 @@ def _scope_untargeted_git_diff_chunks(
             scoped.extend(
                 _pack_section_chunks(
                     lbl, lns[0], lns[1:], suffix=p.suffix.lower(), is_diff=False,
-                    chunk_tok_cap=payload_b, fit_bpt=c_bpt, prompt_tok=prompt_tok, overlap_lines=6,
+                    chunk_tok_cap=body_cap, fit_bpt=c_bpt, prompt_tok=prompt_tok, overlap_lines=6,
                 )
             )
         except ValueError:
             continue
-    spec = get_tier_profile(prof.tier)
-    repack_cap = max(2048, min(spec.repack_chunk_tokens or payload_b, payload_b))
     repacked = _repack_kept_chunks(scoped, cap_tok=repack_cap, prompt_tok=prompt_tok, allow_cross_file=True)
     if repacked and sum(c.est_tokens for c in repacked) < int(plan.est_input_tokens * 0.75):
         return repacked, max(1, len(plan.chunks))
@@ -242,7 +261,7 @@ def _try_split_clean_files(
         return None
     p_tok, f_bpt = estimate_tokens(task), stable_fit_bpt(prof)
     p_b = max(1024, plan.single_shot_input_budget - p_tok - 128)
-    r_cap = max(2048, min(spec.repack_chunk_tokens or p_b, p_b))
+    r_cap = _effective_repack_cap(prof, plan, p_b)
     out_c: list[ContextChunk] = []
     try:
         for p, _ in context_items:
@@ -326,7 +345,8 @@ def _micro_prefilter_and_repack(
     ):
         prompt_tok = estimate_tokens(task)
         payload_b = max(1024, plan.single_shot_input_budget - prompt_tok - 128)
-        micro_cap = min(4500, payload_b)
+        repack_cap = _effective_repack_cap(prof, plan, payload_b)
+        micro_cap = max(512, min(4500, repack_cap - prompt_tok))
         fit_bpt = stable_fit_bpt(prof)
         micro: list[ContextChunk] = []
         file_meta: dict[str, tuple[str, float]] = {}
@@ -373,8 +393,6 @@ def _micro_prefilter_and_repack(
                 return (split_0 or list(plan.chunks)), 0
             if pf > 0 and kept:
                 _hoist_micro_chunk_consts(micro, kept, file_meta, fit_bpt)
-            spec = get_tier_profile(prof.tier)
-            repack_cap = max(2048, min(spec.repack_chunk_tokens or payload_b, payload_b))
             return _repack_kept_chunks(kept, cap_tok=repack_cap, prompt_tok=prompt_tok), pf
 
     split_c = _try_split_clean_files(

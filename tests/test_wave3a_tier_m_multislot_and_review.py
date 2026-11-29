@@ -1934,6 +1934,150 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
             self.assertEqual([x.get("file") for x in res_list], ["lpt_small.py", "lpt_large.py"])
             self.assertEqual(set(dispatched), {"lpt_large.py", "lpt_small.py"})
 
+    def test_issue2_micro_repack_honors_2law_caps_and_tight_micro_shrink(self) -> None:
+        import time as _time
+        from apprentice.planner import build_execution_plan
+        from apprentice.read_pipeline import _micro_prefilter_and_repack
+
+        big = self.root / "issue2_big_core.py"
+        blocks: list[str] = []
+        for k in range(4):
+            blocks.append(f"def target_handler_{k}(val: int) -> int:\n    # handles target_handler_{k}\n    return val + {k}\n")
+            blocks.extend(f"def mid_pad_{k}_{j}(x: int) -> int:\n    return x * {j} + {k}\n" for j in range(130))
+        for k in range(5):
+            blocks.extend(f"def tail_filler_{k}_{j}(x: int) -> int:\n    return x - {j} - {k}\n" for j in range(150))
+        big.write_text("\n".join(blocks), encoding="utf-8")
+        task = "Explain target_handler_0, target_handler_1, target_handler_2, target_handler_3"
+        now = _time.time()
+
+        # V1a: B60 post-timeout safe_chunk_tokens=8000 (2-slot -> 5333): MUST NOT repack 4.5K micro-chunks back to 17.2K
+        p_to = _prof(tier="M", ctx=49152, max_slots=2)
+        p_to.pp_tok_s, p_to.tg_tok_s = 1250.6, 57.5
+        p_to.safe_chunk_tokens, p_to.timeout_ceiling, p_to.timeout_ceiling_at = 8000, 16206, now
+        plan_to = build_execution_plan(p_to, prompt=task, context_items=[(big, None)], repo_root=self.root, multi_slot=True, max_output_tokens=1536)
+        ch_to, pf_to = _micro_prefilter_and_repack(
+            prof=p_to, plan=plan_to, task=task, context_items=[(big, None)],
+            repo_root=self.root, exclude_names=["issue2_big_core.py"], has_targets=True,
+        )
+        self.assertGreater(pf_to, 0)
+        self.assertGreaterEqual(len(ch_to), 2)
+        self.assertTrue(all(c.est_tokens <= 5400 for c in ch_to), [c.est_tokens for c in ch_to])
+
+        # V1b: 24K unified-KV 2-slot (~9.5K/slot): MUST NOT repack to 18K and trigger server truncation
+        p_24k = _prof(tier="M", ctx=24576, max_slots=2)
+        plan_24k = build_execution_plan(p_24k, prompt=task, context_items=[(big, None)], repo_root=self.root, multi_slot=True, max_output_tokens=1536)
+        ch_24k, pf_24k = _micro_prefilter_and_repack(
+            prof=p_24k, plan=plan_24k, task=task, context_items=[(big, None)],
+            repo_root=self.root, exclude_names=["issue2_big_core.py"], has_targets=True,
+        )
+        self.assertGreater(pf_24k, 0)
+        self.assertTrue(all(c.est_tokens <= plan_24k.chunk_token_cap for c in ch_24k), (plan_24k.chunk_token_cap, [c.est_tokens for c in ch_24k]))
+
+        # V1c: Severe timeout backoff (safe=3000, ceil=2500 -> cap=2048): micro_cap shrinks so chunks stay <=2048
+        p_sev = _prof(tier="M", ctx=49152, max_slots=2)
+        p_sev.pp_tok_s, p_sev.tg_tok_s = 1250.6, 57.5
+        p_sev.safe_chunk_tokens, p_sev.timeout_ceiling, p_sev.timeout_ceiling_at = 3000, 2500, now
+        plan_sev = build_execution_plan(p_sev, prompt=task, context_items=[(big, None)], repo_root=self.root, multi_slot=True, max_output_tokens=1536, max_chunks=64)
+        ch_sev, pf_sev = _micro_prefilter_and_repack(
+            prof=p_sev, plan=plan_sev, task=task, context_items=[(big, None)],
+            repo_root=self.root, exclude_names=["issue2_big_core.py"], has_targets=True,
+        )
+        self.assertGreater(pf_sev, 0)
+        self.assertTrue(all(c.est_tokens <= 2150 for c in ch_sev), [c.est_tokens for c in ch_sev])
+
+    def test_issue2_git_diff_scoping_enforces_repack_cap_and_hoist_reserve(self) -> None:
+        import time as _time
+        from apprentice.planner import build_execution_plan, capture_git_diff
+        from apprentice.read_pipeline import _micro_prefilter_and_repack
+
+        grepo = self.root / "issue2_grepo"
+        grepo.mkdir()
+        _git(grepo, "init")
+        dirty_f = grepo / "dirty.py"
+        clean_big = grepo / "clean_big.py"
+        filler = "\n".join(f"def fill_{i}(x: int) -> int:\n    return x + {i}\n" for i in range(900))
+        dirty_f.write_text(f"MAX_RETRIES = 7\n\n{filler}\ndef run_op(n: int) -> int:\n    return min(n, MAX_RETRIES)\n", encoding="utf-8")
+        clean_big.write_text("\n".join(f"def clean_fn_{i}(x: int) -> int:\n    return x * {i} + 12345\n" for i in range(600)), encoding="utf-8")
+        _git(grepo, "add", "-A")
+        _git(grepo, "commit", "-m", "init")
+        dirty_f.write_text(f"MAX_RETRIES = 7\n\n{filler}\ndef run_op(n: int) -> int:\n    return n + MAX_RETRIES\n", encoding="utf-8")
+        diff_txt = capture_git_diff(grepo, tier="M", paths=[dirty_f, clean_big])
+        u_task = "Summarize the uncommitted diff and related helpers."
+        now = _time.time()
+
+        # V2a: B60 post-timeout (safe=8000 -> cap 5333): clean file alongside dirty file MUST NOT pack to 44K payload_b
+        p_to = _prof(tier="M", ctx=49152, max_slots=2)
+        p_to.pp_tok_s, p_to.tg_tok_s = 1250.6, 57.5
+        p_to.safe_chunk_tokens, p_to.timeout_ceiling, p_to.timeout_ceiling_at = 8000, 16206, now
+        plan_gd = build_execution_plan(p_to, prompt=u_task, context_items=[(dirty_f, None), (clean_big, None)], repo_root=grepo, include_git_diff=True, precomputed_diff=diff_txt, multi_slot=True, max_output_tokens=1536)
+        ch_gd, pf_gd = _micro_prefilter_and_repack(
+            prof=p_to, plan=plan_gd, task=u_task, context_items=[(dirty_f, None), (clean_big, None)],
+            repo_root=grepo, exclude_names=["dirty.py", "clean_big.py"], has_targets=False, include_git_diff=True, diff_txt=diff_txt,
+        )
+        self.assertGreaterEqual(pf_gd, 1)
+        self.assertTrue(all(c.est_tokens <= 5333 for c in ch_gd), [c.est_tokens for c in ch_gd])
+        self.assertTrue(any("1: MAX_RETRIES = 7" in c.text for c in ch_gd))
+
+        # V2b: 24K unified-KV 2-slot untargeted diff + clean file stays strictly <= plan.chunk_token_cap
+        p_24k = _prof(tier="M", ctx=24576, max_slots=2)
+        plan_gd24 = build_execution_plan(p_24k, prompt=u_task, context_items=[(dirty_f, None), (clean_big, None)], repo_root=grepo, include_git_diff=True, precomputed_diff=diff_txt, multi_slot=True, max_output_tokens=1536)
+        ch_gd24, pf_gd24 = _micro_prefilter_and_repack(
+            prof=p_24k, plan=plan_gd24, task=u_task, context_items=[(dirty_f, None), (clean_big, None)],
+            repo_root=grepo, exclude_names=["dirty.py", "clean_big.py"], has_targets=False, include_git_diff=True, diff_txt=diff_txt,
+        )
+        self.assertGreaterEqual(pf_gd24, 1)
+        self.assertTrue(all(c.est_tokens <= plan_gd24.chunk_token_cap for c in ch_gd24), (plan_gd24.chunk_token_cap, [c.est_tokens for c in ch_gd24]))
+
+        # V2c: Multi-chunk diff under severe cap (2048) reserves hoist budget so ALL_CAPS constant still lands <=2048
+        big_diff_body = "\n".join(f"    v_{i} = n + {i} + MAX_RETRIES" for i in range(280))
+        dirty_f.write_text(f"MAX_RETRIES = 7\n\n{filler}\ndef run_op(n: int) -> int:\n{big_diff_body}\n    return n\n", encoding="utf-8")
+        diff_big = capture_git_diff(grepo, tier="M", paths=[dirty_f])
+        p_sev = _prof(tier="M", ctx=49152, max_slots=2)
+        p_sev.pp_tok_s, p_sev.tg_tok_s = 1250.6, 57.5
+        p_sev.safe_chunk_tokens, p_sev.timeout_ceiling, p_sev.timeout_ceiling_at = 3000, 2500, now
+        plan_gdb = build_execution_plan(p_sev, prompt=u_task, context_items=[(dirty_f, None)], repo_root=grepo, include_git_diff=True, precomputed_diff=diff_big, multi_slot=True, max_output_tokens=1536, max_chunks=64)
+        ch_gdb, pf_gdb = _micro_prefilter_and_repack(
+            prof=p_sev, plan=plan_gdb, task=u_task, context_items=[(dirty_f, None)],
+            repo_root=grepo, exclude_names=["dirty.py"], has_targets=False, include_git_diff=True, diff_txt=diff_big,
+        )
+        self.assertGreaterEqual(pf_gdb, 1)
+        self.assertTrue(all(c.est_tokens <= 2048 for c in ch_gdb), [c.est_tokens for c in ch_gdb])
+        self.assertTrue(any("1: MAX_RETRIES = 7" in c.text for c in ch_gdb))
+
+    def test_issue2_split_clean_wave2_ssot_and_tier_s_fallback_parity(self) -> None:
+        from apprentice.planner import ExecutionPlan, build_execution_plan
+        from apprentice.read_pipeline import _effective_repack_cap, _try_split_clean_files
+
+        fa = self.root / "issue2_split_a.py"
+        fb = self.root / "issue2_split_b.py"
+        fa.write_text("\n".join(f"def sa_{i}(x: int) -> int:\n    return x + {i} + 999\n" for i in range(380)), encoding="utf-8")
+        fb.write_text("\n".join(f"def sb_{i}(x: int) -> int:\n    return x * {i} + 888\n" for i in range(110)), encoding="utf-8")
+
+        # V3a: _try_split_clean_files refuses split when a file exceeds ExecutionPlan.chunk_token_cap (5333)
+        p_to = _prof(tier="M", ctx=49152, max_slots=2)
+        p_to.safe_chunk_tokens = 8000
+        stub_plan = ExecutionPlan(True, None, False, "M", 1536, 44000, 10000, 5.0, [object()], 25000, chunk_token_cap=5333)
+        self.assertIsNone(_try_split_clean_files(prof=p_to, plan=stub_plan, task="Compare files", context_items=[(fa, None), (fb, None)], repo_root=self.root, include_git_diff=False))
+
+        # V3b: Wave-2 1-slot Tier M 24K (multi_slot=False) preserves full 18K cap without false 2-slot KV penalty
+        p_w2 = _prof(tier="M", ctx=24576, max_slots=2)
+        p_w2.pp_tok_s, p_w2.tg_tok_s = 1250.6, 57.5
+        plan_w2 = build_execution_plan(p_w2, prompt="Summarize", context_items=[(fa, None)], repo_root=self.root, multi_slot=False, max_output_tokens=1536)
+        self.assertEqual(_effective_repack_cap(p_w2, plan_w2, max(1024, plan_w2.single_shot_input_budget - 200)), 18000)
+
+        # V3c: Tier S 12K preserves 6K recall ceiling AND honors safe_chunk_tokens via legacy chunk_token_cap=0 fallback; Tier L 65K 3-slot honors Law-2 14K cap
+        p_s = _prof(tier="S", ctx=12288, max_slots=1)
+        p_s.pp_tok_s, p_s.tg_tok_s = 1000.0, 55.0
+        plan_s = build_execution_plan(p_s, prompt="Summarize", context_items=[(fb, None)], repo_root=self.root, multi_slot=False, max_output_tokens=1024)
+        self.assertEqual(_effective_repack_cap(p_s, plan_s, 9000), 6000)
+        p_s.safe_chunk_tokens = 3200
+        stub_zero = ExecutionPlan(True, None, False, "S", 1024, 9000, 4000, 2.0, [], 10000, chunk_token_cap=0)
+        self.assertEqual(_effective_repack_cap(p_s, stub_zero, 8500), 3200)
+        p_l = _prof(tier="L", ctx=65536, max_slots=3)
+        p_l.pp_tok_s, p_l.tg_tok_s = 1400.0, 45.0
+        plan_l = build_execution_plan(p_l, prompt="Summarize", context_items=[(fa, None)], repo_root=self.root, multi_slot=True, max_output_tokens=2048)
+        self.assertEqual(_effective_repack_cap(p_l, plan_l, 50000), 14000)
+
 
 if __name__ == "__main__":
     unittest.main()

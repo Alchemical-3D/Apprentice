@@ -59,6 +59,7 @@ class ExecutionPlan:
     predicted_eta_s: float
     chunks: list[ContextChunk]
     raw_input_bytes: int
+    chunk_token_cap: int = 0
 
 
 def estimate_tokens(text: str, *, code_heavy: bool = False, bytes_per_token: float | None = None) -> int:
@@ -709,12 +710,12 @@ def build_execution_plan(
         single_shot=single_shot, max_output_tokens=max_out,
     )
 
+    chunk_tok_cap = max(512, min(int(payload_budget * 0.85), eff_cap) if deep else min(payload_budget, eff_cap))
     chunks: list[ContextChunk] = []
     if not will_split:
         all_slices = [_slice_label(lbl, lns[1:]) for lbl, lns, _, _, _ in sections]
         chunks.append(ContextChunk(1, 1, full_text, est_in_tok, total_raw_bytes, all_slices))
     else:
-        chunk_tok_cap = max(512, min(int(payload_budget * 0.85), eff_cap) if deep else min(payload_budget, eff_cap))
         cur_blocks: list[str] = []
         cur_slices: list[str] = []
         cur_tok = cur_bytes = 0
@@ -764,4 +765,4 @@ def build_execution_plan(
     est_out = min(max_out, 2400 if deep else 500)
     conc = 1 if deep else max(1, min(get_effective_slots(profile, deep=deep), len(chunks)))
     predicted_eta = round((sum(c.est_tokens for c in chunks) / max(50.0, profile.pp_tok_s)) + ((est_out * len(chunks)) / max(5.0, profile.tg_tok_s)) / (1.0 + 0.5 * (conc - 1)) + 0.5, 2)
-    return ExecutionPlan(True, None, deep, profile.tier, max_out, input_budget, est_in_tok, predicted_eta, chunks, total_raw_bytes)
+    return ExecutionPlan(True, None, deep, profile.tier, max_out, input_budget, est_in_tok, predicted_eta, chunks, total_raw_bytes, chunk_tok_cap)
