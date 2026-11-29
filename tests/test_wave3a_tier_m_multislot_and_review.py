@@ -1883,6 +1883,57 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
                 )
             self.assertEqual([x.get("mode") for x in (r_sib.get("results") or [])], ["answer", "answer"])
 
+    def test_h5_slim_stage5_rt10_sync_80kb_guard_and_lpt_order_preservation(self) -> None:
+        import apprentice.core as core_mod
+
+        pm = _prof(tier="M", ctx=49152, max_slots=2)
+        (self.root / "big_a.py").write_text("def a():\n    return 1\n" * 2500, encoding="utf-8")
+        (self.root / "big_b.py").write_text("def b():\n    return 2\n" * 2500, encoding="utf-8")
+        (self.root / "lpt_small.py").write_text("def small_fn():\n    return 1\n" * 220, encoding="utf-8")
+        (self.root / "lpt_large.py").write_text("def large_fn():\n    return 2\n" * 900, encoding="utf-8")
+
+        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3B", "APPRENTICE_GPU_GATE": "auto"}), \
+             mock.patch.object(core_mod, "discover_backend", return_value=pm):
+            # RT-10: Sync 2-task batch >80,000 B fails closed steering async_job=True
+            r_guard = run_read(
+                repo=str(self.root), async_job=False, gpu_allowed=True,
+                tasks=[
+                    {"task": "Explain a", "mode": "auto", "files": ["big_a.py"]},
+                    {"task": "Explain b", "mode": "auto", "files": ["big_b.py"]},
+                ],
+            )
+            self.assertEqual(r_guard.get("status"), "handoff_to_cloud")
+            self.assertIn("async_job=True", str(r_guard.get("reason", "")))
+            self.assertGreater(int(r_guard.get("raw_input_bytes") or 0), 80_000)
+
+            # LPT dispatches heavier file first while preserving original task result index order
+            (self.root / "lpt_small.py").write_text("def small_fn():\n    return 1\n" + ("# pad\n" * 900), encoding="utf-8")
+            (self.root / "lpt_large.py").write_text("def large_fn():\n    return 2\n" + ("# pad\n" * 3500), encoding="utf-8")
+            dispatched: list[str] = []
+
+            def lpt_chat(*_a: object, **kw: object) -> dict[str, object]:
+                up = str(kw.get("user_prompt") or "")
+                if "lpt_large.py" in up:
+                    dispatched.append("lpt_large.py")
+                    item = {"start_line": 1, "end_line": 2, "label": "large_fn", "quote": "def large_fn():"}
+                else:
+                    dispatched.append("lpt_small.py")
+                    item = {"start_line": 1, "end_line": 2, "label": "small_fn", "quote": "def small_fn():"}
+                return {"content": json.dumps({"items": [item]}), "prompt_tokens": 80, "completion_tokens": 20, "elapsed_s": 0.02}
+
+            with mock.patch.object(core_mod, "chat_completion", side_effect=lpt_chat):
+                r_lpt = run_read(
+                    repo=str(self.root), async_job=False, gpu_allowed=True,
+                    tasks=[
+                        {"task": "Explain small_fn", "mode": "auto", "files": ["lpt_small.py"]},
+                        {"task": "Explain large_fn", "mode": "auto", "files": ["lpt_large.py"]},
+                    ],
+                )
+            self.assertEqual(r_lpt.get("status"), "ok")
+            res_list = r_lpt.get("results") or []
+            self.assertEqual([x.get("file") for x in res_list], ["lpt_small.py", "lpt_large.py"])
+            self.assertEqual(set(dispatched), {"lpt_large.py", "lpt_small.py"})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -337,8 +337,10 @@ def _exec_arch_c_chunk_batch(
 
     if use_parallel:
         gpu_wall_t0 = time.perf_counter()
+        lpt_order = sorted(enumerate(active_chunks), key=lambda pair: -int(pair[1].est_tokens))
         with ThreadPoolExecutor(max_workers=chunk_workers, thread_name_prefix="apprentice-ch") as pool:
-            chunk_results = list(pool.map(lambda pair: _run_single_chunk(pair[0], pair[1]), enumerate(active_chunks)))
+            by_idx = dict(pool.map(lambda pair: (pair[0], _run_single_chunk(pair[0], pair[1])), lpt_order))
+        chunk_results = [by_idx[i] for i in range(len(active_chunks))]
         gpu_elapsed_s = round(time.perf_counter() - gpu_wall_t0, 3)
         for cr in chunk_results:
             st_c = cr["status"]
@@ -815,6 +817,14 @@ def _run_read_tasks_fanout(
                 "gpu_tasks": len(gpu_indices), "max_sync_slots": eff_slots,
                 "reason": f"Sync tasks=[...] accepts <={eff_slots} GPU sub-task(s) on Tier {prof.tier} (got {len(gpu_indices)}); split batch or pass async_job=True.",
             }
+        if not async_job and len(gpu_indices) >= 2:
+            tot_gpu_b = sum(p_f.stat().st_size for gi in gpu_indices for p_f, sl in prepared[gi]["context_items"] if sl is None and p_f.is_file())
+            if tot_gpu_b > 80_000:
+                return {
+                    "status": "handoff_to_cloud", "capability": "read.tasks", "mode": "tasks", "wave": wave, "tier": prof.tier,
+                    "gpu_tasks": len(gpu_indices), "raw_input_bytes": tot_gpu_b,
+                    "reason": f"Sync multi-task GPU batch ({tot_gpu_b:,} B > 80KB) risks 65s sync timeout; pass async_job=True or narrow files/#L slices.",
+                }
         batch_tier, batch_model = prof.tier, prof.model_id
     else:
         eff_slots, batch_tier, batch_model = 0, "0-GPU", "0-gpu-python"
@@ -872,8 +882,9 @@ def _run_read_tasks_fanout(
                 gpu_t0 = time.perf_counter()
                 with mgr.track_gpu_job():
                     if gpu_workers > 1:
+                        lpt_jobs = sorted(gpu_jobs, key=lambda it: -sum((pf.stat().st_size if pf.is_file() else 0) for pf, _ in it["context_items"]))
                         with ThreadPoolExecutor(max_workers=gpu_workers, thread_name_prefix="apprentice-gpu-t") as gpool:
-                            for item, r_gpu in zip(gpu_jobs, gpool.map(_exec_gpu, gpu_jobs)):
+                            for item, r_gpu in zip(lpt_jobs, gpool.map(_exec_gpu, lpt_jobs)):
                                 results[item["idx"]] = r_gpu
                     else:
                         for item in gpu_jobs:
