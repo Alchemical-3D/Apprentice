@@ -12,6 +12,7 @@ Passive VRAM Speed-Regime Guard stamps `vram_regime="degraded_offload"` and lock
 """
 from __future__ import annotations
 
+import calendar
 import contextlib
 import hashlib
 import json
@@ -563,6 +564,15 @@ def discover_backend(
             prof.vram_regime = str(cached["vram_regime"])
         if cached.get("effective_slots"):
             prof.effective_slots = max(1, min(prof.max_slots, int(cached["effective_slots"])))
+        if prof.vram_regime == "degraded_offload" and not bool(sel_meta.get("partial_vram_offload")):
+            upd_s = str(cached.get("updated_at") or "")
+            try:
+                upd_ts = float(calendar.timegm(time.strptime(upd_s, "%Y-%m-%dT%H:%M:%SZ"))) if upd_s else 0.0
+            except ValueError:
+                upd_ts = 0.0
+            if upd_ts > 0.0 and (time.time() - upd_ts) >= 1800.0:
+                prof.vram_regime, prof.samples, prof.effective_slots = "full_vram", 0, prof.max_slots
+                prof.pp_tok_s, prof.tg_tok_s = float(seeds["pp_tok_s"]), float(seeds["tg_tok_s"])
         _reconcile_effective_slots(prof)
         evaluate_vram_regime(prof)
     if prof.samples < DEGRADED_MIN_SAMPLES and bool(sel_meta.get("partial_vram_offload")):
@@ -670,18 +680,25 @@ def _update_profile_ema_locked(
         _persist_profile(profile, now=ts)
         return profile
 
+    post_to_drain = (
+        obs_tg_direct is None and obs_pp_direct is None
+        and profile.timeout_ceiling_at > 0.0 and 0.0 <= (ts - profile.timeout_ceiling_at) < 60.0
+    )
+    tg_updated = pp_updated = False
     if obs_tg_direct and obs_tg_direct > 0:
         obs_tg = max(2.0, min(500.0, float(obs_tg_direct)))
         alpha = 0.35 if profile.samples > 0 else 1.0
         profile.tg_tok_s = round((1.0 - alpha) * profile.tg_tok_s + alpha * obs_tg, 2)
-        profile.samples += 1
+        tg_updated = True
     elif completion_tokens >= 16:
-        est_prefill = min(prompt_tokens / max(50.0, profile.pp_tok_s), elapsed_s * 0.45)
-        decode_s = max(0.15, elapsed_s - est_prefill)
-        obs_tg = max(2.0, min(500.0, completion_tokens / decode_s))
-        alpha = 0.85 if profile.samples == 0 else 0.35
-        profile.tg_tok_s = round((1.0 - alpha) * profile.tg_tok_s + alpha * obs_tg, 2)
-        profile.samples += 1
+        raw_est_pf = prompt_tokens / max(50.0, profile.pp_tok_s)
+        if prompt_tokens <= max(2048, completion_tokens * 12) and raw_est_pf <= elapsed_s * 0.40:
+            decode_s = max(0.15, elapsed_s - raw_est_pf)
+            obs_tg = max(2.0, min(500.0, completion_tokens / decode_s))
+            if not (post_to_drain and obs_tg < profile.tg_tok_s):
+                alpha = 0.85 if (profile.samples == 0 and raw_est_pf <= elapsed_s * 0.10) else 0.35
+                profile.tg_tok_s = round((1.0 - alpha) * profile.tg_tok_s + alpha * obs_tg, 2)
+                tg_updated = True
 
     if not deep:
         est_dec_s = completion_tokens / max(5.0, profile.tg_tok_s)
@@ -690,14 +707,18 @@ def _update_profile_ema_locked(
             obs_p = max(50.0, min(12000.0, float(obs_pp_direct)))
             p_alpha = 0.85 if profile.samples <= 1 else (0.65 if obs_p < profile.pp_tok_s * 0.55 else 0.35)
             profile.pp_tok_s = round((1.0 - p_alpha) * profile.pp_tok_s + p_alpha * obs_p, 1)
+            pp_updated = True
         elif obs_prefill_s >= 0.8 and est_dec_s < elapsed_s * 0.65:
             raw_pp = max(50.0, min(12000.0, prompt_tokens / obs_prefill_s))
             if raw_pp < profile.pp_tok_s and prompt_tokens >= 2000:
-                p_alpha = 0.65 if (raw_pp <= profile.pp_tok_s * 0.55 or profile.samples <= 2) else 0.35
-                profile.pp_tok_s = round((1.0 - p_alpha) * profile.pp_tok_s + p_alpha * raw_pp, 1)
+                if not post_to_drain:
+                    p_alpha = 0.65 if (raw_pp <= profile.pp_tok_s * 0.55 or profile.samples <= 2) else 0.35
+                    profile.pp_tok_s = round((1.0 - p_alpha) * profile.pp_tok_s + p_alpha * raw_pp, 1)
+                    pp_updated = True
             elif raw_pp >= profile.pp_tok_s and prompt_tokens >= 4000:
                 obs_pp = min(12000.0, max(250.0, profile.pp_tok_s * 2.5), raw_pp)
                 profile.pp_tok_s = round(0.70 * profile.pp_tok_s + 0.30 * obs_pp, 1)
+                pp_updated = True
 
         in_budget, default_cap = _std_chunk_bounds(profile)
         is_fast = (elapsed_s < 15.0) or (prompt_tokens >= 1024 and elapsed_s < 25.0 and obs_prefill_s < 15.0)
@@ -726,7 +747,10 @@ def _update_profile_ema_locked(
                     grown = min(grown, profile.timeout_ceiling)
                 profile.safe_chunk_tokens = 0 if grown >= default_cap else max(2048, min(in_budget, grown))
 
-    evaluate_vram_regime(profile)
+    if tg_updated or pp_updated:
+        profile.samples += 1
+    if not post_to_drain:
+        evaluate_vram_regime(profile)
     _persist_profile(profile, now=ts)
     return profile
 

@@ -1012,6 +1012,97 @@ class TestBackendsAndPlanner(unittest.TestCase):
         self.assertIn("2-phase", main_mod.build_parser().format_help())
         self.assertIn("26 parameters", mcp_mod.__doc__ or "")
 
+    def test_issue1_pillar1_symmetric_decode_prefill_gate_and_fast_snap(self) -> None:
+        def _sim(p: int, c: int, pp: float, tg: float) -> float:
+            return round(0.25 + (p / pp) + (c / tg), 3)
+
+        # Vector 1: Healthy Arc Pro B60 (1250/57.5) concise large-prompt reads (17K/120) & clean large reads stay full_vram
+        p_b60 = ModelProfile("lmstudio", "http://127.0.0.1:1234/v1", "ONLINE_READY", "gemma-4-26b-q4", 49152, "M", True, 1600.0, 55.0, 2, False, effective_slots=2)
+        for i, (pt, ct) in enumerate([(17216, 392), (17000, 120), (15511, 173), (17000, 120), (3984, 353)]):
+            update_profile_ema(p_b60, prompt_tokens=pt, completion_tokens=ct, elapsed_s=_sim(pt, ct, 1250.0, 57.5), workers=1, now=1000.0 + i * 25)
+        self.assertEqual(p_b60.vram_regime, "full_vram")
+        self.assertGreaterEqual(p_b60.tg_tok_s, 45.0)
+        self.assertTrue(950.0 <= p_b60.pp_tok_s <= 1550.0, f"B60 pp drifted: {p_b60.pp_tok_s}")
+
+        # Vector 2: Healthy mid-range 100%-VRAM GPU (650/35) stays full_vram across large + mixed prompts
+        p_mid = ModelProfile("lmstudio", "http://127.0.0.1:1234/v1", "ONLINE_READY", "qwen-14b", 32768, "M", False, 1600.0, 55.0, 2, False, effective_slots=2)
+        for i, (pt, ct) in enumerate([(12000, 200), (14000, 150), (3000, 300), (8000, 250)]):
+            update_profile_ema(p_mid, prompt_tokens=pt, completion_tokens=ct, elapsed_s=_sim(pt, ct, 650.0, 35.0), workers=1, now=2000.0 + i * 40)
+        self.assertEqual(p_mid.vram_regime, "full_vram")
+        self.assertGreaterEqual(p_mid.tg_tok_s, 28.0)
+
+        # Vector 3: Real CPU offload (180/12 large-only) & slow-decode MoE (1200/18) still trip degraded_offload; <10% prefill probe fast-snaps
+        p_off = ModelProfile("lmstudio", "http://127.0.0.1:1234/v1", "ONLINE_READY", "big-70b", 49152, "L", False, 1600.0, 55.0, 2, True, effective_slots=2)
+        for i in range(3):
+            update_profile_ema(p_off, prompt_tokens=12000, completion_tokens=150, elapsed_s=_sim(12000, 150, 180.0, 12.0), workers=1, now=3000.0 + i * 100)
+        self.assertEqual(p_off.vram_regime, "degraded_offload")
+        p_moe = ModelProfile("lmstudio", "http://127.0.0.1:1234/v1", "ONLINE_READY", "loop-moe", 49152, "M", True, 1600.0, 55.0, 2, False, effective_slots=2)
+        for i, (pt, ct) in enumerate([(1500, 250), (800, 300)]):
+            update_profile_ema(p_moe, prompt_tokens=pt, completion_tokens=ct, elapsed_s=_sim(pt, ct, 1200.0, 18.0), workers=1, now=4000.0 + i * 30)
+        self.assertEqual(p_moe.vram_regime, "degraded_offload")
+        p_snap = ModelProfile("lmstudio", "http://127.0.0.1:1234/v1", "ONLINE_READY", "cal-m", 49152, "M", False, 1600.0, 55.0, 2, False, effective_slots=2)
+        update_profile_ema(p_snap, prompt_tokens=40, completion_tokens=150, elapsed_s=_sim(40, 150, 1250.0, 82.0), workers=1, now=5000.0)
+        self.assertTrue(66.0 <= p_snap.tg_tok_s <= 75.0, f"Fast-snap (alpha=0.85) missed pure decode probe: {p_snap.tg_tok_s}")
+
+    def test_issue1_pillar2_post_timeout_60s_drain_immunity_and_direct_override(self) -> None:
+        # Vector 1: Large-prompt post-timeout zombie drain (<60s after timeout_ceiling_at) never corrupts pp/tg or latches degraded_offload
+        p_lg = ModelProfile("lmstudio", "http://127.0.0.1:1234/v1", "ONLINE_READY", "b60-m", 49152, "M", True, 1600.0, 55.0, 2, False, effective_slots=2)
+        p_lg.timeout_ceiling, p_lg.timeout_ceiling_at = 16206, 1000.0
+        update_profile_ema(p_lg, prompt_tokens=17216, completion_tokens=392, elapsed_s=39.0, workers=1, now=1008.0)
+        update_profile_ema(p_lg, prompt_tokens=15511, completion_tokens=250, elapsed_s=34.0, workers=1, now=1042.0)
+        self.assertEqual((p_lg.vram_regime, p_lg.tg_tok_s), ("full_vram", 55.0))
+
+        # Vector 2: Small decode call hit by 20s zombie server drain inside <60s window never poisons tg_tok_s
+        p_sm = ModelProfile("lmstudio", "http://127.0.0.1:1234/v1", "ONLINE_READY", "b60-m", 49152, "M", True, 1600.0, 55.0, 2, False, effective_slots=2)
+        p_sm.timeout_ceiling, p_sm.timeout_ceiling_at = 12000, 2000.0
+        update_profile_ema(p_sm, prompt_tokens=1500, completion_tokens=150, elapsed_s=24.0, workers=1, now=2010.0)
+        update_profile_ema(p_sm, prompt_tokens=1500, completion_tokens=150, elapsed_s=19.0, workers=1, now=2035.0)
+        self.assertEqual((p_sm.vram_regime, p_sm.tg_tok_s), ("full_vram", 55.0))
+
+        # Vector 3: After 60s drain window expires, genuine slow offload still latches; direct server telemetry inside <60s still honored immediately
+        update_profile_ema(p_sm, prompt_tokens=1500, completion_tokens=150, elapsed_s=24.0, workers=1, now=2070.0)
+        update_profile_ema(p_sm, prompt_tokens=1500, completion_tokens=150, elapsed_s=24.0, workers=1, now=2100.0)
+        self.assertEqual(p_sm.vram_regime, "degraded_offload")
+        p_dir = ModelProfile("llamacpp", "http://127.0.0.1:8080/v1", "ONLINE_READY", "slow-direct", 49152, "M", False, 1600.0, 55.0, 2, False, effective_slots=2)
+        p_dir.timeout_ceiling, p_dir.timeout_ceiling_at = 12000, 3000.0
+        update_profile_ema(p_dir, prompt_tokens=2000, completion_tokens=100, elapsed_s=12.0, obs_tg_direct=12.0, obs_pp_direct=180.0, workers=1, now=3005.0)
+        update_profile_ema(p_dir, prompt_tokens=2000, completion_tokens=100, elapsed_s=12.0, obs_tg_direct=12.0, obs_pp_direct=180.0, workers=1, now=3020.0)
+        self.assertEqual(p_dir.vram_regime, "degraded_offload")
+
+    def test_issue1_pillar3_stale_heuristic_degraded_ttl_and_ollama_lock(self) -> None:
+        import time as _t
+        import apprentice.backends as bmod
+
+        # Seed a cached degraded_offload profile via discover_backend mock
+        probe_lm = {"reachable": True, "loaded": [("gemma-4-26b", 49152)], "meta": {"gemma-4-26b": {"kv_is_unified": True, "server_slots": 2}}, "api_url": "http://127.0.0.1:1234/v1", "error": None}
+        with mock.patch.object(bmod, "_probe_single_endpoint", return_value=probe_lm):
+            base_p = discover_backend(api_url="http://127.0.0.1:1234/v1", backend="lmstudio")
+        key = base_p.cache_key()
+
+        # Vector 1: Fresh cached degraded_offload (10 min old < 1800s) stays degraded_offload
+        fresh_ts = _t.strftime("%Y-%m-%dT%H:%M:%SZ", _t.gmtime(_t.time() - 600.0))
+        bmod._save_cached_profiles({key: {"pp_tok_s": 220.0, "tg_tok_s": 14.0, "samples": 3, "vram_regime": "degraded_offload", "effective_slots": 1, "updated_at": fresh_ts}})
+        with mock.patch.object(bmod, "_probe_single_endpoint", return_value=probe_lm):
+            p_fresh = discover_backend(api_url="http://127.0.0.1:1234/v1", backend="lmstudio")
+        self.assertEqual((p_fresh.vram_regime, p_fresh.effective_slots), ("degraded_offload", 1))
+
+        # Vector 2: Stale cached heuristic degraded_offload (35 min old >= 1800s) self-heals to full_vram / samples=0 / max_slots
+        stale_ts = _t.strftime("%Y-%m-%dT%H:%M:%SZ", _t.gmtime(_t.time() - 2100.0))
+        bmod._save_cached_profiles({key: {"pp_tok_s": 220.0, "tg_tok_s": 14.0, "samples": 3, "vram_regime": "degraded_offload", "effective_slots": 1, "updated_at": stale_ts}})
+        with mock.patch.object(bmod, "_probe_single_endpoint", return_value=probe_lm):
+            p_healed = discover_backend(api_url="http://127.0.0.1:1234/v1", backend="lmstudio")
+        self.assertEqual((p_healed.vram_regime, p_healed.samples, p_healed.effective_slots), ("full_vram", 0, 2))
+
+        # Vector 3: Ground-truth Ollama partial_vram_offload NEVER expires even when cache is 2 hours old
+        probe_ol = {"reachable": True, "loaded": [("big-70b", 32768)], "meta": {"big-70b": {"kv_is_unified": False, "partial_vram_offload": True, "vram_pct": 55}}, "api_url": "http://127.0.0.1:11434/v1", "error": None}
+        with mock.patch.object(bmod, "_probe_single_endpoint", return_value=probe_ol):
+            p_ol0 = discover_backend(api_url="http://127.0.0.1:11434/v1", backend="ollama")
+        old_ts = _t.strftime("%Y-%m-%dT%H:%M:%SZ", _t.gmtime(_t.time() - 7200.0))
+        bmod._save_cached_profiles({p_ol0.cache_key(): {"pp_tok_s": 180.0, "tg_tok_s": 10.0, "samples": 4, "vram_regime": "degraded_offload", "effective_slots": 1, "updated_at": old_ts}})
+        with mock.patch.object(bmod, "_probe_single_endpoint", return_value=probe_ol):
+            p_ol = discover_backend(api_url="http://127.0.0.1:11434/v1", backend="ollama")
+        self.assertEqual((p_ol.vram_regime, p_ol.effective_slots), ("degraded_offload", 1))
+
 
 if __name__ == "__main__":
     unittest.main()
