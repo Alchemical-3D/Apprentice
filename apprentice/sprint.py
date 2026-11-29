@@ -24,6 +24,7 @@ class SprintJob:
     error: str | None = None
     status: str = "running"  # queued | running | done | error
     collected: bool = False
+    notified_inline: bool = False
 
 
 def _active_jobs_path() -> Path:
@@ -462,6 +463,20 @@ class SprintManager:
                     self._jobs.pop(old_id, None)
         self._sync_active_jobs_file()
         return {"completed_count": len(completed), "pending_count": len(pending), "pending_job_ids": pending, "missing_job_ids": missing, "results": completed}
+
+    def pop_ready_notifications(self, *, exclude_job_id: str | None = None) -> list[dict[str, str]]:
+        """1-shot intra-turn completion beacons for newly finished uncollected async jobs (<0.1ms; max 4/call, never drops #5+)."""
+        ready: list[dict[str, str]] = []
+        with self._lock:
+            for jb in self._jobs.values():
+                if len(ready) >= 4:
+                    break
+                if exclude_job_id and jb.job_id == exclude_job_id:
+                    continue
+                if (not jb.collected) and (not jb.notified_inline) and jb.status in {"done", "error"}:
+                    jb.notified_inline = True
+                    ready.append({"job_id": jb.job_id, "kind": jb.kind, "status": jb.status})
+        return ready
 
     def list_jobs(self) -> list[dict[str, Any]]:
         with self._lock:

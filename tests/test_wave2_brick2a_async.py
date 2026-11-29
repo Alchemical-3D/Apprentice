@@ -271,6 +271,43 @@ class TestWave2Brick2AAsync(unittest.TestCase):
                 self.assertEqual(r.get("status"), "wave_disabled", f"Wave 3A..4 case #{idx} escaped Wave 2: {r}")
             m_disc.assert_not_called()
 
+    def test_h5_slim_stage3_rt18_rt19_rt20_inline_ready_jobs_beacons(self) -> None:
+        import apprentice.mcp_stdio as mcp_stdio
+        from apprentice.sprint import SprintManager, get_sprint_manager
+
+        # RT-19: >4 simultaneously finished jobs page cleanly 4+2=6/6 without dropping #5+
+        local_mgr = SprintManager()
+        burst_ids = [local_mgr.register_instant_job(f"read[b{i}]", {"status": "ok"})["job_id"] for i in range(6)]
+        b1 = local_mgr.pop_ready_notifications()
+        b2 = local_mgr.pop_ready_notifications()
+        b3 = local_mgr.pop_ready_notifications()
+        self.assertEqual((len(b1), len(b2), len(b3)), (4, 2, 0))
+        self.assertEqual({x["job_id"] for x in b1 + b2}, set(burst_ids))
+
+        # RT-18: Instant async job never self-notifies; next MCP call gets 1-shot beacon; 3rd call has 0 duplicates
+        (self.repo / "tiny_rt18.py").write_text("x = 1\ny = 2\n", encoding="utf-8")
+        gmgr = get_sprint_manager()
+        while gmgr.pop_ready_notifications():
+            pass
+        r_sub = mcp_stdio.dispatch_tool_call("apprentice_read", {"repo": str(self.repo), "files": ["tiny_rt18.py"], "mode": "slice", "async_job": True})
+        self.assertNotIn("ready_jobs", r_sub)
+        jid = r_sub["job_id"]
+        r_next = mcp_stdio.dispatch_tool_call("apprentice_read", {"repo": str(self.repo), "files": ["tiny_rt18.py"], "mode": "slice"})
+        self.assertTrue(any(rj["job_id"] == jid for rj in (r_next.get("ready_jobs") or [])))
+        r_dup = mcp_stdio.dispatch_tool_call("apprentice_read", {"repo": str(self.repo), "files": ["tiny_rt18.py"], "mode": "slice"})
+        self.assertFalse(any(rj["job_id"] == jid for rj in (r_dup.get("ready_jobs") or [])))
+        mcp_stdio.dispatch_tool_call("apprentice_runtime", {"action": "collect", "job_ids": [jid], "wait_seconds": 2.0})
+
+        # RT-20: Partial collect([j1]) immediately surfaces finished j2 with 0 duplicate on j1
+        j1 = gmgr.register_instant_job("read[p1]", {"status": "ok"})["job_id"]
+        j2 = gmgr.register_instant_job("read[p2]", {"status": "ok"})["job_id"]
+        r_part = mcp_stdio.dispatch_tool_call("apprentice_runtime", {"action": "collect", "job_ids": [j1], "wait_seconds": 2.0})
+        rj_ids = [x["job_id"] for x in (r_part.get("ready_jobs") or [])]
+        self.assertNotIn(j1, rj_ids)
+        self.assertIn(j2, rj_ids)
+        r_full = mcp_stdio.dispatch_tool_call("apprentice_runtime", {"action": "collect", "job_ids": [j2], "wait_seconds": 2.0})
+        self.assertFalse(r_full.get("ready_jobs"))
+
 
 if __name__ == "__main__":
     unittest.main()

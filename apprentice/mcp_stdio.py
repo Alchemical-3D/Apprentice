@@ -118,6 +118,9 @@ def dispatch_tool_call(name: str, arguments: dict[str, Any] | None) -> dict[str,
     )
     if completed_work and "ledger" not in out:
         out["ledger"] = _inline_conv_ledger(sid)
+    ready_jobs = get_sprint_manager().pop_ready_notifications(exclude_job_id=out.get("job_id"))
+    if ready_jobs:
+        out["ready_jobs"] = ready_jobs
     return {"session_id": sid, **out} if "session_id" not in out else out
 
 
