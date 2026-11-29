@@ -642,6 +642,20 @@ def analyze(
             "context_length": c_cand["context_length"],
             "slots": c_cand["max_slots"],
             "vram_total_gib": v_cand.get("total_gib") or v_base.get("total_gib"),
+            "cand_vram_total_gib": v_cand.get("total_gib"),
+            "base_vram_total_gib": v_base.get("total_gib"),
+            "cand_vram_card": v_cand.get("card"),
+            "base_vram_card": v_base.get("card"),
+            "cand_vram_driver": v_cand.get("driver"),
+            "base_vram_driver": v_base.get("driver"),
+            "vram_gpu_mismatch": bool(
+                (v_cand.get("card") and v_base.get("card") and v_cand.get("card") != v_base.get("card"))
+                or (
+                    v_cand.get("total_gib") is not None
+                    and v_base.get("total_gib") is not None
+                    and abs(float(v_cand["total_gib"]) - float(v_base["total_gib"])) >= 0.5
+                )
+            ),
             "polarity_definition": (
                 f"Baseline ({b_long}) = 100.0% Index (0.0% delta). "
                 "Higher-is-better: (Candidate/Baseline - 1)*100%. "
@@ -706,6 +720,11 @@ def write_metrics_ledger(summary: dict[str, Any], out_txt: Path) -> None:
         "APPRENTICE BENCHMARK DETERMINISTIC METRICS LEDGER",
         f"candidate={m['cand_label']} (HEAD={m['cand_git_head']}) vs baseline={m['base_label']} (HEAD={m['base_git_head']}) wave={m['wave']}",
         f"regression_gate={summary['regression_gate']['status']}",
+        (
+            f"vram_gpu: cand={m.get('cand_vram_card') or '?'}({m.get('cand_vram_driver') or '?'}, {m.get('cand_vram_total_gib') or '?'} GiB) "
+            f"vs base={m.get('base_vram_card') or '?'}({m.get('base_vram_driver') or '?'}, {m.get('base_vram_total_gib') or '?'} GiB) "
+            f"| mismatch={bool(m.get('vram_gpu_mismatch'))}"
+        ),
     ]
     for k, v in summary["section0_silicon"].items():
         u = v["unit"]
@@ -797,7 +816,11 @@ def _svg_header(s: dict[str, Any], w: int, h: int, title: str, subtitle: str, ba
 
 def _svg_footer(s: dict[str, Any], w: int, h: int, note: str) -> list[str]:
     m = s["meta"]
-    vram_s = f"{m['vram_total_gib']:.1f} GiB VRAM" if m.get("vram_total_gib") else "Local GPU"
+    c_tot, b_tot = m.get("cand_vram_total_gib"), m.get("base_vram_total_gib")
+    if c_tot is not None and b_tot is not None and abs(float(c_tot) - float(b_tot)) >= 0.5:
+        vram_s = f"{float(c_tot):.1f} vs {float(b_tot):.1f} GiB VRAM"
+    else:
+        vram_s = f"{m['vram_total_gib']:.1f} GiB VRAM" if m.get("vram_total_gib") else "Local GPU"
     right = f"Apprentice v5 (Wave {m['wave']}) · {vram_s} · {m['context_length']:,} ctx / {m['slots']} slots"
     return [
         f'<line x1="36" y1="{h - 40}" x2="{w - 36}" y2="{h - 40}" stroke="{PAL["border"]}" stroke-width="1"/>',

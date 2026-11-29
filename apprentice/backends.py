@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import calendar
 import contextlib
+import ctypes
 import hashlib
 import json
 import math
@@ -21,6 +22,8 @@ import os
 import platform
 import re
 import shlex
+import shutil
+import struct
 import subprocess
 import threading
 import time
@@ -31,6 +34,11 @@ import uuid
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
+
+try:
+    import fcntl
+except ImportError:  # Windows / non-POSIX
+    fcntl = None  # type: ignore[assignment]
 
 from .capabilities import TIER_PROFILES
 from .grounding import redact_secrets
@@ -57,7 +65,7 @@ DEGRADED_VRAM_PCT_FLOOR = 85.0
 PARAM_SIZE_RE = re.compile(r"(?:^|[-_/:@])(e)?(\d+(?:\.\d+)?)b(?=$|[-_/:@.]|[-_]a\d)", re.IGNORECASE)
 ACTIVE_PARAM_RE = re.compile(r"(?:^|[-_/:@])a(\d+(?:\.\d+)?)b(?=$|[-_/:@.])", re.IGNORECASE)
 THINKING_HINT_RE = re.compile(
-    r"(?:qwen3|gemma-?4|glm-?4\.[567]|nemotron-?3|gpt-?oss|deepseek-r1|\bqwq\b|\br1\b|thinking|reasoner)",
+    r"(?:qwen3|gemma-?4|glm-?4\.[567]|nemotron-?3|gpt-?oss|deepseek-r1|inkling|\bqwq\b|\br1\b|thinking|reasoner)",
     re.IGNORECASE,
 )
 _THINK_BLOCK_RE = re.compile(
@@ -289,28 +297,160 @@ def _infer_backend_name(backend: str, api_url: str) -> str:
 
 
 _HW_FINGERPRINT_CACHE: str | None = None
+_XE_IOCTL_QUERY = (3 << 30) | (40 << 16) | (ord("d") << 8) | 0x40
+_XE_QUERY_MEM_REGIONS = 1
+_XE_MEM_VRAM = 1
+
+
+def _query_xe_vram_bytes(card_dir: Path) -> tuple[int, int] | None:
+    """Query Linux Intel `xe` discrete VRAM (total_bytes, used_bytes) via mainline UAPI ioctl."""
+    if fcntl is None:
+        return None
+    nodes = [Path("/dev/dri") / p.name for p in sorted((card_dir / "device" / "drm").glob("renderD*"))]
+    nodes.append(Path("/dev/dri") / card_dir.name)
+    for node in nodes:
+        try:
+            fd = os.open(str(node), os.O_RDONLY)
+        except OSError:
+            continue
+        try:
+            q1 = bytearray(struct.pack("<QIIQ2Q", 0, _XE_QUERY_MEM_REGIONS, 0, 0, 0, 0))
+            fcntl.ioctl(fd, _XE_IOCTL_QUERY, q1, True)
+            sz = struct.unpack("<QIIQ2Q", q1)[2]
+            if sz < 8 or sz > 65536:
+                return None
+            buf = (ctypes.c_ubyte * sz)()
+            q2 = bytearray(struct.pack("<QIIQ2Q", 0, _XE_QUERY_MEM_REGIONS, sz, ctypes.addressof(buf), 0, 0))
+            fcntl.ioctl(fd, _XE_IOCTL_QUERY, q2, True)
+            raw = bytes(buf)
+            nreg = struct.unpack_from("<II", raw, 0)[0]
+            if nreg <= 0 or 8 + nreg * 88 > len(raw):
+                return None
+            tot_v, used_v = 0, 0
+            for idx in range(nreg):
+                mc, _, _, tot, used = struct.unpack_from("<HHIQQ", raw, 8 + idx * 88)
+                if mc == _XE_MEM_VRAM:
+                    tot_v += tot
+                    used_v += used
+            return (tot_v, used_v) if tot_v > 0 else None
+        except (OSError, ValueError, struct.error):
+            return None
+        finally:
+            os.close(fd)
+    return None
+
+
+def probe_local_gpus(drm_root: Path | None = None, *, include_nvidia: bool = True) -> list[dict[str, Any]]:
+    """Collect discrete GPUs (>4 GiB VRAM) across AMD sysfs, Intel xe UAPI ioctl, and NVIDIA nvidia-smi."""
+    gpus: list[dict[str, Any]] = []
+    drm = drm_root if drm_root is not None else Path("/sys/class/drm")
+    if drm.is_dir():
+        for card in sorted(drm.glob("card[0-9]*")):
+            dev = card / "device"
+            if not dev.is_dir():
+                continue
+            try:
+                ven = (dev / "vendor").read_text(encoding="utf-8").strip() if (dev / "vendor").is_file() else ""
+                did = (dev / "device").read_text(encoding="utf-8").strip() if (dev / "device").is_file() else ""
+                drv = (dev / "driver").resolve().name if (dev / "driver").exists() else ""
+                p_tot, p_use = dev / "mem_info_vram_total", dev / "mem_info_vram_used"
+                if p_tot.is_file() and p_use.is_file():
+                    tot = int(p_tot.read_text(encoding="utf-8").strip())
+                    used = int(p_use.read_text(encoding="utf-8").strip())
+                elif drv == "xe":
+                    tot, used = _query_xe_vram_bytes(card) or (0, 0)
+                else:
+                    tot, used = 0, 0
+                if tot > 4 * (1024**3):
+                    tg = round(tot / (1024**3), 2)
+                    ug = round(used / (1024**3), 2)
+                    gpus.append({
+                        "card": card.name,
+                        "driver": drv or "amdgpu",
+                        "vendor": ven,
+                        "device": did,
+                        "total_gib": tg,
+                        "used_gib": ug,
+                        "free_gib": round(max(0.0, tg - ug), 2),
+                    })
+            except (OSError, ValueError):
+                continue
+    if include_nvidia and shutil.which("nvidia-smi"):
+        try:
+            p = subprocess.run(
+                ["nvidia-smi", "--query-gpu=index,memory.total,memory.used", "--format=csv,noheader,nounits"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            for line in (p.stdout.splitlines() if p.returncode == 0 else ()):
+                cols = [c.strip() for c in line.split(",")]
+                if len(cols) >= 3 and float(cols[1]) > 4096.0:
+                    tg = round(float(cols[1]) / 1024.0, 2)
+                    ug = round(float(cols[2]) / 1024.0, 2)
+                    gpus.append({
+                        "card": f"nvidia{cols[0]}",
+                        "driver": "nvidia",
+                        "vendor": "0x10de",
+                        "device": cols[0],
+                        "total_gib": tg,
+                        "used_gib": ug,
+                        "free_gib": round(max(0.0, tg - ug), 2),
+                    })
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+    return gpus
+
+
+def select_active_gpu(gpus: list[dict[str, Any]], preferred: str | None = None) -> dict[str, Any] | None:
+    """Pick the active inference GPU (explicit APPRENTICE_BENCH_GPU override or highest live VRAM usage)."""
+    if not gpus:
+        return None
+    pref = (preferred if preferred is not None else os.environ.get("APPRENTICE_BENCH_GPU", "")).strip().lower()
+    if pref:
+        for key in ("card", "driver"):
+            for g in gpus:
+                if str(g.get(key) or "").lower() == pref:
+                    return g
+    return max(
+        gpus,
+        key=lambda g: (
+            float(g.get("used_gib") or 0.0),
+            float(g.get("total_gib") or 0.0),
+            str(g.get("card") or ""),
+        ),
+    )
 
 
 def _detect_hw_fingerprint() -> str:
-    """Return memoized pure-stdlib hardware fingerprint (node, arch, GPUs/VRAM on Linux)."""
+    """Return pure-stdlib hardware fingerprint (memoized on single-GPU hosts; tracks active card on multi-GPU)."""
     global _HW_FINGERPRINT_CACHE
     if _HW_FINGERPRINT_CACHE is not None:
         return _HW_FINGERPRINT_CACHE
     parts = [platform.node() or "host", platform.machine() or "arch", str(os.cpu_count() or 1)]
+    discrete = probe_local_gpus(include_nvidia=False)
+    by_card = {g["card"]: int(round(float(g["total_gib"]) * 1024)) for g in discrete}
     drm = Path("/sys/class/drm")
     if drm.is_dir():
         gpus: list[str] = []
-        for dev in sorted(drm.glob("card[0-9]*/device")):
+        for card in sorted(drm.glob("card[0-9]*")):
+            dev = card / "device"
+            if not dev.is_dir():
+                continue
             try:
                 ven = (dev / "vendor").read_text(encoding="utf-8").strip()
                 did = (dev / "device").read_text(encoding="utf-8").strip()
-                vram_p = dev / "mem_info_vram_total"
-                vram_mib = int(vram_p.read_text(encoding="utf-8").strip()) // (1024**2) if vram_p.is_file() else 0
-                gpus.append(f"{ven}:{did}:{vram_mib}")
+                gpus.append(f"{ven}:{did}:{by_card.get(card.name, 0)}")
             except (OSError, ValueError):
                 continue
         if gpus:
             parts.extend(sorted(set(gpus)))
+    if len(discrete) >= 2:
+        active = select_active_gpu(discrete)
+        if active:
+            parts.append(f"active={active['card']}")
+        return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:8]
     _HW_FINGERPRINT_CACHE = hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:8]
     return _HW_FINGERPRINT_CACHE
 

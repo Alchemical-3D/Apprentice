@@ -15,7 +15,7 @@ Apprentice enforces a clean split between offline deterministic verification and
 
 | Suite | Directory | Requires Live GPU? | Purpose & Policy |
 | --- | --- | --- | --- |
-| **Offline Unit, Security & Rollback Tests** | `tests/` | No (`0` GPU, `15.6s`) | Runs `python3 -B -m unittest discover -s tests` (`146` tests). Verifies safety firewalls, AST stdlib purity, `AGENTS.md`/`SKILL.md` byte caps, Wave `0`/`1`/`2` rollback locks, cache isolation, and deterministic extractors. Updated alongside production code changes. |
+| **Offline Unit, Security & Rollback Tests** | `tests/` | No (`0` GPU, `~18s`) | Runs `python3 -B -m unittest discover -s tests` (`188` tests). Verifies safety firewalls, AST stdlib purity, `AGENTS.md`/`SKILL.md` byte caps, Wave `0`/`1`/`2` rollback locks, cache isolation, and deterministic extractors. Updated alongside production code changes. |
 | **Immutable Live-GPU Baseline Benchmark** | `benchmarks/` | Yes (LM Studio / llama.cpp loopback) | Runs `26` end-to-end live vectors (`N=3` cold-cache trials on multi-trial cases) against **frozen, zero-drift fixtures** to catch regressions across code commits, prompt/routing edits, quant swaps, or candidate local models. **Sealed & immutable.** |
 
 ---
@@ -59,7 +59,7 @@ Why `benchmarks/fixtures/` is frozen:
      - **Parallel slots**: `2` (`--parallel 2`)
      - **GPU offload**: `max` (`100%` VRAM, `0` CPU layer offload)
      - **Flash Attention**: enabled (`true`)
-     - **KV Cache Quantization**: `q8_0`
+     - **KV Cache Quantization**: `f16` (daily default on 16–24 GiB VRAM; `q8_0` tight-VRAM fallback)
    - Keep any active IDE/agent Apprentice MCP calls idle during the benchmark so Slot 1 and Slot 2 experience zero external contention.
 
 ---

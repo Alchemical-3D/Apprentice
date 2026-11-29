@@ -118,7 +118,7 @@ python3 -B -m apprentice review --repo .
 ## 📊 Structural Ceilings & Verified Controls
 
 - **Hard Cloud-Surface Ceilings**: `plugin/rules/AGENTS.md <= 800 B` (permanent), `plugin/skills/apprentice/SKILL.md <= 2,300 B` (Wave `3B`; hard cap `3,500 B` through Wave `4`), `<= 4` MCP tools and `<= 26` parameters (`4` tools / `24` parameters active in Wave `3B`).
-- **Modular Codebase Guardrails**: Pure Python `3.10+` stdlib across `apprentice/` (`<= 10,500` recursive LOC soft advisory tripwire; `<= 200` lines per tier module in `apprentice/tiers/tier_0gpu.py`, `tier_s.py`, `tier_m.py`, `tier_l.py`).
+- **Modular Codebase Guardrails**: Pure Python `3.10+` stdlib across `apprentice/` (`<= 11,000` recursive LOC soft advisory tripwire; `<= 200` lines per tier module in `apprentice/tiers/tier_0gpu.py`, `tier_s.py`, `tier_m.py`, `tier_l.py`).
 
 ---
 

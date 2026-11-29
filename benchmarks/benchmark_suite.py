@@ -314,35 +314,18 @@ def _score(resp: dict[str, Any], must: list[list[str]]) -> tuple[int, int, list[
 
 
 def _read_vram_gib() -> dict[str, Any]:
-    # 1) AMD Linux ROCm sysfs
-    for card in ("card1", "card0", "card2"):
-        p_tot = Path(f"/sys/class/drm/{card}/device/mem_info_vram_total")
-        p_use = Path(f"/sys/class/drm/{card}/device/mem_info_vram_used")
-        if p_tot.is_file() and p_use.is_file():
-            try:
-                tot = int(p_tot.read_text().strip())
-                use = int(p_use.read_text().strip())
-                if tot > 4 * (1024 ** 3):
-                    tot_g = round(tot / (1024 ** 3), 2)
-                    use_g = round(use / (1024 ** 3), 2)
-                    return {"card": card, "total_gib": tot_g, "used_gib": use_g, "free_gib": round(tot_g - use_g, 2)}
-            except (OSError, ValueError):
-                continue
-    # 2) NVIDIA fallback via nvidia-smi
-    if shutil.which("nvidia-smi"):
-        try:
-            p = subprocess.run(
-                ["nvidia-smi", "--query-gpu=memory.total,memory.used", "--format=csv,noheader,nounits"],
-                capture_output=True, text=True, timeout=5, check=False,
-            )
-            if p.returncode == 0 and p.stdout.strip():
-                tot_mb, use_mb = [float(x.strip()) for x in p.stdout.strip().splitlines()[0].split(",")[:2]]
-                tot_g = round(tot_mb / 1024.0, 2)
-                use_g = round(use_mb / 1024.0, 2)
-                return {"card": "nvidia0", "total_gib": tot_g, "used_gib": use_g, "free_gib": round(tot_g - use_g, 2)}
-        except Exception:
-            pass
-    return {"card": None, "total_gib": None, "used_gib": None, "free_gib": None}
+    from apprentice import backends
+
+    sel = backends.select_active_gpu(backends.probe_local_gpus())
+    if sel:
+        return {
+            "card": sel["card"],
+            "driver": sel["driver"],
+            "total_gib": sel["total_gib"],
+            "used_gib": sel["used_gib"],
+            "free_gib": sel["free_gib"],
+        }
+    return {"card": None, "driver": None, "total_gib": None, "used_gib": None, "free_gib": None}
 
 
 def _slug(s: str) -> str:

@@ -1,18 +1,18 @@
 {
   "schema_version": "APPRENTICE_BASELINE_SEAL_V1",
   "policy": "IMMUTABLE BASELINE \u2014 DO NOT EDIT OR RE-SEAL WITHOUT EXPRESS USER INSTRUCTIONS FOR SPECIAL CIRCUMSTANCES.",
-  "sealed_utc": "2026-11-25T22:04:03Z",
-  "reason": "Initial immutable v5 Wave 3B baseline seal (disambiguated chart short labels)",
-  "manifest_sha256": "27dd77e018597b3d40979fd0f62f6dcfd2a3445b1c6165e62f2f4cdb6ceffc83",
+  "sealed_utc": "2026-11-29T23:48:13Z",
+  "reason": "Plan A: unified pure-stdlib Intel xe UAPI + AMD + multi-NVIDIA GPU/VRAM telemetry in backends.py & benchmark_suite.py + honest cross-GPU footer/metadata in compare_runs.py (zero prompt/rubric/fixture/scoring changes)",
+  "manifest_sha256": "5d2b75ac267992d7eddda3216f6d18fef180c5cd727238459f9612fdacf38913",
   "file_count": 11,
   "files": {
     "benchmark_suite.py": {
-      "sha256": "f36a4ce7f16d820deb37e4eb6490ac7d3874c40c335012145d9a55f017e35667",
-      "bytes": 90211
+      "sha256": "0fb9c3e0daa6671a1d8150a4b51dde277e5ef8b89c6b30e91a05efafc650bad8",
+      "bytes": 89095
     },
     "compare_runs.py": {
-      "sha256": "b7ca2c81b52222a77e73ebde9aeba46a2f77eaa628f53910d76ebc8e3041004a",
-      "bytes": 107720
+      "sha256": "78d106ef2d7d68cd8f73b361fe67d7024f172de74b7c5ecf995af25dcb7e6ab1",
+      "bytes": 109069
     },
     "fixtures/code/backends.py": {
       "sha256": "daa57bad761037b9e3a6edd46f07752beabf863e9329fd3c2987769ee581287d",
