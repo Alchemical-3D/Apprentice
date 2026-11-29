@@ -295,6 +295,37 @@ class TestSprintAndCore(unittest.TestCase):
         v_tool = validate_staged_file(stg_tool, smoke_cmd=["tools/inv_tool.py"], repo_root=self.repo, target_rel="tools/inv_tool.py")
         self.assertTrue(v_tool["syntax_ok"] and v_tool["smoke"]["ok"])
 
+    def test_h5_slim_stage1_sprint_open_slots_unified_submit_and_jobs_cap(self) -> None:
+        # RT-01: Zero removed-feature residue on SprintManager
+        mgr = SprintManager()
+        for dead in ("_recent_heavy_keys", "_warm_prefixes", "submit_batch", "try_acquire_gpu_slot"):
+            self.assertFalse(hasattr(mgr, dead), f"Dead attr/method still present: {dead}")
+
+        # RT-06/17: open_slots ignores 0.2ms _proc_lock_acquiring window & zeroes on _deep_active
+        self.assertEqual(mgr.open_slots(2), 2)
+        with mgr._gate_cond:
+            mgr._active_slots = 1
+            mgr._proc_lock_acquiring = True
+        self.assertEqual(mgr.open_slots(2), 1)
+        with mgr._gate_cond:
+            mgr._deep_active = True
+        self.assertEqual(mgr.open_slots(2), 0)
+        with mgr._gate_cond:
+            mgr._deep_active = False
+            mgr._active_slots = 0
+            mgr._proc_lock_acquiring = False
+
+        # RT-07/08: Unified submit(exclusive=True) metadata + collected<=64 pruning under 120-job flood
+        sub = mgr.submit("read[test]", lambda: {"status": "ok"}, max_slots=2, exclusive=True)
+        self.assertEqual(sub["status"], "submitted")
+        self.assertTrue(sub["exclusive"])
+        self.assertIn("queue_depth", sub)
+        self.assertIn("open_slots", sub)
+        mgr.collect([sub["job_id"]], wait_seconds=5.0)
+        ids = [mgr.register_instant_job("read[flood]", {"status": "ok"})["job_id"] for _ in range(120)]
+        mgr.collect(ids, wait_seconds=5.0)
+        self.assertEqual(len(mgr._jobs), 64)
+
 
 if __name__ == "__main__":
     unittest.main()

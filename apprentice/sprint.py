@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import calendar, contextlib, json, os, statistics, tempfile, threading, time, uuid
-from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -210,6 +210,12 @@ class SprintManager:
         with self._gate_cond:
             return 1 if self._deep_active else self._active_slots
 
+    def open_slots(self, max_slots: int = 1) -> int:
+        """Non-blocking open GPU slot count (<0.01ms): 0 when deep or all slots occupied."""
+        cap = max(1, int(max_slots))
+        with self._gate_cond:
+            return 0 if self._deep_active else max(0, cap - self._active_slots)
+
     def has_running_gpu_jobs(self) -> bool:
         """True while any sync/async GPU job is in-flight (even between per-chunk gate holds)."""
         with self._gate_cond:
@@ -307,20 +313,6 @@ class SprintManager:
                 return False, "external_process"
         return True, None
 
-    def try_acquire_gpu_slot(self, *, max_slots: int = 1, priority: int = 0) -> bool:
-        """Non-blocking extra STANDARD permit while caller already holds >=1 permit."""
-        cap = max(1, int(max_slots))
-        with self._gate_cond:
-            if self._deep_active or self._proc_lock_acquiring or self._active_slots <= 0:
-                return False
-            if (self._active_slots + 1) > cap:
-                return False
-            if any(wp < priority or (wdeep and wp <= priority) for wp, _ws, _wr, wdeep in self._gate_waiters):
-                return False
-            self._active_slots += 1
-            self._sync_gate_owner()
-            return True
-
     def release_gpu_batch(self, *, slots: int = 1, is_deep: bool = False) -> None:
         release_proc = False
         with self._gate_cond:
@@ -362,115 +354,20 @@ class SprintManager:
         with self._gate_cond:
             return any(p <= priority for p, _s, _r, _d in self._gate_waiters)
 
-    def submit_batch(
-        self, items: list[tuple[str, Callable[[int], dict[str, Any]], bool]], *,
-        max_slots: int = 2, get_slots: Callable[[bool], int] | None = None, gate_timeout_s: float = 300.0,
-    ) -> list[dict[str, Any]]:
-        """Submit 1..N tasks into slot-aware pool; STANDARD fans out up to eff_slots; deep drains exclusive."""
-        jobs: list[SprintJob] = []
-        meta: list[dict[str, Any]] = []
-        with self._lock:
-            for kind, _fn, excl in items:
-                jid = f"SPR-{uuid.uuid4().hex[:8]}"
-                jb = SprintJob(job_id=jid, kind=kind, submitted_at=time.time(), future=Future(), status="queued")
-                self._jobs[jid] = jb
-                jobs.append(jb)
-                meta.append({"status": "submitted", "job_id": jid, "kind": kind, "exclusive": excl, "max_slots": 1 if excl else max_slots})
-        self._sync_active_jobs_file()
-
-        def _resolve(jb: SprintJob, res: dict[str, Any]) -> None:
-            if jb.future is not None and not jb.future.done():
-                jb.future.set_result(res)
-
-        def _fail_busy(rem_indices: list[int], owner: str | None) -> None:
-            for idx in rem_indices:
-                jb = jobs[idx]
-                jb.error, jb.status = f"GPU gate busy ({owner})", "error"
-                jb.result = {"status": "busy", "job_id": jb.job_id, "error": jb.error, "retry_hint": "Retry when GPU is idle or collect active jobs."}
-                record_telemetry_event({"tool": jb.kind.split("[", 1)[0], "status": "busy", "deep": items[idx][2]})
-                _resolve(jb, jb.result)
-            self._sync_active_jobs_file()
-
-        def _driver() -> None:
-            pending = list(range(len(jobs)))
-            while pending:
-                is_deep = items[pending[0]][2]
-                cur_cap = 1 if is_deep else (max(1, get_slots(False)) if get_slots else max(1, max_slots))
-                ok, owner = self.acquire_gpu_batch(priority=1, is_deep=is_deep, timeout_s=gate_timeout_s, slots=1, max_slots=cur_cap)
-                if not ok:
-                    _fail_busy(pending, owner)
-                    return
-
-                if is_deep:
-                    idx = pending.pop(0)
-                    jobs[idx].status = "running"
-                    self._sync_active_jobs_file()
-                    try:
-                        res = self._run_body(jobs[idx], lambda f=items[idx][1]: f(1))
-                    finally:
-                        self.release_gpu_batch(slots=1, is_deep=True)
-                        self._sync_active_jobs_file()
-                    _resolve(jobs[idx], res)
-                    continue
-
-                base_free = True
-                base_held = True
-                try:
-                    with ThreadPoolExecutor(max_workers=max(1, max_slots)) as wx:
-                        in_flight: dict[Future[dict[str, Any]], tuple[int, bool]] = {}
-
-                        def _launch() -> None:
-                            nonlocal base_free
-                            cur_slots = max(1, get_slots(False)) if get_slots else max(1, max_slots)
-                            while pending and not items[pending[0]][2] and len(in_flight) < cur_slots:
-                                if in_flight and self.has_priority_waiter(0):
-                                    return
-                                if base_free:
-                                    uses_base, base_free = True, False
-                                elif self.try_acquire_gpu_slot(max_slots=cur_slots, priority=1):
-                                    uses_base = False
-                                else:
-                                    return
-                                i = pending.pop(0)
-                                jobs[i].status = "running"
-                                self._sync_active_jobs_file()
-                                has_std_sib = bool(in_flight) or bool(pending and not items[pending[0]][2])
-                                outer_w = max(self.active_slots(), cur_slots if (cur_slots > 1 and has_std_sib) else 1)
-                                fut = wx.submit(self._run_body, jobs[i], lambda f=items[i][1], w=outer_w: f(w))
-                                in_flight[fut] = (i, uses_base)
-
-                        _launch()
-                        while in_flight:
-                            done, _ = wait(list(in_flight.keys()), return_when=FIRST_COMPLETED)
-                            to_resolve: list[tuple[SprintJob, dict[str, Any]]] = []
-                            for fut in done:
-                                idx_done, used_base = in_flight.pop(fut)
-                                res = fut.result()
-                                if used_base:
-                                    base_free = True
-                                else:
-                                    self.release_gpu_batch(slots=1, is_deep=False)
-                                to_resolve.append((jobs[idx_done], res))
-                            if pending and not items[pending[0]][2] and not self.has_priority_waiter(0):
-                                _launch()
-                            if base_free and base_held and (not pending or items[pending[0]][2] or self.has_priority_waiter(0)):
-                                base_held = False
-                                self.release_gpu_batch(slots=1, is_deep=False)
-                            self._sync_active_jobs_file()
-                            for jb_r, res_r in to_resolve:
-                                _resolve(jb_r, res_r)
-                finally:
-                    if base_held:
-                        self.release_gpu_batch(slots=1, is_deep=False)
-                        self._sync_active_jobs_file()
-
-        self._pool.submit(_driver)
-        return meta
-
     def submit(
-        self, kind: str, fn: Callable[[], dict[str, Any]], *, max_slots: int = 2, exclusive: bool = False,
+        self, kind: str, fn: Callable[[], dict[str, Any]], *, max_slots: int = 2, exclusive: bool = False, gate_timeout_s: float = 300.0,
     ) -> dict[str, Any]:
-        return self.submit_batch([(kind, lambda _w: fn(), exclusive)], max_slots=max_slots)[0]
+        """Compatibility wrapper over submit_gpu_managed() with per-call gpu_slot permit & busy telemetry."""
+        def _guarded() -> dict[str, Any]:
+            with self.gpu_slot(priority=1, is_deep=exclusive, timeout_s=gate_timeout_s, max_slots=max_slots) as (ok, owner):
+                if not ok:
+                    record_telemetry_event({"tool": kind.split("[", 1)[0], "status": "busy", "deep": exclusive})
+                    return {"status": "busy", "error": f"GPU gate busy ({owner})", "retry_hint": "Retry when GPU is idle or collect active jobs."}
+                return fn()
+
+        res = self.submit_gpu_managed(kind, _guarded, max_slots=(1 if exclusive else max_slots))
+        res["exclusive"] = bool(exclusive)
+        return res
 
     def submit_gpu_managed(
         self, kind: str, fn: Callable[[], dict[str, Any]], *, max_slots: int = 1,
@@ -479,6 +376,7 @@ class SprintManager:
         jid = f"SPR-{uuid.uuid4().hex[:8]}"
         jb = SprintJob(job_id=jid, kind=kind, submitted_at=time.time(), future=Future(), status="queued")
         with self._lock:
+            q_depth = sum(1 for j in self._jobs.values() if not j.collected and j.status in {"queued", "running"})
             self._jobs[jid] = jb
         self._sync_active_jobs_file()
 
@@ -492,7 +390,11 @@ class SprintManager:
                 jb.future.set_result(res)
 
         self._pool.submit(_worker)
-        return {"status": "submitted", "job_id": jid, "kind": kind, "exclusive": False, "max_slots": max(1, int(max_slots))}
+        cap = max(1, int(max_slots))
+        return {
+            "status": "submitted", "job_id": jid, "kind": kind, "exclusive": False,
+            "max_slots": cap, "queue_depth": q_depth, "open_slots": self.open_slots(cap),
+        }
 
     def submit_cpu(self, kind: str, fn: Callable[[], dict[str, Any]]) -> dict[str, Any]:
         """Submit a 0-GPU CPU background job (tests/validators/checks) with 0 GPU slot contention."""
@@ -552,6 +454,12 @@ class SprintManager:
                 j.collected = True
             else:
                 pending.append(j.job_id)
+        with self._lock:
+            done_ids = [jid for jid, jb in self._jobs.items() if jb.collected]
+            if len(done_ids) > 64:
+                done_ids.sort(key=lambda jid: self._jobs[jid].submitted_at)
+                for old_id in done_ids[:-64]:
+                    self._jobs.pop(old_id, None)
         self._sync_active_jobs_file()
         return {"completed_count": len(completed), "pending_count": len(pending), "pending_job_ids": pending, "missing_job_ids": missing, "results": completed}
 
