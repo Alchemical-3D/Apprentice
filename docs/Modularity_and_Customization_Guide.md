@@ -2,7 +2,7 @@
 
 # 🧩 Modularity & Customization Guide
 
-**How to Bend Apprentice to Your Machine, Your Models, Your Privacy Boundaries, and Your Own Project Checks**
+**Five Clean Dials to Bend Apprentice Around Your Machine, Your Models, Your Privacy Rules, and Your Custom Checks**
 
 [**🏠 Main Landing Page**](../README.md) &nbsp;•&nbsp; [**🚀 Quick-Start Guide**](Quick_Start_and_Setup_Guide.md) &nbsp;•&nbsp; [**📊 Quota & Speed Charts**](Benchmarks_and_Savings_Explained.md) &nbsp;•&nbsp; [**❓ Layman's FAQ**](FAQ.md) &nbsp;•&nbsp; [**🧭 Tier Matrix**](../TIER_CAPABILITY_MATRIX.md)
 
@@ -10,48 +10,44 @@
 
 ---
 
-## 1. The Core Idea: Tune Only What You Want
+## 1. Zero Config Required — Tune Only What You Want
 
-Out of the box, Apprentice requires **zero configuration files**. It detects your editor, turns instant **`0-GPU`** tools on from Turn 1, discovers any local GPU server running on loopback, and adjusts its workload limits to match your VRAM and speed.
+Out of the box, Apprentice requires **zero config files**. It detects your editor, activates instant **`0-GPU`** tools on Turn 1, and auto-calibrates any local GPU server it finds on loopback.
 
-When you *do* want to tailor Apprentice to a specific project, laptop, or workstation, everything breaks down into five clean, modular dials—so you can tweak one behavior without breaking anything else.
+Whenever you *do* want tighter control over a specific laptop, workstation, or repo, tweak only the dials below—each one works independently without breaking anything else.
 
 ---
 
-## 2. Dial 1 — Choose How & When Your Local GPU Runs (`auto` / `ask` / `off`)
+## 2. Dial 1 — Choose When Your Local GPU Runs (`auto` / `ask` / `off`)
 
-Not everyone wants their GPU spinning up on every chat. You can pick the default policy that fits your daily routine via `APPRENTICE_GPU_GATE` (or `"gpu_gate"` inside `.apprentice.json`):
+Set `APPRENTICE_GPU_GATE` (or `"gpu_gate"` inside `.apprentice.json`) to match how you use your machine:
 
-| Mode | How It Behaves in Everyday Use | Best For |
+| Mode | Everyday Behavior | Best For |
 | :--- | :--- | :--- |
-| **`auto`** *(Default)* | Instant `0-GPU` is always on. Local GPU activates automatically on **Deep / Frontier** cloud models and steps back to `0-GPU` on **Fast Everyday** cloud models. | Most users with a desktop or workstation GPU who switch cloud models often. |
-| **`ask`** | Instant `0-GPU` is always on. Apprentice waits for your explicit OK before running local GPU calls. | Shared machines, laptops on battery, or users who want manual sign-off per session. |
-| **`off`** | Strict CPU-only `0-GPU` lock—never probes or touches a local GPU. | Thin laptops without a dedicated GPU, or work machines with no local model server. |
+| **`auto`** *(Default)* | `0-GPU` always on. Local GPU activates on **Deep / Frontier** cloud tiers and steps back to `0-GPU` on **Fast Everyday** tiers. | Desktop workstations (and plugged-in laptops) switching cloud models often. |
+| **`ask`** | `0-GPU` always on. Waits for your explicit OK before running local GPU calls. | Shared workstations, mobile power budgets, or manual per-session approval. |
+| **`off`** | Strict CPU-only `0-GPU` lock—never probes or touches a local GPU. | CPU-only workstations or laptops running on battery power. |
 
-### Mid-Chat Controls (No Restart Needed)
-You can change course right in the middle of a conversation—just tell your AI assistant:
-- *"Pause Apprentice GPU (`0gpu`)"* — Frees your GPU immediately (for gaming, compiling, or CAD rendering) while keeping all instant `0-GPU` CPU tools running.
-- *"Turn Apprentice GPU back on (`on`)"* — Re-engages your local GPU and checks its live status.
-- *"Disable Apprentice for this session (`off`)"* — Stops both hooks and GPU calls cleanly for the rest of the chat.
+**Mid-Chat & Power-Aware Switches (No Restart Needed)**: Just tell your AI to pause GPU (`0gpu`)—ideal when unplugging a laptop onto battery power, compiling, or gaming—turn it back on (`on`) once back on wall power, or disable hooks and GPU for the rest of the chat (`off`).
 
 ---
 
-## 3. Dial 2 — Scale Effortlessly Across Any Hardware (`0-GPU` to `Tier L`)
+## 3. Dial 2 — Automatic Hardware Scaling (`0-GPU` to `Tier L`)
 
-Apprentice never hardcodes a list of graphics cards or forces you into one brand. When a local server is running, it checks your loaded model's size, context window, VRAM residency (`>= 85%` full-VRAM check), and live speed, then places it cleanly into one of four modular strategy profiles:
+Apprentice never hardcodes a graphics-card brand table. It reads your loaded model's size, context window, VRAM residency (`>= 85%`), and real calibrated speed, then assigns one of four isolated profiles:
 
-- **`0-GPU` (Any CPU)**: Pure Python `3.10+` extracts, outlines, log cleanup, syntax checks, secret scans, and compact test receipts.
-- **`Tier S` (`~8 GB` VRAM, `1` slot)**: Compact `4B`–`8B` models handling single-file reading and single-file diff reviews (`<= 80` lines / `<= 8 KB` diffs), automatically falling back to `0-GPU` on huge tasks so your chat never stalls.
-- **`Tier M` (`12`–`24 GB` VRAM, `<= 2` slots)**: The daily workhorse tier (`12B`–`26B` models) unlocking parallel 2-slot tasks, multi-file conceptual reads, full pull-request bug reviews, and bounded `30`–`80` line local file drafting.
-- **`Tier L` (`24`–`32+ GB` VRAM, `<= 3` slots)**: Powerhouse `30B+` models with up to 3 parallel slots today (and Wave-4 deep features on the roadmap).
+- **`0-GPU` (Any CPU)**: Pure Python `3.10+` extracts, outlines, log cleanup, syntax/secret checks, and short test receipts.
+- **`Tier S` (`~8 GB` VRAM, `1` slot)**: Compact `4B`–`8B` models for single-file reads and diff reviews (`<= 80` lines / `<= 8 KB`), falling back cleanly to `0-GPU` on oversized tasks.
+- **`Tier M` (`12`–`24 GB` VRAM, `<= 2` slots)**: Daily `12B`–`26B` workhorse unlocking 2-slot parallel reads, full PR reviews, and `30`–`80` line local file drafting.
+- **`Tier L` (`24`–`32+ GB` VRAM, `<= 3` slots)**: Powerhouse `30B+` models with up to 3 parallel slots today (Wave-4 deep features on our roadmap).
 
-Want to override auto-detection on a custom setup? You can explicitly set `APPRENTICE_TIER` (`S`, `M`, or `L`), `APPRENTICE_CTX`, or `APPRENTICE_SLOTS` (`1`–`4`). For the exact code-tested cutoffs, see [TIER_CAPABILITY_MATRIX.md](../TIER_CAPABILITY_MATRIX.md).
+Need a manual override on a custom setup? Set `APPRENTICE_TIER` (`S`/`M`/`L`), `APPRENTICE_CTX`, or `APPRENTICE_SLOTS` (`1`–`4`). See exact cutoffs in [TIER_CAPABILITY_MATRIX.md](../TIER_CAPABILITY_MATRIX.md).
 
 ---
 
-## 4. Dial 3 — Project Preferences With `.apprentice.json`
+## 4. Dial 3 — Project Preferences (`.apprentice.json`)
 
-Drop an optional `.apprentice.json` file in your project root (or set matching environment variables) to customize how Apprentice behaves inside that specific repository:
+Drop an optional `.apprentice.json` in any project root (or set matching environment variables) to customize how Apprentice behaves inside that repo:
 
 ```json
 {
@@ -62,27 +58,25 @@ Drop an optional `.apprentice.json` file in your project root (or set matching e
 }
 ```
 
-| Setting (`.apprentice.json` / Env Var) | What It Controls in Plain English |
+| Key / Env Var | What It Controls |
 | :--- | :--- |
-| `gpu_gate` / `APPRENTICE_GPU_GATE` | Sets `auto`, `ask`, or `off` GPU behavior (any unrecognized value fails closed safely to `ask`). |
-| `model_allowlist` / `APPRENTICE_MODEL_ALLOWLIST` | Limits Apprentice to local models you trust—so a random experimental model you loaded in LM Studio won't accidentally be used for code reviews. |
-| `model_denylist` / `APPRENTICE_MODEL_DENYLIST` | Blocks specific local models (for example, forced-thinking models that waste tokens or stall). |
-| `forbidden_segments` / `APPRENTICE_FORBIDDEN_SEGMENTS` | Adds extra private folder or filename segments that Apprentice will strictly refuse to read, on top of its built-in `.env*`, private-key, and CAD firewalls. |
-| `APPRENTICE_API_URL` / `_BACKEND` / `_MODEL` | Pins a specific local loopback server (`lmstudio`, `ollama`, `llamacpp`, or `openai_compat`) or model ID. *(Loopback only—non-loopback URLs are rejected.)* |
-| `APPRENTICE_ALLOW_PATHS` | Explicitly permits read access to an extra local directory outside the active repo (for example, a shared local docs folder). |
-| `APPRENTICE_CACHE_DIR` | Changes where Apprentice stores its local calibration cache and session state (default: `~/.cache/apprentice`). |
+| `gpu_gate` / `APPRENTICE_GPU_GATE` | Sets `auto`, `ask`, or `off` (unrecognized values fail closed safely to `ask`). |
+| `model_allowlist` / `APPRENTICE_MODEL_ALLOWLIST` | Restricts Apprentice to local models you trust, ignoring random experimental models loaded in LM Studio. |
+| `model_denylist` / `APPRENTICE_MODEL_DENYLIST` | Blocks specific slow or forced-thinking models from being selected. |
+| `forbidden_segments` / `APPRENTICE_FORBIDDEN_SEGMENTS` | Blocks extra private paths on top of `.env*`, private-key, and CAD firewalls. |
+| `APPRENTICE_API_URL` / `_BACKEND` / `_MODEL` | Pins a specific local loopback server (`lmstudio`, `ollama`, `llamacpp`, `openai_compat`) or model ID. |
+| `APPRENTICE_ALLOW_PATHS` | Explicitly permits reading an extra local folder outside the active repo. |
+| `APPRENTICE_CACHE_DIR` | Changes where local calibration cache and session state live (default: `~/.cache/apprentice`). |
 
 ---
 
-## 5. Dial 4 — Plug In Your Own Private Validators (`validators.json`)
+## 5. Dial 4 — Private Custom Validators (`validators.json`)
 
-Every team and maker has favorite project-specific checks—a markdown link checker, a custom linter, a formatting script, or a domain validator. Apprentice lets your AI run those locally and return compact pass/fail summaries without uploading raw output to the cloud.
+Plug in your own linters, link checkers, or project checks so Apprentice runs them locally and returns compact pass/fail summaries without flooding cloud chat.
 
 > [!IMPORTANT]
 > **Security First: User-Owned Config Only (chmod permission `0600`)**
-> Custom validators are loaded **strictly** from your personal config file at `~/.config/apprentice/validators.json` (with owner-only chmod permission (`0600`))—**never** from a repository's `.apprentice.json`. That way, cloning an untrusted GitHub repository can never inject arbitrary shell commands into your AI workflow.
-
-Create `~/.config/apprentice/validators.json` (`chmod 600 ~/.config/apprentice/validators.json` on Linux/macOS):
+> Custom validators load **strictly** from your personal `~/.config/apprentice/validators.json` (owner-only chmod permission (`0600`))—**never** from a repository's `.apprentice.json`—so cloning an untrusted GitHub repo can never inject arbitrary shell commands.
 
 ```json
 {
@@ -95,33 +89,31 @@ Create `~/.config/apprentice/validators.json` (`chmod 600 ~/.config/apprentice/v
 }
 ```
 
-Once registered, your assistant can trigger it via `apprentice_review(focus="validators:doc_links")` and receive a clean, compact result.
+Trigger anytime via `apprentice_review(focus="validators:doc_links")`.
 
 ---
 
-## 6. Dial 5 — Instant Feature Rollback & Optional Lifecycle Hooks
+## 6. Dial 5 — Instant Wave Rollback & Server Lifecycle Hooks
 
-- **Instant Feature-Wave Rollback (`APPRENTICE_WAVE_OVERRIDE`)**: Apprentice rolls out capabilities in clean, sealed waves (`Wave 0` pure `0-GPU`, `Wave 1` 1-file GPU reads, `Wave 2` async jobs & 1-file critic, `Wave 3A` multi-slot reads & multi-file critic, `Wave 3B` active bounded drafting). If you ever want a simpler footprint for troubleshooting, set `APPRENTICE_WAVE_OVERRIDE=0`, `1`, `2`, or `3A` to step back cleanly without reinstalling.
-- **Opt-In Local Server Lifecycle Commands (`APPRENTICE_CMD_START` / `_LOAD` / `_UNLOAD` / `_STOP`)**: Power users can wire up allowlisted local commands so Apprentice can help load or unload a local model server on request—strictly guarded behind `user_confirmed=True`, exclusive lock safety, and running-job protection so an active job is never killed mid-flight.
+- **Feature-Wave Rollback (`APPRENTICE_WAVE_OVERRIDE`)**: Step back cleanly to `0` (pure `0-GPU`), `1` (1-file GPU reads), `2` (async + 1-file critic), or `3A` (multi-slot + multi-file critic) without reinstalling.
+- **Opt-In Lifecycle Commands (`APPRENTICE_CMD_START` / `_LOAD` / `_UNLOAD` / `_STOP`)**: Wire allowlisted commands so Apprentice can help load or unload your local model server on request—strictly guarded behind `user_confirmed=True` and running-job locks so active work is never killed mid-flight.
 
 ---
 
-## 7. Pairing Apprentice With Homunculus (100% Optional)
+## 7. Pairing With Homunculus (100% Optional)
 
-Apprentice runs **100% standalone**, it was built by the same Alchemical-3D team behind **[🧬 Homunculus](https://github.com/Alchemical-3D/Homunculus)** though, and the two snap together cleanly if you want the full workshop stack:
+Apprentice runs **100% standalone**, it pairs cleanly with **[🧬 Homunculus](https://github.com/Alchemical-3D/Homunculus)** though if you want both halves of the Alchemical-3D AI stack:
 
 | Tool | What It Owns |
 | :--- | :--- |
-| **[⚙️ Apprentice](../README.md)** | **Quota Protection & Local Muscle**: Shrinks huge files/diffs locally, runs instant `0-GPU` lookups and test distillation, performs second-opinion local bug reviews, and drafts bounded routine files locally. |
-| **[🧬 Homunculus](https://github.com/Alchemical-3D/Homunculus)** | **Project Memory & Engineering Rigor**: Tracks long-term project state and session handoffs, separates rough brainstorm notes in Quarantine, verifies technical claims/math against disk, and renders publication diagrams. |
-
-Use either one by itself, or run both together—neither tool locks you into the other.
+| **[⚙️ Apprentice](../README.md)** | **Quota & Local Muscle**: Shrinks huge files/diffs, distills tests, reviews PRs locally, and drafts routine starter files. |
+| **[🧬 Homunculus](https://github.com/Alchemical-3D/Homunculus)** | **Memory & Engineering Rigor**: Manages project memory, session handoffs, brainstorm Quarantine, claim checks, and diagrams. |
 
 ***
 
 > ☕ **Support Open-Source Development on Ko-fi**
 >
-> Apprentice is open-source and free for the community with zero cost to entry. If Apprentice's modularity helped fit your hardware and workflow and you want to support ongoing development, consider [leaving a tip on Ko-fi](https://ko-fi.com/alchemical3d)!
+> Apprentice is free and open-source with zero cost to entry. If its modularity helped fit your hardware and workflow, consider [leaving a tip on Ko-fi](https://ko-fi.com/alchemical3d)!
 >
 > [![Ko-Fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/alchemical3d)
 

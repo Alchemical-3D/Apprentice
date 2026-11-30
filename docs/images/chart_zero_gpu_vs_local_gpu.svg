@@ -26,17 +26,17 @@
 <rect x="28" y="24" width="1744" height="88" rx="14" fill="url(#bannerGrad)" stroke="#484856" stroke-width="1.2"/>
 <rect x="28" y="24" width="7" height="88" rx="3.5" fill="#FF3985"/>
 <text x="54" y="61" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="25" font-weight="800" fill="#FFFFFF" letter-spacing="0.4">NO GPU? NO PROBLEM — AND WHAT ADDING A LOCAL GPU UNLOCKS</text>
-<text x="54" y="90" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14.5" font-weight="500" fill="#B4B4C0">Apprentice works out of the box on any laptop with 0-GPU Mode, and scales smoothly when you plug in a local GPU</text>
+<text x="54" y="90" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14.5" font-weight="500" fill="#B4B4C0">Apprentice works out of the box on any workstation (or laptop on battery) with 0-GPU Mode, and scales onto local GPUs</text>
 <rect x="1518" y="48" width="232" height="40" rx="20" fill="#141417" stroke="#FF3985" stroke-width="1.8"/>
 <text x="1634" y="73" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13" font-weight="700" fill="#FFFFFF">STARTS AT 0 GB VRAM</text>
 <rect x="28" y="128" width="861.0" height="104" rx="12" fill="#282830" stroke="#4DA3FF" stroke-width="1.8"/>
 <rect x="28" y="128" width="8" height="104" rx="4" fill="#4DA3FF"/>
-<text x="52" y="158" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="17" font-weight="800" fill="#4DA3FF">0-GPU MODE — ALWAYS ON FROM TURN 1 (ANY LAPTOP)</text>
-<text x="52" y="184" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" fill="#F5F5F7">Pure Python CPU tools run in milliseconds with zero downloads, zero VRAM, and zero setup.</text>
+<text x="52" y="158" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="17" font-weight="800" fill="#4DA3FF">0-GPU MODE — ALWAYS ON FROM TURN 1 (ANY MACHINE)</text>
+<text x="52" y="184" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" fill="#F5F5F7">Pure Python CPU tools run in milliseconds — zero VRAM needed, ideal for CPU rigs or laptops on battery.</text>
 <text x="52" y="210" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13" font-weight="700" fill="#86C4A5">Live Paired Cloud Proof: -30.6% cloud quota &amp; 8.9 s faster with 0 GPU calls</text>
 <rect x="911.0" y="128" width="861.0" height="104" rx="12" fill="#282830" stroke="#FF3985" stroke-width="1.8"/>
 <rect x="911.0" y="128" width="8" height="104" rx="4" fill="#FF3985"/>
-<text x="935.0" y="158" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="17" font-weight="800" fill="#FF3985">+ OPTIONAL LOCAL GPU — AUTO-DETECTED UPGRADE</text>
+<text x="935.0" y="158" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="17" font-weight="800" fill="#FF3985">+ OPTIONAL LOCAL GPU — WORKSTATIONS &amp; PLUGGED-IN LAPTOPS</text>
 <text x="935.0" y="184" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" fill="#F5F5F7">Connect LM Studio, Ollama, or llama.cpp locally. Unlocks meaning-based reads, bug hunting &amp; drafting.</text>
 <text x="935.0" y="210" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13" font-weight="700" fill="#F2C258">Benchmark Proof: 100% bug recall (0% false alarms) • 100% fuzzy recall • 9/9 local drafts</text>
 <rect x="28.0" y="254.0" width="856.0" height="620.0" rx="14" fill="#282830" stroke="#484856" stroke-width="1.2"/>
@@ -128,8 +128,8 @@
 <rect x="28" y="898" width="1744" height="88" rx="12" fill="#141417" stroke="#FF3985" stroke-width="1.4"/>
 <rect x="28" y="898" width="6" height="88" rx="3" fill="#FF3985"/>
 <text x="48" y="924" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13" font-weight="800" fill="#FF3985" letter-spacing="0.6">MODULARITY TAKEAWAY</text>
-<text x="48" y="948" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" fill="#F5F5F7">1. Zero hardware barrier: Install Apprentice on any everyday laptop today — 0-GPU Mode pays for itself on Turn 1 without any local model setup.</text>
-<text x="48" y="970" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" fill="#F5F5F7">2. Seamless GPU upgrade path: Whenever you turn on LM Studio, Ollama, or llama.cpp, Apprentice auto-detects it — and falls back cleanly if you close it to game.</text>
+<text x="48" y="948" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" fill="#F5F5F7">1. Zero hardware barrier: Install Apprentice on any workstation today — 0-GPU Mode pays for itself on Turn 1 (and keeps laptops light on battery).</text>
+<text x="48" y="970" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" fill="#F5F5F7">2. Smooth GPU scaling: Engage LM Studio, Ollama, or llama.cpp on desktop GPUs or plugged-in laptops — and pause back to 0-GPU anytime.</text>
 <text x="32" y="1008" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11" fill="#8E8E9E">Source: Sealed 26-vector suite 0-GPU vs Tier-M anchors &amp; paired live cloud E2E runs (see docs/Benchmarks_and_Savings_Explained.md)</text>
 <text x="1768" y="1008" text-anchor="end" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11" fill="#8E8E9E">Alchemical-3D • github.com/Alchemical-3D/Apprentice</text>
 </svg>

@@ -38,7 +38,7 @@
     <rect x="0" y="0" width="1680" height="865" fill="#1E1E24"/>
     <rect x="24" y="18" width="1632" height="84" rx="10" fill="url(#banner-grad)" stroke="#FF3985" stroke-width="1.5" filter="url(#card-shadow)"/>
     <text x="48" y="54" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="23" font-weight="bold" fill="#FFFFFF">HOW APPRENTICE WORKS — YOUR MODULAR LOCAL AI HELPER</text>
-    <text x="48" y="82" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14" fill="#FF3985">Runs Instantly With Zero GPU on Any Laptop • Scales Automatically When You Add a Local GPU</text>
+    <text x="48" y="82" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14" fill="#FF3985">Runs Instantly With Zero GPU on Any Workstation • Scales Automatically When You Add a Local GPU</text>
     <rect x="1418" y="38" width="214" height="36" rx="18" fill="#141417" stroke="#FF3985" stroke-width="1.5"/>
     <text x="1525.0" y="61" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13" font-weight="bold" fill="#FFFFFF">MODULAR ARCHITECTURE</text>
     <rect x="32" y="124" width="1616" height="177" rx="10" fill="#24242C" stroke="#FF3985" stroke-width="1.6"/>
@@ -83,7 +83,7 @@
     <text x="487.2" y="420.0" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10.5" font-weight="bold" fill="#FFFFFF">3–250 MS CPU</text>
     <text x="62.0" y="455.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Exact file extracts, code outlines &amp; log cleanup</text>
     <text x="62.0" y="476.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Fast syntax checks, secret scans &amp; short test receipts</text>
-    <text x="62.0" y="497.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Runs from Turn 1 on any laptop — zero GPU required</text>
+    <text x="62.0" y="497.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Runs from Turn 1 on any machine — zero GPU required</text>
     <rect x="565.4" y="399.0" width="549.2" height="141.0" rx="8" fill="#282830" stroke="#FF3985" stroke-width="1.8" filter="url(#card-shadow)"/>
     <rect x="565.4" y="399.0" width="549.2" height="34" rx="8" fill="#FF3985"/>
     <rect x="565.4" y="425.0" width="549.2" height="8" fill="#FF3985"/>
@@ -105,12 +105,12 @@
     <rect x="48.0" y="650.0" width="374.6" height="123.0" rx="8" fill="#363642" stroke="#808080" stroke-width="1.8" filter="url(#card-shadow)"/>
     <rect x="48.0" y="650.0" width="374.6" height="34" rx="8" fill="#808080"/>
     <rect x="48.0" y="676.0" width="374.6" height="8" fill="#808080"/>
-    <text x="62.0" y="672.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14" font-weight="bold" fill="#FFFFFF">No GPU / Laptop (0-GPU)</text>
+    <text x="62.0" y="672.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14" font-weight="bold" fill="#FFFFFF">CPU-Only / Battery (0-GPU)</text>
     <rect x="329.8" y="657.0" width="82.8" height="20" rx="10" fill="#141417" stroke="#808080" stroke-width="1"/>
     <text x="371.2" y="671.0" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10.5" font-weight="bold" fill="#FFFFFF">0 GB VRAM</text>
     <text x="62.0" y="706.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Pure Python CPU tools</text>
     <text x="62.0" y="727.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• 96–99% smaller exact reads</text>
-    <text x="62.0" y="748.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Zero wait, zero GPU setup</text>
+    <text x="62.0" y="748.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Ideal on battery or no-GPU rigs</text>
     <rect x="438.6" y="650.0" width="374.6" height="123.0" rx="8" fill="#282830" stroke="#C90448" stroke-width="1.8" filter="url(#card-shadow)"/>
     <rect x="438.6" y="650.0" width="374.6" height="34" rx="8" fill="#C90448"/>
     <rect x="438.6" y="676.0" width="374.6" height="8" fill="#C90448"/>
