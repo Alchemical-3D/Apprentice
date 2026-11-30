@@ -1,0 +1,161 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1800 1100" width="1800" height="1100">
+<defs>
+  <linearGradient id="bannerGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+    <stop offset="0%" stop-color="#141417"/>
+    <stop offset="62%" stop-color="#282830"/>
+    <stop offset="100%" stop-color="#C90448"/>
+  </linearGradient>
+  <linearGradient id="pinkGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+    <stop offset="0%" stop-color="#FF3985"/>
+    <stop offset="100%" stop-color="#C90448"/>
+  </linearGradient>
+  <linearGradient id="sageGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+    <stop offset="0%" stop-color="#86C4A5"/>
+    <stop offset="100%" stop-color="#68A888"/>
+  </linearGradient>
+  <linearGradient id="blueGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+    <stop offset="0%" stop-color="#6EB6FF"/>
+    <stop offset="100%" stop-color="#3B82F6"/>
+  </linearGradient>
+  <linearGradient id="goldGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+    <stop offset="0%" stop-color="#F2C258"/>
+    <stop offset="100%" stop-color="#D97736"/>
+  </linearGradient>
+</defs>
+<rect x="1" y="1" width="1798" height="1098" rx="18" fill="#1E1E24" stroke="#595959" stroke-width="2"/>
+<rect x="28" y="24" width="1744" height="88" rx="14" fill="url(#bannerGrad)" stroke="#484856" stroke-width="1.2"/>
+<rect x="28" y="24" width="7" height="88" rx="3.5" fill="#FF3985"/>
+<text x="54" y="61" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="25" font-weight="800" fill="#FFFFFF" letter-spacing="0.4">PROVEN IN REAL SESSIONS, LIVE CLOUD TESTS &amp; ENDURANCE SOAKS</text>
+<text x="54" y="90" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14.5" font-weight="500" fill="#B4B4C0">End-to-end cloud quota savings, real 141-turn workload split, 33-minute soak stability &amp; cross-vendor GPU proof</text>
+<rect x="1518" y="48" width="232" height="40" rx="20" fill="#141417" stroke="#FF3985" stroke-width="1.8"/>
+<text x="1634" y="73" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13" font-weight="700" fill="#FFFFFF">189/189 TESTS • SEALED</text>
+<rect x="28.0" y="128" width="422.5" height="92" rx="12" fill="#282830" stroke="#484856" stroke-width="1.2"/>
+<rect x="28.0" y="128" width="6" height="92" rx="3" fill="#FF3985"/>
+<text x="48.0" y="153" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" font-weight="700" fill="#B4B4C0" letter-spacing="0.6">REAL 141-TURN SESSION</text>
+<text x="48.0" y="184" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="22" font-weight="800" fill="#FF3985">+7.72M Tokens</text>
+<text x="48.0" y="206" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#B4B4C0">94.8% instant 0-GPU • 5.2% local GPU</text>
+<rect x="468.5" y="128" width="422.5" height="92" rx="12" fill="#282830" stroke="#484856" stroke-width="1.2"/>
+<rect x="468.5" y="128" width="6" height="92" rx="3" fill="#86C4A5"/>
+<text x="488.5" y="153" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" font-weight="700" fill="#B4B4C0" letter-spacing="0.6">33.3-MIN ENDURANCE SOAK</text>
+<text x="488.5" y="184" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="22" font-weight="800" fill="#86C4A5">+2.92M Tokens</text>
+<text x="488.5" y="206" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#B4B4C0">270 events • 99.3% verified • 0 leaks</text>
+<rect x="909.0" y="128" width="422.5" height="92" rx="12" fill="#282830" stroke="#484856" stroke-width="1.2"/>
+<rect x="909.0" y="128" width="6" height="92" rx="3" fill="#F2C258"/>
+<text x="929.0" y="153" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" font-weight="700" fill="#B4B4C0" letter-spacing="0.6">LIVE CLOUD E2E QUOTA</text>
+<text x="929.0" y="184" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="22" font-weight="800" fill="#F2C258">-30.6% to -31.4%</text>
+<text x="929.0" y="206" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#B4B4C0">Measured weighted cloud token reduction</text>
+<rect x="1349.5" y="128" width="422.5" height="92" rx="12" fill="#282830" stroke="#484856" stroke-width="1.2"/>
+<rect x="1349.5" y="128" width="6" height="92" rx="3" fill="#4DA3FF"/>
+<text x="1369.5" y="153" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" font-weight="700" fill="#B4B4C0" letter-spacing="0.6">BUG REVIEW ACCURACY</text>
+<text x="1369.5" y="184" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="22" font-weight="800" fill="#4DA3FF">100% Recall · 0 FP</text>
+<text x="1369.5" y="206" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#B4B4C0">Catches every bug + blocks prompt injections</text>
+<rect x="28.0" y="240.0" width="860.0" height="342.0" rx="14" fill="#282830" stroke="#484856" stroke-width="1.2"/>
+<circle cx="52.0" cy="267.0" r="6" fill="#F2C258"/>
+<text x="68.0" y="272.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="16.5" font-weight="700" fill="#FFFFFF">A. End-to-End Live Cloud Quota Usage (Stock = 100%)</text>
+<text x="68.0" y="292.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#B4B4C0">Real paired cloud tasks measuring weighted token cost (WTok5x, lower = more remaining quota)</text>
+<rect x="46.0" y="306.0" width="824.0" height="258.0" rx="10" fill="#141417" stroke="#2A2A34" stroke-width="1"/>
+<text x="66" y="338" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#FFFFFF">Stock Cloud AI Baseline (No Apprentice)</text>
+<rect x="66" y="347" width="445.0" height="22" rx="5" fill="#23232E"/>
+<rect x="66" y="347" width="445.0" height="22" rx="5" fill="#808080"/>
+<text x="76" y="362" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11.5" font-weight="800" fill="#FFFFFF">100.0% of stock cost</text>
+<text x="525.0" y="362" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" font-weight="700" fill="#808080">100.0% baseline</text>
+<text x="66" y="396" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#FFFFFF">Fast Everyday Cloud + 0-GPU (Matched H1–H3)</text>
+<rect x="66" y="405" width="445.0" height="22" rx="5" fill="#23232E"/>
+<rect x="66" y="405" width="308.8" height="22" rx="5" fill="#4DA3FF"/>
+<text x="76" y="420" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11.5" font-weight="800" fill="#141417">69.4% of stock cost</text>
+<text x="525.0" y="420" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" font-weight="700" fill="#4DA3FF">-30.6% quota · 8.9 s faster</text>
+<text x="66" y="454" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#FFFFFF">Fast Everyday Cloud + 0-GPU (All 4 Tasks)</text>
+<rect x="66" y="463" width="445.0" height="22" rx="5" fill="#23232E"/>
+<rect x="66" y="463" width="346.7" height="22" rx="5" fill="#86C4A5"/>
+<text x="76" y="478" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11.5" font-weight="800" fill="#141417">77.9% of stock cost</text>
+<text x="525.0" y="478" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" font-weight="700" fill="#86C4A5">-22.1% quota · 4/4 pass</text>
+<text x="66" y="512" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#FFFFFF">Deep Frontier Cloud + Local GPU (Task N1)</text>
+<rect x="66" y="521" width="445.0" height="22" rx="5" fill="#23232E"/>
+<rect x="66" y="521" width="305.3" height="22" rx="5" fill="#FF3985"/>
+<text x="76" y="536" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11.5" font-weight="800" fill="#141417">68.6% of stock cost</text>
+<text x="525.0" y="536" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" font-weight="700" fill="#FF3985">-31.4% quota saved</text>
+<rect x="912.0" y="240.0" width="860.0" height="342.0" rx="14" fill="#282830" stroke="#484856" stroke-width="1.2"/>
+<circle cx="936.0" cy="267.0" r="6" fill="#FF3985"/>
+<text x="952.0" y="272.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="16.5" font-weight="700" fill="#FFFFFF">B. Real 141-Turn Session: Instant CPU Does the Heavy Lifting</text>
+<text x="952.0" y="292.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#B4B4C0">268 live Apprentice calls saved +7,718,120 net tokens without slowing down everyday chat</text>
+<rect x="930.0" y="306.0" width="824.0" height="258.0" rx="10" fill="#141417" stroke="#2A2A34" stroke-width="1"/>
+<text x="950.0" y="334" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#F5F5F7">Share of Live Tool Calls (268 Total Events)</text>
+<rect x="950.0" y="344" width="743.2" height="40" rx="8" fill="url(#blueGrad)"/>
+<rect x="1696.2" y="344" width="37.8" height="40" rx="8" fill="url(#pinkGrad)"/>
+<text x="968.0" y="370" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="14" font-weight="800" fill="#141417">94.8% Instant 0-GPU CPU (254 calls • 18.95 s total)</text>
+<text x="1734.0" y="334" text-anchor="end" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13" font-weight="800" fill="#FF3985">5.2% Local GPU (14 calls)</text>
+<rect x="950.0" y="408" width="253.3" height="106" rx="10" fill="#282830" stroke="#4DA3FF" stroke-width="1.2"/>
+<text x="964.0" y="434" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#B4B4C0">Exact Slices &amp; Extracts</text>
+<text x="964.0" y="462" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="16" font-weight="800" fill="#4DA3FF">246 calls (91.8%)</text>
+<text x="964.0" y="486" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="11.5" fill="#B4B4C0">Instant disk lookup with</text>
+<text x="964.0" y="503" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="11.5" fill="#B4B4C0">zero GPU spin-up</text>
+<rect x="1215.3" y="408" width="253.3" height="106" rx="10" fill="#282830" stroke="#86C4A5" stroke-width="1.2"/>
+<text x="1229.3" y="434" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#B4B4C0">Outlines, Logs &amp; Tests</text>
+<text x="1229.3" y="462" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="16" font-weight="800" fill="#86C4A5">8 calls (3.0%)</text>
+<text x="1229.3" y="486" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="11.5" fill="#B4B4C0">Short maps &amp; distilled</text>
+<text x="1229.3" y="503" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="11.5" fill="#B4B4C0">pass receipts</text>
+<rect x="1480.7" y="408" width="253.3" height="106" rx="10" fill="#282830" stroke="#FF3985" stroke-width="1.2"/>
+<text x="1494.7" y="434" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#B4B4C0">Deep GPU Reads &amp; Reviews</text>
+<text x="1494.7" y="462" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="16" font-weight="800" fill="#FF3985">14 calls (5.2%)</text>
+<text x="1494.7" y="486" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="11.5" fill="#B4B4C0">Reserved for hard multi-file</text>
+<text x="1494.7" y="503" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="11.5" fill="#B4B4C0">reviews &amp; meaning</text>
+<rect x="28.0" y="602.0" width="860.0" height="342.0" rx="14" fill="#282830" stroke="#484856" stroke-width="1.2"/>
+<circle cx="52.0" cy="629.0" r="6" fill="#86C4A5"/>
+<text x="68.0" y="634.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="16.5" font-weight="700" fill="#FFFFFF">C. 33.3-Minute Clean-Room Endurance Soak (Stability Proof)</text>
+<text x="68.0" y="654.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#B4B4C0">10 continuous mixed-workload rounds on Arc Pro B60 — zero slot leaks, zero truncations, zero latches</text>
+<rect x="46.0" y="668.0" width="824.0" height="258.0" rx="10" fill="#141417" stroke="#2A2A34" stroke-width="1"/>
+<text x="66" y="700" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#FFFFFF">Verified Line-Anchored Grounding</text>
+<rect x="66" y="709" width="470.0" height="22" rx="5" fill="#23232E"/>
+<rect x="66" y="709" width="466.7" height="22" rx="5" fill="#86C4A5"/>
+<text x="550.0" y="725" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12.5" font-weight="800" fill="#86C4A5">99.3% VRF</text>
+<text x="66" y="758" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#FFFFFF">Truncation-Free Completions</text>
+<rect x="66" y="767" width="470.0" height="22" rx="5" fill="#23232E"/>
+<rect x="66" y="767" width="470.0" height="22" rx="5" fill="#4DA3FF"/>
+<text x="550.0" y="783" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12.5" font-weight="800" fill="#4DA3FF">100.0% (0 cutoffs)</text>
+<text x="66" y="816" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#FFFFFF">Zero Slot Leaks / Zero Memory Latches</text>
+<rect x="66" y="825" width="470.0" height="22" rx="5" fill="#23232E"/>
+<rect x="66" y="825" width="470.0" height="22" rx="5" fill="#FF3985"/>
+<text x="550.0" y="841" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12.5" font-weight="800" fill="#FF3985">0 leaks across 270 events</text>
+<rect x="66" y="876" width="784.0" height="42" rx="8" fill="#192B22" stroke="#68A888" stroke-width="1.2"/>
+<text x="84" y="902" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13" font-weight="700" fill="#86C4A5">Total Saved in 33.3-Min Soak: +2,920,000 net tokens  •  270 events  •  10 rounds clean</text>
+<rect x="912.0" y="602.0" width="860.0" height="342.0" rx="14" fill="#282830" stroke="#484856" stroke-width="1.2"/>
+<circle cx="936.0" cy="629.0" r="6" fill="#4DA3FF"/>
+<text x="952.0" y="634.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="16.5" font-weight="700" fill="#FFFFFF">D. Works Across GPU Vendors (No Proprietary Lock-In)</text>
+<text x="952.0" y="654.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#B4B4C0">Same sealed 26-vector suite (Gemma 4 26B-A4B, 49K context, 2 slots, f16 KV cache)</text>
+<rect x="930.0" y="668.0" width="824.0" height="258.0" rx="10" fill="#141417" stroke="#2A2A34" stroke-width="1"/>
+<rect x="946.0" y="688" width="387.0" height="230" rx="10" fill="#282830" stroke="#86C4A5" stroke-width="1.4"/>
+<text x="962.0" y="716" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="15" font-weight="800" fill="#86C4A5">AMD Radeon RX 9070 XT</text>
+<text x="962.0" y="736" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11.5" fill="#B4B4C0">16 GiB VRAM • UD-IQ3_S (f16 KV)</text>
+<line x1="960.0" y1="748" x2="1319.0" y2="748" stroke="#484856" stroke-width="1"/>
+<text x="962.0" y="772" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" fill="#B4B4C0">VRAM Footprint</text>
+<text x="1317.0" y="772" text-anchor="end" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" font-weight="700" fill="#FFFFFF">12.93–13.67 GiB</text>
+<text x="962.0" y="801" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" fill="#B4B4C0">Full 26-Vector Suite</text>
+<text x="1317.0" y="801" text-anchor="end" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" font-weight="700" fill="#FFFFFF">362.7 s (84.6 tok/s)</text>
+<text x="962.0" y="830" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" fill="#B4B4C0">Review Bug Recall</text>
+<text x="1317.0" y="830" text-anchor="end" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" font-weight="700" fill="#FFFFFF">100% (0% false alarms)</text>
+<text x="962.0" y="859" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" fill="#B4B4C0">1st-Pass Local Drafts</text>
+<text x="1317.0" y="859" text-anchor="end" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" font-weight="700" fill="#FFFFFF">100% (9 / 9 passed)</text>
+<text x="962.0" y="888" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" fill="#B4B4C0">2-Slot Parallel Speed</text>
+<text x="1317.0" y="888" text-anchor="end" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" font-weight="700" fill="#FFFFFF">2.76× mean speedup</text>
+<rect x="1351.0" y="688" width="387.0" height="230" rx="10" fill="#282830" stroke="#FF3985" stroke-width="1.4"/>
+<text x="1367.0" y="716" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="15" font-weight="800" fill="#FF3985">Intel Arc Pro B60</text>
+<text x="1367.0" y="736" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11.5" fill="#B4B4C0">24 GiB VRAM • UD-Q4_K_XL (f16 KV)</text>
+<line x1="1365.0" y1="748" x2="1724.0" y2="748" stroke="#484856" stroke-width="1"/>
+<text x="1367.0" y="772" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" fill="#B4B4C0">VRAM Footprint</text>
+<text x="1722.0" y="772" text-anchor="end" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" font-weight="700" fill="#FFFFFF">15.68 GiB (5.78 free)</text>
+<text x="1367.0" y="801" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" fill="#B4B4C0">Full 26-Vector Suite</text>
+<text x="1722.0" y="801" text-anchor="end" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" font-weight="700" fill="#FFFFFF">628.0 s (56.5 tok/s)</text>
+<text x="1367.0" y="830" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" fill="#B4B4C0">Review Bug Recall</text>
+<text x="1722.0" y="830" text-anchor="end" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" font-weight="700" fill="#FFFFFF">100% (0% false alarms)</text>
+<text x="1367.0" y="859" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" fill="#B4B4C0">1st-Pass Local Drafts</text>
+<text x="1722.0" y="859" text-anchor="end" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" font-weight="700" fill="#FFFFFF">100% (9 / 9 passed)</text>
+<text x="1367.0" y="888" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" fill="#B4B4C0">2-Slot Parallel Speed</text>
+<text x="1722.0" y="888" text-anchor="end" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" font-weight="700" fill="#FFFFFF">3.04× mean speedup</text>
+<rect x="28" y="976" width="1744" height="88" rx="12" fill="#141417" stroke="#FF3985" stroke-width="1.4"/>
+<rect x="28" y="976" width="6" height="88" rx="3" fill="#FF3985"/>
+<text x="48" y="1002" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13" font-weight="800" fill="#FF3985" letter-spacing="0.6">PLAIN-ENGLISH TAKEAWAY</text>
+<text x="48" y="1026" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" fill="#F5F5F7">1. Measured on real workflows, not cherry-picked toy prompts: Live cloud tests confirm ~22%–31% total session quota savings alongside faster turn times.</text>
+<text x="48" y="1048" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" fill="#F5F5F7">2. Hardware-agnostic by design: Auto-calibrates on AMD ROCm, Intel Arc Vulkan, NVIDIA CUDA, Apple Silicon, or pure CPU with zero vendor lock-in.</text>
+<text x="32" y="1086" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11" fill="#8E8E9E">Source: Sealed 26-vector suite, 33.3-min B60 soak, 141-turn session telemetry &amp; paired cloud E2E runs (see benchmarks/README.md)</text>
+<text x="1768" y="1086" text-anchor="end" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11" fill="#8E8E9E">Alchemical-3D • github.com/Alchemical-3D/Apprentice</text>
+</svg>
