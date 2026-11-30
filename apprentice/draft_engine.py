@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import math
+import shutil
 import time
 import uuid
 from pathlib import Path
@@ -83,7 +84,7 @@ def _promote_brand_new_target(repo_root: Path | None, target_file: str, code_tex
     if _has_unsafe_symlink_component(dst_raw):
         return None, "unsafe_target_path"
     dst = dst_raw.resolve(strict=False)
-    if not is_path_within(dst, repo_root) or ".git" in dst.parts:
+    if not is_path_within(dst, repo_root) or any(p.lower() == ".git" for p in dst.parts):
         return None, "unsafe_target_path"
     if inspect_path_security(dst, forbidden_segments=load_forbidden_segments(repo_root)):
         return None, "safety_blocked"
@@ -139,7 +140,7 @@ def validate_draft_inputs(
 
     raw_t = Path(t_clean)
     safe_name = raw_t.name
-    if not safe_name or safe_name in {".", ".."} or ".." in raw_t.parts or ".git" in raw_t.parts:
+    if not safe_name or safe_name in {".", ".."} or ".." in raw_t.parts or any(p.lower() == ".git" for p in raw_t.parts):
         raise SafetyFirewallError(f"[STAGING_UNSAFE] Invalid target_file: {target_file!r}")
     forbid = load_forbidden_segments(repo_root)
     if sec_t := inspect_path_security(t_clean, forbidden_segments=forbid):
@@ -220,6 +221,15 @@ def execute_bounded_draft(
     user_msg = f"TARGET FILE: {safe_name}\nTASK: {prompt}\n" + (f"\nREFERENCE CONTEXT:\n{ctx_text}\n" if ctx_text else "")
     stage_dir = stage_root / f"d_{uuid.uuid4().hex[:8]}"
     stage_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        old_dirs = sorted(
+            (d for d in stage_root.iterdir() if d.is_dir() and not d.is_symlink() and d.name.startswith("d_") and d != stage_dir),
+            key=lambda p: p.stat().st_mtime,
+        )
+        for stale_d in old_dirs[:-31]:
+            shutil.rmtree(stale_d, ignore_errors=True)
+    except OSError:
+        pass
     out_path = stage_dir / safe_name
 
     est_s = (in_tok / max(50.0, prof.pp_tok_s)) + (draft_max_out / max(5.0, prof.tg_tok_s)) * 1.25 + 10.0

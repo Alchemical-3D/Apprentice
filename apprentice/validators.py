@@ -24,7 +24,11 @@ def _clean_env(repo_root: Path) -> dict[str, str]:
         "TMPDIR": os.environ.get("TMPDIR", tmp), "PYTHONDONTWRITEBYTECODE": "1",
         "PYTHONPATH": str(repo_root), "APPRENTICE_REPO_ROOT": str(repo_root),
     }
-    for k in ("LANG", "LC_ALL", "SYSTEMROOT", "COMSPEC", "APPRENTICE_CACHE_DIR"):
+    for k in (
+        "LANG", "LC_ALL", "SYSTEMROOT", "COMSPEC", "PATHEXT", "WINDIR",
+        "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "TEMP", "TMP", "LOCALAPPDATA", "APPDATA",
+        "APPRENTICE_CACHE_DIR",
+    ):
         if os.environ.get(k):
             env[k] = os.environ[k]
     return env
@@ -223,7 +227,11 @@ def _parse_test_focus(repo_root: Path, focus: str) -> tuple[str, list[str] | Non
             if tok.startswith("-") or any(c in tok for c in (";", "|", "&", "`", "$")):
                 return runner, None, f"[TEST_REJECTED] Unsafe flag value: {tok!r}"
             safe_args.append(tok); expect_val = False; continue
-        if tok in _SAFE_TEST_FLAGS or any(tok.startswith(f + "=") for f in _SAFE_TEST_VAL_FLAGS):
+        if tok in _SAFE_TEST_FLAGS:
+            safe_args.append(tok); continue
+        if any(tok.startswith(f + "=") for f in _SAFE_TEST_VAL_FLAGS):
+            if any(c in tok.split("=", 1)[1] for c in (";", "|", "&", "`", "$")):
+                return runner, None, f"[TEST_REJECTED] Unsafe flag value: {tok!r}"
             safe_args.append(tok); continue
         if tok in _SAFE_TEST_VAL_FLAGS:
             safe_args.append(tok); expect_val = True; continue

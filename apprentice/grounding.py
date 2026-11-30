@@ -10,7 +10,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
-from .safety import detect_text_encoding, env_int, is_path_within, safe_subprocess_cwd, strip_dot_slash
+from .safety import detect_text_encoding, env_int, inspect_path_security, is_path_within, safe_subprocess_cwd, strip_dot_slash
 
 FENCED_BLOCK_RE = re.compile(r"```(?:[a-zA-Z0-9_+-]*)\r?\n(.*?)```", re.DOTALL)
 _JSON_ESCAPE_FIX_RE = re.compile(r'\\(["\\/bfnrt]|u[0-9a-fA-F]{4}|.)')
@@ -29,7 +29,7 @@ SECRET_PATTERN_RE = re.compile(
     r")"
 )
 ALLOWED_SMOKE_MODULES = frozenset({"unittest", "pytest"})
-ALLOWED_PYTHON_BINS = frozenset({"python", "python3", Path(sys.executable).name.lower()})
+ALLOWED_PYTHON_BINS = frozenset({"python", "python3", "python.exe", "python3.exe", Path(sys.executable).name.lower()})
 
 
 _UNTRUSTED_DIRECTIVE_RE = re.compile(
@@ -1022,8 +1022,12 @@ def _build_allowlisted_smoke_cmd(staged_path: Path, smoke_cmd: list[str] | str) 
 def _scrubbed_smoke_env(stage_dir: Path, repo_root: Path | None) -> dict[str, str]:
     """Build a secret-free minimal environment for executing Python checks/smoke commands."""
     sd = str(stage_dir)
-    env: dict[str, str] = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": sd, "TMPDIR": sd, "TEMP": sd, "TMP": sd, "PYTHONDONTWRITEBYTECODE": "1"}
-    for k in ("LANG", "LC_ALL", "SYSTEMROOT", "COMSPEC"):
+    env: dict[str, str] = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": sd, "USERPROFILE": sd, "TMPDIR": sd, "TEMP": sd, "TMP": sd,
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    for k in ("LANG", "LC_ALL", "SYSTEMROOT", "COMSPEC", "PATHEXT", "WINDIR"):
         if os.environ.get(k):
             env[k] = os.environ[k]
     if repo_root is not None and repo_root.is_dir():
@@ -1049,13 +1053,13 @@ def _smoke_rlimits(timeout_s: float) -> Any:
 
 
 def _populate_smoke_mirror(repo_root: Path, mroot: Path, target_rel: str, staged_path: Path) -> Path | None:
-    """Build an ephemeral symlinked repo mirror placing staged_path at its real relative depth."""
+    """Build an ephemeral symlinked repo mirror placing staged_path at its real relative depth (never exposes .git/secrets)."""
     raw = Path(target_rel)
     try:
         rel = raw.resolve(strict=False).relative_to(repo_root.resolve(strict=False)) if raw.is_absolute() else raw
     except ValueError:
         return None
-    if rel.is_absolute() or not rel.parts or ".." in rel.parts or ".git" in rel.parts or rel.name != staged_path.name:
+    if rel.is_absolute() or not rel.parts or ".." in rel.parts or any(p.lower() == ".git" for p in rel.parts) or rel.name != staged_path.name:
         return None
     try:
         cur_src, cur_dst = repo_root.resolve(strict=False), mroot
@@ -1064,8 +1068,9 @@ def _populate_smoke_mirror(repo_root: Path, mroot: Path, target_rel: str, staged
                 for idx, ent in enumerate(cur_src.iterdir()):
                     if idx >= 512:
                         break
-                    if ent.name != part:
-                        os.symlink(ent, cur_dst / ent.name)
+                    if ent.name == part or ent.name.lower() == ".git" or inspect_path_security(ent) is not None:
+                        continue
+                    os.symlink(ent, cur_dst / ent.name, target_is_directory=ent.is_dir())
             if i < len(rel.parts) - 1:
                 cur_src, cur_dst = cur_src / part, cur_dst / part
                 cur_dst.mkdir(parents=True, exist_ok=True)

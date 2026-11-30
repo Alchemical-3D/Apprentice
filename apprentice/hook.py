@@ -39,7 +39,7 @@ WRITE_TOOLS = frozenset({"write_file", "Write"})
 EDIT_TOOLS = frozenset({"edit_file", "Edit", "write_file", "Write"})
 APPRENTICE_TOOLS = frozenset({"apprentice_read", "apprentice_draft", "apprentice_review"})
 RAW_LOOPBACK_INFERENCE_RE = re.compile(
-    r"\b(?:curl|wget|http|xh)\s+[^\n]*(?:127\.0\.0\.1|localhost|\[::1\]):(?:(?:1234|11434)\b|8080/(?:v1/|api/|completion\b|props\b|slots\b|tokenize\b|embedding\b|infill\b))",
+    r"\b(?:curl|wget|http|xh|invoke-webrequest|invoke-restmethod|iwr|irm)\s+[^\n]*(?:127\.0\.0\.1|localhost|\[::1\]):(?:(?:1234|11434)\b|8080/(?:v1/|api/|completion\b|props\b|slots\b|tokenize\b|embedding\b|infill\b))",
     re.IGNORECASE,
 )
 _MCP_JSON_HDR_RE = re.compile(r'^\{\s*"(?:session_id"\s*:\s*"(SES-[A-Za-z0-9_-]{4,32})"|status"\s*:)')
@@ -49,7 +49,7 @@ READ_EXEMPT_SEGS = ("/.cache/apprentice/", "/apprentice_staging/")
 STEP_OUTPUT_SIEVE_BYTES = 12_288
 MEDIA_EXEMPT_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".ico", ".pdf", ".mp3", ".wav", ".mp4", ".mov", ".zip", ".tar", ".gz"})
 MEMORY_BULK_INDEX_BYTES = 16_384
-MEMORY_BULK_SEGS = ("/memory/Directory/", "/memory/Tasks/", "/memory/Templates/", "/memory/Standards_and_Specs/")
+MEMORY_BULK_SEGS = ("/memory/directory/", "/memory/tasks/", "/memory/templates/", "/memory/standards_and_specs/")
 CODE_EXEMPT_SEGS = ("/scratch/", "/memory/", "/.cache/", "/.system_generated/", "/.gemini/", "/.claude/", "/.cursor/", "/.agents/", "/brain/", "/artifacts/")
 CODE_REPO_EXTENSIONS = frozenset({".py", ".js", ".ts", ".tsx", ".jsx", ".mjs", ".cjs", ".go", ".rs", ".c", ".cc", ".cpp", ".h", ".hpp", ".java", ".sh", ".ps1", ".json", ".yaml", ".yml", ".toml", ".sql"})
 _DEFAULT_MID_DEEP_TOKENS = ("neon", "carbon", "argon", "opus", "fable")
@@ -151,15 +151,15 @@ def _int_arg(val: Any) -> int | None:
 
 
 def _is_code_repo_path(fp: str) -> bool:
-    norm = fp.replace("\\", "/")
-    return bool(norm) and not any(k in norm for k in CODE_EXEMPT_SEGS) and (Path(norm).suffix.lower() in CODE_REPO_EXTENSIONS)
+    norm = fp.replace("\\", "/").lower()
+    return bool(norm) and not any(k in norm for k in CODE_EXEMPT_SEGS) and (Path(norm).suffix in CODE_REPO_EXTENSIONS)
 
 
 def _is_exempt_read(fp: str, *, file_size: int | None = None) -> bool:
-    norm = fp.replace("\\", "/")
-    if Path(norm).suffix.lower() in MEDIA_EXEMPT_EXTS:
+    norm = fp.replace("\\", "/").lower()
+    if Path(norm).suffix in MEDIA_EXEMPT_EXTS:
         return True
-    if any(s in norm for s in READ_EXEMPT_SEGS) or norm.endswith(("/SKILL.md", "/AGENTS.md", "/CLAUDE.md")):
+    if any(s in norm for s in READ_EXEMPT_SEGS) or norm.endswith(("/skill.md", "/agents.md", "/claude.md")):
         return True
     if "/.system_generated/" in norm:
         if "/.system_generated/steps/" in norm and norm.endswith((".txt", ".log")):
@@ -173,7 +173,7 @@ def _is_exempt_read(fp: str, *, file_size: int | None = None) -> bool:
         return True
     if norm.endswith((".md", ".mdc")) and any(k in norm for k in ("/rules/", "/.gemini/", "/.claude/", "/.cursor/")):
         return True
-    if "/memory/" in norm and norm.endswith(".md") and "/Archive/" not in norm and "/Version_Logs/" not in norm:
+    if "/memory/" in norm and norm.endswith(".md") and "/archive/" not in norm and "/version_logs/" not in norm:
         if any(seg in norm for seg in MEMORY_BULK_SEGS):
             sz = file_size
             if sz is None:

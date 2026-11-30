@@ -318,9 +318,9 @@ def _has_unsafe_symlink_component(path: Path) -> bool:
         cur = (base_cwd / path) if base_cwd is not None else path
     os_roots = {Path("/"), Path("/var"), Path("/tmp"), Path("/etc")}
     for cand in (cur, *cur.parents):
-        if cand in os_roots:
+        if cand in os_roots or cand.parent == cand:
             break
-        if cand.is_symlink():
+        if cand.is_symlink() or (hasattr(cand, "is_junction") and cand.is_junction()):
             return True
     return False
 
@@ -432,7 +432,7 @@ def resolve_staging_dir(
     res = raw_dir.resolve(strict=False)
     tmp_root = Path(tempfile.gettempdir()).resolve(strict=False)
 
-    if res == tmp_root or res == Path("/") or res == Path.home().resolve(strict=False):
+    if res == tmp_root or res.parent == res or res == Path.home().resolve(strict=False):
         raise SafetyFirewallError(
             f"[STAGING_UNSAFE] Refusing bare root/home/TMPDIR as staging_dir: {res}"
         )
@@ -449,7 +449,11 @@ def resolve_staging_dir(
     except OSError:
         if staging_dir:
             raise
-        uid_sfx = str(os.getuid()) if hasattr(os, "getuid") else "user"
+        uid_sfx = (
+            str(os.getuid())
+            if hasattr(os, "getuid")
+            else ("".join(ch for ch in (os.environ.get("USERNAME") or os.environ.get("USER") or "user") if ch.isalnum() or ch in "._-") or "user")
+        )
         fb_raw = tmp_root / f"apprentice_staging_{uid_sfx}"
         if fb_raw.is_symlink():
             raise SafetyFirewallError(f"[STAGING_UNSAFE] Refusing symlink fallback staging_dir: {fb_raw}")
