@@ -29,24 +29,33 @@ git clone https://github.com/Alchemical-3D/Apprentice.git
 cd Apprentice
 ```
 
-### Step 2: Run the Installer for Your Editor
+### Step 2: Deploy Apprentice (Choose AI-Guided or Direct Terminal)
 
-**Linux / macOS (`install.sh`):**
+**Method 1 — AI-Guided Setup *(Recommended & Default)*:**
+Open your AI editor inside the cloned `Apprentice` folder and say:
+```text
+Read APPRENTICE_START_HERE.md and set up Apprentice for my machine.
+```
+Your AI follows [`APPRENTICE_START_HERE.md`](../APPRENTICE_START_HERE.md) to detect your OS, CPU, GPU/VRAM, and editor, explain what each tier (`0-GPU` / `Tier S` / `Tier M` / `Tier L`) uses on your specific machine, preview changes with `--dry-run`, install via `scripts/install.py`, and optionally calibrate your local GPU.
+
+**Method 2 — Direct Terminal Install *(Linux / macOS `install.sh`)*:**
 ```bash
-# Antigravity (default target: ~/.gemini/config/plugins/apprentice)
+# Preview first, then install for Antigravity (default target: ~/.gemini/config/plugins/apprentice)
+bash install.sh --dry-run
 bash install.sh
 
-# Or pick claude, cursor, generic, or all
+# Or pick claude, cursor, generic, or all (add --uninstall anytime to remove cleanly)
 bash install.sh --client claude
 bash install.sh --client cursor
 bash install.sh --client generic
 bash install.sh --client all
 ```
 
-**Windows PowerShell (`install.ps1`):**
+**Method 2 — Direct Terminal Install *(Windows PowerShell `install.ps1`)*:**
 ```powershell
+.\install.ps1 -Client antigravity -DryRun
 .\install.ps1 -Client antigravity
-# Or: -Client claude | cursor | generic | all
+# Or: -Client claude | cursor | generic | all (add -Uninstall anytime to remove cleanly)
 ```
 
 ### Step 3: Verify Offline
@@ -55,7 +64,7 @@ bash install.sh --client all
 # Check discovery & active status
 python3 -B -m apprentice status
 
-# Optional: run all 189 offline unit, safety & rollback tests
+# Optional: run all 212 offline unit, safety & rollback tests
 python3 -B -m unittest discover -s tests -v
 ```
 

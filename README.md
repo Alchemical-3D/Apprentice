@@ -15,7 +15,7 @@
 [![Dependencies](https://img.shields.io/badge/Dependencies-Pure%20Python%203.10%2B-595959.svg?labelColor=1E1E24)](docs/Quick_Start_and_Setup_Guide.md)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-808080.svg?labelColor=1E1E24)](LICENSE.md)
 
-[**🚀 Quick-Start Guide**](docs/Quick_Start_and_Setup_Guide.md) &nbsp;•&nbsp; [**📊 Quota & Speed Charts**](docs/Benchmarks_and_Savings_Explained.md) &nbsp;•&nbsp; [**🧩 Modularity & Setup**](docs/Modularity_and_Customization_Guide.md) &nbsp;•&nbsp; [**❓ Layman's FAQ**](docs/FAQ.md) &nbsp;•&nbsp; [**🏗️ Technical Specs**](ARCHITECTURE.md)
+[**🚀 AI-Guided Start Here**](APPRENTICE_START_HERE.md) &nbsp;•&nbsp; [**📋 Quick-Start Guide**](docs/Quick_Start_and_Setup_Guide.md) &nbsp;•&nbsp; [**📊 Quota & Speed Charts**](docs/Benchmarks_and_Savings_Explained.md) &nbsp;•&nbsp; [**🧩 Modularity & Setup**](docs/Modularity_and_Customization_Guide.md) &nbsp;•&nbsp; [**❓ Layman's FAQ**](docs/FAQ.md) &nbsp;•&nbsp; [**🏗️ Technical Specs**](ARCHITECTURE.md)
 
 </div>
 
@@ -118,7 +118,8 @@ For individuals on fixed monthly plans, Apprentice stretches your usage cap furt
 
 | Guide | What's Inside |
 | :--- | :--- |
-| **[1. Quick-Start & Setup Guide](docs/Quick_Start_and_Setup_Guide.md)** | **Start Here**: Instant `0-GPU` install across Windows/macOS/Linux, optional LM Studio / Ollama / llama.cpp setup, and first-session prompts. |
+| **[0. AI-Guided Start Here *(Recommended)*](APPRENTICE_START_HERE.md)** | **Default Install Path**: Point your AI editor here to inspect your OS/CPU/GPU, explain hardware-specific options, dry-run, install safely, and calibrate. |
+| **[1. Quick-Start & Setup Guide](docs/Quick_Start_and_Setup_Guide.md)** | Step-by-step AI-guided & manual terminal install across Windows/macOS/Linux, optional LM Studio / Ollama / llama.cpp setup, and first-session prompts. |
 | **[2. Benchmarks & Savings Explained](docs/Benchmarks_and_Savings_Explained.md)** | All five visual charts in plain English, real session & soak proofs, local model pitfalls, and verified data provenance. |
 | **[3. Modularity & Customization Guide](docs/Modularity_and_Customization_Guide.md)** | GPU gate policies (`auto`/`ask`/`off`), `.apprentice.json` rules, model allowlists, private custom validators, and safe rollback. |
 | **[4. Layman's User FAQ](docs/FAQ.md)** | Jargon-free answers on workstations & laptops, API cost savings, hallucination checks, privacy, and status badges. |
@@ -134,12 +135,20 @@ Free and open-source under **Apache License 2.0** ([`LICENSE.md`](LICENSE.md))�
 
 > [!NOTE]
 > **Public Beta (`v5.0.0`)**
-> Core `0-GPU` tools, `Tier S` (`4B–8B`, verified at `12K` & `16K` ctx for 1-file GPU reads, 1-file diff critic, and 1-slot async overlap), and `Tier M` local GPU features are verified (`207` offline unit tests + sealed `26`-vector GPU suite + endurance soaks). `Tier S` bounded drafting remains gated to `Tier M`/`L`, and `Tier L` Wave-4 deep features remain on our active roadmap and stay safely gated off until validated.
+> Core `0-GPU` tools, `Tier S` (`4B–8B`, verified at `12K` & `16K` ctx for 1-file GPU reads, 1-file diff critic, and 1-slot async overlap), and `Tier M` local GPU features are verified (`212` offline unit tests + sealed `26`-vector GPU suite + endurance soaks). `Tier S` bounded drafting remains gated to `Tier M`/`L`, and `Tier L` Wave-4 deep features remain on our active roadmap and stay safely gated off until validated.
 
+**Method 1 — AI-Guided Setup *(Recommended & Safest)*:**
+Clone the repository, open your AI editor (Antigravity, Claude Code, Cursor, or any MCP harness), and tell it:
+```text
+Read APPRENTICE_START_HERE.md and set up Apprentice for my machine.
+```
+Your AI inspects your OS, CPU, and GPU/VRAM, explains which options fit your exact hardware, previews the install with `--dry-run`, and deploys safely through `scripts/install.py`.
+
+**Method 2 — Direct Terminal Install *(Power Users / CI)*:**
 ```bash
 git clone https://github.com/Alchemical-3D/Apprentice.git
 cd Apprentice
-bash install.sh          # Linux / macOS (or .\install.ps1 on Windows)
+bash install.sh --dry-run && bash install.sh   # Linux / macOS (or .\install.ps1 -DryRun then .\install.ps1 on Windows)
 ```
 
 - **💬 Community & Setup Help**: Join the [**Alchemical-3D Discord**](https://discord.gg/aE49DW2xXe) to ask setup questions, share local GPU benchmark runs, or suggest workflows.
