@@ -29,6 +29,10 @@ IDLE_RENOTIFY_S = 900.0
 STEP_CADENCE = 80
 MAX_TAIL_SCAN_BYTES = 512 * 1024
 CPU_FAST_FLOOR_BYTES = 4096
+COMPACT_COMMIT_CTX_FLOOR = 180_000
+COMPACT_CEILING_CTX_FLOOR = 300_000
+COMPACT_COMMIT_MIN_DELTA = 20_000
+COMPACT_CEILING_MIN_DELTA = 120_000
 COMPACTION_TYPES = frozenset({"CHECKPOINT", "compact_boundary"})
 READ_TOOLS = frozenset({"read_file", "Read", "view_file"})
 WRITE_TOOLS = frozenset({"write_file", "Write"})
@@ -41,7 +45,11 @@ RAW_LOOPBACK_INFERENCE_RE = re.compile(
 _MCP_JSON_HDR_RE = re.compile(r'^\{\s*"(?:session_id"\s*:\s*"(SES-[A-Za-z0-9_-]{4,32})"|status"\s*:)')
 _SES_ID_RE = re.compile(r'"(SES-[A-Za-z0-9_-]{4,32})"')
 _SPR_ID_RE = re.compile(r'"(SPR-[0-9a-f]{8})"')
-READ_EXEMPT_SEGS = ("/.system_generated/", "/.cache/apprentice/", "/apprentice_staging/")
+READ_EXEMPT_SEGS = ("/.cache/apprentice/", "/apprentice_staging/")
+STEP_OUTPUT_SIEVE_BYTES = 12_288
+MEDIA_EXEMPT_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".ico", ".pdf", ".mp3", ".wav", ".mp4", ".mov", ".zip", ".tar", ".gz"})
+MEMORY_BULK_INDEX_BYTES = 16_384
+MEMORY_BULK_SEGS = ("/memory/Directory/", "/memory/Tasks/", "/memory/Templates/", "/memory/Standards_and_Specs/")
 CODE_EXEMPT_SEGS = ("/scratch/", "/memory/", "/.cache/", "/.system_generated/", "/.gemini/", "/.claude/", "/.cursor/", "/.agents/", "/brain/", "/artifacts/")
 CODE_REPO_EXTENSIONS = frozenset({".py", ".js", ".ts", ".tsx", ".jsx", ".mjs", ".cjs", ".go", ".rs", ".c", ".cc", ".cpp", ".h", ".hpp", ".java", ".sh", ".ps1", ".json", ".yaml", ".yml", ".toml", ".sql"})
 _DEFAULT_MID_DEEP_TOKENS = ("neon", "carbon", "argon", "opus", "fable")
@@ -147,13 +155,35 @@ def _is_code_repo_path(fp: str) -> bool:
     return bool(norm) and not any(k in norm for k in CODE_EXEMPT_SEGS) and (Path(norm).suffix.lower() in CODE_REPO_EXTENSIONS)
 
 
-def _is_exempt_read(fp: str) -> bool:
+def _is_exempt_read(fp: str, *, file_size: int | None = None) -> bool:
     norm = fp.replace("\\", "/")
-    return (
-        any(s in norm for s in READ_EXEMPT_SEGS) or norm.endswith(("/SKILL.md", "/AGENTS.md", "/CLAUDE.md"))
-        or (norm.endswith((".md", ".mdc")) and any(k in norm for k in ("/rules/", "/.gemini/", "/.claude/", "/.cursor/")))
-        or ("/memory/" in norm and norm.endswith(".md") and "/Archive/" not in norm and "/Version_Logs/" not in norm)
-    )
+    if Path(norm).suffix.lower() in MEDIA_EXEMPT_EXTS:
+        return True
+    if any(s in norm for s in READ_EXEMPT_SEGS) or norm.endswith(("/SKILL.md", "/AGENTS.md", "/CLAUDE.md")):
+        return True
+    if "/.system_generated/" in norm:
+        if "/.system_generated/steps/" in norm and norm.endswith((".txt", ".log")):
+            sz = file_size
+            if sz is None:
+                try:
+                    sz = os.path.getsize(fp) if os.path.exists(fp) else 0
+                except OSError:
+                    sz = 0
+            return sz < STEP_OUTPUT_SIEVE_BYTES
+        return True
+    if norm.endswith((".md", ".mdc")) and any(k in norm for k in ("/rules/", "/.gemini/", "/.claude/", "/.cursor/")):
+        return True
+    if "/memory/" in norm and norm.endswith(".md") and "/Archive/" not in norm and "/Version_Logs/" not in norm:
+        if any(seg in norm for seg in MEMORY_BULK_SEGS):
+            sz = file_size
+            if sz is None:
+                try:
+                    sz = os.path.getsize(fp) if os.path.exists(fp) else 0
+                except OSError:
+                    sz = 0
+            return sz < MEMORY_BULK_INDEX_BYTES
+        return True
+    return False
 
 
 def _file_line_count(fp: str) -> int:
@@ -193,7 +223,7 @@ def _is_substantial_draft(fp: str, args: dict[str, Any]) -> bool:
     if "/memory/" in norm or "/.gemini/" in norm or "/brain/" in norm:
         return False
     draft_path = (
-        (bool(re.search(r"(?:^|/)(?:scratch|tools)/", norm)) and norm.endswith((".py", ".sh", ".json", ".yaml", ".yml")))
+        (bool(re.search(r"(?:^|/)(?:scratch|tools|scripts)/", norm)) and norm.endswith((".py", ".sh", ".json", ".yaml", ".yml")))
         or (bool(re.search(r"(?:^|/)(?:tests/|test_)", norm)) and norm.endswith(".py"))
         or (bool(re.search(r"(?:^|/)(?:fixtures|templates)/", norm)) and norm.endswith((".py", ".json", ".yaml", ".yml", ".md")))
     )
@@ -207,6 +237,48 @@ def _is_substantial_draft(fp: str, args: dict[str, Any]) -> bool:
         return False
     lns = _file_line_count(fp)
     return (os.path.getsize(fp) >= 2000 or lns >= 60) and lns <= 95
+
+
+def _safe_pos_int(val: Any) -> int:
+    if isinstance(val, bool) or val is None:
+        return 0
+    try:
+        n = int(val)
+        return n if n > 0 else 0
+    except (ValueError, TypeError):
+        return 0
+
+
+def _extract_transcript_ctx_tokens(obj: dict[str, Any]) -> int:
+    tp = str(obj.get("type") or "")
+    if tp == "PLANNER_RESPONSE":
+        return _safe_pos_int(obj.get("input_tokens")) + _safe_pos_int(obj.get("cache_read_tokens"))
+    if tp == "assistant" and isinstance(obj.get("message"), dict):
+        u = obj["message"].get("usage")
+        if isinstance(u, dict):
+            return (
+                _safe_pos_int(u.get("input_tokens"))
+                + _safe_pos_int(u.get("cache_read_input_tokens"))
+                + _safe_pos_int(u.get("cache_creation_input_tokens"))
+            )
+    return 0
+
+
+def _compact_hint_msg(eff_ctx: int, *, committed: bool, prev_advised: int) -> tuple[str | None, int]:
+    if eff_ctx <= 0:
+        return None, prev_advised
+    k_tok = eff_ctx // 1000
+    if committed and eff_ctx >= COMPACT_COMMIT_CTX_FLOOR and eff_ctx >= (prev_advised + COMPACT_COMMIT_MIN_DELTA):
+        return (
+            f"[APPRENTICE COMPACT HINT] Context at ~{k_tok}K tok after commit — run `/compact` before pausing to avoid a ~{k_tok}K cold-cache re-ingest.",
+            eff_ctx,
+        )
+    if eff_ctx >= COMPACT_CEILING_CTX_FLOOR and eff_ctx >= (prev_advised + COMPACT_CEILING_MIN_DELTA):
+        return (
+            f"[APPRENTICE COMPACT HINT] Context at ~{k_tok}K tok — consider `/compact` at the next milestone to avoid a ~{k_tok}K cold-cache re-ingest.",
+            eff_ctx,
+        )
+    return None, prev_advised
 
 
 def _iter_transcript_tool_calls(obj: dict[str, Any]) -> tuple[str | None, list[tuple[str, dict[str, Any]]]]:
@@ -225,6 +297,7 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
         "compacted": False, "new_offset": prev_offset, "wide_read_paths": [], "mapped_files": [], "scratch_drafts": 0,
         "code_edits": [], "precommit_seen": False, "committed": False, "apprentice_used": False, "review_used": False, "draft_used": False,
         "session_ids": [], "owned_job_ids": [], "latest_host_model": None, "on_contract_seen": False,
+        "latest_ctx_tokens": 0, "serial_multi_reads": 0,
     }
     if not transcript_path:
         return out
@@ -271,13 +344,26 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
                     s_found, j_found, on_c = _extract_mcp_identities(src)
                     out["session_ids"].extend(s_found); out["owned_job_ids"].extend(j_found)
                     out["on_contract_seen"] = out["on_contract_seen"] or on_c
+                ctx_t = _extract_transcript_ctx_tokens(obj)
+                if ctx_t > 0:
+                    out["latest_ctx_tokens"] = ctx_t
                 host_m, calls = _iter_transcript_tool_calls(obj)
                 if host_m and host_m.lower() != "auto":
                     out["latest_host_model"] = host_m
+                sync_reads_turn = 0
                 for name, args in calls:
                     tname = _clean_arg(args.get("ToolName")) if name == "call_mcp_tool" else name
                     if tname in APPRENTICE_TOOLS or "apprentice_" in tname:
                         out["apprentice_used"] = True
+                        if tname == "apprentice_read":
+                            raw_a = args.get("Arguments") if name == "call_mcp_tool" else args
+                            if isinstance(raw_a, str):
+                                try:
+                                    raw_a = json.loads(raw_a)
+                                except json.JSONDecodeError:
+                                    raw_a = {}
+                            if isinstance(raw_a, dict) and not raw_a.get("tasks") and not raw_a.get("async_job"):
+                                sync_reads_turn += 1
                         if "read" in tname:
                             out["mapped_files"].extend(_extract_mapped_files(args))
                         if "review" in tname:
@@ -288,8 +374,9 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
                         fp = _clean_arg(args.get("Path") or args.get("file_path"))
                         if "pre-commit-gate" in fp:
                             out["precommit_seen"] = True
-                        if fp and not _is_exempt_read(fp) and os.path.exists(fp):
-                            if os.path.getsize(fp) >= CPU_FAST_FLOOR_BYTES:
+                        if fp and os.path.exists(fp):
+                            fsize = os.path.getsize(fp)
+                            if not _is_exempt_read(fp, file_size=fsize) and fsize >= CPU_FAST_FLOOR_BYTES:
                                 sl, el = _int_arg(args.get("StartLine") or args.get("offset")), _int_arg(args.get("EndLine"))
                                 if ((el - sl + 1) if (sl is not None and el is not None) else _file_line_count(fp)) > 90:
                                     out["wide_read_paths"].append(fp)
@@ -305,6 +392,8 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
                             out["committed"] = True
                         elif re.search(r"\bgit\b.*\badd\b", cmd):
                             out["precommit_seen"] = True
+                if sync_reads_turn >= 2:
+                    out["serial_multi_reads"] += 1
     except OSError:
         return out
     out["new_offset"] = new_offset
@@ -517,10 +606,18 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
                 'large code-diff critic (`focus="gpu"`), or >=4KB-grounded `apprentice_draft`, then call '
                 '`call_mcp_tool(ServerName="apprentice_sidecar", ToolName="apprentice_runtime", Arguments={"action":"on"})` directly (skip SKILL.md/*.json).'
             )
-        elif inv_nudge >= 20 * (2 ** min(ignored_nudges, 2)) and missed_reads >= 3:
-            msg = "[APPRENTICE NUDGE] Wide native reads detected: offload via 0-GPU `apprentice_read(mode='extract'|'outline'|'sieve')`."
-            missed_reads = 0; ignored_nudges += 1; inv_nudge = 0
-        _save_state(conv_id, _base(offered=offered, used_any=used_any, state=None, pending_notice=True, missed_reads=missed_reads, ignored_nudges=ignored_nudges, invocations_since_nudge=inv_nudge, mapped_files=sorted(mapped_files)[-32:], announced_done_jobs=sorted(announced_done)[-32:]))
+        eff_ctx_0 = 0 if compacted else (delta["latest_ctx_tokens"] or int(prev.get("last_ctx_tokens") or 0))
+        prev_adv_0 = 0 if compacted else int(prev.get("compact_advised_at_ctx") or 0)
+        new_adv_0 = prev_adv_0
+        if msg is None:
+            if inv_nudge >= 20 * (2 ** min(ignored_nudges, 2)) and missed_reads >= 3:
+                msg = "[APPRENTICE NUDGE] Wide native reads detected: offload via 0-GPU `apprentice_read(mode='extract'|'outline'|'sieve')`."
+                missed_reads = 0; ignored_nudges += 1; inv_nudge = 0
+            else:
+                c_msg, new_adv_0 = _compact_hint_msg(eff_ctx_0, committed=bool(delta["committed"]), prev_advised=prev_adv_0)
+                if c_msg:
+                    msg = c_msg
+        _save_state(conv_id, _base(offered=offered, used_any=used_any, state=None, pending_notice=True, missed_reads=missed_reads, ignored_nudges=ignored_nudges, invocations_since_nudge=inv_nudge, last_ctx_tokens=eff_ctx_0, compact_advised_at_ctx=new_adv_0, mapped_files=sorted(mapped_files)[-32:], announced_done_jobs=sorted(announced_done)[-32:]))
         return _format_hook_output(dialect, msg=msg)
 
     # Wave 0 stays strictly 0-GPU (no backend discovery); Wave 1+ discovers live backend
@@ -570,6 +667,14 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
     draft_due = can_draft and missed_drafts >= 2
     nudge_due = state_ready and not gpu_busy and not degraded and ((inv_nudge >= cooldown_inv and (missed_reads >= 3 or draft_due or second_eyes_due)) or (delta["precommit_seen"] and second_eyes_due))
 
+    eff_ctx = 0 if compacted else (delta["latest_ctx_tokens"] or int(prev.get("last_ctx_tokens") or 0))
+    prev_adv = 0 if compacted else int(prev.get("compact_advised_at_ctx") or 0)
+    new_adv = prev_adv
+    compact_msg, cand_adv = (None, prev_adv) if compacted else _compact_hint_msg(eff_ctx, committed=bool(delta["committed"]), prev_advised=prev_adv)
+    par_inv = 999 if prev.get("invocations_since_parallel_hint") is None else int(prev["invocations_since_parallel_hint"]) + 1
+    can_parallel = state_ready and (not degraded) and is_wave_enabled("3A", wave=wave) and (prof is not None and int(prof.max_slots) >= 2)
+    parallel_due = can_parallel and int(delta.get("serial_multi_reads") or 0) >= 1 and par_inv >= 10
+
     out_msg: str | None = None
     if just_delivered_on:
         last_notified_at, last_reported_ts, inv_since = now, now, 0
@@ -609,12 +714,19 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
                 last_step = int(cur_step)
         if emitted_conv_ledger:
             last_reported_ts = now
+    elif compact_msg:
+        out_msg = compact_msg
+        new_adv = cand_adv
+    elif parallel_due:
+        out_msg = "[APPRENTICE PARALLEL HINT] 2+ separate `apprentice_read` calls in one turn serialize on the host MCP client — pack them into one `apprentice_read(tasks=[...])` call (or `async_job=True`) to use both GPU slots concurrently."
+        par_inv = 0
 
     _save_state(conv_id, _base(
         state=p_dict["state"], model_id=p_dict["model_id"], tier=p_dict["tier"], ctx=p_dict["context_length"],
         slots=(prof.max_slots if prof is not None else 0), vram_regime=eff_vram, pending_notice=False, last_notified_at=last_notified_at,
         last_notified_step=last_step, invocations_since_notice=inv_since, invocations_since_nudge=inv_nudge,
         missed_reads=missed_reads, missed_drafts=missed_drafts, ignored_nudges=ignored_nudges,
+        last_ctx_tokens=eff_ctx, compact_advised_at_ctx=new_adv, invocations_since_parallel_hint=par_inv,
         unreviewed_code_files=sorted(code_files)[-32:], mapped_files=sorted(mapped_files)[-32:], announced_done_jobs=sorted(announced_done)[-32:],
     ))
     return _format_hook_output(dialect, msg=out_msg)
