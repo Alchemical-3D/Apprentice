@@ -134,7 +134,7 @@ Free and open-source under **Apache License 2.0** ([`LICENSE.md`](LICENSE.md))â€
 
 > [!NOTE]
 > **Public Beta (`v5.0.0`)**
-> Core `0-GPU` tools and `Tier M` local GPU features are verified (`189` offline unit tests + sealed `26`-vector GPU suite + endurance soaks). Dedicated `Tier S` drafting and `Tier L` Wave-4 deep features remain on our active roadmap and stay safely gated off until validated.
+> Core `0-GPU` tools, `Tier S` (`4Bâ€“8B`, verified at `12K` & `16K` ctx for 1-file GPU reads, 1-file diff critic, and 1-slot async overlap), and `Tier M` local GPU features are verified (`207` offline unit tests + sealed `26`-vector GPU suite + endurance soaks). `Tier S` bounded drafting remains gated to `Tier M`/`L`, and `Tier L` Wave-4 deep features remain on our active roadmap and stay safely gated off until validated.
 
 ```bash
 git clone https://github.com/Alchemical-3D/Apprentice.git
