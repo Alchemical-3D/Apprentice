@@ -288,7 +288,18 @@ def _exec_arch_c_chunk_batch(
             return {"status": "budget_skip", "err": f"{'Async' if is_async else 'Sync'} budget ({turn_budget_s:.0f}s) reached before chunk {idx + 1}/{len(active_chunks)}."}
         ch_files = sorted({s.split("#", 1)[0] for s in ch.slices}) or [context_items[0][0].name]
         t_line = _build_chunk_target_hint(task, ch.text, ch_files)
-        user_p = f"Task: {task}{t_line}\n\nContext:\n{ch.text}"
+        mf_line = (
+            f"\nMulti-file chunk ({len(ch_files)} files: {', '.join(ch_files)}): "
+            "emit verified spans from EVERY relevant file (do not spend all items on the first file)."
+            if len(ch_files) > 1
+            else ""
+        )
+        ch_max_items = (
+            min(16, (strat.spec.arch_c_max_items or 8) + 2 * (len(ch_files) - 1))
+            if len(ch_files) > 1
+            else None
+        )
+        user_p = f"Task: {task}{t_line}{mf_line}\n\nContext:\n{ch.text}"
         if mgr is not None:
             slot_cm = mgr.gpu_slot(
                 priority=(1 if is_async else 0), is_deep=False,
@@ -308,7 +319,7 @@ def _exec_arch_c_chunk_batch(
                 res = chat_completion(
                     prof, system_prompt=sys_prompt, user_prompt=user_p, max_tokens=max_out_tok,
                     deep=False, temperature=0.1, timeout_s=req_to, workers=req_workers,
-                    response_format=strat.build_arch_c_schema(ch_files),
+                    response_format=strat.build_arch_c_schema(ch_files, max_items=ch_max_items),
                 )
             except RuntimeError as exc:
                 ch_dt = round(time.perf_counter() - ch_t0, 3)
@@ -439,6 +450,53 @@ def _assemble_arch_c_response(
         min_budget=min(min_b, max_hunk_budget), max_budget=max_hunk_budget,
         chunks_failed=chunks_failed, chunks_skipped=0, all_parsed_json=all_parsed_json, auto_splice_missed=True,
     )
+    if len(context_items) > 1 and hunks.get("unrepresented_files") and (task or "").strip():
+        missed_set = set(hunks["unrepresented_files"])
+        missed_ctx = [(p, sl) for p, sl in context_items if _rel_label(p, repo_root) in missed_set]
+        if missed_ctx:
+            used_b = int(hunks.get("used_bytes") or 0)
+            bs_cap = max(0, min(3200, (max_hunk_budget + 2400) - used_b))
+            if bs_cap >= 400:
+                fb_r = _execute_wave0_read(
+                    eff_mode="extract", task=task, context_items=missed_ctx,
+                    repo_root=repo_root, emit_telemetry=False, max_wire_chars=bs_cap,
+                )
+                spliced_files: set[str] = set()
+                if fb_r.get("status") == "ok" and fb_r.get("blocks"):
+                    fb_single = str(fb_r.get("file") or "")
+                    bs_used = 0
+                    for fb_blk in fb_r["blocks"]:
+                        if not isinstance(fb_blk, dict):
+                            continue
+                        b_file = str(fb_blk.get("file") or fb_single)
+                        b_txt = str(fb_blk.get("text") or "")
+                        if not b_file or b_file not in missed_set or not b_txt.strip():
+                            continue
+                        b_bytes = len(b_txt.encode("utf-8", errors="ignore"))
+                        if bs_used + b_bytes > bs_cap and b_file in spliced_files:
+                            continue
+                        if bs_used + b_bytes > bs_cap + 400:
+                            break
+                        b_lines = str(fb_blk.get("lines") or "")
+                        b_kind = str(fb_blk.get("kind") or "extract")
+                        b_name = str(fb_blk.get("name") or "")
+                        lbl = f"0-gpu-backstop:{b_kind}" + (f" ({b_name})" if b_name else "")
+                        hunks["blocks"].append({
+                            "file": b_file, "lines": b_lines,
+                            "labels": [lbl[:120]], "truncated": bool(fb_blk.get("truncated", False)),
+                            "text": b_txt,
+                        })
+                        spliced_files.add(b_file)
+                        bs_used += b_bytes
+                    if spliced_files:
+                        hunks["used_bytes"] = used_b + bs_used
+                        rem_unrep = [f for f in hunks["unrepresented_files"] if f not in spliced_files]
+                        if rem_unrep:
+                            hunks["unrepresented_files"] = rem_unrep
+                        else:
+                            hunks.pop("unrepresented_files", None)
+                            hunks["partial_reasons"] = [r for r in hunks["partial_reasons"] if r != "unrepresented_files"]
+                            hunks["coverage"] = "partial" if hunks["partial_reasons"] else "complete"
     ver_c, flag_c = int(vrf["verified_count"]), int(vrf["flagged_count"])
     is_partial_fault = (chunks_failed > 0) or (not all_parsed_json) or (flag_c > 0 and ver_c == 0)
     status = "partial" if is_partial_fault else "ok"
@@ -463,6 +521,7 @@ def _assemble_arch_c_response(
         **({"outline_anchors": outline_anchors} if outline_anchors else {}),
         **({"overflow_more": hunks["overflow_more"]} if hunks.get("overflow_more") else {}),
         **({"missed_task_terms": hunks["missed_task_terms"]} if hunks["missed_task_terms"] else {}),
+        **({"unrepresented_files": hunks["unrepresented_files"]} if hunks.get("unrepresented_files") else {}),
         **({"partial_reasons": hunks["partial_reasons"]} if hunks["partial_reasons"] else {}),
         **({"routed_from": routed_from, "route_reason": route_reason} if routed_from else {}),
         "grounding": {"verified_count": ver_c, "flagged_count": flag_c, "verified_pct": vrf["verified_pct"], "verify_ms": vrf["elapsed_ms"]},
@@ -559,12 +618,17 @@ def _run_arch_c_chunks(
             "error": batch["last_err"], "reason": "Local GPU read failed; use Wave 0 mode='extract'|'outline' or read natively.",
         }
 
+    eff_hunk_budget = (
+        min(11_200, max_hunk_budget + 1_600 * (len(context_items) - 1))
+        if (len(context_items) > 1 and max_hunk_budget >= 4000)
+        else max_hunk_budget
+    )
     return _assemble_arch_c_response(
         prof=prof, plan=plan, task=task, context_items=context_items, repo_root=repo_root, wave=wave,
         cache_key=cache_key, routed_from=routed_from, route_reason=route_reason, is_async=is_async,
         active_chunks=active_chunks, chunks_prefiltered=chunks_prefiltered, chunk_workers=chunk_workers,
         has_targets=has_targets, diff_lines_all=diff_lines_all, emit_telemetry=emit_telemetry,
-        max_hunk_budget=max_hunk_budget, batch=batch, elapsed_s=elapsed_s, gpu_elapsed_s=gpu_elapsed_s,
+        max_hunk_budget=eff_hunk_budget, batch=batch, elapsed_s=elapsed_s, gpu_elapsed_s=gpu_elapsed_s,
     )
 
 

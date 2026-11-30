@@ -818,22 +818,54 @@ def build_verbatim_hunks(
             if len(numbered) >= 2 and numbered[0].split(":", 1)[0].isdigit() and int(numbered[0].split(":", 1)[0]) < s_ln:
                 if (len(numbered[0].encode("utf-8", errors="ignore")) + len(numbered[1].encode("utf-8", errors="ignore")) + 2) > cap_b:
                     src_lines = numbered[1:]
+            def _is_md_table_row(numbered_ln: str) -> bool:
+                body = numbered_ln.split(":", 1)[1].lstrip() if ":" in numbered_ln else numbered_ln.lstrip()
+                return body.startswith("|") and body.count("|") >= 2
+
+            def _has_md_table_sep(lns_seq: list[str]) -> bool:
+                for cand in lns_seq[:6]:
+                    body = cand.split(":", 1)[1].strip() if ":" in cand else cand.strip()
+                    if body.startswith("|") and "---" in body.replace(":", "").replace(" ", ""):
+                        return True
+                return False
+
             kept: list[str] = []
             kb = 0
             line_clipped = False
-            for nl in src_lines:
+            stop_idx = len(src_lines)
+            for li, nl in enumerate(src_lines):
                 lb = len(nl.encode("utf-8", errors="ignore")) + 1
                 if kb + lb > cap_b:
                     if not kept:
                         kept.append(nl.encode("utf-8", errors="ignore")[: max(120, cap_b - 96)].decode("utf-8", errors="ignore") + " ...")
                         line_clipped = True
+                    stop_idx = li
                     break
                 kept.append(nl)
                 kb += lb
+            # B1-F4: Bounded Markdown table completion grace (<=1200 B, <=12 rows, real table separator required)
+            is_table_cut = False
+            if (not line_clipped) and stop_idx < len(src_lines) and kept and _is_md_table_row(kept[-1]) and _is_md_table_row(src_lines[stop_idx]) and _has_md_table_sep(kept):
+                is_table_cut = True
+                grace_b, grace_rows = 0, 0
+                global_headroom = max(0, (budget + 1200) - (used_bytes + kb))
+                eff_grace_cap = min(1200, global_headroom)
+                for nl in src_lines[stop_idx:]:
+                    if not _is_md_table_row(nl):
+                        break
+                    lb = len(nl.encode("utf-8", errors="ignore")) + 1
+                    if grace_rows >= 12 or grace_b + lb > eff_grace_cap:
+                        break
+                    kept.append(nl)
+                    kb += lb
+                    grace_b += lb
+                    grace_rows += 1
             last_pfx = kept[-1].split(":", 1)[0].strip() if kept else ""
             e_eff = max(s_ln, int(last_pfx)) if last_pfx.isdigit() else s_ln
             was_trimmed = (e_eff < e_ln) or line_clipped
-            note = f"\n... [L{e_eff + 1}-L{e_ln} omitted; if needed: mode='slice' files=['{rel}#L{e_eff + 1}-L{e_ln}']]" if e_eff < e_ln else ""
+            rem_cnt = max(0, e_ln - e_eff)
+            rem_lbl = f" ({rem_cnt} table rows)" if (is_table_cut and rem_cnt > 0) else ""
+            note = f"\n... [L{e_eff + 1}-L{e_ln} omitted{rem_lbl}; if needed: mode='slice' files=['{rel}#L{e_eff + 1}-L{e_ln}']]" if e_eff < e_ln else ""
             t_txt = "\n".join(kept) + note
             used_bytes += len(t_txt.encode("utf-8", errors="ignore"))
             trimmed_any = trimmed_any or was_trimmed
@@ -891,12 +923,18 @@ def build_verbatim_hunks(
         if not cov_s or fs < 1 or fe < fs or not all(ln in cov_s for ln in range(fs, fe + 1)):
             uncovered_flagged += 1
 
+    unrepresented_files = (
+        sorted(rel for rel, lns in indexed_files.items() if any(ln.strip() for ln in lns) and not covered_by_file.get(rel))
+        if len(indexed_files) > 1
+        else []
+    )
     partial_reasons = [
         lbl for cond, lbl in (
             (int(chunks_failed) > 0, "chunks_failed"), (int(chunks_skipped) > 0, "chunks_skipped"),
             (not all_parsed_json, "unparsed_model_output"), (uncovered_flagged > 0, "uncovered_flagged_items"),
             (trimmed_any, "budget_trimmed"), (bool(overflow_items), "budget_overflow"),
             (unresolvable_span, "unresolvable_span"), (bool(missed_terms), "missed_task_terms"),
+            (bool(unrepresented_files), "unrepresented_files"),
         ) if cond
     ]
     return {
@@ -904,6 +942,7 @@ def build_verbatim_hunks(
         "partial_reasons": partial_reasons, "budget_bytes": budget, "used_bytes": used_bytes,
         "merged_span_count": len(merged_spans), "blocks": blocks, "items": overflow_items[:8],
         **({"overflow_more": len(overflow_items) - 8} if len(overflow_items) > 8 else {}),
+        **({"unrepresented_files": unrepresented_files} if unrepresented_files else {}),
         "missed_task_terms": missed_terms, "uncovered_flagged_count": uncovered_flagged,
     }
 
