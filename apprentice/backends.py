@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import calendar
 import contextlib
-import ctypes
 import hashlib
 import json
 import math
@@ -23,8 +22,8 @@ import platform
 import re
 import shlex
 import shutil
-import struct
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -40,7 +39,20 @@ try:
 except ImportError:  # Windows / non-POSIX
     fcntl = None  # type: ignore[assignment]
 
+try:
+    import winreg
+except ImportError:  # Non-Windows
+    winreg = None  # type: ignore[assignment]
+
 from .capabilities import TIER_PROFILES
+from .gpu_probe import (
+    MIN_GPU_VRAM_BYTES as _MIN_GPU_VRAM_BYTES,
+    MIN_GPU_VRAM_MIB as _MIN_GPU_VRAM_MIB,
+    find_nvidia_smi as _gp_find_nvidia_smi,
+    probe_macos_gpus as _gp_probe_macos_gpus,
+    probe_windows_gpus as _gp_probe_windows_gpus,
+    query_xe_vram_bytes as _gp_query_xe_vram_bytes,
+)
 from .grounding import redact_secrets
 from .safety import SafetyFirewallError, env_int, safe_subprocess_cwd, validate_loopback_url
 
@@ -115,13 +127,25 @@ class ModelProfile:
         return f"{base}|{self.runtime_sig}" if self.runtime_sig else base
 
 
+def _degraded_floors() -> tuple[float, float]:
+    """Return active (tg_floor, pp_floor) respecting optional env overrides."""
+    def _ef(key: str, default: float, lo: float, hi: float) -> float:
+        try:
+            v = float(os.environ.get(key, "").strip())
+            return max(lo, min(hi, v)) if math.isfinite(v) else default
+        except ValueError:
+            return default
+    return _ef("APPRENTICE_DEGRADED_TG_FLOOR", DEGRADED_TG_FLOOR, 5.0, 200.0), _ef("APPRENTICE_DEGRADED_PP_FLOOR", DEGRADED_PP_FLOOR, 50.0, 5000.0)
+
+
 def evaluate_vram_regime(profile: ModelProfile) -> str:
     """Passive VRAM speed-regime guard: flag slow offload & lock effective_slots=1."""
+    tg_floor, pp_floor = _degraded_floors()
     if profile.samples >= DEGRADED_MIN_SAMPLES:
-        if profile.tg_tok_s < DEGRADED_TG_FLOOR or profile.pp_tok_s < DEGRADED_PP_FLOOR:
+        if profile.tg_tok_s < tg_floor or profile.pp_tok_s < pp_floor:
             profile.vram_regime = "degraded_offload"
             profile.effective_slots = 1
-        elif profile.tg_tok_s >= (DEGRADED_TG_FLOOR + 3.0) and profile.pp_tok_s >= (DEGRADED_PP_FLOOR + 50.0):
+        elif profile.tg_tok_s >= (tg_floor + 3.0) and profile.pp_tok_s >= (pp_floor + 50.0):
             if profile.vram_regime == "degraded_offload":
                 profile.effective_slots = profile.max_slots
             profile.vram_regime = "full_vram"
@@ -297,51 +321,34 @@ def _infer_backend_name(backend: str, api_url: str) -> str:
 
 
 _HW_FINGERPRINT_CACHE: str | None = None
-_XE_IOCTL_QUERY = (3 << 30) | (40 << 16) | (ord("d") << 8) | 0x40
-_XE_QUERY_MEM_REGIONS = 1
-_XE_MEM_VRAM = 1
 
 
 def _query_xe_vram_bytes(card_dir: Path) -> tuple[int, int] | None:
-    """Query Linux Intel `xe` discrete VRAM (total_bytes, used_bytes) via mainline UAPI ioctl."""
-    if fcntl is None:
+    return _gp_query_xe_vram_bytes(card_dir, fcntl_mod=fcntl, open_fn=os.open, close_fn=os.close)
+
+
+def _find_nvidia_smi() -> str | None:
+    return _gp_find_nvidia_smi(which_fn=shutil.which, plat=sys.platform)
+
+
+def _parse_float_opt(raw: str) -> float | None:
+    try:
+        v = float(raw.strip())
+        return v if math.isfinite(v) and v >= 0.0 else None
+    except ValueError:
         return None
-    nodes = [Path("/dev/dri") / p.name for p in sorted((card_dir / "device" / "drm").glob("renderD*"))]
-    nodes.append(Path("/dev/dri") / card_dir.name)
-    for node in nodes:
-        try:
-            fd = os.open(str(node), os.O_RDONLY)
-        except OSError:
-            continue
-        try:
-            q1 = bytearray(struct.pack("<QIIQ2Q", 0, _XE_QUERY_MEM_REGIONS, 0, 0, 0, 0))
-            fcntl.ioctl(fd, _XE_IOCTL_QUERY, q1, True)
-            sz = struct.unpack("<QIIQ2Q", q1)[2]
-            if sz < 8 or sz > 65536:
-                return None
-            buf = (ctypes.c_ubyte * sz)()
-            q2 = bytearray(struct.pack("<QIIQ2Q", 0, _XE_QUERY_MEM_REGIONS, sz, ctypes.addressof(buf), 0, 0))
-            fcntl.ioctl(fd, _XE_IOCTL_QUERY, q2, True)
-            raw = bytes(buf)
-            nreg = struct.unpack_from("<II", raw, 0)[0]
-            if nreg <= 0 or 8 + nreg * 88 > len(raw):
-                return None
-            tot_v, used_v = 0, 0
-            for idx in range(nreg):
-                mc, _, _, tot, used = struct.unpack_from("<HHIQQ", raw, 8 + idx * 88)
-                if mc == _XE_MEM_VRAM:
-                    tot_v += tot
-                    used_v += used
-            return (tot_v, used_v) if tot_v > 0 else None
-        except (OSError, ValueError, struct.error):
-            return None
-        finally:
-            os.close(fd)
-    return None
+
+
+def _probe_macos_gpus() -> list[dict[str, Any]]:
+    return _gp_probe_macos_gpus(run_fn=subprocess.run, arch=platform.machine())
+
+
+def _probe_windows_gpus(*, skip_nvidia: bool = False) -> list[dict[str, Any]]:
+    return _gp_probe_windows_gpus(winreg_mod=winreg, skip_nvidia=skip_nvidia)
 
 
 def probe_local_gpus(drm_root: Path | None = None, *, include_nvidia: bool = True) -> list[dict[str, Any]]:
-    """Collect discrete GPUs (>4 GiB VRAM) across AMD sysfs, Intel xe UAPI ioctl, and NVIDIA nvidia-smi."""
+    """Collect GPUs (>=3.5 GiB) across Linux DRM (AMD/Intel xe), NVIDIA nvidia-smi, macOS Metal, and Windows winreg."""
     gpus: list[dict[str, Any]] = []
     drm = drm_root if drm_root is not None else Path("/sys/class/drm")
     if drm.is_dir():
@@ -349,57 +356,38 @@ def probe_local_gpus(drm_root: Path | None = None, *, include_nvidia: bool = Tru
             dev = card / "device"
             if not dev.is_dir():
                 continue
-            try:
+            with contextlib.suppress(OSError, ValueError):
                 ven = (dev / "vendor").read_text(encoding="utf-8").strip() if (dev / "vendor").is_file() else ""
                 did = (dev / "device").read_text(encoding="utf-8").strip() if (dev / "device").is_file() else ""
                 drv = (dev / "driver").resolve().name if (dev / "driver").exists() else ""
                 p_tot, p_use = dev / "mem_info_vram_total", dev / "mem_info_vram_used"
                 if p_tot.is_file() and p_use.is_file():
-                    tot = int(p_tot.read_text(encoding="utf-8").strip())
-                    used = int(p_use.read_text(encoding="utf-8").strip())
+                    tot, used = int(p_tot.read_text(encoding="utf-8").strip()), int(p_use.read_text(encoding="utf-8").strip())
                 elif drv == "xe":
                     tot, used = _query_xe_vram_bytes(card) or (0, 0)
                 else:
                     tot, used = 0, 0
-                if tot > 4 * (1024**3):
-                    tg = round(tot / (1024**3), 2)
-                    ug = round(used / (1024**3), 2)
-                    gpus.append({
-                        "card": card.name,
-                        "driver": drv or "amdgpu",
-                        "vendor": ven,
-                        "device": did,
-                        "total_gib": tg,
-                        "used_gib": ug,
-                        "free_gib": round(max(0.0, tg - ug), 2),
-                    })
-            except (OSError, ValueError):
-                continue
-    if include_nvidia and shutil.which("nvidia-smi"):
-        try:
-            p = subprocess.run(
-                ["nvidia-smi", "--query-gpu=index,memory.total,memory.used", "--format=csv,noheader,nounits"],
-                capture_output=True,
-                text=True,
-                timeout=5,
-                check=False,
-            )
+                if tot >= _MIN_GPU_VRAM_BYTES:
+                    tg, ug = round(tot / (1024**3), 2), round(used / (1024**3), 2)
+                    gpus.append({"card": card.name, "driver": drv or "unknown", "vendor": ven, "device": did, "total_gib": tg, "used_gib": ug, "free_gib": round(max(0.0, tg - ug), 2)})
+    nv_smi, has_nv = (_find_nvidia_smi() if include_nvidia else None), False
+    if nv_smi:
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            p = subprocess.run([nv_smi, "--query-gpu=index,memory.total,memory.used", "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=5, check=False)
             for line in (p.stdout.splitlines() if p.returncode == 0 else ()):
                 cols = [c.strip() for c in line.split(",")]
-                if len(cols) >= 3 and float(cols[1]) > 4096.0:
-                    tg = round(float(cols[1]) / 1024.0, 2)
-                    ug = round(float(cols[2]) / 1024.0, 2)
-                    gpus.append({
-                        "card": f"nvidia{cols[0]}",
-                        "driver": "nvidia",
-                        "vendor": "0x10de",
-                        "device": cols[0],
-                        "total_gib": tg,
-                        "used_gib": ug,
-                        "free_gib": round(max(0.0, tg - ug), 2),
-                    })
-        except (OSError, ValueError, subprocess.SubprocessError):
-            pass
+                if len(cols) < 3 or (tot_mib := _parse_float_opt(cols[1])) is None or tot_mib < _MIN_GPU_VRAM_MIB:
+                    continue
+                used_mib = _parse_float_opt(cols[2])
+                tg = round(tot_mib / 1024.0, 2)
+                ug = round(used_mib / 1024.0, 2) if used_mib is not None else None
+                gpus.append({"card": f"nvidia{cols[0]}", "driver": "nvidia", "vendor": "0x10de", "device": cols[0], "total_gib": tg, "used_gib": ug, "free_gib": round(max(0.0, tg - ug), 2) if ug is not None else None})
+                has_nv = True
+    if drm_root is None:
+        if sys.platform == "darwin" and not gpus:
+            gpus.extend(_probe_macos_gpus())
+        elif sys.platform == "win32":
+            gpus.extend(_probe_windows_gpus(skip_nvidia=has_nv))
     return gpus
 
 
@@ -429,23 +417,13 @@ def _detect_hw_fingerprint() -> str:
     if _HW_FINGERPRINT_CACHE is not None:
         return _HW_FINGERPRINT_CACHE
     parts = [platform.node() or "host", platform.machine() or "arch", str(os.cpu_count() or 1)]
-    discrete = probe_local_gpus(include_nvidia=False)
-    by_card = {g["card"]: int(round(float(g["total_gib"]) * 1024)) for g in discrete}
-    drm = Path("/sys/class/drm")
-    if drm.is_dir():
-        gpus: list[str] = []
-        for card in sorted(drm.glob("card[0-9]*")):
-            dev = card / "device"
-            if not dev.is_dir():
-                continue
-            try:
-                ven = (dev / "vendor").read_text(encoding="utf-8").strip()
-                did = (dev / "device").read_text(encoding="utf-8").strip()
-                gpus.append(f"{ven}:{did}:{by_card.get(card.name, 0)}")
-            except (OSError, ValueError):
-                continue
-        if gpus:
-            parts.extend(sorted(set(gpus)))
+    discrete = probe_local_gpus(include_nvidia=True)
+    gpu_tags: list[str] = [
+        f"{g.get('vendor') or g.get('driver') or 'gpu'}:{g.get('device') or g.get('card')}:{int(round(float(g.get('total_gib') or 0.0) * 1024))}"
+        for g in discrete
+    ]
+    if gpu_tags:
+        parts.extend(sorted(set(gpu_tags)))
     if len(discrete) >= 2:
         active = select_active_gpu(discrete)
         if active:
@@ -1101,13 +1079,14 @@ def calibrate_profile(profile: ModelProfile) -> dict[str, Any]:
         profile.samples = max(profile.samples, DEGRADED_MIN_SAMPLES)
         pf_measured = True
 
-    if pf_error or profile.tg_tok_s < DEGRADED_TG_FLOOR or (pf_measured and profile.pp_tok_s < DEGRADED_PP_FLOOR):
+    tg_floor, pp_floor = _degraded_floors()
+    if pf_error or profile.tg_tok_s < tg_floor or (pf_measured and profile.pp_tok_s < pp_floor):
         profile.vram_regime = "degraded_offload"
         profile.effective_slots = 1
         profile.samples = max(profile.samples, DEGRADED_MIN_SAMPLES)
     elif pf_measured:
         evaluate_vram_regime(profile)
-    elif not pf_truncated and profile.tg_tok_s >= (DEGRADED_TG_FLOOR + 3.0) and profile.pp_tok_s >= (DEGRADED_PP_FLOOR + 50.0):
+    elif not pf_truncated and profile.tg_tok_s >= (tg_floor + 3.0) and profile.pp_tok_s >= (pp_floor + 50.0):
         profile.vram_regime = "full_vram"
         profile.effective_slots = profile.max_slots
     else:

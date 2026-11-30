@@ -64,7 +64,7 @@ Synthetic numbers only matter if savings hold up in real multi-turn chats and lo
 </p>
 
 ### Why Raw Speed (`tok/s`) Alone Is a Trap
-Benchmarking popular local models on the exact same `26`-vector suite showed why real workflow accuracy beats headline speed:
+Benchmarking popular local models on the exact same `26`-vector suite showed why real workflow accuracy beats headline speed. The hardware figures below are **reference measurements from two independent GPU vendors** in our lab—Apprentice itself is completely vendor- and backend-agnostic across **NVIDIA (CUDA), Apple Silicon (Metal/MLX), AMD (Vulkan/ROCm), Intel Arc, and pure-CPU `0-GPU`** on **Windows, macOS, and Linux** via **LM Studio, Ollama, llama.cpp, or any OpenAI-compatible loopback server** (`python3 -B benchmarks/benchmark_suite.py run --quick` benchmarks your own machine directly):
 
 - **Reference Winners (`Gemma 4 26B-A4B`, `49,152` ctx, `2` slots, `f16` KV, thinking off)**:
   - **AMD RX 9070 XT (`16 GiB`, `UD-IQ3_S`)**: Fits in `12.93`–`13.67 GiB` VRAM, finishes the full suite in **`362.69 s`** (`84.56 tok/s`), and hits **`100.0%`** grounding, **`100.0%`** bug recall (`0.0%` FP), **`100.0%`** first-pass drafts, and **`2.76x`** 2-slot speedup.

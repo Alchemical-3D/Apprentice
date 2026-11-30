@@ -266,6 +266,14 @@ def analyze(
     cand_label: str = "",
     base_label: str = "",
 ) -> dict[str, Any]:
+    for role, rec in (("candidate", cand), ("baseline", base)):
+        for sec in ("section2_reviews", "section3_scaling", "section4_drafts"):
+            if (rec.get(sec) or {}).get("skipped"):
+                tier = (rec.get("calibration") or {}).get("tier") or "unknown"
+                raise ValueError(
+                    f"Full 26-vector comparison requires two complete Tier M/L (>=2 slot) receipts; "
+                    f"{role} receipt (tier={tier}) skipped {sec} ({rec[sec].get('reason')})."
+                )
     c_cand = cand["calibration"]
     c_base = base["calibration"]
     c_long, b_long, c_short, b_short = _auto_labels(cand, base, cand_label, base_label)
@@ -648,6 +656,13 @@ def analyze(
             "base_vram_card": v_base.get("card"),
             "cand_vram_driver": v_cand.get("driver"),
             "base_vram_driver": v_base.get("driver"),
+            "cand_backend": c_cand.get("backend"),
+            "base_backend": c_base.get("backend"),
+            "cand_slots": c_cand.get("max_slots"),
+            "base_slots": c_base.get("max_slots"),
+            "model_mismatch": bool(c_cand.get("model_id") != c_base.get("model_id")),
+            "quant_mismatch": bool(_quant_name(cand) != _quant_name(base)),
+            "slots_mismatch": bool(c_cand.get("max_slots") != c_base.get("max_slots")),
             "vram_gpu_mismatch": bool(
                 (v_cand.get("card") and v_base.get("card") and v_cand.get("card") != v_base.get("card"))
                 or (
@@ -1318,9 +1333,11 @@ def render_chart3(s: dict[str, Any], out_svg: Path) -> None:
     s1r = s["section1_rollups"]
     s2 = s["section2_reviews"]
     s4r = s["section4_rollups"]
+    vc_s = f"{s0['vram_used_gib']['candidate']:.2f}" if s0["vram_used_gib"]["candidate"] is not None else "N/A"
+    vb_s = f"{s0['vram_used_gib']['baseline']:.2f}" if s0["vram_used_gib"]["baseline"] is not None else "N/A"
     notes = [
         f"1. Silicon: pp {fmt_pct(s0['pp_tok_s']['rel_perf_pct'])}, tg {fmt_pct(s0['tg_tok_s']['rel_perf_pct'])},",
-        f"   VRAM {s0['vram_used_gib']['candidate']} vs {s0['vram_used_gib']['baseline']} GiB ({fmt_pct(s0['vram_used_gib']['rel_perf_pct'])}).",
+        f"   VRAM {vc_s} vs {vb_s} GiB ({fmt_pct(s0['vram_used_gib']['rel_perf_pct'])}).",
         f"2. Suite wall: {s0['total_suite_s']['candidate']:.0f}s vs {s0['total_suite_s']['baseline']:.0f}s ({fmt_pct(s0['total_suite_s']['rel_perf_pct'])} speed).",
         f"3. Truth: VRF {s1r['vrf_mean_pct']['candidate']:.1f}%, Bug {s2['combined_bug_recall_pct']['candidate']:.1f}%,",
         f"   Drafts {s4r['pass_rate_pct']['candidate']:.1f}% pass ({s4r['first_pass_pct']['candidate']:.1f}% 1st-pass).",
@@ -1359,6 +1376,20 @@ def print_console_report(summary: dict[str, Any]) -> None:
     print(f"  APPRENTICE BENCHMARK COMPARISON  [GATE: {gate['status']}]")
     print(f"  Candidate : {m['cand_label']} (HEAD {m['cand_git_head']})")
     print(f"  Baseline  : {m['base_label']} (HEAD {m['base_git_head']})  [= 0.0% / 100.0% Index]")
+    diff_tags: list[str] = []
+    if m.get("vram_gpu_mismatch"):
+        diff_tags.append(
+            f"GPU {m.get('cand_vram_card') or '?'}({m.get('cand_vram_total_gib') or '?'} GiB) "
+            f"vs {m.get('base_vram_card') or '?'}({m.get('base_vram_total_gib') or '?'} GiB)"
+        )
+    if m.get("model_mismatch"):
+        diff_tags.append(f"model {m.get('cand_model')} vs {m.get('base_model')}")
+    elif m.get("quant_mismatch"):
+        diff_tags.append(f"quant {m.get('cand_quant')} vs {m.get('base_quant')}")
+    if m.get("slots_mismatch"):
+        diff_tags.append(f"slots {m.get('cand_slots')} vs {m.get('base_slots')}")
+    if diff_tags:
+        print(f"  [CROSS-HARDWARE / CONFIG NOTE] Comparing different setups: {'; '.join(diff_tags)}")
     print(f"{'=' * 78}")
     print(f"  {'Metric':<34} {'Candidate':>13} {'Baseline':>13} {'Flat Rel %':>11}")
     print(f"  {'-' * 73}")
@@ -1427,7 +1458,7 @@ def run_comparison(
                     rasterize_svg(svg_p, png_p, width=2400)
                     print(f"Rendered chart        : {png_p} ({png_p.stat().st_size:,} bytes)")
                 else:
-                    print(f"Rendered chart (SVG)  : {svg_p} (install librsvg2-bin / rsvg-convert for PNG)")
+                    print(f"Rendered chart (SVG)  : {svg_p} (SVG works natively; optional PNG via rsvg-convert: apt librsvg2-bin / brew librsvg)")
 
     rc = 1 if (fail_on_regression and summary["regression_gate"]["status"] == "FAIL") else 0
     return summary, rc

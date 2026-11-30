@@ -1,0 +1,128 @@
+"""Cross-OS pure-stdlib GPU telemetry helpers (Linux Intel xe / AMD DRM, NVIDIA, macOS Metal, Windows winreg)."""
+from __future__ import annotations
+
+import contextlib
+import ctypes
+import json
+import os
+import re
+import struct
+import subprocess
+from pathlib import Path
+from typing import Any
+
+MIN_GPU_VRAM_BYTES, MIN_GPU_VRAM_MIB = int(3.5 * (1024**3)), 3584.0
+_WIN_PCI_RE = re.compile(r"ven_([0-9a-f]{4}).*?dev_([0-9a-f]{4})", re.IGNORECASE)
+_XE_IOCTL_QUERY = (3 << 30) | (40 << 16) | (ord("d") << 8) | 0x40
+_XE_QUERY_MEM_REGIONS, _XE_MEM_VRAM = 1, 1
+
+
+def query_xe_vram_bytes(card_dir: Path, *, fcntl_mod: Any, open_fn: Any, close_fn: Any) -> tuple[int, int] | None:
+    """Query Linux Intel `xe` discrete VRAM (total_bytes, used_bytes) via mainline UAPI ioctl."""
+    if fcntl_mod is None:
+        return None
+    nodes = [Path("/dev/dri") / p.name for p in sorted((card_dir / "device" / "drm").glob("renderD*"))]
+    nodes.append(Path("/dev/dri") / card_dir.name)
+    for node in nodes:
+        try:
+            fd = open_fn(str(node), os.O_RDONLY)
+        except OSError:
+            continue
+        try:
+            q1 = bytearray(struct.pack("<QIIQ2Q", 0, _XE_QUERY_MEM_REGIONS, 0, 0, 0, 0))
+            fcntl_mod.ioctl(fd, _XE_IOCTL_QUERY, q1, True)
+            sz = struct.unpack("<QIIQ2Q", q1)[2]
+            if sz < 8 or sz > 65536:
+                return None
+            buf = (ctypes.c_ubyte * sz)()
+            q2 = bytearray(struct.pack("<QIIQ2Q", 0, _XE_QUERY_MEM_REGIONS, sz, ctypes.addressof(buf), 0, 0))
+            fcntl_mod.ioctl(fd, _XE_IOCTL_QUERY, q2, True)
+            raw = bytes(buf)
+            nreg = struct.unpack_from("<II", raw, 0)[0]
+            if nreg <= 0 or 8 + nreg * 88 > len(raw):
+                return None
+            tot_v = used_v = 0
+            for idx in range(nreg):
+                mc, _, _, tot, used = struct.unpack_from("<HHIQQ", raw, 8 + idx * 88)
+                if mc == _XE_MEM_VRAM:
+                    tot_v += tot
+                    used_v += used
+            return (tot_v, used_v) if tot_v > 0 else None
+        except (OSError, ValueError, struct.error):
+            return None
+        finally:
+            close_fn(fd)
+    return None
+
+
+def find_nvidia_smi(*, which_fn: Any, plat: str) -> str | None:
+    if hit := which_fn("nvidia-smi"):
+        return str(hit)
+    if plat == "win32":
+        for cand in (
+            Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "nvidia-smi.exe",
+            Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "NVIDIA Corporation" / "NVSMI" / "nvidia-smi.exe",
+        ):
+            if cand.is_file():
+                return str(cand)
+    return None
+
+
+def probe_macos_gpus(*, run_fn: Any, arch: str) -> list[dict[str, Any]]:
+    """Query Apple Silicon / macOS Metal GPUs via pure-stdlib sysctl + system_profiler."""
+    gpus, mem_bytes, displays = [], 0, []
+    with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
+        p = run_fn(["sysctl", "-n", "hw.memsize"], capture_output=True, text=True, timeout=3, check=False)
+        mem_bytes = int(p.stdout.strip()) if p.returncode == 0 else 0
+    with contextlib.suppress(OSError, ValueError, json.JSONDecodeError, subprocess.SubprocessError):
+        p = run_fn(["system_profiler", "SPDisplaysDataType", "-json"], capture_output=True, text=True, timeout=5, check=False)
+        if p.returncode == 0 and p.stdout.strip():
+            displays = [d for d in (json.loads(p.stdout).get("SPDisplaysDataType") or []) if isinstance(d, dict)]
+    for idx, d in enumerate(displays):
+        model = str(d.get("sppci_model") or d.get("_name") or "metal-gpu").strip()
+        ven_raw = str(d.get("spdisplays_vendor") or "").lower()
+        is_apple = ("apple" in model.lower()) or ("apple" in ven_raw) or (arch.lower() == "arm64")
+        tot_b = mem_bytes if is_apple else 0
+        if not is_apple and (m := re.search(r"(\d+(?:\.\d+)?)\s*(gb|mb)", str(d.get("spdisplays_vram") or d.get("spdisplays_vram_shared") or ""), re.IGNORECASE)):
+            tot_b = int(float(m.group(1)) * (1024**3 if m.group(2).lower() == "gb" else 1024**2))
+        if tot_b >= MIN_GPU_VRAM_BYTES:
+            gpus.append({"card": f"metal{idx}", "driver": "metal", "vendor": "0x106b" if is_apple else (ven_raw[:16] or "unknown"), "device": model[:48], "total_gib": round(tot_b / (1024**3), 2), "used_gib": None, "free_gib": None, **({"memory_type": "unified"} if is_apple else {})})
+    if not gpus and arch.lower() == "arm64" and mem_bytes >= MIN_GPU_VRAM_BYTES:
+        gpus.append({"card": "metal0", "driver": "metal", "vendor": "0x106b", "device": "apple-silicon", "total_gib": round(mem_bytes / (1024**3), 2), "used_gib": None, "free_gib": None, "memory_type": "unified"})
+    return gpus
+
+
+def probe_windows_gpus(*, winreg_mod: Any, skip_nvidia: bool = False) -> list[dict[str, Any]]:
+    """Query Windows GPU 64-bit VRAM via stdlib winreg (avoids WMI 4 GiB uint32 overflow)."""
+    if winreg_mod is None:
+        return []
+    gpus: list[dict[str, Any]] = []
+    try:
+        root_k = winreg_mod.OpenKey(winreg_mod.HKEY_LOCAL_MACHINE, r"SYSTEM\ControlSet001\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}")
+    except OSError:
+        return []
+    with root_k:
+        for i in range(32):
+            try:
+                sub_name = winreg_mod.EnumKey(root_k, i)
+            except OSError:
+                break
+            if not sub_name.isdigit():
+                continue
+            with contextlib.suppress(OSError, ValueError, TypeError):
+                with winreg_mod.OpenKey(root_k, sub_name) as sk:
+                    raw_mem = winreg_mod.QueryValueEx(sk, "HardwareInformation.qwMemorySize")[0]
+                    tot = int.from_bytes(raw_mem[:8], "little") if isinstance(raw_mem, (bytes, bytearray)) else int(raw_mem)
+                    if tot < MIN_GPU_VRAM_BYTES:
+                        continue
+                    desc = str(winreg_mod.QueryValueEx(sk, "DriverDesc")[0] or "").strip()
+                    pnp = ""
+                    with contextlib.suppress(OSError):
+                        pnp = str(winreg_mod.QueryValueEx(sk, "MatchingDeviceId")[0] or "")
+                    m_pci = _WIN_PCI_RE.search(pnp)
+                    ven, did = (f"0x{m_pci.group(1).lower()}", f"0x{m_pci.group(2).lower()}") if m_pci else ("", desc[:32])
+                    if skip_nvidia and (ven == "0x10de" or "nvidia" in desc.lower()):
+                        continue
+                    drv = {"0x1002": "amdgpu", "0x8086": "intel", "0x10de": "nvidia"}.get(ven, "wddm")
+                    gpus.append({"card": f"win{int(sub_name)}", "driver": drv, "vendor": ven, "device": did, "total_gib": round(tot / (1024**3), 2), "used_gib": None, "free_gib": None})
+    return gpus

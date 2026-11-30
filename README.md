@@ -135,7 +135,7 @@ Free and open-source under **Apache License 2.0** ([`LICENSE.md`](LICENSE.md))�
 
 > [!NOTE]
 > **Public Beta (`v5.0.0`)**
-> Core `0-GPU` tools, `Tier S` (`4B–8B`, verified at `12K` & `16K` ctx for 1-file GPU reads, 1-file diff critic, and 1-slot async overlap), and `Tier M` local GPU features are verified (`212` offline unit tests + sealed `26`-vector GPU suite + endurance soaks). `Tier S` bounded drafting remains gated to `Tier M`/`L`, and `Tier L` Wave-4 deep features remain on our active roadmap and stay safely gated off until validated.
+> Core `0-GPU` tools, `Tier S` (`4B–8B`, verified at `12K` & `16K` ctx for 1-file GPU reads, 1-file diff critic, and 1-slot async overlap), and `Tier M` local GPU features are verified (`224` offline unit tests + sealed `26`-vector GPU suite + endurance soaks). `Tier S` bounded drafting remains gated to `Tier M`/`L`, and `Tier L` Wave-4 deep features remain on our active roadmap and stay safely gated off until validated.
 
 **Method 1 — AI-Guided Setup *(Recommended & Safest)*:**
 Clone the repository, open your AI editor (Antigravity, Claude Code, Cursor, or any MCP harness), and tell it:

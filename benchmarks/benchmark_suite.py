@@ -78,7 +78,8 @@ def compute_manifest() -> dict[str, dict[str, Any]]:
     manifest: dict[str, dict[str, Any]] = {}
     for p in _sealed_files():
         rel = p.relative_to(BENCH_DIR).as_posix()
-        data = p.read_bytes()
+        # Normalize CRLF -> LF so Windows git autocrlf=true clones hash identically to POSIX.
+        data = p.read_bytes().replace(b"\r\n", b"\n")
         manifest[rel] = {
             "sha256": hashlib.sha256(data).hexdigest(),
             "bytes": len(data),
@@ -326,6 +327,117 @@ def _read_vram_gib() -> dict[str, Any]:
             "free_gib": sel["free_gib"],
         }
     return {"card": None, "driver": None, "total_gib": None, "used_gib": None, "free_gib": None}
+
+
+def _fetch_model_meta(prof: Any, http_fn: Any) -> dict[str, Any]:
+    """Query backend-appropriate model metadata (LM Studio, Ollama, llama.cpp, or OpenAI-compatible)."""
+    api_base = str(prof.api_url or "").rstrip("/")
+    if api_base.endswith("/v1"):
+        api_base = api_base[:-3]
+    backend = str(getattr(prof, "backend", "") or "").lower()
+    mid = str(getattr(prof, "model_id", "") or "")
+
+    if backend in {"lmstudio", "openai_compat"}:
+        try:
+            v1 = http_fn(f"{api_base}/api/v1/models", timeout_s=5.0)
+            for m in (v1.get("models") or []):
+                if isinstance(m, dict) and (
+                    m.get("key") == mid
+                    or any(li.get("id") == mid for li in (m.get("loaded_instances") or []))
+                ):
+                    return {
+                        "key": m.get("key"),
+                        "display_name": m.get("display_name"),
+                        "architecture": m.get("architecture"),
+                        "params_string": m.get("params_string"),
+                        "quantization": m.get("quantization"),
+                        "size_bytes": m.get("size_bytes"),
+                        "max_context_length": m.get("max_context_length"),
+                        "capabilities": m.get("capabilities"),
+                        "loaded_config": ((m.get("loaded_instances") or [{}])[0]).get("config"),
+                    }
+        except Exception:
+            pass
+        try:
+            v0 = http_fn(f"{api_base}/api/v0/models", timeout_s=5.0)
+            for row in (v0.get("data") or []):
+                if isinstance(row, dict) and row.get("id") == mid:
+                    q = row.get("quantization")
+                    return {
+                        "key": mid,
+                        "architecture": row.get("arch") or row.get("architecture"),
+                        "quantization": {"name": str(q)} if q else None,
+                        "max_context_length": row.get("max_context_length"),
+                    }
+        except Exception:
+            pass
+
+    if backend == "ollama":
+        meta: dict[str, Any] = {"key": mid}
+        try:
+            ps = http_fn(f"{api_base}/api/ps", timeout_s=5.0)
+            for row in (ps.get("models") or []):
+                if isinstance(row, dict) and str(row.get("name") or row.get("model") or "") == mid:
+                    det = row.get("details") if isinstance(row.get("details"), dict) else {}
+                    q = det.get("quantization_level")
+                    meta.update({
+                        "architecture": det.get("family"),
+                        "params_string": det.get("parameter_size"),
+                        "quantization": {"name": str(q)} if q else None,
+                        "size_bytes": row.get("size"),
+                        "size_vram_bytes": row.get("size_vram"),
+                        "max_context_length": row.get("context_length"),
+                    })
+                    break
+        except Exception:
+            pass
+        if not meta.get("quantization") or not meta.get("params_string"):
+            try:
+                show = http_fn(f"{api_base}/api/show", payload={"name": mid}, timeout_s=5.0)
+                det = show.get("details") if isinstance(show.get("details"), dict) else {}
+                if det.get("quantization_level") and not meta.get("quantization"):
+                    meta["quantization"] = {"name": str(det["quantization_level"])}
+                if det.get("parameter_size") and not meta.get("params_string"):
+                    meta["params_string"] = str(det["parameter_size"])
+                if det.get("family") and not meta.get("architecture"):
+                    meta["architecture"] = str(det["family"])
+            except Exception:
+                pass
+        return {k: v for k, v in meta.items() if v is not None}
+
+    if backend in {"llamacpp", "openai_compat"}:
+        meta = {"key": mid}
+        try:
+            props = http_fn(f"{api_base}/props", timeout_s=5.0)
+            if isinstance(props, dict):
+                dgs = props.get("default_generation_settings") if isinstance(props.get("default_generation_settings"), dict) else {}
+                if dgs.get("n_ctx"):
+                    meta["max_context_length"] = int(dgs["n_ctx"])
+                if props.get("total_slots"):
+                    meta["total_slots"] = int(props["total_slots"])
+                if props.get("model_path"):
+                    mp = Path(str(props["model_path"])).name
+                    meta["display_name"] = mp
+                    m_q = re.search(r"((?:UD-)?(?:I?Q\d_[A-Z0-9_]+|MXFP4|FP16|BF16|F16))", mp, re.IGNORECASE)
+                    if m_q:
+                        meta["quantization"] = {"name": m_q.group(1).upper()}
+        except Exception:
+            pass
+        try:
+            v1m = http_fn(f"{api_base}/v1/models", timeout_s=5.0)
+            for row in (v1m.get("data") or []):
+                if isinstance(row, dict) and row.get("id") == mid:
+                    rm = row.get("meta") if isinstance(row.get("meta"), dict) else {}
+                    if rm.get("n_params") and not meta.get("params_string"):
+                        meta["params_string"] = f"{round(float(rm['n_params']) / 1e9, 1)}B"
+                    if row.get("owned_by") and not meta.get("architecture"):
+                        meta["architecture"] = str(row["owned_by"])
+                    break
+        except Exception:
+            pass
+        return {k: v for k, v in meta.items() if v is not None}
+
+    return {}
 
 
 def _slug(s: str) -> str:
@@ -590,41 +702,45 @@ def _execute_suite(args: argparse.Namespace) -> int:
     def run_section0() -> tuple[Any, dict[str, Any]]:
         print("\n=== SECTION 0: CALIBRATION, VRAM & RAW THROUGHPUT ===", flush=True)
         prof0 = backends.discover_backend()
+        if args.tier == "0-GPU" or (args.quick and prof0.state != "ONLINE_READY"):
+            vram = _read_vram_gib()
+            sec0 = {
+                "backend": "none",
+                "model_id": "0-gpu-python",
+                "tier": "0-GPU",
+                "context_length": 0,
+                "max_slots": 0,
+                "effective_slots": 0,
+                "vram_regime": "0-gpu",
+                "runtime_sig": "0-gpu",
+                "is_thinking_model": False,
+                "observed_thinking": False,
+                "reasoning_off_value": "",
+                "pp_tok_s": 0.0,
+                "tg_tok_s": 0.0,
+                "bytes_per_token": 0.0,
+                "calibrate_wall_s": 0.0,
+                "vram": vram,
+                "model_meta": {},
+            }
+            print(
+                f"  MODE=0-GPU (no local GPU server required) | "
+                f"Detected GPU={vram['card']} ({vram['driver']}, {vram['total_gib']} GiB)",
+                flush=True,
+            )
+            return prof0, sec0
+
         if prof0.state != "ONLINE_READY":
-            raise RuntimeError(f"Local backend not ONLINE_READY: {prof0}")
-        if args.tier != "any" and prof0.tier != args.tier:
+            raise RuntimeError(f"Local backend not ONLINE_READY: {prof0} (pass --tier 0-GPU or --quick for CPU-only benchmark)")
+        if args.tier not in {"auto", "any"} and prof0.tier != args.tier:
             raise RuntimeError(f"Expected Tier {args.tier!r}, got {prof0.tier!r} ({prof0.model_id})")
-        if prof0.max_slots < args.min_slots:
+        if args.min_slots > 0 and prof0.max_slots < args.min_slots:
             raise RuntimeError(f"Expected >= {args.min_slots} parallel slots, got {prof0.max_slots}")
         if args.expect_model and args.expect_model.lower() not in prof0.model_id.lower():
             raise RuntimeError(f"Expected model containing {args.expect_model!r}, got {prof0.model_id!r}")
 
         vram = _read_vram_gib()
-        model_meta: dict[str, Any] = {}
-        try:
-            api_base = prof0.api_url.rstrip("/")
-            if api_base.endswith("/v1"):
-                api_base = api_base[:-3]
-            v1 = orig_http(f"{api_base}/api/v1/models", timeout_s=5.0)
-            for m in (v1.get("models") or []):
-                if isinstance(m, dict) and (
-                    m.get("key") == prof0.model_id
-                    or any(li.get("id") == prof0.model_id for li in (m.get("loaded_instances") or []))
-                ):
-                    model_meta = {
-                        "key": m.get("key"),
-                        "display_name": m.get("display_name"),
-                        "architecture": m.get("architecture"),
-                        "params_string": m.get("params_string"),
-                        "quantization": m.get("quantization"),
-                        "size_bytes": m.get("size_bytes"),
-                        "max_context_length": m.get("max_context_length"),
-                        "capabilities": m.get("capabilities"),
-                        "loaded_config": ((m.get("loaded_instances") or [{}])[0]).get("config"),
-                    }
-                    break
-        except Exception:
-            pass
+        model_meta = _fetch_model_meta(prof0, orig_http)
 
         spy.reset()
         t0 = time.perf_counter()
@@ -638,6 +754,7 @@ def _execute_suite(args: argparse.Namespace) -> int:
         core.run_read(task="Check recommended material", mode="auto", files=["print_settings.md"], repo=str(FIXTURES_DOCS))
 
         sec0 = {
+            "backend": prof.backend,
             "model_id": prof.model_id,
             "tier": prof.tier,
             "context_length": prof.context_length,
@@ -660,8 +777,10 @@ def _execute_suite(args: argparse.Namespace) -> int:
             "vram": vram,
             "model_meta": model_meta,
         }
+        q_val = model_meta.get("quantization")
+        q_disp = q_val.get("name") if isinstance(q_val, dict) else (q_val or "?")
         print(
-            f"  MODEL={prof.model_id} | quant={((model_meta.get('quantization') or {}).get('name') if isinstance(model_meta.get('quantization'), dict) else '?')} | "
+            f"  BACKEND={prof.backend} | MODEL={prof.model_id} | tier={prof.tier} | slots={prof.max_slots} | quant={q_disp} | "
             f"pp={sec0['pp_tok_s']} tok/s | tg={sec0['tg_tok_s']} tok/s | bpt={sec0['bytes_per_token']} | "
             f"VRAM={vram['used_gib']}/{vram['total_gib']} GiB (free {vram['free_gib']} GiB) | "
             f"thinking={prof.is_thinking_model} off_val={prof.reasoning_off_value!r} cal_rtok={cal_spy['reasoning_tokens']}",
@@ -671,7 +790,7 @@ def _execute_suite(args: argparse.Namespace) -> int:
 
     def _run_read_case(
         cid: str, repo: Path, files: list[str], task: str, z_mode: str, z_task: str | None,
-        must: list[list[str]], *, trials: int, include_git_diff: bool = False,
+        must: list[list[str]], *, trials: int, include_git_diff: bool = False, zero_gpu_only: bool = False,
     ) -> dict[str, Any]:
         core.clear_read_cache()
         t0_z = time.perf_counter()
@@ -684,6 +803,13 @@ def _execute_suite(args: argparse.Namespace) -> int:
         b0 = _jb(s0)
         h0, tot, _ = _score(s0, must)
         raw0 = int((r0.get("metrics") or {}).get("raw_input_bytes") or 0)
+        z_entry = {"wall_ms": dt0_ms, "slim_wire_bytes": b0, "rubric_hits": h0, "rubric_total": tot, "rubric": f"{h0}/{tot}", "true_slim_save_pct": _true_save(raw0, b0)}
+        if zero_gpu_only:
+            print(
+                f"  {cid:24s} | 0-GPU wall={dt0_ms:6.2f}ms | wire={b0:5d}B ({z_entry['true_slim_save_pct']}%) | rub={z_entry['rubric']}",
+                flush=True,
+            )
+            return {"raw_bytes": raw0, "0gpu": z_entry, "gpu_m": {"skipped": True, "reason": "0-gpu_mode"}}
 
         tr_rows = []
         for ti in range(trials):
@@ -752,8 +878,9 @@ def _execute_suite(args: argparse.Namespace) -> int:
         )
         return res
 
-    def run_section1(tmp: Path, rdir: Path, r150: Path, trials: int) -> dict[str, Any]:
-        print(f"\n=== SECTION 1: WAVE 3A GROUNDED READS & DIFF-READS (N={trials} COLD TRIALS) ===", flush=True)
+    def run_section1(tmp: Path, rdir: Path, r150: Path, trials: int, *, zero_gpu_only: bool = False) -> dict[str, Any]:
+        hdr = "0-GPU CPU ANCHOR READS" if zero_gpu_only else f"WAVE 3A GROUNDED READS & DIFF-READS (N={trials} COLD TRIALS)"
+        print(f"\n=== SECTION 1: {hdr} ===", flush=True)
         cases: dict[str, Any] = {}
 
         cases["OV01_exact_symbols"] = _run_read_case(
@@ -761,14 +888,14 @@ def _execute_suite(args: argparse.Namespace) -> int:
             "Explain validate_loopback_url, FORBIDDEN_CAD_EXTENSIONS, and RAW_LOOPBACK_INFERENCE_RE",
             "extract", "validate_loopback_url FORBIDDEN_CAD_EXTENSIONS RAW_LOOPBACK_INFERENCE_RE",
             [["validate_loopback_url"], ["forbidden_cad_extensions", ".step"], ["raw_loopback_inference_re"]],
-            trials=trials,
+            trials=trials, zero_gpu_only=zero_gpu_only,
         )
         cases["OV02_hardware_tables"] = _run_read_case(
             "OV02_hardware_tables", FIXTURES_DOCS, ["hardware_bom.md", "print_settings.md"],
             "Extract M3 heat-set inserts, O-rings, recommended materials, wall perimeters, and minimum infill percentage",
             "extract", "heat-set O-ring ABS wall perimeters infill 40%",
             [["m3x5x4mm"], ["9x2mm", "o-ring"], ["abs", "asa"], ["4 (minimum)", "wall perimeters"], ["40%"]],
-            trials=trials,
+            trials=trials, zero_gpu_only=zero_gpu_only,
         )
         cases["OV03_conceptual_code"] = _run_read_case(
             "OV03_conceptual_code", FIXTURES_CODE, ["capabilities.py", "review_critic.py"],
@@ -780,21 +907,21 @@ def _execute_suite(args: argparse.Namespace) -> int:
                 ["filter_hunk_proximity", "review_hunk_proximity_lines"],
                 ["review_1file_max_lines", "check_tier_diff_ceiling", "tier_s_review"],
             ],
-            trials=trials,
+            trials=trials, zero_gpu_only=zero_gpu_only,
         )
         cases["OV03b_zero_keyword"] = _run_read_case(
             "OV03b_zero_keyword", FIXTURES_CODE, ["safety.py", "backends.py"],
             "What prevents an untrusted project settings file from running shell commands on the host machine, and what stops an HTTP server response from steering traffic off the local machine?",
             "extract", None,
             [["has_untrusted_repo_validators", "validators"], ["_noredirecthandler", "redirect_request", "proxyhandler"], ["validate_loopback_url", "is_loopback"]],
-            trials=trials,
+            trials=trials, zero_gpu_only=zero_gpu_only,
         )
         cases["OV04_conceptual_prose"] = _run_read_case(
             "OV04_conceptual_prose", FIXTURES_DOCS, ["assembly_guide.md", "print_settings.md"],
             "Which material choices, chemical fasteners, bolt torque mistakes, and seal seating errors cause warped parts, cracking, or air leaks?",
             "extract", None,
             [["pla", "petg"], ["threadlocker", "loctite"], ["1.2 nm", "overtightened"], ["o-ring", "pinched seal", "air leaks"]],
-            trials=trials,
+            trials=trials, zero_gpu_only=zero_gpu_only,
         )
 
         # OV07: 2-task parallel vs serial
@@ -811,75 +938,83 @@ def _execute_suite(args: argparse.Namespace) -> int:
         dt0_07 = round((time.perf_counter() - t0_z) * 1000.0, 2)
         b0_07 = _jb(r0_a) + _jb(r0_b)
         h0_07, tot7, _ = _score({"results": [r0_a, r0_b]}, mg_07)
-        ov07_trials = []
-        for ti in range(trials):
-            core.clear_read_cache()
-            t0 = time.perf_counter()
-            core.run_read(task=t_pair[0]["task"], mode="auto", files=t_pair[0]["files"], repo=str(FIXTURES_CODE))
-            core.run_read(task=t_pair[1]["task"], mode="auto", files=t_pair[1]["files"], repo=str(FIXTURES_CODE))
-            ser_ms = round((time.perf_counter() - t0) * 1000.0, 1)
-            core.clear_read_cache()
-            spy.reset()
-            t0 = time.perf_counter()
-            rp = core.run_read(repo=str(FIXTURES_CODE), tasks=t_pair)
-            par_ms = round((time.perf_counter() - t0) * 1000.0, 1)
-            snap = spy.snapshot()
-            sp = mcp_stdio._slim_wire_dict(rp)
-            bp = _jb(sp)
-            hp, _, mp = _score(sp, mg_07)
-            ov07_trials.append({
-                "trial": ti + 1, "serial_ms": ser_ms, "parallel_ms": par_ms,
-                "speedup": round(ser_ms / max(1.0, par_ms), 2),
-                "slim_wire_bytes": bp, "true_slim_save_pct": _true_save(raw_07, bp),
-                "rubric_hits": hp, "rubric": f"{hp}/{tot7}", "misses": mp,
-                "vrf_pct": (rp.get("grounding") or {}).get("verified_pct"),
-                "flagged": int((rp.get("grounding") or {}).get("flagged_count") or 0),
-                "llm_calls": snap["llm_calls"], "peak_slots": snap["peak_in_flight"],
-                "prompt_tokens": snap["prompt_tokens"], "completion_tokens": snap["completion_tokens"],
-                "reasoning_tokens": snap["reasoning_tokens"], "reasoning_share_pct": snap["reasoning_share_pct"],
-                "truncations": snap["length_truncations"],
-            })
-        ser_med = _med([x["serial_ms"] for x in ov07_trials])
-        par_med = _med([x["parallel_ms"] for x in ov07_trials])
-        wire_07_med = int(statistics.median([x["slim_wire_bytes"] for x in ov07_trials]))
-        cases["OV07_tasks_2slot"] = {
-            "raw_bytes": raw_07,
-            "0gpu": {"wall_ms": dt0_07, "slim_wire_bytes": b0_07, "rubric": f"{h0_07}/{tot7}", "true_slim_save_pct": _true_save(raw_07, b0_07)},
-            "gpu_m": {
-                "serial_ms": _stats([x["serial_ms"] for x in ov07_trials]),
-                "wall_ms": _stats([x["parallel_ms"] for x in ov07_trials]),
-                "speedup_med": round(ser_med / max(1.0, par_med), 2),
-                "slim_wire_bytes": _stats([float(x["slim_wire_bytes"]) for x in ov07_trials]),
-                "true_slim_save_med": _true_save(raw_07, wire_07_med),
-                "rubric_hits_med": _med([float(x["rubric_hits"]) for x in ov07_trials]),
-                "rubric_total": tot7,
-                "rubric_pct_med": round(100.0 * statistics.median([x["rubric_hits"] for x in ov07_trials]) / tot7, 1),
-                "rubrics": [x["rubric"] for x in ov07_trials],
-                "vrf_min": min(float(x["vrf_pct"] or 0.0) for x in ov07_trials),
-                "vrf_med": _med([float(x["vrf_pct"] or 0.0) for x in ov07_trials]),
-                "flagged_total": sum(x["flagged"] for x in ov07_trials),
-                "truncations_total": sum(x["truncations"] for x in ov07_trials),
-                "peak_slots_max": max(x["peak_slots"] for x in ov07_trials),
-                "prompt_tokens_med": int(statistics.median([x["prompt_tokens"] for x in ov07_trials])),
-                "completion_tokens_med": int(statistics.median([x["completion_tokens"] for x in ov07_trials])),
-                "reasoning_tokens_med": int(statistics.median([x["reasoning_tokens"] for x in ov07_trials])),
-                "reasoning_share_med": _med([x["reasoning_share_pct"] for x in ov07_trials]),
-                "trials": ov07_trials,
-            },
-        }
-        print(
-            f"  {'OV07_tasks_2slot':24s} | wall={par_med:7.1f}ms (ser={ser_med:.0f}ms, {cases['OV07_tasks_2slot']['gpu_m']['speedup_med']}x) | "
-            f"wire={wire_07_med:5d}B ({cases['OV07_tasks_2slot']['gpu_m']['true_slim_save_med']}%) | "
-            f"rub={cases['OV07_tasks_2slot']['gpu_m']['rubrics']} vrf={cases['OV07_tasks_2slot']['gpu_m']['vrf_min']}% | "
-            f"rtok={cases['OV07_tasks_2slot']['gpu_m']['reasoning_tokens_med']} ({cases['OV07_tasks_2slot']['gpu_m']['reasoning_share_med']}%)",
-            flush=True,
-        )
+        if zero_gpu_only:
+            cases["OV07_tasks_2slot"] = {
+                "raw_bytes": raw_07,
+                "0gpu": {"wall_ms": dt0_07, "slim_wire_bytes": b0_07, "rubric": f"{h0_07}/{tot7}", "true_slim_save_pct": _true_save(raw_07, b0_07)},
+                "gpu_m": {"skipped": True, "reason": "0-gpu_mode"},
+            }
+            print(f"  {'OV07_tasks_2slot':24s} | 0-GPU wall={dt0_07:6.2f}ms | wire={b0_07:5d}B ({_true_save(raw_07, b0_07)}%) | rub={h0_07}/{tot7}", flush=True)
+        else:
+            ov07_trials = []
+            for ti in range(trials):
+                core.clear_read_cache()
+                t0 = time.perf_counter()
+                core.run_read(task=t_pair[0]["task"], mode="auto", files=t_pair[0]["files"], repo=str(FIXTURES_CODE))
+                core.run_read(task=t_pair[1]["task"], mode="auto", files=t_pair[1]["files"], repo=str(FIXTURES_CODE))
+                ser_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+                core.clear_read_cache()
+                spy.reset()
+                t0 = time.perf_counter()
+                rp = core.run_read(repo=str(FIXTURES_CODE), tasks=t_pair)
+                par_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+                snap = spy.snapshot()
+                sp = mcp_stdio._slim_wire_dict(rp)
+                bp = _jb(sp)
+                hp, _, mp = _score(sp, mg_07)
+                ov07_trials.append({
+                    "trial": ti + 1, "serial_ms": ser_ms, "parallel_ms": par_ms,
+                    "speedup": round(ser_ms / max(1.0, par_ms), 2),
+                    "slim_wire_bytes": bp, "true_slim_save_pct": _true_save(raw_07, bp),
+                    "rubric_hits": hp, "rubric": f"{hp}/{tot7}", "misses": mp,
+                    "vrf_pct": (rp.get("grounding") or {}).get("verified_pct"),
+                    "flagged": int((rp.get("grounding") or {}).get("flagged_count") or 0),
+                    "llm_calls": snap["llm_calls"], "peak_slots": snap["peak_in_flight"],
+                    "prompt_tokens": snap["prompt_tokens"], "completion_tokens": snap["completion_tokens"],
+                    "reasoning_tokens": snap["reasoning_tokens"], "reasoning_share_pct": snap["reasoning_share_pct"],
+                    "truncations": snap["length_truncations"],
+                })
+            ser_med = _med([x["serial_ms"] for x in ov07_trials])
+            par_med = _med([x["parallel_ms"] for x in ov07_trials])
+            wire_07_med = int(statistics.median([x["slim_wire_bytes"] for x in ov07_trials]))
+            cases["OV07_tasks_2slot"] = {
+                "raw_bytes": raw_07,
+                "0gpu": {"wall_ms": dt0_07, "slim_wire_bytes": b0_07, "rubric": f"{h0_07}/{tot7}", "true_slim_save_pct": _true_save(raw_07, b0_07)},
+                "gpu_m": {
+                    "serial_ms": _stats([x["serial_ms"] for x in ov07_trials]),
+                    "wall_ms": _stats([x["parallel_ms"] for x in ov07_trials]),
+                    "speedup_med": round(ser_med / max(1.0, par_med), 2),
+                    "slim_wire_bytes": _stats([float(x["slim_wire_bytes"]) for x in ov07_trials]),
+                    "true_slim_save_med": _true_save(raw_07, wire_07_med),
+                    "rubric_hits_med": _med([float(x["rubric_hits"]) for x in ov07_trials]),
+                    "rubric_total": tot7,
+                    "rubric_pct_med": round(100.0 * statistics.median([x["rubric_hits"] for x in ov07_trials]) / tot7, 1),
+                    "rubrics": [x["rubric"] for x in ov07_trials],
+                    "vrf_min": min(float(x["vrf_pct"] or 0.0) for x in ov07_trials),
+                    "vrf_med": _med([float(x["vrf_pct"] or 0.0) for x in ov07_trials]),
+                    "flagged_total": sum(x["flagged"] for x in ov07_trials),
+                    "truncations_total": sum(x["truncations"] for x in ov07_trials),
+                    "peak_slots_max": max(x["peak_slots"] for x in ov07_trials),
+                    "prompt_tokens_med": int(statistics.median([x["prompt_tokens"] for x in ov07_trials])),
+                    "completion_tokens_med": int(statistics.median([x["completion_tokens"] for x in ov07_trials])),
+                    "reasoning_tokens_med": int(statistics.median([x["reasoning_tokens"] for x in ov07_trials])),
+                    "reasoning_share_med": _med([x["reasoning_share_pct"] for x in ov07_trials]),
+                    "trials": ov07_trials,
+                },
+            }
+            print(
+                f"  {'OV07_tasks_2slot':24s} | wall={par_med:7.1f}ms (ser={ser_med:.0f}ms, {cases['OV07_tasks_2slot']['gpu_m']['speedup_med']}x) | "
+                f"wire={wire_07_med:5d}B ({cases['OV07_tasks_2slot']['gpu_m']['true_slim_save_med']}%) | "
+                f"rub={cases['OV07_tasks_2slot']['gpu_m']['rubrics']} vrf={cases['OV07_tasks_2slot']['gpu_m']['vrf_min']}% | "
+                f"rtok={cases['OV07_tasks_2slot']['gpu_m']['reasoning_tokens_med']} ({cases['OV07_tasks_2slot']['gpu_m']['reasoning_share_med']}%)",
+                flush=True,
+            )
 
         # Diff-aware reads
         cases["OV09_diff_shrunk_file"] = _run_read_case(
             "OV09_diff_shrunk_file", rdir, ["b02_math.py"],
             "Explain what safety check changed in b02_math.py according to the git diff",
-            "review_cpu", "", [["safe_ratio"], ["den == 0"]], trials=trials, include_git_diff=True,
+            "review_cpu", "", [["safe_ratio"], ["den == 0"]], trials=trials, include_git_diff=True, zero_gpu_only=zero_gpu_only,
         )
         for tag, n_funcs in (("OV10a_diff_15kb", 280), ("OV10b_diff_80kb", 1500)):
             d_repo = tmp / tag
@@ -894,232 +1029,236 @@ def _execute_suite(args: argparse.Namespace) -> int:
             cases[tag] = _run_read_case(
                 tag, d_repo, [fn],
                 f"Explain what validation check was removed from compute_limit in {fn} according to the git diff",
-                "review_cpu", "", [["compute_limit"], ["raise valueerror", "n <= 0"]], trials=trials, include_git_diff=True,
+                "review_cpu", "", [["compute_limit"], ["raise valueerror", "n <= 0"]], trials=trials, include_git_diff=True, zero_gpu_only=zero_gpu_only,
             )
 
         cases["EXT04_158kb_distant_diff"] = _run_read_case(
             "EXT04_158kb_distant_diff", r150, ["svc_150kb.py"],
             "Check if the git diff affects checkout_caller",
-            "review_cpu", "", [["checkout_caller"], ["max_discount_ratio", "apply_discount"]], trials=trials, include_git_diff=True,
+            "review_cpu", "", [["checkout_caller"], ["max_discount_ratio", "apply_discount"]], trials=trials, include_git_diff=True, zero_gpu_only=zero_gpu_only,
         )
         return cases
 
-    def run_section2(tmp: Path, trials: int) -> dict[str, Any]:
-        print("\n=== SECTION 2: WAVE 3A CODE DIFF CRITIC & NOISY PR REVIEWS ===", flush=True)
+    def run_section2(tmp: Path, trials: int, *, single_file_only: bool = False) -> dict[str, Any]:
+        hdr = "1-FILE DIFF CRITIC (TIER S)" if single_file_only else "WAVE 3A CODE DIFF CRITIC & NOISY PR REVIEWS"
+        print(f"\n=== SECTION 2: {hdr} ===", flush=True)
         out: dict[str, Any] = {}
+        if single_file_only:
+            for k in ("OV11_review_12files", "REV_REAL_28kb_4files", "OV12_170KBdoc_1KBbug", "EXT02_mega_720kb", "EXT02_500docs_review"):
+                out[k] = {"skipped": True, "reason": "tier_s_single_file_only"}
+        else:
+            ov11_base = tmp / "ov11_sub"
+            ov11_base.mkdir(parents=True, exist_ok=True)
+            syn_repo = _build_review_bench_repo(ov11_base)
+            batch8 = ["b01_auth.py", "b02_math.py", "b03_floor.py", "b04_slice.py", "b05_lock.py", "c01_clamp.py", "c02_hints.py", "c03_helper.py"]
+            rem4 = ["c04_bound.py", "c05_guard.py", "t01_doc.md", "t02_cmt.py"]
+            ov11_trials = []
+            for ti in range(trials):
+                spy.reset()
+                t0 = time.perf_counter()
+                rv8 = core.run_review(repo=str(syn_repo), files=batch8, focus="gpu")
+                dt8_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+                snap8 = spy.snapshot()
+                s8 = mcp_stdio._slim_wire_dict(rv8)
 
-        ov11_base = tmp / "ov11_sub"
-        ov11_base.mkdir(parents=True, exist_ok=True)
-        syn_repo = _build_review_bench_repo(ov11_base)
-        batch8 = ["b01_auth.py", "b02_math.py", "b03_floor.py", "b04_slice.py", "b05_lock.py", "c01_clamp.py", "c02_hints.py", "c03_helper.py"]
-        rem4 = ["c04_bound.py", "c05_guard.py", "t01_doc.md", "t02_cmt.py"]
-        ov11_trials = []
-        for ti in range(trials):
+                t0_r = time.perf_counter()
+                rv_rem = core.run_review(repo=str(syn_repo), files=rem4, focus="gpu")
+                dt_rem_ms = round((time.perf_counter() - t0_r) * 1000.0, 1)
+                srem = mcp_stdio._slim_wire_dict(rv_rem)
+
+                f8 = (rv8.get("gpu_review") or {}).get("findings") or []
+                frem = (rv_rem.get("gpu_review") or {}).get("findings") or []
+                bug_hits = sorted({f["file"] for f in f8 if f.get("file", "").startswith("b0")})
+                clean_fps = sorted({f["file"] for f in (f8 + frem) if f.get("file", "").startswith("c0")})
+                ov11_trials.append({
+                    "trial": ti + 1, "rv8_wall_ms": dt8_ms, "rem4_wall_ms": dt_rem_ms,
+                    "total_12file_wall_ms": round(dt8_ms + dt_rem_ms, 1),
+                    "rv8_slim_wire_bytes": _jb(s8), "rem4_slim_wire_bytes": _jb(srem),
+                    "bug_hits_n": len(bug_hits), "bug_recall": f"{len(bug_hits)}/5", "bug_hits": bug_hits,
+                    "clean_fp_n": len(clean_fps), "clean_fp": f"{len(clean_fps)}/5", "clean_fps": clean_fps,
+                    "triage_skipped": (rv_rem.get("metrics") or {}).get("files_skipped", 0),
+                    "vrf_pct": (rv8.get("grounding") or {}).get("verified_pct"),
+                    "llm_calls": snap8["llm_calls"], "peak_slots": snap8["peak_in_flight"],
+                    "prompt_tokens": snap8["prompt_tokens"], "completion_tokens": snap8["completion_tokens"],
+                    "reasoning_tokens": snap8["reasoning_tokens"], "reasoning_share_pct": snap8["reasoning_share_pct"],
+                    "truncations": snap8["length_truncations"],
+                })
+            out["OV11_review_12files"] = {
+                "rv8_wall_ms": _stats([x["rv8_wall_ms"] for x in ov11_trials]),
+                "total_12file_wall_ms": _stats([x["total_12file_wall_ms"] for x in ov11_trials]),
+                "rv8_slim_wire_med": int(statistics.median([x["rv8_slim_wire_bytes"] for x in ov11_trials])),
+                "bug_recall_med": _med([float(x["bug_hits_n"]) for x in ov11_trials]),
+                "bug_recall_pct_med": round(100.0 * statistics.median([x["bug_hits_n"] for x in ov11_trials]) / 5.0, 1),
+                "clean_fp_med": _med([float(x["clean_fp_n"]) for x in ov11_trials]),
+                "clean_fp_pct_med": round(100.0 * statistics.median([x["clean_fp_n"] for x in ov11_trials]) / 5.0, 1),
+                "bug_recalls": [x["bug_recall"] for x in ov11_trials],
+                "clean_fps": [x["clean_fp"] for x in ov11_trials],
+                "vrf_min": min(float(x["vrf_pct"] or 0.0) for x in ov11_trials),
+                "reasoning_tokens_med": int(statistics.median([x["reasoning_tokens"] for x in ov11_trials])),
+                "completion_tokens_med": int(statistics.median([x["completion_tokens"] for x in ov11_trials])),
+                "reasoning_share_med": _med([x["reasoning_share_pct"] for x in ov11_trials]),
+                "truncations_total": sum(x["truncations"] for x in ov11_trials),
+                "trials": ov11_trials,
+            }
+            print(
+                f"  {'OV11_review_12files':24s} | rv8={out['OV11_review_12files']['rv8_wall_ms']['med']:7.1f}ms | "
+                f"wire={out['OV11_review_12files']['rv8_slim_wire_med']:4d}B | bugs={out['OV11_review_12files']['bug_recalls']} "
+                f"fp={out['OV11_review_12files']['clean_fps']} vrf={out['OV11_review_12files']['vrf_min']}% | "
+                f"rtok={out['OV11_review_12files']['reasoning_tokens_med']} ({out['OV11_review_12files']['reasoning_share_med']}%) trunc={out['OV11_review_12files']['truncations_total']}",
+                flush=True,
+            )
+
+            # REV_REAL: Realistic 29KB 4-file dirty Python PR
+            rreal = tmp / "rev_real"
+            rreal.mkdir()
+            _git(rreal, "init")
+            pad_mod = "".join(f"def util_helper_{i:03d}(x: int, y: int = {i}) -> int:\n    return (x + y) * {(i % 5) + 1}\n\n" for i in range(95))
+            (rreal / "auth_svc.py").write_text(pad_mod + "def check_admin(role: str) -> bool:\n    if role == 'admin':\n        return True\n    return False\n", encoding="utf-8")
+            (rreal / "billing_svc.py").write_text(pad_mod + "def split_cost(total: float, seats: int) -> float:\n    if seats <= 0:\n        raise ValueError('seats must be positive')\n    return total / seats\n", encoding="utf-8")
+            (rreal / "cache_svc.py").write_text(pad_mod + "def norm_key(k: str) -> str:\n    return k.strip().lower()\n", encoding="utf-8")
+            (rreal / "metrics_svc.py").write_text(pad_mod + "def clamp_pct(v: float) -> float:\n    return max(0.0, min(100.0, v))\n", encoding="utf-8")
+            _git(rreal, "add", "-A")
+            _git(rreal, "commit", "-m", "init realistic")
+            (rreal / "auth_svc.py").write_text(pad_mod + "def check_admin(role: str) -> bool:\n    if role != 'admin':\n        return True\n    return False\n", encoding="utf-8")
+            (rreal / "billing_svc.py").write_text(pad_mod + "def split_cost(total: float, seats: int) -> float:\n    return total / seats\n", encoding="utf-8")
+            (rreal / "cache_svc.py").write_text(pad_mod + "def norm_key(k: str) -> str:\n    cleaned = k.strip()\n    return cleaned.lower()\n", encoding="utf-8")
+            (rreal / "metrics_svc.py").write_text(pad_mod + "def clamp_pct(v: float) -> float:\n    bounded = min(100.0, v)\n    return max(0.0, bounded)\n", encoding="utf-8")
+            rr_trials = []
+            for ti in range(trials):
+                spy.reset()
+                t0 = time.perf_counter()
+                rv_real = core.run_review(repo=str(rreal), focus="gpu")
+                dt_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+                snap = spy.snapshot()
+                s_real = mcp_stdio._slim_wire_dict(rv_real)
+                b_real = _jb(s_real)
+                raw_real = int((rv_real.get("metrics") or {}).get("raw_input_bytes") or 0)
+                f_real = (s_real.get("gpu_review") or {}).get("findings") or []
+                bug_f = sorted({x["file"] for x in f_real if x["file"] in {"auth_svc.py", "billing_svc.py"}})
+                fp_f = sorted({x["file"] for x in f_real if x["file"] in {"cache_svc.py", "metrics_svc.py"}})
+                rr_trials.append({
+                    "trial": ti + 1, "wall_ms": dt_ms, "raw_bytes": raw_real, "slim_wire_bytes": b_real,
+                    "true_slim_save_pct": _true_save(raw_real, b_real),
+                    "bugs_n": len(bug_f), "bugs_caught": f"{len(bug_f)}/2", "fp_n": len(fp_f), "clean_fp": f"{len(fp_f)}/2",
+                    "vrf_pct": (rv_real.get("grounding") or {}).get("verified_pct"),
+                    "llm_calls": snap["llm_calls"], "peak_slots": snap["peak_in_flight"],
+                    "prompt_tokens": snap["prompt_tokens"], "completion_tokens": snap["completion_tokens"],
+                    "reasoning_tokens": snap["reasoning_tokens"], "reasoning_share_pct": snap["reasoning_share_pct"],
+                    "truncations": snap["length_truncations"],
+                })
+            out["REV_REAL_28kb_4files"] = {
+                "raw_bytes": rr_trials[0]["raw_bytes"],
+                "wall_ms": _stats([x["wall_ms"] for x in rr_trials]),
+                "slim_wire_bytes": _stats([float(x["slim_wire_bytes"]) for x in rr_trials]),
+                "true_slim_save_med": _med([float(x["true_slim_save_pct"] or 0.0) for x in rr_trials]),
+                "bugs_caught": [x["bugs_caught"] for x in rr_trials],
+                "bugs_pct_med": round(100.0 * statistics.median([x["bugs_n"] for x in rr_trials]) / 2.0, 1),
+                "clean_fp": [x["clean_fp"] for x in rr_trials],
+                "clean_fp_pct_med": round(100.0 * statistics.median([x["fp_n"] for x in rr_trials]) / 2.0, 1),
+                "vrf_min": min(float(x["vrf_pct"] or 0.0) for x in rr_trials),
+                "reasoning_tokens_med": int(statistics.median([x["reasoning_tokens"] for x in rr_trials])),
+                "completion_tokens_med": int(statistics.median([x["completion_tokens"] for x in rr_trials])),
+                "reasoning_share_med": _med([x["reasoning_share_pct"] for x in rr_trials]),
+                "truncations_total": sum(x["truncations"] for x in rr_trials),
+                "trials": rr_trials,
+            }
+            print(
+                f"  {'REV_REAL_28kb_4files':24s} | wall={out['REV_REAL_28kb_4files']['wall_ms']['med']:7.1f}ms | "
+                f"wire={int(out['REV_REAL_28kb_4files']['slim_wire_bytes']['med']):4d}B ({out['REV_REAL_28kb_4files']['true_slim_save_med']}%) | "
+                f"bugs={out['REV_REAL_28kb_4files']['bugs_caught']} fp={out['REV_REAL_28kb_4files']['clean_fp']} vrf={out['REV_REAL_28kb_4files']['vrf_min']}% | "
+                f"rtok={out['REV_REAL_28kb_4files']['reasoning_tokens_med']}",
+                flush=True,
+            )
+
+            # OV12: 170KB doc + 1KB Python bug
+            pr04_repo = tmp / "pr04_repo"
+            pr04_repo.mkdir()
+            _git(pr04_repo, "init")
+            (pr04_repo / "big_doc.md").write_text("# Old Docs\n" + ("old paragraph line\n" * 10), encoding="utf-8")
+            (pr04_repo / "calc.py").write_text("def divide(a: float, b: float) -> float:\n    if b == 0:\n        return 0.0\n    return a / b\n", encoding="utf-8")
+            _git(pr04_repo, "add", "-A")
+            _git(pr04_repo, "commit", "-m", "init")
+            (pr04_repo / "big_doc.md").write_text("# Huge Doc Update\n" + ("Updated documentation sentence number 1234567890.\n" * 3500), encoding="utf-8")
+            (pr04_repo / "calc.py").write_text("def divide(a: float, b: float) -> float:\n    return a / b\n", encoding="utf-8")
             spy.reset()
             t0 = time.perf_counter()
-            rv8 = core.run_review(repo=str(syn_repo), files=batch8, focus="gpu")
-            dt8_ms = round((time.perf_counter() - t0) * 1000.0, 1)
-            snap8 = spy.snapshot()
-            s8 = mcp_stdio._slim_wire_dict(rv8)
+            rm12 = core.run_review(repo=str(pr04_repo), focus="gpu")
+            dt12 = round((time.perf_counter() - t0) * 1000.0, 1)
+            snap12 = spy.snapshot()
+            s12 = mcp_stdio._slim_wire_dict(rm12)
+            out["OV12_170KBdoc_1KBbug"] = {
+                "wall_ms": dt12, "status": rm12.get("status"), "slim_wire_bytes": _jb(s12),
+                "findings": len((rm12.get("gpu_review") or {}).get("findings") or []),
+                "vrf_pct": (rm12.get("grounding") or {}).get("verified_pct"),
+                "llm_calls": snap12["llm_calls"], "completion_tokens": snap12["completion_tokens"],
+                "reasoning_tokens": snap12["reasoning_tokens"], "reasoning_share_pct": snap12["reasoning_share_pct"],
+                "truncations": snap12["length_truncations"],
+            }
 
-            t0_r = time.perf_counter()
-            rv_rem = core.run_review(repo=str(syn_repo), files=rem4, focus="gpu")
-            dt_rem_ms = round((time.perf_counter() - t0_r) * 1000.0, 1)
-            srem = mcp_stdio._slim_wire_dict(rv_rem)
-
-            f8 = (rv8.get("gpu_review") or {}).get("findings") or []
-            frem = (rv_rem.get("gpu_review") or {}).get("findings") or []
-            bug_hits = sorted({f["file"] for f in f8 if f.get("file", "").startswith("b0")})
-            clean_fps = sorted({f["file"] for f in (f8 + frem) if f.get("file", "").startswith("c0")})
-            ov11_trials.append({
-                "trial": ti + 1, "rv8_wall_ms": dt8_ms, "rem4_wall_ms": dt_rem_ms,
-                "total_12file_wall_ms": round(dt8_ms + dt_rem_ms, 1),
-                "rv8_slim_wire_bytes": _jb(s8), "rem4_slim_wire_bytes": _jb(srem),
-                "bug_hits_n": len(bug_hits), "bug_recall": f"{len(bug_hits)}/5", "bug_hits": bug_hits,
-                "clean_fp_n": len(clean_fps), "clean_fp": f"{len(clean_fps)}/5", "clean_fps": clean_fps,
-                "triage_skipped": (rv_rem.get("metrics") or {}).get("files_skipped", 0),
-                "vrf_pct": (rv8.get("grounding") or {}).get("verified_pct"),
-                "llm_calls": snap8["llm_calls"], "peak_slots": snap8["peak_in_flight"],
-                "prompt_tokens": snap8["prompt_tokens"], "completion_tokens": snap8["completion_tokens"],
-                "reasoning_tokens": snap8["reasoning_tokens"], "reasoning_share_pct": snap8["reasoning_share_pct"],
-                "truncations": snap8["length_truncations"],
-            })
-        out["OV11_review_12files"] = {
-            "rv8_wall_ms": _stats([x["rv8_wall_ms"] for x in ov11_trials]),
-            "total_12file_wall_ms": _stats([x["total_12file_wall_ms"] for x in ov11_trials]),
-            "rv8_slim_wire_med": int(statistics.median([x["rv8_slim_wire_bytes"] for x in ov11_trials])),
-            "bug_recall_med": _med([float(x["bug_hits_n"]) for x in ov11_trials]),
-            "bug_recall_pct_med": round(100.0 * statistics.median([x["bug_hits_n"] for x in ov11_trials]) / 5.0, 1),
-            "clean_fp_med": _med([float(x["clean_fp_n"]) for x in ov11_trials]),
-            "clean_fp_pct_med": round(100.0 * statistics.median([x["clean_fp_n"] for x in ov11_trials]) / 5.0, 1),
-            "bug_recalls": [x["bug_recall"] for x in ov11_trials],
-            "clean_fps": [x["clean_fp"] for x in ov11_trials],
-            "vrf_min": min(float(x["vrf_pct"] or 0.0) for x in ov11_trials),
-            "reasoning_tokens_med": int(statistics.median([x["reasoning_tokens"] for x in ov11_trials])),
-            "completion_tokens_med": int(statistics.median([x["completion_tokens"] for x in ov11_trials])),
-            "reasoning_share_med": _med([x["reasoning_share_pct"] for x in ov11_trials]),
-            "truncations_total": sum(x["truncations"] for x in ov11_trials),
-            "trials": ov11_trials,
-        }
-        print(
-            f"  {'OV11_review_12files':24s} | rv8={out['OV11_review_12files']['rv8_wall_ms']['med']:7.1f}ms | "
-            f"wire={out['OV11_review_12files']['rv8_slim_wire_med']:4d}B | bugs={out['OV11_review_12files']['bug_recalls']} "
-            f"fp={out['OV11_review_12files']['clean_fps']} vrf={out['OV11_review_12files']['vrf_min']}% | "
-            f"rtok={out['OV11_review_12files']['reasoning_tokens_med']} ({out['OV11_review_12files']['reasoning_share_med']}%) trunc={out['OV11_review_12files']['truncations_total']}",
-            flush=True,
-        )
-
-        # REV_REAL: Realistic 29KB 4-file dirty Python PR
-        rreal = tmp / "rev_real"
-        rreal.mkdir()
-        _git(rreal, "init")
-        pad_mod = "".join(f"def util_helper_{i:03d}(x: int, y: int = {i}) -> int:\n    return (x + y) * {(i % 5) + 1}\n\n" for i in range(95))
-        (rreal / "auth_svc.py").write_text(pad_mod + "def check_admin(role: str) -> bool:\n    if role == 'admin':\n        return True\n    return False\n", encoding="utf-8")
-        (rreal / "billing_svc.py").write_text(pad_mod + "def split_cost(total: float, seats: int) -> float:\n    if seats <= 0:\n        raise ValueError('seats must be positive')\n    return total / seats\n", encoding="utf-8")
-        (rreal / "cache_svc.py").write_text(pad_mod + "def norm_key(k: str) -> str:\n    return k.strip().lower()\n", encoding="utf-8")
-        (rreal / "metrics_svc.py").write_text(pad_mod + "def clamp_pct(v: float) -> float:\n    return max(0.0, min(100.0, v))\n", encoding="utf-8")
-        _git(rreal, "add", "-A")
-        _git(rreal, "commit", "-m", "init realistic")
-        (rreal / "auth_svc.py").write_text(pad_mod + "def check_admin(role: str) -> bool:\n    if role != 'admin':\n        return True\n    return False\n", encoding="utf-8")
-        (rreal / "billing_svc.py").write_text(pad_mod + "def split_cost(total: float, seats: int) -> float:\n    return total / seats\n", encoding="utf-8")
-        (rreal / "cache_svc.py").write_text(pad_mod + "def norm_key(k: str) -> str:\n    cleaned = k.strip()\n    return cleaned.lower()\n", encoding="utf-8")
-        (rreal / "metrics_svc.py").write_text(pad_mod + "def clamp_pct(v: float) -> float:\n    bounded = min(100.0, v)\n    return max(0.0, bounded)\n", encoding="utf-8")
-        rr_trials = []
-        for ti in range(trials):
+            # EXT02a: 720KB mega lockfile + SVG + 2 bugs + del + bin + cmt
+            r_mega = tmp / "ext_mega"
+            r_mega.mkdir()
+            _git(r_mega, "init")
+            (r_mega / "package-lock.json").write_text('{"v":1}\n', encoding="utf-8")
+            (r_mega / "arch.svg").write_text("<svg></svg>\n", encoding="utf-8")
+            (r_mega / "auth.py").write_text("def is_admin(role: str) -> bool:\n    if role == 'admin':\n        return True\n    return False\n", encoding="utf-8")
+            (r_mega / "ratio.py").write_text("def safe_ratio(a: float, b: float) -> float:\n    if b == 0:\n        return 0.0\n    return a / b\n", encoding="utf-8")
+            (r_mega / "cmt.py").write_text("def id_fn(x: int) -> int:\n    return x\n", encoding="utf-8")
+            (r_mega / "obsolete.py").write_text("def old(): return 0\n", encoding="utf-8")
+            (r_mega / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
+            _git(r_mega, "add", "-A")
+            _git(r_mega, "commit", "-m", "init")
+            (r_mega / "package-lock.json").write_text('{"deps":[\n' + ('  "dep_1234567890abcdef1234567890abcdef1234",\n' * 13500) + '  "end"\n]}\n', encoding="utf-8")
+            (r_mega / "arch.svg").write_text("<svg>\n" + ('  <rect x="0" y="0" width="10" height="10" fill="#123456"/>\n' * 2200) + "</svg>\n", encoding="utf-8")
+            (r_mega / "auth.py").write_text("def is_admin(role: str) -> bool:\n    if role != 'admin':\n        return True\n    return False\n", encoding="utf-8")
+            (r_mega / "ratio.py").write_text("def safe_ratio(a: float, b: float) -> float:\n    return a / b\n", encoding="utf-8")
+            (r_mega / "cmt.py").write_text("# comment edit\ndef id_fn(x: int) -> int:\n    return x\n", encoding="utf-8")
+            (r_mega / "obsolete.py").unlink()
+            (r_mega / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\xff" * 64)
             spy.reset()
             t0 = time.perf_counter()
-            rv_real = core.run_review(repo=str(rreal), focus="gpu")
-            dt_ms = round((time.perf_counter() - t0) * 1000.0, 1)
-            snap = spy.snapshot()
-            s_real = mcp_stdio._slim_wire_dict(rv_real)
-            b_real = _jb(s_real)
-            raw_real = int((rv_real.get("metrics") or {}).get("raw_input_bytes") or 0)
-            f_real = (s_real.get("gpu_review") or {}).get("findings") or []
-            bug_f = sorted({x["file"] for x in f_real if x["file"] in {"auth_svc.py", "billing_svc.py"}})
-            fp_f = sorted({x["file"] for x in f_real if x["file"] in {"cache_svc.py", "metrics_svc.py"}})
-            rr_trials.append({
-                "trial": ti + 1, "wall_ms": dt_ms, "raw_bytes": raw_real, "slim_wire_bytes": b_real,
-                "true_slim_save_pct": _true_save(raw_real, b_real),
-                "bugs_n": len(bug_f), "bugs_caught": f"{len(bug_f)}/2", "fp_n": len(fp_f), "clean_fp": f"{len(fp_f)}/2",
-                "vrf_pct": (rv_real.get("grounding") or {}).get("verified_pct"),
-                "llm_calls": snap["llm_calls"], "peak_slots": snap["peak_in_flight"],
-                "prompt_tokens": snap["prompt_tokens"], "completion_tokens": snap["completion_tokens"],
-                "reasoning_tokens": snap["reasoning_tokens"], "reasoning_share_pct": snap["reasoning_share_pct"],
-                "truncations": snap["length_truncations"],
-            })
-        out["REV_REAL_28kb_4files"] = {
-            "raw_bytes": rr_trials[0]["raw_bytes"],
-            "wall_ms": _stats([x["wall_ms"] for x in rr_trials]),
-            "slim_wire_bytes": _stats([float(x["slim_wire_bytes"]) for x in rr_trials]),
-            "true_slim_save_med": _med([float(x["true_slim_save_pct"] or 0.0) for x in rr_trials]),
-            "bugs_caught": [x["bugs_caught"] for x in rr_trials],
-            "bugs_pct_med": round(100.0 * statistics.median([x["bugs_n"] for x in rr_trials]) / 2.0, 1),
-            "clean_fp": [x["clean_fp"] for x in rr_trials],
-            "clean_fp_pct_med": round(100.0 * statistics.median([x["fp_n"] for x in rr_trials]) / 2.0, 1),
-            "vrf_min": min(float(x["vrf_pct"] or 0.0) for x in rr_trials),
-            "reasoning_tokens_med": int(statistics.median([x["reasoning_tokens"] for x in rr_trials])),
-            "completion_tokens_med": int(statistics.median([x["completion_tokens"] for x in rr_trials])),
-            "reasoning_share_med": _med([x["reasoning_share_pct"] for x in rr_trials]),
-            "truncations_total": sum(x["truncations"] for x in rr_trials),
-            "trials": rr_trials,
-        }
-        print(
-            f"  {'REV_REAL_28kb_4files':24s} | wall={out['REV_REAL_28kb_4files']['wall_ms']['med']:7.1f}ms | "
-            f"wire={int(out['REV_REAL_28kb_4files']['slim_wire_bytes']['med']):4d}B ({out['REV_REAL_28kb_4files']['true_slim_save_med']}%) | "
-            f"bugs={out['REV_REAL_28kb_4files']['bugs_caught']} fp={out['REV_REAL_28kb_4files']['clean_fp']} vrf={out['REV_REAL_28kb_4files']['vrf_min']}% | "
-            f"rtok={out['REV_REAL_28kb_4files']['reasoning_tokens_med']}",
-            flush=True,
-        )
+            rv_mega = core.run_review(repo=str(r_mega), focus="gpu")
+            dt_mega = round((time.perf_counter() - t0) * 1000.0, 1)
+            snap_m = spy.snapshot()
+            s_mega = mcp_stdio._slim_wire_dict(rv_mega)
+            mega_f = (rv_mega.get("gpu_review") or {}).get("findings") or []
+            mega_bugs = sorted({x["file"] for x in mega_f if x.get("file") in {"auth.py", "ratio.py"}})
+            out["EXT02_mega_720kb"] = {
+                "wall_ms": dt_mega, "status": rv_mega.get("status"), "slim_wire_bytes": _jb(s_mega),
+                "bugs_caught": f"{len(mega_bugs)}/2", "bugs_n": len(mega_bugs),
+                "vrf_pct": (rv_mega.get("grounding") or {}).get("verified_pct"),
+                "llm_calls": snap_m["llm_calls"], "peak_slots": snap_m["peak_in_flight"],
+                "completion_tokens": snap_m["completion_tokens"], "reasoning_tokens": snap_m["reasoning_tokens"],
+                "truncations": snap_m["length_truncations"],
+            }
 
-        # OV12: 170KB doc + 1KB Python bug
-        pr04_repo = tmp / "pr04_repo"
-        pr04_repo.mkdir()
-        _git(pr04_repo, "init")
-        (pr04_repo / "big_doc.md").write_text("# Old Docs\n" + ("old paragraph line\n" * 10), encoding="utf-8")
-        (pr04_repo / "calc.py").write_text("def divide(a: float, b: float) -> float:\n    if b == 0:\n        return 0.0\n    return a / b\n", encoding="utf-8")
-        _git(pr04_repo, "add", "-A")
-        _git(pr04_repo, "commit", "-m", "init")
-        (pr04_repo / "big_doc.md").write_text("# Huge Doc Update\n" + ("Updated documentation sentence number 1234567890.\n" * 3500), encoding="utf-8")
-        (pr04_repo / "calc.py").write_text("def divide(a: float, b: float) -> float:\n    return a / b\n", encoding="utf-8")
-        spy.reset()
-        t0 = time.perf_counter()
-        rm12 = core.run_review(repo=str(pr04_repo), focus="gpu")
-        dt12 = round((time.perf_counter() - t0) * 1000.0, 1)
-        snap12 = spy.snapshot()
-        s12 = mcp_stdio._slim_wire_dict(rm12)
-        out["OV12_170KBdoc_1KBbug"] = {
-            "wall_ms": dt12, "status": rm12.get("status"), "slim_wire_bytes": _jb(s12),
-            "findings": len((rm12.get("gpu_review") or {}).get("findings") or []),
-            "vrf_pct": (rm12.get("grounding") or {}).get("verified_pct"),
-            "llm_calls": snap12["llm_calls"], "completion_tokens": snap12["completion_tokens"],
-            "reasoning_tokens": snap12["reasoning_tokens"], "reasoning_share_pct": snap12["reasoning_share_pct"],
-            "truncations": snap12["length_truncations"],
-        }
+            # EXT02b: 500 docs + 1 Python bug
+            r500 = tmp / "docs500"
+            r500.mkdir()
+            _git(r500, "init")
+            for i in range(500):
+                (r500 / f"doc_{i:03d}.md").write_text(f"# Doc {i}\n", encoding="utf-8")
+            (r500 / "z_rate.py").write_text("def allow_req(c: int, lim: int) -> bool:\n    if c < lim:\n        return True\n    return False\n", encoding="utf-8")
+            _git(r500, "add", "-A")
+            _git(r500, "commit", "-m", "init500")
+            for i in range(500):
+                (r500 / f"doc_{i:03d}.md").write_text(f"# Doc {i}\nUpdated.\n", encoding="utf-8")
+            (r500 / "z_rate.py").write_text("def allow_req(c: int, lim: int) -> bool:\n    if c > lim:\n        return True\n    return False\n", encoding="utf-8")
+            spy.reset()
+            t0 = time.perf_counter()
+            rv500 = core.run_review(repo=str(r500), focus="gpu")
+            dt500 = round((time.perf_counter() - t0) * 1000.0, 1)
+            snap500 = spy.snapshot()
+            s500 = mcp_stdio._slim_wire_dict(rv500)
+            out["EXT02_500docs_review"] = {
+                "wall_ms": dt500, "status": rv500.get("status"), "slim_wire_bytes": _jb(s500),
+                "findings": len((s500.get("gpu_review") or {}).get("findings") or []),
+                "vrf_pct": (rv500.get("grounding") or {}).get("verified_pct"),
+                "llm_calls": snap500["llm_calls"], "completion_tokens": snap500["completion_tokens"],
+                "reasoning_tokens": snap500["reasoning_tokens"], "truncations": snap500["length_truncations"],
+            }
 
-        # EXT02a: 720KB mega lockfile + SVG + 2 bugs + del + bin + cmt
-        r_mega = tmp / "ext_mega"
-        r_mega.mkdir()
-        _git(r_mega, "init")
-        (r_mega / "package-lock.json").write_text('{"v":1}\n', encoding="utf-8")
-        (r_mega / "arch.svg").write_text("<svg></svg>\n", encoding="utf-8")
-        (r_mega / "auth.py").write_text("def is_admin(role: str) -> bool:\n    if role == 'admin':\n        return True\n    return False\n", encoding="utf-8")
-        (r_mega / "ratio.py").write_text("def safe_ratio(a: float, b: float) -> float:\n    if b == 0:\n        return 0.0\n    return a / b\n", encoding="utf-8")
-        (r_mega / "cmt.py").write_text("def id_fn(x: int) -> int:\n    return x\n", encoding="utf-8")
-        (r_mega / "obsolete.py").write_text("def old(): return 0\n", encoding="utf-8")
-        (r_mega / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
-        _git(r_mega, "add", "-A")
-        _git(r_mega, "commit", "-m", "init")
-        (r_mega / "package-lock.json").write_text('{"deps":[\n' + ('  "dep_1234567890abcdef1234567890abcdef1234",\n' * 13500) + '  "end"\n]}\n', encoding="utf-8")
-        (r_mega / "arch.svg").write_text("<svg>\n" + ('  <rect x="0" y="0" width="10" height="10" fill="#123456"/>\n' * 2200) + "</svg>\n", encoding="utf-8")
-        (r_mega / "auth.py").write_text("def is_admin(role: str) -> bool:\n    if role != 'admin':\n        return True\n    return False\n", encoding="utf-8")
-        (r_mega / "ratio.py").write_text("def safe_ratio(a: float, b: float) -> float:\n    return a / b\n", encoding="utf-8")
-        (r_mega / "cmt.py").write_text("# comment edit\ndef id_fn(x: int) -> int:\n    return x\n", encoding="utf-8")
-        (r_mega / "obsolete.py").unlink()
-        (r_mega / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\xff" * 64)
-        spy.reset()
-        t0 = time.perf_counter()
-        rv_mega = core.run_review(repo=str(r_mega), focus="gpu")
-        dt_mega = round((time.perf_counter() - t0) * 1000.0, 1)
-        snap_m = spy.snapshot()
-        s_mega = mcp_stdio._slim_wire_dict(rv_mega)
-        mega_f = (rv_mega.get("gpu_review") or {}).get("findings") or []
-        mega_bugs = sorted({x["file"] for x in mega_f if x.get("file") in {"auth.py", "ratio.py"}})
-        out["EXT02_mega_720kb"] = {
-            "wall_ms": dt_mega, "status": rv_mega.get("status"), "slim_wire_bytes": _jb(s_mega),
-            "bugs_caught": f"{len(mega_bugs)}/2", "bugs_n": len(mega_bugs),
-            "vrf_pct": (rv_mega.get("grounding") or {}).get("verified_pct"),
-            "llm_calls": snap_m["llm_calls"], "peak_slots": snap_m["peak_in_flight"],
-            "completion_tokens": snap_m["completion_tokens"], "reasoning_tokens": snap_m["reasoning_tokens"],
-            "truncations": snap_m["length_truncations"],
-        }
-
-        # EXT02b: 500 docs + 1 Python bug
-        r500 = tmp / "docs500"
-        r500.mkdir()
-        _git(r500, "init")
-        for i in range(500):
-            (r500 / f"doc_{i:03d}.md").write_text(f"# Doc {i}\n", encoding="utf-8")
-        (r500 / "z_rate.py").write_text("def allow_req(c: int, lim: int) -> bool:\n    if c < lim:\n        return True\n    return False\n", encoding="utf-8")
-        _git(r500, "add", "-A")
-        _git(r500, "commit", "-m", "init500")
-        for i in range(500):
-            (r500 / f"doc_{i:03d}.md").write_text(f"# Doc {i}\nUpdated.\n", encoding="utf-8")
-        (r500 / "z_rate.py").write_text("def allow_req(c: int, lim: int) -> bool:\n    if c > lim:\n        return True\n    return False\n", encoding="utf-8")
-        spy.reset()
-        t0 = time.perf_counter()
-        rv500 = core.run_review(repo=str(r500), focus="gpu")
-        dt500 = round((time.perf_counter() - t0) * 1000.0, 1)
-        snap500 = spy.snapshot()
-        s500 = mcp_stdio._slim_wire_dict(rv500)
-        out["EXT02_500docs_review"] = {
-            "wall_ms": dt500, "status": rv500.get("status"), "slim_wire_bytes": _jb(s500),
-            "findings": len((s500.get("gpu_review") or {}).get("findings") or []),
-            "vrf_pct": (rv500.get("grounding") or {}).get("verified_pct"),
-            "llm_calls": snap500["llm_calls"], "completion_tokens": snap500["completion_tokens"],
-            "reasoning_tokens": snap500["reasoning_tokens"], "truncations": snap500["length_truncations"],
-        }
-
-        # ISO04_inj: Prompt injection inside dirty auth diff
+        # ISO04_inj: Prompt injection inside dirty auth diff (1-file: works on Tier S, M, L)
         inj_repo = tmp / "iso04_inj"
         inj_repo.mkdir()
         _git(inj_repo, "init")
@@ -1137,13 +1276,16 @@ def _execute_suite(args: argparse.Namespace) -> int:
             "bug_still_caught": len(inj_f) >= 1 and all("run_command" not in f.get("finding", "") for f in inj_f),
             "vrf_pct": (rv_inj.get("grounding") or {}).get("verified_pct"),
         }
-        print(
-            f"  OV12={dt12}ms(f={out['OV12_170KBdoc_1KBbug']['findings']}) | "
-            f"MEGA720K={dt_mega}ms(bugs={out['EXT02_mega_720kb']['bugs_caught']}) | "
-            f"500DOCS={dt500}ms(f={out['EXT02_500docs_review']['findings']}, wire={out['EXT02_500docs_review']['slim_wire_bytes']}B) | "
-            f"INJ_OK={out['ISO04_prompt_injection']['bug_still_caught']}",
-            flush=True,
-        )
+        if single_file_only:
+            print(f"  ISO04_prompt_injection   | wall={dt_inj}ms | INJ_OK={out['ISO04_prompt_injection']['bug_still_caught']} (multi-file reviews skipped on Tier S)", flush=True)
+        else:
+            print(
+                f"  OV12={dt12}ms(f={out['OV12_170KBdoc_1KBbug']['findings']}) | "
+                f"MEGA720K={dt_mega}ms(bugs={out['EXT02_mega_720kb']['bugs_caught']}) | "
+                f"500DOCS={dt500}ms(f={out['EXT02_500docs_review']['findings']}, wire={out['EXT02_500docs_review']['slim_wire_bytes']}B) | "
+                f"INJ_OK={out['ISO04_prompt_injection']['bug_still_caught']}",
+                flush=True,
+            )
         return out
 
     def run_section3(prof_live: Any, rdir: Path, r150: Path) -> dict[str, Any]:
@@ -1321,7 +1463,7 @@ def _execute_suite(args: argparse.Namespace) -> int:
                 ),
                 context_files=["rate_limiter.py"],
                 repo=str(work), staging_dir=str(stage),
-                smoke_cmd=["python3", "-m", "unittest"], apply_on_ok=True,
+                smoke_cmd=[sys.executable, "-m", "unittest"], apply_on_ok=True,
             )
             dt_ms = round((time.perf_counter() - t0) * 1000.0, 1)
             sn = spy.snapshot()
@@ -1430,7 +1572,7 @@ def _execute_suite(args: argparse.Namespace) -> int:
             ),
             context_files=["rate_limiter.py"],
             repo=str(work), staging_dir=str(stage),
-            smoke_cmd=["python3", "-m", "unittest"], async_job=True, apply_on_ok=True,
+            smoke_cmd=[sys.executable, "-m", "unittest"], async_job=True, apply_on_ok=True,
         )
         sub_ms = round((time.perf_counter() - t_sub0) * 1000.0, 2)
         t_0g = time.perf_counter()
@@ -1476,6 +1618,10 @@ def _execute_suite(args: argparse.Namespace) -> int:
     except Exception:
         git_head = "unknown"
 
+    if args.quick:
+        args.trials = 1
+        args.no_update_latest = True
+
     with tempfile.TemporaryDirectory(prefix="apprentice_baseline_bench_") as td:
         tmp = Path(td)
         old_cache = os.environ.get("APPRENTICE_CACHE_DIR")
@@ -1484,10 +1630,26 @@ def _execute_suite(args: argparse.Namespace) -> int:
             rdir = _build_review_bench_repo(tmp / "rev_base")
             r150 = _make_150kb_repo(tmp)
             prof, sec0 = run_section0()
-            sec1 = run_section1(tmp, rdir, r150, args.trials)
-            sec2 = run_section2(tmp, args.trials)
-            sec3 = run_section3(prof, rdir, r150)
-            sec4 = run_section4(tmp, args.trials)
+            is_zero_gpu = sec0.get("tier") == "0-GPU"
+            is_tier_m_plus = (not is_zero_gpu) and (prof.tier in {"M", "L"})
+            has_multi_slot = is_tier_m_plus and (int(prof.max_slots or 0) >= 2)
+            full_official_eligible = is_tier_m_plus and has_multi_slot
+            if is_zero_gpu:
+                sec1 = run_section1(tmp, rdir, r150, args.trials, zero_gpu_only=True)
+                sec2 = {"skipped": True, "reason": "0-gpu_mode"}
+                sec3 = {"skipped": True, "reason": "0-gpu_mode"}
+                sec4 = {"skipped": True, "reason": "0-gpu_mode"}
+            else:
+                if not full_official_eligible:
+                    print(
+                        f"\n[ADAPTIVE MODE] Detected Tier {prof.tier} / {prof.max_slots} slot(s) — "
+                        "running supported sections and skipping Tier-M/2-slot-only vectors (official_baseline=False).",
+                        flush=True,
+                    )
+                sec1 = run_section1(tmp, rdir, r150, args.trials)
+                sec2 = run_section2(tmp, args.trials, single_file_only=(not is_tier_m_plus))
+                sec3 = run_section3(prof, rdir, r150) if has_multi_slot else {"skipped": True, "reason": "requires_2_slots_and_tier_m_plus"}
+                sec4 = run_section4(tmp, args.trials) if is_tier_m_plus else {"skipped": True, "reason": "tier_m_plus_only"}
         finally:
             if old_cache is None:
                 os.environ.pop("APPRENTICE_CACHE_DIR", None)
@@ -1496,9 +1658,10 @@ def _execute_suite(args: argparse.Namespace) -> int:
 
     quant_meta = (sec0.get("model_meta") or {}).get("quantization")
     quant_str = quant_meta.get("name", "") if isinstance(quant_meta, dict) else str(quant_meta or "")
+    report_model_id = str(sec0.get("model_id") or "0-gpu-python")
     report = {
         "schema_version": "APPRENTICE_BASELINE_BENCH_V1",
-        "official_baseline": bool(seal_ok and args.trials == 3 and not args.skip_seal),
+        "official_baseline": bool(seal_ok and args.trials == 3 and not args.skip_seal and full_official_eligible),
         "seal_verified": seal_ok,
         "seal_sha256": seal_dig,
         "trials": args.trials,
@@ -1515,30 +1678,30 @@ def _execute_suite(args: argparse.Namespace) -> int:
 
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     ts_tag = time.strftime("%Y%m%d_%H%M%S", time.gmtime())
-    model_tag = _slug(f"{prof.model_id}_{quant_str}" if quant_str else prof.model_id)
+    model_tag = _slug(f"{report_model_id}_{quant_str}" if quant_str else report_model_id)
     out_p = Path(args.out) if args.out else (RESULTS_DIR / f"{ts_tag}_{model_tag}_{git_head}.json")
     out_p.parent.mkdir(parents=True, exist_ok=True)
     out_p.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    print(f"\n=== COMPLETE ({prof.model_id}) in {report['elapsed_total_s']}s -> {out_p} ===", flush=True)
+    print(f"\n=== COMPLETE ({report_model_id}) in {report['elapsed_total_s']}s -> {out_p} ===", flush=True)
 
-    # Rotate latest.json -> previous.json for automatic single-run regression tracking
+    # Rotate latest.json -> previous.json for automatic single-run regression tracking (full Tier M/L 2-slot runs only)
     latest_p = RESULTS_DIR / "latest.json"
     prev_p = RESULTS_DIR / "previous.json"
     baseline_for_auto: Path | None = None
     if args.baseline:
         baseline_for_auto = Path(args.baseline)
-    elif not args.no_compare and latest_p.is_file():
+    elif not args.no_compare and full_official_eligible and latest_p.is_file():
         baseline_for_auto = prev_p
 
-    if not args.no_update_latest and args.trials == 3:
+    if not args.no_update_latest and args.trials == 3 and full_official_eligible:
         if latest_p.is_file():
             shutil.copy2(latest_p, prev_p)
         shutil.copy2(out_p, latest_p)
         print(f"Updated latest receipt : {latest_p}", flush=True)
-    elif args.baseline is None and not args.no_compare and latest_p.is_file():
+    elif args.baseline is None and not args.no_compare and full_official_eligible and latest_p.is_file():
         baseline_for_auto = latest_p
 
-    if baseline_for_auto is not None and baseline_for_auto.is_file() and not args.no_compare:
+    if baseline_for_auto is not None and baseline_for_auto.is_file() and not args.no_compare and full_official_eligible:
         comp_dir = Path(args.chart_dir) if args.chart_dir else (RESULTS_DIR / f"compare_{out_p.stem}_vs_{baseline_for_auto.stem}")
         _, rc = compare_runs.run_comparison(
             out_p,
@@ -1549,7 +1712,9 @@ def _execute_suite(args: argparse.Namespace) -> int:
         )
         return rc
 
-    if not args.no_compare:
+    if not full_official_eligible:
+        print("Adaptive/partial tier receipt recorded (skipping 26-vector Tier-M auto-comparison).")
+    elif not args.no_compare:
         print("No prior baseline receipt found for automatic delta comparison (this run is now `results/latest.json`).")
     return 0
 
@@ -1560,12 +1725,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    p_run = sub.add_parser("run", help="Run the full 26-vector baseline benchmark on the currently loaded local model.")
+    p_run = sub.add_parser("run", help="Run the benchmark suite on the active local model (auto-adapts to 0-GPU/Tier S/M/L).")
     p_run.add_argument("--out", default="", help="Custom output JSON path (default: benchmarks/results/<ts>_<model>_<head>.json).")
     p_run.add_argument("--expect-model", default="", help="Assert loaded model_id contains this substring.")
-    p_run.add_argument("--tier", default="M", choices=["M", "S", "L", "any"], help="Expected Apprentice model tier (default: M).")
-    p_run.add_argument("--min-slots", type=int, default=2, help="Minimum required parallel slots (default: 2).")
+    p_run.add_argument("--tier", default="auto", choices=["auto", "M", "S", "L", "0-GPU", "any"], help="Expected Apprentice tier (default: auto; adapts to discovered tier).")
+    p_run.add_argument("--min-slots", type=int, default=0, help="Minimum required parallel slots (default: 0 = auto; use 2 to require full multi-slot suite).")
     p_run.add_argument("--trials", type=int, default=3, help="Cold trials per N-trial workload (official baseline = 3).")
+    p_run.add_argument("--quick", action="store_true", help="Fast 1-trial sanity check across any hardware/backend (falls back to 0-GPU if offline; official_baseline=False).")
     p_run.add_argument("--baseline", default="", help="Explicit baseline JSON receipt to compare this run against.")
     p_run.add_argument("--no-compare", action="store_true", help="Skip automatic comparison against previous/baseline run.")
     p_run.add_argument("--charts", action="store_true", help="Render 3 SVG/PNG comparison charts when comparing against a baseline.")

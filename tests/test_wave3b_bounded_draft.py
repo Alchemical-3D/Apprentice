@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import tempfile
 import threading
 import time
@@ -161,7 +162,7 @@ class Wave3BBoundedDraftTests(unittest.TestCase):
             r1 = core.run_draft(
                 target_file="tests/test_calc.py", prompt="Write unittest for safe_div",
                 context_files=["calc.py"], repo=str(self.repo), staging_dir=str(self.stage),
-                smoke_cmd=["python3", "-m", "unittest"], apply_on_ok=True,
+                smoke_cmd=[sys.executable, "-m", "unittest"], apply_on_ok=True,
             )
         self.assertEqual(r1["status"], "ok")
         self.assertTrue(r1["validation"]["syntax_ok"])
@@ -200,7 +201,7 @@ class Wave3BBoundedDraftTests(unittest.TestCase):
             r2 = core.run_draft(
                 target_file="tests/test_calc.py", prompt="Write unittest for safe_div",
                 context_files=["calc.py"], repo=str(self.repo), staging_dir=str(self.stage),
-                smoke_cmd=["python3", "-m", "unittest"], apply_on_ok=True,
+                smoke_cmd=[sys.executable, "-m", "unittest"], apply_on_ok=True,
             )
         self.assertEqual(r2["status"], "ok")
         self.assertNotIn("written_path", r2)
@@ -222,7 +223,7 @@ class Wave3BBoundedDraftTests(unittest.TestCase):
         with mock.patch("apprentice.core.discover_backend", return_value=pm), mock.patch(
             "apprentice.core.chat_completion", side_effect=[_comp("```python\ndef broken(:\n```"), _comp(fixed_py)],
         ) as mc:
-            rs = core.run_draft(target_file="test_syn.py", prompt="test safe_div", context_files=["calc.py"], repo=str(self.repo), staging_dir=str(self.stage), smoke_cmd=["python3", "-m", "unittest"])
+            rs = core.run_draft(target_file="test_syn.py", prompt="test safe_div", context_files=["calc.py"], repo=str(self.repo), staging_dir=str(self.stage), smoke_cmd=[sys.executable, "-m", "unittest"])
         self.assertEqual(rs["status"], "ok")
         self.assertTrue(rs["healed"])
         self.assertEqual(mc.call_count, 2)
@@ -232,7 +233,7 @@ class Wave3BBoundedDraftTests(unittest.TestCase):
         with mock.patch("apprentice.core.discover_backend", return_value=pm), mock.patch(
             "apprentice.core.chat_completion", side_effect=[_comp(bad_assert), _comp(fixed_py)],
         ) as mc:
-            rsm = core.run_draft(target_file="test_smk.py", prompt="test safe_div", context_files=["calc.py"], repo=str(self.repo), staging_dir=str(self.stage), smoke_cmd=["python3", "-m", "unittest"])
+            rsm = core.run_draft(target_file="test_smk.py", prompt="test safe_div", context_files=["calc.py"], repo=str(self.repo), staging_dir=str(self.stage), smoke_cmd=[sys.executable, "-m", "unittest"])
         self.assertEqual(rsm["status"], "ok")
         self.assertTrue(rsm["healed"])
         self.assertEqual(mc.call_count, 2)

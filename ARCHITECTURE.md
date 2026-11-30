@@ -33,7 +33,7 @@ Cloud-facing prompt surfaces remain strictly byte-capped (`plugin/rules/AGENTS.m
 | `apprentice/review_critic.py` | Wave `2–3A` opt-in 1-file & multi-file code diff GPU critic, `±3 L` hunk-proximity filter, diff-removed quote grounding | Standalone stdlib |
 | `apprentice/draft_engine.py` | Wave-3B bounded `30–80L` file-grounded drafter, fail-closed single-shot context, secret scan, `smoke_cmd`, brand-new promote | Standalone stdlib |
 | `apprentice/safety.py` | Loopback URL lock (`0.0.0.0` rejected), binary/CAD & secret firewalls, `.apprentice.json` loader | Standalone stdlib |
-| `apprentice/backends.py` | Loopback auto-discovery, `classify_capability_tier()`, `degraded_offload` guard, 2-phase `calibrate`, lifecycle | Standalone stdlib |
+| `apprentice/backends.py`, `gpu_probe.py` | Loopback auto-discovery, cross-OS GPU/VRAM telemetry (NVIDIA, Metal, Windows `winreg`, Linux DRM), `classify_capability_tier()`, `degraded_offload` guard, 2-phase `calibrate`, lifecycle | Standalone stdlib |
 | `apprentice/planner.py` | Structural chunker, scope breadcrumbs, 2-Law chunk/token budgets, roofline ETA guard | Standalone stdlib |
 | `apprentice/grounding.py` | `raw_decode` JSON parser, `verify_grounded_items()`, `SPAN_TOO_WIDE`/`CLAMPED_LONG_SPAN`, fair hunk water-filling, single-source `slim_wire_dict()`, `sanitize_untrusted_label()` | Standalone stdlib |
 | `apprentice/sprint.py` | Per-chunk slot-counting GPU gate (`gpu_gate.lock`), `submit_cpu` (`0` GPU slots), session-scoped `active_jobs/` | Standalone stdlib |

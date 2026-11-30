@@ -22,7 +22,7 @@ python3 -B -c "import os, platform, sys; from apprentice.backends import probe_l
 python3 -B -m apprentice status
 ```
 
-*(On Apple Silicon macOS or Windows non-NVIDIA GPUs where `probe_local_gpus()` returns empty, note the host's unified memory / GPU from the user or OS system info so your recommendations stay machine-specific.)*
+*(On Linux, macOS Apple Silicon Metal, Windows NVIDIA `nvidia-smi`, and Windows AMD/Intel `winreg`, `probe_local_gpus()` reports detected GPUs automatically; if a headless container, VM, or unsupported driver returns empty, note the host's RAM / GPU from OS system info so your recommendations stay machine-specific.)*
 
 ---
 
@@ -98,10 +98,14 @@ If Phase 1 found a live local backend (`LM Studio :1234`, `Ollama :11434`, or `l
    - Confirm `state == "ONLINE_READY"`, `tier` (`S`/`M`/`L`), `vram_regime == "full_vram"`, `pp_tok_s`, `tg_tok_s`, `max_slots`, and `context_length`.
    - **If `vram_regime == "degraded_offload"`** (`tg < 25 tok/s`, `pp < 400 tok/s`, or `< 85%` VRAM): Explain clearly that the loaded model spilled onto system RAM and recommend a smaller quant/model that fits `100%` in their detected VRAM (Apprentice safely falls back to `0-GPU` in the meantime).
    - **Tier M (`16–24 GiB`) Tuning Checklist**: Recommend **`2` parallel slots** (`--parallel 2`), **Flash Attention `on`**, **`f16` KV cache** (`q8_0` if VRAM is tight), and **thinking `off`** (`enableThinking: false`) so parallel reads and drafts hit peak speed.
-3. **Optional Empirical Proof (Ask Before Running — Full Multi-Trial Suite)**:
-   - Offer to run the SHA-256 sealed 26-vector benchmark suite so the user has an exact local receipt for their hardware:
+3. **Optional Empirical Proof (Ask Before Running)**:
+   - Offer a fast cross-hardware 1-trial sanity check (auto-adapts to `0-GPU`, `Tier S`, `Tier M`, `Tier L`, and `1`-slot backends like Ollama):
      ```bash
-     python3 -B benchmarks/benchmark_suite.py run --tier <S|M|L|any>
+     python3 -B benchmarks/benchmark_suite.py run --quick
+     ```
+   - Or, on a `Tier M` / `Tier L` `2`-slot workstation, offer the full SHA-256 sealed `26`-vector (`N=3`) baseline suite:
+     ```bash
+     python3 -B benchmarks/benchmark_suite.py run --tier M --min-slots 2
      ```
 
 ---

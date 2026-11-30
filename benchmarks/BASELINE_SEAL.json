@@ -1,18 +1,18 @@
 {
   "schema_version": "APPRENTICE_BASELINE_SEAL_V1",
   "policy": "IMMUTABLE BASELINE \u2014 DO NOT EDIT OR RE-SEAL WITHOUT EXPRESS USER INSTRUCTIONS FOR SPECIAL CIRCUMSTANCES.",
-  "sealed_utc": "2026-11-29T23:48:13Z",
-  "reason": "Plan A: unified pure-stdlib Intel xe UAPI + AMD + multi-NVIDIA GPU/VRAM telemetry in backends.py & benchmark_suite.py + honest cross-GPU footer/metadata in compare_runs.py (zero prompt/rubric/fixture/scoring changes)",
-  "manifest_sha256": "5d2b75ac267992d7eddda3216f6d18fef180c5cd727238459f9612fdacf38913",
+  "sealed_utc": "2026-11-30T21:06:56Z",
+  "reason": "Cross-hardware/cross-OS/cross-backend portability (Option 1): CRLF-normalized seal hashing, sys.executable smoke commands, multi-backend metadata (LM Studio/Ollama/llama.cpp/OpenAI-compat), adaptive --tier auto/--quick/0-GPU/Tier-S support, and cross-hardware comparison banner (zero prompt/rubric/fixture/scoring changes)",
+  "manifest_sha256": "502ca5dd6cac29d1951c3de297dfa010e07a7b40328ce27fb5f0ff7dedb7fd05",
   "file_count": 11,
   "files": {
     "benchmark_suite.py": {
-      "sha256": "0fb9c3e0daa6671a1d8150a4b51dde277e5ef8b89c6b30e91a05efafc650bad8",
-      "bytes": 89095
+      "sha256": "dca331c1bfce9700e02cc758d0b3e780099ba323e089f4ccdb04f3b4bff643ee",
+      "bytes": 99890
     },
     "compare_runs.py": {
-      "sha256": "78d106ef2d7d68cd8f73b361fe67d7024f172de74b7c5ecf995af25dcb7e6ab1",
-      "bytes": 109069
+      "sha256": "14fd6a307c5c393ed79629ab21514d2c19fdbea1422dbbd00d0c258ccd664357",
+      "bytes": 111007
     },
     "fixtures/code/backends.py": {
       "sha256": "daa57bad761037b9e3a6edd46f07752beabf863e9329fd3c2987769ee581287d",

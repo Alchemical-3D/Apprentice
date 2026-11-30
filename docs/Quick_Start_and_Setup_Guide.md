@@ -64,7 +64,7 @@ bash install.sh --client all
 # Check discovery & active status
 python3 -B -m apprentice status
 
-# Optional: run all 212 offline unit, safety & rollback tests
+# Optional: run all 224 offline unit, safety & rollback tests
 python3 -B -m unittest discover -s tests -v
 ```
 

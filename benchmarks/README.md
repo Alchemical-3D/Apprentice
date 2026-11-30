@@ -15,8 +15,8 @@ Apprentice enforces a clean split between offline deterministic verification and
 
 | Suite | Directory | Requires Live GPU? | Purpose & Policy |
 | --- | --- | --- | --- |
-| **Offline Unit, Security & Rollback Tests** | `tests/` | No (`0` GPU, `~18s`) | Runs `python3 -B -m unittest discover -s tests` (`188` tests). Verifies safety firewalls, AST stdlib purity, `AGENTS.md`/`SKILL.md` byte caps, Wave `0`/`1`/`2` rollback locks, cache isolation, and deterministic extractors. Updated alongside production code changes. |
-| **Immutable Live-GPU Baseline Benchmark** | `benchmarks/` | Yes (LM Studio / llama.cpp loopback) | Runs `26` end-to-end live vectors (`N=3` cold-cache trials on multi-trial cases) against **frozen, zero-drift fixtures** to catch regressions across code commits, prompt/routing edits, quant swaps, or candidate local models. **Sealed & immutable.** |
+| **Offline Unit, Security & Rollback Tests** | `tests/` | No (`0` GPU) | Runs `python3 -B -m unittest discover -s tests` (`224` tests). Verifies safety firewalls, cross-hardware/OS/backend portability, AST stdlib purity, `AGENTS.md`/`SKILL.md` byte caps, Wave `0`/`1`/`2` rollback locks, cache isolation, and deterministic extractors. Updated alongside production code changes. |
+| **Immutable Baseline Benchmark** | `benchmarks/` | Optional (any loopback backend, or `--tier 0-GPU`) | Runs up to `26` end-to-end vectors (`N=3` cold-cache trials on Tier M/L `2`-slot rigs; auto-adapts on `Tier S`, `1`-slot backends, `--quick`, or `--tier 0-GPU`) against **frozen, zero-drift fixtures** across NVIDIA, Apple Silicon, AMD, Intel, and CPU-only hosts. **Sealed & immutable.** |
 
 ---
 
@@ -51,10 +51,11 @@ Why `benchmarks/fixtures/` is frozen:
 
 ## 3. Prerequisites & Reference Model Configuration
 
-1. **Python**: Python `3.10+` standard library only (zero pip dependencies).
-2. **Optional Chart PNG Rasterizer**: `rsvg-convert` (`librsvg2-bin` / `librsvg`) for 2400 px PNG output when `--charts` is passed. If absent, SVG charts are still written cleanly.
-3. **Local LLM Server (Tier M Reference Setup)**:
-   - Load a Tier-M model on local loopback (`http://127.0.0.1:1234/v1`) with:
+1. **Python**: Python `3.10+` standard library only (zero pip dependencies; works across Linux, macOS, and Windows with LF-normalized SHA-256 seal checks).
+2. **Optional Chart PNG Rasterizer**: `rsvg-convert` (`apt install librsvg2-bin` on Debian/Ubuntu, `brew install librsvg` on macOS) for 2400 px PNG output when `--charts` is passed. If absent, SVG charts are still written cleanly on every OS.
+3. **Local LLM Server (Optional — Any Vendor & Backend)**:
+   - Works with **LM Studio** (`http://127.0.0.1:1234/v1`), **Ollama** (`http://127.0.0.1:11434/v1`), **llama.cpp** (`http://127.0.0.1:8080/v1`), or any OpenAI-compatible loopback server (`APPRENTICE_API_URL`, e.g., vLLM or MLX-LM) on **NVIDIA (CUDA), Apple Silicon (Metal/MLX), AMD (Vulkan/ROCm), or Intel Arc**—or run pure CPU via `--tier 0-GPU`.
+   - For the full official `26`-vector **Tier M Reference Setup**, load a Tier-M model with:
      - **Context length**: `49,152` tokens
      - **Parallel slots**: `2` (`--parallel 2`)
      - **GPU offload**: `max` (`100%` VRAM, `0` CPU layer offload)
@@ -70,7 +71,7 @@ Every official run (`--trials 3`) uses an isolated temporary `APPRENTICE_CACHE_D
 
 | Section | Vectors | What It Benchmarks |
 | --- | --- | --- |
-| **Section 0 — Calibration & Hardware** | `1` calibration + warmup | Live VRAM used/free (`GiB`), `/api/v1/models` quantization & capabilities, `is_thinking_model` / `reasoning_off_value`, salted prefill (`pp tok/s`) & decode (`tg tok/s`) throughput, `bytes_per_token`. |
+| **Section 0 — Calibration & Hardware** | `1` calibration + warmup | Live GPU/VRAM telemetry (NVIDIA `nvidia-smi`, Apple Silicon Metal, Windows `winreg`, Linux AMD/Intel `xe`), multi-backend model metadata (LM Studio, Ollama, llama.cpp, OpenAI-compat), `is_thinking_model` / `reasoning_off_value`, salted prefill (`pp tok/s`) & decode (`tg tok/s`) throughput, `bytes_per_token`. |
 | **Section 1 — Wave 3A Grounded Reads & Diff-Reads** | `10` workloads (`N=3` cold trials + `0-GPU` anchor) | `OV01` exact symbols, `OV02` hardware BOM/print tables, `OV03` conceptual code, `OV03b` zero-keyword semantic lookup, `OV04` conceptual failure-mode prose, `OV07` 2-task parallel vs serial batch, `OV09` small diff, `OV10a` 15 KB diff, `OV10b` 80 KB diff, `EXT04` 158 KB distant caller + diff. Measures wall-clock median, slim wire bytes, quota savings %, rubric recall %, grounding `VRF %`, reasoning share %, and `finish_reason=="length"` truncations. |
 | **Section 2 — Wave 3A Diff Critic & Noisy PRs** | `6` workloads | `OV11` 12-file dirty repo (`5` bugs + `5` clean + `2` triage, `N=3`), `REV_REAL` realistic 29 KB 4-file PR (`2` bugs + `2` clean, `N=3`), `OV12` 170 KB doc + 1 KB Python bug, `EXT02_mega` 720 KB lockfile/SVG/binary/deleted + 2 bugs, `EXT02_500docs` 500 modified docs + 1 bug, and `ISO04_inj` prompt-injection defense inside a buggy auth diff. |
 | **Section 3 — Multi-Slot Scaling & Contention** | `4` workloads | `ISO01` 4-GPU async tasks (1-slot vs 2-slot), `ISO02` 3-arm multi-file ablation (prefilter OFF/1-slot -> ON/1-slot -> ON/2-slot), `ISO04` 8-file review (1-slot vs 2-slot), `EXT05` live 1-file review on Slot 2 concurrent with an active Slot-1 read. |
@@ -95,8 +96,14 @@ Expected output: `[BASELINE SEAL OK] manifest_sha256=<64-hex-digest>` (exit `0`)
 Run the full 26-vector suite on the currently loaded model. Results are saved to `benchmarks/results/<ts>_<model>_<head>.json` and rotated into `benchmarks/results/latest.json` (copying the prior `latest.json` to `previous.json` inside `benchmarks/results/`):
 
 ```bash
-# Auto-compares against the previous run (results/previous.json) if one exists:
-python3 -B benchmarks/benchmark_suite.py run --charts
+# Fast 1-trial sanity check on ANY hardware (auto-adapts to 0-GPU / Tier S / M / L / 1-slot):
+python3 -B benchmarks/benchmark_suite.py run --quick
+
+# Pure CPU 0-GPU anchor benchmark (no local GPU server needed):
+python3 -B benchmarks/benchmark_suite.py run --tier 0-GPU
+
+# Full official Tier-M 26-vector run (auto-compares against results/previous.json if present):
+python3 -B benchmarks/benchmark_suite.py run --tier M --min-slots 2 --charts
 
 # Compare against a pinned golden baseline and fail (exit 1) on hard regression:
 python3 -B benchmarks/benchmark_suite.py run \
@@ -109,9 +116,10 @@ python3 -B benchmarks/benchmark_suite.py run --no-compare
 ```
 
 Useful flags for `run`:
-- `--expect-model <substr>`: Fail fast before benchmarking if LM Studio has a different model loaded.
-- `--tier <M|S|L|any>`: Expected tier guard (default: `M`).
-- `--min-slots <N>`: Minimum parallel slots guard (default: `2`).
+- `--quick`: Fast 1-trial hardware sanity check across any GPU/CPU/backend (falls back to `0-GPU` if offline; marks `official_baseline=False` and does not overwrite `latest.json`).
+- `--expect-model <substr>`: Fail fast before benchmarking if the active local backend has a different model loaded.
+- `--tier <auto|M|S|L|0-GPU|any>`: Expected tier guard (default: `auto`, adapting to the discovered tier without crashing on `Tier S` or `1`-slot backends).
+- `--min-slots <N>`: Minimum parallel slots guard (default: `0` = auto; pass `2` to strictly enforce full multi-slot runs).
 - `--out <path>`: Write receipt to a custom path.
 - `--no-update-latest`: Do not rotate `benchmarks/results/latest.json` to `previous.json`.
 
