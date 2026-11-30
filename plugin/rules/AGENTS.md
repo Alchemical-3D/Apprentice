@@ -4,5 +4,5 @@
 - `apprentice_read`: `{files,repo:"<abs>",task,mode:"auto"|"extract"|"outline"|"sieve"|"slice"}`
 - `apprentice_review`: `{repo:"<abs>",files,focus:""|"tests:<path>"|"validators:<name>"}` `""`=diff+AST
 
-**GPU OFF.** Mid-Deep (`Neon`/`Carbon`/`Argon`/`Opus`/`Fable`): `<4KB`/exact=0-GPU; ask `"Engage local GPU?"` for conceptual `>=4KB`/`focus:"gpu"`/`apprentice_draft`->`apprentice_runtime({action:"on"})` (`0gpu`/`off`; `user_confirmed:true` forces fast).
+**GPU AUTO.** Mid-Deep (`Neon`/`Carbon`/`Argon`/`Opus`/`Fable`): GPU ON Turn 1 (`mode:"auto"`/`tasks`, `focus:"gpu"` `async_job:true`, `apprentice_draft` `<=80L`); exact=0-GPU. Fast: 0-GPU cutoff (`0gpu`/`off`; `user_confirmed:true` overrides).
 **Safety**: No `:1234`/`:11434`/`:8080` curls/repo validators.

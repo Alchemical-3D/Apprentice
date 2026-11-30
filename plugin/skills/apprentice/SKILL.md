@@ -2,7 +2,7 @@
 name: apprentice
 description: >-
   Portable sidecar: 0-GPU extractors/checks always ON Turn 1 (all models) +
-  opt-in Wave-3B GPU reads (`tasks=`, multi-file, `include_git_diff`), diff
+  auto Wave-3B GPU reads (`tasks=`, multi-file, `include_git_diff`), diff
   critic, bounded drafts & async pool for Mid-Deep (`Neon`/`Carbon`/`Argon`/`Opus`/`Fable`).
 ---
 
@@ -10,7 +10,7 @@ description: >-
 
 Priority: `Truth > Simplicity = Portability > Efficiency > Speed` (Data Safety locked).
 
-- **Gate (`0-GPU` On + GPU Opt-In)**: `0-GPU` active Turn 1 on all models (0 probes). GPU starts OFF (`APPRENTICE_GPU_GATE=ask|auto|off`): offer once on Mid-Deep when GPU helps; silent on fast models unless `user_confirmed=True`. `action="on"` unlocks GPU + inline contract (`0gpu` pauses; `off` stops).
+- **Gate (`0-GPU` On + Mid-Deep Auto GPU)**: `0-GPU` active Turn 1 on all models (0 probes). GPU defaults AUTO (`APPRENTICE_GPU_GATE=auto|ask|off`): ON Turn 1 for Mid-Deep; auto-cutoff to 0-GPU on fast models (`user_confirmed=True` overrides; `0gpu` pauses; `off` stops).
 - **`apprentice_read(task, mode, files, repo, include_git_diff=False, tasks, async_job=False)`**:
   - `auto` *(default)*: `<=4KB/#L`->`slice`, `.log`->`sieve`, empty->`outline`, `>=4KB`/diff->GPU `answer` if ON (0-GPU fallback if OFF/offline/degraded/Tier S overflow).
   - `answer` *(GPU)*: verbatim spans (`>=4KB`; Tier S 1-file `<=2` targeted/`<=1` untargeted ch; M/L multi-file & `include_git_diff`).

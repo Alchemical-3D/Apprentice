@@ -14,7 +14,16 @@ from .backends import ModelProfile, atomic_write_json, discover_backend, get_eff
 from .capabilities import build_inline_contract, build_tier_routing_hint, check_allowed, get_active_wave, get_tier_profile, is_wave_enabled
 from .planner import compute_context_budgets, compute_effective_chunk_cap
 from .safety import load_apprentice_config, strip_context_slice, strip_dot_slash
-from .sprint import format_conversation_ledger, get_session_control, is_pid_alive, read_live_active_jobs, resolve_gpu_gate, set_session_control, summarize_goal_metrics
+from .sprint import (
+    format_conversation_ledger,
+    get_session_control,
+    is_pid_alive,
+    read_live_active_jobs,
+    resolve_gpu_gate,
+    set_host_tier_gate,
+    set_session_control,
+    summarize_goal_metrics,
+)
 
 IDLE_RENOTIFY_S = 900.0
 STEP_CADENCE = 80
@@ -353,6 +362,20 @@ def _format_hook_output(dialect: str, *, msg: str | None = None, deny_reason: st
     return {"systemMessage": msg} if dialect == "claude" else {"injectSteps": [{"systemMessage": {"systemMessage": msg}}]}
 
 
+def _merge_recent_ids(prev_ids: list[str] | None, new_ids: list[str] | None, limit: int) -> list[str]:
+    """Preserve chronological recency (LRU) so active session/job IDs are never evicted lexicographically."""
+    seen: dict[str, None] = {}
+    for item in (prev_ids or []):
+        if item:
+            seen[str(item)] = None
+    for item in (new_ids or []):
+        if item:
+            s = str(item)
+            seen.pop(s, None)
+            seen[s] = None
+    return list(seen.keys())[-limit:]
+
+
 def _sync_session_control(prev: dict[str, Any], bound_sids: list[str], *, gpu_gate: str) -> tuple[bool, bool, bool, bool, float]:
     enabled = bool(prev.get("enabled", True))
     default_gpu = (gpu_gate == "auto")
@@ -407,8 +430,8 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
 
     started_at, last_reported_ts, tr_path = float(prev.get("session_started_at") or now), float(prev.get("last_reported_ts") or 0.0), norm["tr_path"]
     delta = scan_transcript_delta(tr_path, int(prev.get("transcript_offset") or 0))
-    bound_sids = sorted(set(prev.get("session_ids") or []) | set(delta["session_ids"]))[-8:]
-    owned_jids = sorted(set(prev.get("owned_job_ids") or []) | set(delta["owned_job_ids"]))[-64:]
+    bound_sids = _merge_recent_ids(prev.get("session_ids"), delta["session_ids"], 8)
+    owned_jids = _merge_recent_ids(prev.get("owned_job_ids"), delta["owned_job_ids"], 64)
     raw_model = norm["model_raw"] if (norm["model_raw"] and norm["model_raw"].lower() != "auto") else (delta["latest_host_model"] or str(prev.get("host_model") or "") or os.environ.get("APPRENTICE_HOST_MODEL", "").strip())
     host_tier, host_model = classify_host_model(raw_model)
     gpu_gate = resolve_gpu_gate()
@@ -423,30 +446,49 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
         _save_state(conv_id, _base(gpu_enabled=False, state=None, pending_notice=True))
         return {}
 
-    if gpu_enabled and not forced and host_tier in {"light", "orchestrator"}:
-        for sid in bound_sids:
-            sc_w = set_session_control(sid, enabled=True, gpu_enabled=False, forced=False)
-            ctrl_ts = max(ctrl_ts, float(sc_w.get("updated_at") or 0.0))
-        gpu_enabled, forced = False, False
-        if prev_gpu_enabled or bool(bound_sids):
-            msg_p = f"[APPRENTICE GPU PAUSED — 0-GPU ACTIVE] Host switched to {host_tier} model ({host_model}). Local GPU paused; 0-GPU extract/outline/sieve/slice & CPU review remain active (call `apprentice_runtime(action='on', user_confirmed=True)` to override)."
-            _save_state(conv_id, _base(gpu_enabled=False, forced=False, offered=False, state=None, pending_notice=True))
-            return _format_hook_output(dialect, msg=msg_p)
-        if gpu_gate == "auto" and not prev.get("auto_light_warned"):
-            msg_a = f"[APPRENTICE 0-GPU ONLY] Host is {host_tier} ({host_model}) under APPRENTICE_GPU_GATE=auto: use 0-GPU modes (`extract`|`outline`|`sieve`|`slice`) or call `apprentice_runtime(action='0gpu')`."
-            _save_state(conv_id, _base(gpu_enabled=False, forced=False, auto_light_warned=True, state=None, pending_notice=True))
-            return _format_hook_output(dialect, msg=msg_a)
-        _save_state(conv_id, _base(gpu_enabled=False, forced=False, state=None, pending_notice=True))
-        return {}
+    if host_tier in {"light", "orchestrator"} and not forced:
+        set_host_tier_gate(host_tier, gpu_allowed=False)
+        if gpu_enabled:
+            for sid in bound_sids:
+                sc_w = set_session_control(sid, enabled=True, gpu_enabled=False, forced=False)
+                ctrl_ts = max(ctrl_ts, float(sc_w.get("updated_at") or 0.0))
+            gpu_enabled, forced = False, False
+            if prev_gpu_enabled or bool(bound_sids):
+                msg_p = f"[APPRENTICE GPU PAUSED — 0-GPU ACTIVE] Host switched to {host_tier} model ({host_model}). Local GPU paused; 0-GPU extract/outline/sieve/slice & CPU review remain active (call `apprentice_runtime(action='on', user_confirmed=True)` to override)."
+                _save_state(conv_id, _base(gpu_enabled=False, forced=False, offered=False, state=None, pending_notice=True))
+                return _format_hook_output(dialect, msg=msg_p)
+            if gpu_gate == "auto" and not prev.get("auto_light_warned"):
+                msg_a = f"[APPRENTICE 0-GPU ONLY] Host is {host_tier} ({host_model}) under APPRENTICE_GPU_GATE=auto: use 0-GPU modes (`extract`|`outline`|`sieve`|`slice`) or call `apprentice_runtime(action='0gpu')`."
+                _save_state(conv_id, _base(gpu_enabled=False, forced=False, auto_light_warned=True, state=None, pending_notice=True))
+                return _format_hook_output(dialect, msg=msg_a)
+            _save_state(conv_id, _base(gpu_enabled=False, forced=False, state=None, pending_notice=True))
+            return {}
+    elif host_tier == "unknown" and gpu_gate == "auto" and not forced and not prev_gpu_enabled and ctrl_ts <= 0.0:
+        set_host_tier_gate("unknown", gpu_allowed=False)
+        gpu_enabled = False
+    elif host_tier == "mid_deep" and gpu_gate != "off":
+        set_host_tier_gate("mid_deep", gpu_allowed=True)
+        if gpu_gate == "auto" and not gpu_enabled and not declined:
+            gpu_enabled = True
+            if bound_sids:
+                sc_r = set_session_control(bound_sids[-1], enabled=True, gpu_enabled=True, forced=False)
+                ctrl_ts = max(ctrl_ts, float(sc_r.get("updated_at") or 0.0))
 
     if gpu_enabled and gpu_gate == "ask" and bound_sids:
+        active_sid = bound_sids[-1]
+        active_sc = get_session_control(active_sid)
+        active_live_gpu = bool(active_sc.get("gpu_enabled", active_sc.get("enabled", False))) and (
+            not isinstance(active_sc.get("pid"), int) or active_sc["pid"] <= 0 or is_pid_alive(int(active_sc["pid"]))
+        )
         gpu_ctrls = [sc for sid in bound_sids if (sc := get_session_control(sid)) and bool(sc.get("gpu_enabled", sc.get("enabled", False)))]
-        if gpu_ctrls and all(isinstance(sc.get("pid"), int) and sc["pid"] > 0 and not is_pid_alive(int(sc["pid"])) for sc in gpu_ctrls):
+        all_dead = bool(gpu_ctrls) and all(isinstance(sc.get("pid"), int) and sc["pid"] > 0 and not is_pid_alive(int(sc["pid"])) for sc in gpu_ctrls)
+        if (not active_live_gpu) and (all_dead or not active_sc):
             rebind_msg = None
-            if float(prev.get("rebind_notified_ts") or 0.0) != ctrl_ts or ctrl_ts <= 0.0:
+            rb_key = f"{active_sid}:{ctrl_ts}"
+            if str(prev.get("rebind_notified_key") or "") != rb_key:
                 args_s = '{"action":"on","user_confirmed":true}' if forced else '{"action":"on"}'
                 rebind_msg = f'[APPRENTICE GPU REBIND] MCP server restarted after user GPU approval. Call `call_mcp_tool(ServerName="apprentice_sidecar", ToolName="apprentice_runtime", Arguments={args_s})` once to restore GPU (0 ask-first).'
-            _save_state(conv_id, _base(state=None, pending_notice=True, rebind_notified_ts=ctrl_ts))
+            _save_state(conv_id, _base(state=None, pending_notice=True, rebind_notified_key=rb_key, rebind_notified_ts=ctrl_ts))
             return _format_hook_output(dialect, msg=rebind_msg)
 
     if not (gpu_enabled or (wave == "0" and ctrl_ts > 0.0 and enabled)):

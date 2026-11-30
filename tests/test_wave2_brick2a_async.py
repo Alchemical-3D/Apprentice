@@ -86,7 +86,7 @@ class TestWave2Brick2AAsync(unittest.TestCase):
                 "saw_thinking": False, "context_truncated_by_server": False,
             }
 
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "2"}), \
+        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "2", "APPRENTICE_GPU_GATE": "ask"}), \
              mock.patch("apprentice.core.get_sprint_manager", return_value=mgr), \
              mock.patch("apprentice.mcp_stdio.get_sprint_manager", return_value=mgr), \
              mock.patch("apprentice.core.discover_backend", return_value=pm), \
@@ -135,7 +135,7 @@ class TestWave2Brick2AAsync(unittest.TestCase):
 
     def test_wave2_async_0gpu_offline_degraded_and_tier_s_preflight_guards(self) -> None:
         mgr = SprintManager()
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "2"}), \
+        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "2", "APPRENTICE_GPU_GATE": "ask"}), \
              mock.patch("apprentice.core.get_sprint_manager", return_value=mgr):
             # 1) 0-GPU modes (extract, <=4KB auto, .log auto) return instant cpu_instant jobs with 0 backend probes
             with mock.patch("apprentice.core.discover_backend") as m_disc:
@@ -214,7 +214,7 @@ class TestWave2Brick2AAsync(unittest.TestCase):
                 with c_lock:
                     concurrent_peak["cur"] -= 1
 
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "2"}), \
+        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "2", "APPRENTICE_GPU_GATE": "ask"}), \
              mock.patch("apprentice.core.get_sprint_manager", return_value=mgr), \
              mock.patch("apprentice.core.discover_backend", return_value=pm), \
              mock.patch("apprentice.core.chat_completion", side_effect=_fake_chat):

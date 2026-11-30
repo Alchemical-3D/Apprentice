@@ -287,7 +287,8 @@ class Wave3BBoundedDraftTests(unittest.TestCase):
             return orig_val(*args, **kwargs)
 
         good_json = '```json\n{"ok": true, "items": [1, 2, 3]}\n```\n'
-        with mock.patch("apprentice.core.discover_backend", return_value=pm), \
+        with mock.patch.dict(os.environ, {"APPRENTICE_GPU_GATE": "ask"}), \
+             mock.patch("apprentice.core.discover_backend", return_value=pm), \
              mock.patch("apprentice.core.get_sprint_manager", return_value=mgr), \
              mock.patch("apprentice.core.chat_completion", return_value=_comp(good_json)), \
              mock.patch("apprentice.draft_engine.validate_staged_file", side_effect=_spy_validate):
@@ -299,7 +300,8 @@ class Wave3BBoundedDraftTests(unittest.TestCase):
         self.assertFalse(mgr.has_running_gpu_jobs())
 
         # Async draft via MCP dispatch + collect (Mode 2: fails closed before action="on", succeeds after!)
-        with mock.patch("apprentice.core.discover_backend", return_value=pm), \
+        with mock.patch.dict(os.environ, {"APPRENTICE_GPU_GATE": "ask"}), \
+             mock.patch("apprentice.core.discover_backend", return_value=pm), \
              mock.patch("apprentice.core.get_sprint_manager", return_value=mgr), \
              mock.patch("apprentice.mcp_stdio.get_sprint_manager", return_value=mgr), \
              mock.patch("apprentice.core.chat_completion", return_value=_comp(good_json)):

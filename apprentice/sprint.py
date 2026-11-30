@@ -512,15 +512,45 @@ def get_session_control(session_id: str) -> dict[str, Any]:
 
 
 def resolve_gpu_gate() -> str:
-    """Resolve Mode 2 GPU gate policy (`ask` default, `auto`, or `off`) fail-closed."""
+    """Resolve Mode 2 GPU gate policy (`auto` default, `ask`, or `off`; invalid non-empty fails closed to `ask`)."""
     raw = (os.environ.get("APPRENTICE_GPU_GATE") or "").strip().lower()
     if not raw:
         raw = str((load_apprentice_config() or {}).get("gpu_gate") or "").strip().lower()
-    return raw if raw in {"ask", "auto", "off"} else "ask"
+    if not raw:
+        return "auto"
+    return raw if raw in {"auto", "ask", "off"} else "ask"
+
+
+def _host_gate_path() -> Path:
+    return _sessions_dir() / "_host_gate.json"
+
+
+def get_host_tier_gate() -> dict[str, Any]:
+    """Read latest hook host-tier GPU gate marker (`host_tier`, `gpu_allowed`, `updated_at`)."""
+    p = _host_gate_path()
+    try:
+        obj = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
+        return obj if isinstance(obj, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def set_host_tier_gate(host_tier: str, *, gpu_allowed: bool, now: float | None = None) -> dict[str, Any]:
+    """Persist atomic hook host-tier Turn-1 cutoff marker (`0600`, RO-safe)."""
+    rec = {
+        "host_tier": str(host_tier or "unknown"),
+        "gpu_allowed": bool(gpu_allowed),
+        "updated_at": round(time.time() if now is None else float(now), 3),
+    }
+    p = _host_gate_path()
+    with contextlib.suppress(OSError):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_json(p, rec)
+    return rec
 
 
 def is_session_gpu_allowed(session_id: str, *, via_mcp: bool = False) -> bool:
-    """Single-source GPU execution gate: fail-closed `False` on MCP Turn 1 under `ask`, `True` for direct Python/CLI unless `off`."""
+    """Single-source GPU execution gate: `auto` defaults ON for Mid-Deep w/ Light/Fast Turn-1 cutoff; `ask` fails closed on MCP Turn 1."""
     gate = resolve_gpu_gate()
     if gate == "off":
         return False
@@ -529,7 +559,14 @@ def is_session_gpu_allowed(session_id: str, *, via_mcp: bool = False) -> bool:
         return bool(ctrl["gpu_enabled"])
     if "enabled" in ctrl:
         return bool(ctrl["enabled"])
-    return False if (via_mcp and gate == "ask") else True
+    if via_mcp and gate == "ask":
+        return False
+    if via_mcp and gate == "auto":
+        hg = get_host_tier_gate()
+        ts = float(hg.get("updated_at") or 0.0)
+        if hg and ts > 0.0 and (time.time() - ts) <= 300.0 and not bool(hg.get("gpu_allowed", True)):
+            return False
+    return True
 
 
 def set_session_control(
