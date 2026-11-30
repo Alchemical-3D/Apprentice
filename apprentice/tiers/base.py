@@ -17,7 +17,6 @@ class TierProfileSpec:
     max_raw_chunks: int
     max_post_pf_targeted: int
     max_post_pf_untargeted: int
-    max_chunk_tokens: int
     repack_chunk_tokens: int
     arch_c_max_out: int
     arch_c_prompt_delta: str

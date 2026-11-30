@@ -364,10 +364,14 @@ def build_inline_contract(
             f"Wave {cur} (degraded offload — 0-GPU): GPU paused; use mode='extract'|'outline'|'sieve'|'auto' & review CPU/tests; run runtime(action='calibrate') after freeing VRAM."
             if degraded else get_tier_strategy(norm).build_contract_rule(wave=cur)
         )
+        can_draft = check_allowed("draft.bounded", tier=norm, wave=cur, vram_regime=vram_regime)[0]
+        can_mf = check_allowed("read.multi_file_gpu", tier=norm, wave=cur, vram_regime=vram_regime)[0]
+        r3_draft = " & passing draft.validation.smoke" if can_draft else ""
+        r3_scope = "heavy/multi-file GPU" if can_mf else "heavy GPU calls"
         rules = [
             "Call contract.tools directly with repo=<abs_path> (skip SKILL.md/.json/ls/stat). Keep task/prompt <=25w; known <4KB native, >=4KB/unknown mode='auto'.",
             tier_rule,
-            "Never double-call one file (no outline/extract+auto) or chase omitted tails. Trust returned blocks & passing draft.validation.smoke without re-reading; overlap heavy/multi-file GPU via async_job=True & collect on ready_jobs.",
+            f"Never double-call one file (no outline/extract+auto) or chase omitted tails. Trust returned blocks{r3_draft} without re-reading; overlap {r3_scope} via async_job=True & collect on ready_jobs.",
         ] if has_w3a else [
             "Pass repo=<abs_path>; call tools directly from contract.tools (skip .json schema reads). Read known <4KB natively; never ls/stat/wc—auto returns <=4KB verbatim (1ms).",
             tier_rule,

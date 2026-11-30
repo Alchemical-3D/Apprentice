@@ -8,7 +8,7 @@ class TierMStrategy(BaseTierStrategy):
     spec = TierProfileSpec(
         tier="M", pp_seed=1600.0, tg_seed=55.0, max_slots=2, allow_deep=False,
         max_raw_chunks=32, max_post_pf_targeted=32, max_post_pf_untargeted=32,
-        max_chunk_tokens=24576, repack_chunk_tokens=18000, arch_c_max_out=1536, arch_c_prompt_delta="",
+        repack_chunk_tokens=18000, arch_c_max_out=1536, arch_c_prompt_delta="",
         review_untracked_file_bytes=32_768, review_untracked_total_bytes=131_072, review_diff_bytes=163_840,
         review_1file_max_lines=0, review_1file_max_bytes=163_840, review_max_out=768, review_error_only=True, review_prompt_delta="",
         schema_include_summary=False, arch_c_max_items=8,
