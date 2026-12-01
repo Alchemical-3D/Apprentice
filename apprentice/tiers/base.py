@@ -109,92 +109,125 @@ class BaseTierStrategy:
         """Tier-native bounded-draft task instructions (Rules 1-2); security/grounding Rules 3-4 are always appended by base."""
         return DEFAULT_DRAFT_TASK_RULES
 
+    @staticmethod
+    def _compose_system_prompt(header: str, task_rules: str, mandatory_rules: str, delta: str) -> str:
+        parts = [header]
+        if (tr := task_rules.strip()):
+            parts.append(tr)
+        parts.append(mandatory_rules)
+        if (dl := delta.strip()):
+            parts.append(dl)
+        return "\n".join(parts)
+
+    def _wrap_items_schema(self, name: str, items_schema: dict[str, Any], *, include_summary: bool | None = None) -> dict[str, Any]:
+        inc_sum = self.spec.schema_include_summary if include_summary is None else bool(include_summary)
+        top_props: dict[str, Any] = ({"summary": {"type": "string"}} if inc_sum else {})
+        top_props["items"] = items_schema
+        top_req = ["summary", "items"] if inc_sum else ["items"]
+        return {
+            "type": "json_schema",
+            "json_schema": {
+                "name": name,
+                "strict": True,
+                "schema": {"type": "object", "properties": top_props, "required": top_req, "additionalProperties": False},
+            },
+        }
+
     def build_draft_system(self) -> str:
         """Sealed composer: Draft Header + Tier Task Rules + Non-Overridable Grounding/Security Firewall + Optional Delta."""
-        parts = [_DRAFT_HEADER]
-        task_rules = self.draft_task_rules().strip()
-        if task_rules:
-            parts.append(task_rules)
-        parts.append(DRAFT_MANDATORY_RULES)
-        delta = self.spec.draft_prompt_delta.strip()
-        if delta:
-            parts.append(delta)
-        return "\n".join(parts)
+        return self._compose_system_prompt(_DRAFT_HEADER, self.draft_task_rules(), DRAFT_MANDATORY_RULES, self.spec.draft_prompt_delta)
 
     def build_arch_c_system(self) -> str:
         """Sealed composer: Schema Header + Tier Task Rules + Non-Overridable Grounding/Security Firewall + Optional Delta."""
         header = _ARCH_C_HEADER_WITH_SUMMARY if self.spec.schema_include_summary else _ARCH_C_HEADER_NO_SUMMARY
-        parts = [header]
-        task_rules = self.arch_c_task_rules().strip()
-        if task_rules:
-            parts.append(task_rules)
-        parts.append(ARCH_C_MANDATORY_RULES)
-        delta = self.spec.arch_c_prompt_delta.strip()
-        if delta:
-            parts.append(delta)
-        return "\n".join(parts)
+        return self._compose_system_prompt(header, self.arch_c_task_rules(), ARCH_C_MANDATORY_RULES, self.spec.arch_c_prompt_delta)
 
     def build_arch_c_schema(self, files_in_chunk: list[str], *, include_summary: bool | None = None, max_items: int | None = None) -> dict[str, Any]:
-        inc_sum = self.spec.schema_include_summary if include_summary is None else bool(include_summary)
         cap_items = self.spec.arch_c_max_items if max_items is None else int(max_items)
         props: dict[str, Any] = {"start_line": {"type": "integer"}, "end_line": {"type": "integer"}, "quote": {"type": "string"}, "finding": {"type": "string"}}
         req = ["start_line", "end_line", "quote", "finding"]
         if len(files_in_chunk) > 1:
             props["file"] = {"type": "string", "enum": list(files_in_chunk)}
             req = ["file", *req]
-        top_props: dict[str, Any] = ({"summary": {"type": "string"}} if inc_sum else {})
-        top_props["items"] = {
+        items_schema = {
             "type": "array", "maxItems": cap_items,
             "items": {"type": "object", "properties": props, "required": req, "additionalProperties": False},
         }
-        top_req = (["summary", "items"] if inc_sum else ["items"])
-        return {
-            "type": "json_schema",
-            "json_schema": {
-                "name": "arch_c_spans_1file" if len(files_in_chunk) == 1 else "arch_c_spans_multi",
-                "strict": True,
-                "schema": {"type": "object", "properties": top_props, "required": top_req, "additionalProperties": False},
-            },
-        }
+        name = "arch_c_spans_1file" if len(files_in_chunk) == 1 else "arch_c_spans_multi"
+        return self._wrap_items_schema(name, items_schema, include_summary=include_summary)
 
     def build_review_1file_system(self) -> str:
         """Sealed composer: Schema Header + Tier Critic Rules + Non-Overridable Grounding/Security Firewall + Optional Delta."""
         header = _REVIEW_HEADER_WITH_SUMMARY if self.spec.schema_include_summary else _REVIEW_HEADER_NO_SUMMARY
-        parts = [header]
-        task_rules = self.review_task_rules().strip()
-        if task_rules:
-            parts.append(task_rules)
-        parts.append(REVIEW_1FILE_MANDATORY_RULES)
-        delta = self.spec.review_prompt_delta.strip()
-        if delta:
-            parts.append(delta)
-        return "\n".join(parts)
+        return self._compose_system_prompt(header, self.review_task_rules(), REVIEW_1FILE_MANDATORY_RULES, self.spec.review_prompt_delta)
 
     def build_review_1file_schema(self, *, error_only: bool | None = None, include_summary: bool | None = None) -> dict[str, Any]:
         eff_err = self.spec.review_error_only if error_only is None else bool(error_only)
-        inc_sum = self.spec.schema_include_summary if include_summary is None else bool(include_summary)
         sev_enum = ["error"] if eff_err else ["warn", "error"]
         item_props = {
             "start_line": {"type": "integer"}, "end_line": {"type": "integer"},
             "quote": {"type": "string"}, "finding": {"type": "string"}, "severity": {"type": "string", "enum": sev_enum},
         }
-        top_props: dict[str, Any] = ({"summary": {"type": "string"}} if inc_sum else {})
-        top_props["items"] = {
+        items_schema = {
             "type": "array",
             "items": {"type": "object", "properties": item_props, "required": list(item_props), "additionalProperties": False},
         }
-        top_req = (["summary", "items"] if inc_sum else ["items"])
-        return {
-            "type": "json_schema",
-            "json_schema": {
-                "name": "review_1file_critic",
-                "strict": True,
-                "schema": {"type": "object", "properties": top_props, "required": top_req, "additionalProperties": False},
-            },
-        }
+        return self._wrap_items_schema("review_1file_critic", items_schema, include_summary=include_summary)
 
     def build_routing_hint(self, *, wave: str, kb: int, eff_slots: int) -> str:
         raise NotImplementedError
 
     def build_contract_rule(self, *, wave: str) -> str:
         raise NotImplementedError
+
+
+class MultiSlotTierStrategy(BaseTierStrategy):
+    """Shared strategy for multi-slot workhorse/powerhouse tiers (Tier M & Tier L); parameterized by spec."""
+
+    def arch_c_task_rules(self) -> str:
+        return (
+            "1. Cover EVERY numbered item, sub-question, and listed Required target present in this chunk (up to 8 concise, non-overlapping spans per chunk; "
+            "keep each span tight—<=16 lines on the exact enforcement/guard/config/table/definition lines, preferring real logic/tables over doc/help strings; "
+            "never emit whole multi-branch bodies, bare import lines, tangential helpers, or redundant sub-spans).\n"
+            "2. For any named function, class, constant, or heading, set start_line on its `def`/`class`/assignment/heading header line. "
+            "When an answer depends on module constants/enums/tables referenced by a function, include their definition lines too."
+        )
+
+    def review_task_rules(self) -> str:
+        return (
+            "1. Report ONLY concrete defects directly introduced or exposed in the changed diff hunks (<=25 words, 1 crisp sentence per finding): "
+            "'error' = broken logic, runtime crash, security bypass, race/lock leak, inverted condition, deleted safety/zero/null/verification checks, or wrong slice indexing; "
+            "'warn' = concrete unhandled edge case or resource hazard that can fail at runtime.\n"
+            "2. If the diff is clean and has no concrete defects, return items: []. NEVER emit items that confirm logic is preserved, "
+            "narrate equivalent refactors, flag intentional upper bounds or defensive guards, assume a variable/helper defined or updated outside the shown hunks is missing, "
+            "or comment on style, type hints, docstrings, or untouched code."
+        )
+
+    def build_routing_hint(self, *, wave: str, kb: int, eff_slots: int) -> str:
+        t = self.spec.tier
+        if wave == "1":
+            return f"[APPRENTICE TIER {t}] Wave 1 Tier {t} (1-file sync, <~{kb}KB/chunk): use `apprentice_read` (auto/answer 1-file >=4KB; extract multi-file 0-GPU)."
+        if wave == "2":
+            return (
+                f"[APPRENTICE TIER {t}] Wave 2 Tier {t} (1-slot async/sync, <~{kb}KB/chunk): "
+                "overlap `apprentice_read(async_job=True)` with `0-GPU extract`/`outline`/edits/`apprentice_review(focus='tests', async_job=True)`; "
+                f"use 1-file `apprentice_review(files=[f], focus='gpu')` (<={self.spec.review_1file_max_bytes // 1024}KB code diffs; never solo async+collect)."
+            )
+        slot_lbl = f"{eff_slots} slots" if eff_slots > 1 else "1-file sync"
+        parts = [f"Wave {wave} Tier {t} ({slot_lbl}, <~{kb}KB/chunk): use `apprentice_read`", f"`tasks=[<= {eff_slots} sync]` & diff-only `apprentice_review`"]
+        if wave in {"3B", "4"}:
+            parts.append("bounded 30-80L `apprentice_draft`")
+        parts.append("overlap heavy/multi-file GPU calls via `async_job=True` (collect on `ready_jobs`)")
+        return f"[APPRENTICE TIER {t}] " + "; ".join(parts) + "."
+
+    def build_contract_rule(self, *, wave: str) -> str:
+        t = self.spec.tier
+        cap_kb = self.spec.review_1file_max_bytes // 1024
+        if wave in {"3A", "3B", "4"}:
+            dr = ", draft(<=80L new files)" if wave in {"3B", "4"} else ""
+            return f"Tier {t} ({self.spec.max_slots}-slot parallel tasks=[<={self.spec.max_slots}]): mode='extract' for exact-symbol/table lookups, 'outline' for maps, 'auto' (+include_git_diff for diffs/conceptual), review(focus='gpu'|'tests:<path>'){dr}."
+        return (
+            f"Wave {wave} Tier {t}: 1-file GPU reads (Prefilter-First; offline/degraded auto falls back to 0-GPU extract) & opt-in 1-file code diff critic "
+            f"focus='gpu' (pass files=[1_file], <={cap_kb}KB; non-code auto-skips). "
+            "Use mode='outline' (2ms, 100% symbols) for whole-file architecture maps, mode='extract' for multi-file batches; NEVER pair outline+extract."
+        )

@@ -69,11 +69,14 @@ def classify_host_model(raw_model: str | None, *, cfg: dict[str, Any] | None = N
     return "unknown", clean
 
 
+def _safe_conv_id(conv_id: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", conv_id or "default")[:64] or "default"
+
+
 def _hook_state_path(conv_id: str) -> Path:
-    safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", conv_id or "default")[:64] or "default"
     d = resolve_cache_dir() / "hook_state"
     d.mkdir(parents=True, exist_ok=True)
-    return d / f"{safe}.json"
+    return d / f"{_safe_conv_id(conv_id)}.json"
 
 
 def _load_state(conv_id: str) -> dict[str, Any]:
@@ -93,7 +96,7 @@ def _save_state(conv_id: str, data: dict[str, Any]) -> None:
 
 
 def _other_conv_session_ids(conv_id: str, now: float) -> set[str]:
-    own = f"{re.sub(r'[^A-Za-z0-9_.-]+', '_', conv_id or 'default')[:64] or 'default'}.json"
+    own = f"{_safe_conv_id(conv_id)}.json"
     out: set[str] = set()
     try:
         paths = list((resolve_cache_dir() / "hook_state").glob("*.json"))
@@ -141,6 +144,24 @@ def _is_code_repo_path(fp: str) -> bool:
     return bool(norm) and not any(k in norm for k in CODE_EXEMPT_SEGS) and (Path(norm).suffix in CODE_REPO_EXTENSIONS)
 
 
+def _safe_file_size(fp: str, file_size: int | None = None) -> int:
+    if file_size is not None:
+        return file_size
+    try:
+        return os.path.getsize(fp) if os.path.exists(fp) else 0
+    except OSError:
+        return 0
+
+
+def _parse_json_args(raw: Any) -> Any:
+    if isinstance(raw, str):
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError:
+            return {}
+    return raw
+
+
 def _is_exempt_read(fp: str, *, file_size: int | None = None) -> bool:
     norm = fp.replace("\\", "/").lower()
     if Path(norm).suffix in MEDIA_EXEMPT_EXTS:
@@ -149,25 +170,13 @@ def _is_exempt_read(fp: str, *, file_size: int | None = None) -> bool:
         return True
     if "/.system_generated/" in norm:
         if "/.system_generated/steps/" in norm and norm.endswith((".txt", ".log")):
-            sz = file_size
-            if sz is None:
-                try:
-                    sz = os.path.getsize(fp) if os.path.exists(fp) else 0
-                except OSError:
-                    sz = 0
-            return sz < STEP_OUTPUT_SIEVE_BYTES
+            return _safe_file_size(fp, file_size) < STEP_OUTPUT_SIEVE_BYTES
         return True
     if norm.endswith((".md", ".mdc")) and any(k in norm for k in ("/rules/", "/.gemini/", "/.claude/", "/.cursor/")):
         return True
     if "/memory/" in norm and norm.endswith(".md") and "/archive/" not in norm and "/version_logs/" not in norm:
         if any(seg in norm for seg in MEMORY_BULK_SEGS):
-            sz = file_size
-            if sz is None:
-                try:
-                    sz = os.path.getsize(fp) if os.path.exists(fp) else 0
-                except OSError:
-                    sz = 0
-            return sz < MEMORY_BULK_INDEX_BYTES
+            return _safe_file_size(fp, file_size) < MEMORY_BULK_INDEX_BYTES
         return True
     return False
 
@@ -183,12 +192,7 @@ def _file_line_count(fp: str) -> int:
 
 
 def _extract_mapped_files(args: dict[str, Any]) -> list[str]:
-    raw = args.get("Arguments")
-    if isinstance(raw, str):
-        try:
-            raw = json.loads(raw)
-        except json.JSONDecodeError:
-            raw = {}
+    raw = _parse_json_args(args.get("Arguments"))
     pl = raw if isinstance(raw, dict) else args
     repo = _clean_arg(pl.get("repo")).replace("\\", "/").rstrip("/")
     specs = [(repo, str(f)) for f in (pl.get("files") or [])]
@@ -342,12 +346,7 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
                     if "apprentice_" in tname:
                         out["apprentice_used"] = True
                         if tname == "apprentice_read":
-                            raw_a = args.get("Arguments") if name == "call_mcp_tool" else args
-                            if isinstance(raw_a, str):
-                                try:
-                                    raw_a = json.loads(raw_a)
-                                except json.JSONDecodeError:
-                                    raw_a = {}
+                            raw_a = _parse_json_args(args.get("Arguments") if name == "call_mcp_tool" else args)
                             if isinstance(raw_a, dict) and not raw_a.get("tasks") and not raw_a.get("async_job"):
                                 sync_reads_turn += 1
                         if "read" in tname:
@@ -487,16 +486,55 @@ def _should_offer_apprentice(prompt: str, delta: dict[str, Any]) -> bool:
     return len(_OFFER_PATH_RE.sub("", p).strip()) >= 140
 
 
+def _allow_tool(dialect: str) -> dict[str, Any]:
+    return {} if dialect == "claude" else {"decision": "allow"}
+
+
+def _filter_owned_jobs(
+    jobs: list[dict[str, Any]], *, session_ids: set[str] | None, job_ids: set[str] | None,
+) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for j in jobs:
+        sid = j.get("session_id")
+        if sid and (job_ids is not None or session_ids is not None):
+            if (job_ids is not None and j.get("job_id") not in job_ids) or (job_ids is None and (not session_ids or sid not in session_ids)):
+                continue
+        out.append(j)
+    return out
+
+
+def _update_read_tracking(prev: dict[str, Any], delta: dict[str, Any]) -> tuple[set[str], int, int, int]:
+    mapped_files = set(prev.get("mapped_files") or []) | set(delta["mapped_files"])
+    new_wide = sum(1 for fp in delta["wide_read_paths"] if not any(fp.replace("\\", "/") == m or fp.replace("\\", "/").endswith("/" + m.lstrip("/")) for m in mapped_files))
+    missed_reads = 0 if delta["apprentice_used"] else int(prev.get("missed_reads") or 0) + new_wide
+    ignored_nudges = 0 if delta["apprentice_used"] else int(prev.get("ignored_nudges") or 0)
+    inv_nudge = 999 if prev.get("invocations_since_nudge") is None else int(prev["invocations_since_nudge"]) + 1
+    return mapped_files, missed_reads, ignored_nudges, inv_nudge
+
+
+def _partition_done_jobs(prev: dict[str, Any], live_jobs: list[dict[str, Any]]) -> tuple[set[str], list[dict[str, Any]]]:
+    live_ids = {j.get("job_id") for j in live_jobs if j.get("job_id")}
+    announced_done = {jid for jid in (prev.get("announced_done_jobs") or []) if jid in live_ids}
+    newly_done = [j for j in live_jobs if j.get("status") in {"done", "error"} and j.get("job_id") not in announced_done]
+    return announced_done, newly_done
+
+
+def _ctx_window_state(prev: dict[str, Any], delta: dict[str, Any], *, compacted: bool) -> tuple[int, int]:
+    if compacted:
+        return 0, 0
+    return (delta["latest_ctx_tokens"] or int(prev.get("last_ctx_tokens") or 0)), int(prev.get("compact_advised_at_ctx") or 0)
+
+
 def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, now_override: float | None = None) -> dict[str, Any]:
     """Evaluate SessionStart, PreInvocation/UserPromptSubmit, or PreToolUse with strict wave gating."""
     norm = _normalize_hook_payload(payload)
     dialect, event, conv_id = norm["dialect"], norm["event"], norm["conv_id"]
     if event == "PreToolUse":
         if norm["tool_name"] not in {"run_command", "Bash"}:
-            return {} if dialect == "claude" else {"decision": "allow"}
+            return _allow_tool(dialect)
         if RAW_LOOPBACK_INFERENCE_RE.search(norm["tool_cmd"]):
             return _format_hook_output(dialect, deny_reason="[APPRENTICE_REQUIRED] Direct HTTP calls to local inference ports (:1234/:11434/:8080) bypass safety firewalls. Route via Apprentice MCP tools.")
-        return {} if dialect == "claude" else {"decision": "allow"}
+        return _allow_tool(dialect)
 
     prev, now = _load_state(conv_id), (now_override if now_override is not None else time.time())
     if event == "SessionStart":
@@ -567,16 +605,10 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
             return _format_hook_output(dialect, msg=rebind_msg)
 
     if not (gpu_enabled or (wave == "0" and ctrl_ts > 0.0 and enabled)):
-        mapped_files = set(prev.get("mapped_files") or []) | set(delta["mapped_files"])
+        mapped_files, missed_reads, ignored_nudges, inv_nudge = _update_read_tracking(prev, delta)
         used_any = bool(prev.get("used_any", False)) or bool(delta["apprentice_used"]) or bool(mapped_files)
-        new_wide = sum(1 for fp in delta["wide_read_paths"] if not any(fp.replace("\\", "/") == m or fp.replace("\\", "/").endswith("/" + m.lstrip("/")) for m in mapped_files))
-        missed_reads = 0 if delta["apprentice_used"] else int(prev.get("missed_reads") or 0) + new_wide
-        ignored_nudges = 0 if delta["apprentice_used"] else int(prev.get("ignored_nudges") or 0)
-        inv_nudge = 999 if prev.get("invocations_since_nudge") is None else int(prev["invocations_since_nudge"]) + 1
         live_jobs = read_live_active_jobs(now=now, session_ids=set(bound_sids) if bound_sids else None, job_ids=set(owned_jids) if tr_path else None) if is_wave_enabled("2", wave=wave) else []
-        live_ids = {j.get("job_id") for j in live_jobs if j.get("job_id")}
-        announced_done = {jid for jid in (prev.get("announced_done_jobs") or []) if jid in live_ids}
-        newly_done = [j for j in live_jobs if j.get("status") in {"done", "error"} and j.get("job_id") not in announced_done]
+        announced_done, newly_done = _partition_done_jobs(prev, live_jobs)
         msg = None
         if compacted and used_any:
             msg = f"[COMPACTION RE-SYNC] {_build_routing_hint(None, wave='0')}"
@@ -592,8 +624,7 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
                 'large code-diff critic (`focus="gpu"`), or >=4KB-grounded `apprentice_draft`, then call '
                 '`call_mcp_tool(ServerName="apprentice_sidecar", ToolName="apprentice_runtime", Arguments={"action":"on"})` directly (skip SKILL.md/*.json).'
             )
-        eff_ctx_0 = 0 if compacted else (delta["latest_ctx_tokens"] or int(prev.get("last_ctx_tokens") or 0))
-        prev_adv_0 = 0 if compacted else int(prev.get("compact_advised_at_ctx") or 0)
+        eff_ctx_0, prev_adv_0 = _ctx_window_state(prev, delta, compacted=compacted)
         new_adv_0 = prev_adv_0
         if msg is None:
             if inv_nudge >= 20 * (2 ** min(ignored_nudges, 2)) and missed_reads >= 3:
@@ -616,22 +647,17 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
     sess = summarize_goal_metrics(since_ts=started_at, now=now, **sid_kw)
     delta_metrics = summarize_goal_metrics(after_ts=last_reported_ts, now=now, **sid_kw) if last_reported_ts > 0.0 else None
     all_live_jobs = read_live_active_jobs(now=now) if is_wave_enabled("2", wave=wave) else []
-    live_jobs = read_live_active_jobs(now=now, session_ids=set(bound_sids) if bound_sids else None, job_ids=set(owned_jids) if tr_path else None) if is_wave_enabled("2", wave=wave) else []
+    live_jobs = _filter_owned_jobs(all_live_jobs, session_ids=set(bound_sids) if bound_sids else None, job_ids=set(owned_jids) if tr_path else None)
     ledger_line = format_conversation_ledger(p_dict, sess, delta_metrics)
 
-    mapped_files = set(prev.get("mapped_files") or []) | set(delta["mapped_files"])
-    new_wide = sum(1 for fp in delta["wide_read_paths"] if not any(fp.replace("\\", "/") == m or fp.replace("\\", "/").endswith("/" + m.lstrip("/")) for m in mapped_files))
+    mapped_files, missed_reads, ignored_nudges, inv_nudge = _update_read_tracking(prev, delta)
     eff_tier = prof.tier if (prof is not None and prof.state == "ONLINE_READY") else "0-GPU"
     eff_vram = prof.vram_regime if prof is not None else "full_vram"
     can_draft = check_allowed("draft.bounded", tier=eff_tier, wave=wave, vram_regime=eff_vram)[0]
-    missed_reads = 0 if delta["apprentice_used"] else int(prev.get("missed_reads") or 0) + new_wide
     missed_drafts = 0 if (delta["draft_used"] or not can_draft) else int(prev.get("missed_drafts") or 0) + delta["scratch_drafts"]
-    ignored_nudges = 0 if delta["apprentice_used"] else int(prev.get("ignored_nudges") or 0)
     code_files = (set() if (delta["review_used"] or delta["committed"] or not is_wave_enabled("3A", wave=wave)) else set(prev.get("unreviewed_code_files") or [])) | (set(delta["code_edits"]) if is_wave_enabled("3A", wave=wave) else set())
 
-    live_ids = {j.get("job_id") for j in live_jobs if j.get("job_id")}
-    announced_done = {jid for jid in (prev.get("announced_done_jobs") or []) if jid in live_ids}
-    newly_done = [j for j in live_jobs if j.get("status") in {"done", "error"} and j.get("job_id") not in announced_done]
+    announced_done, newly_done = _partition_done_jobs(prev, live_jobs)
 
     first_or_pending = (not prev.get("state")) or bool(prev.get("pending_notice"))
     cap_changed = bool(prev.get("state")) and prev_gpu_enabled and (
@@ -642,7 +668,7 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
     just_delivered_on = bool(delta.get("on_contract_seen")) and first_or_pending and state_ready and not compacted and not cap_changed and not newly_done
     cur_step, last_step = norm["cur_step"], prev.get("last_notified_step")
     last_notified_at = float(prev.get("last_notified_at") or 0.0)
-    inv_since, inv_nudge = int(prev.get("invocations_since_notice") or 0) + 1, (999 if prev.get("invocations_since_nudge") is None else int(prev["invocations_since_nudge"]) + 1)
+    inv_since = int(prev.get("invocations_since_notice") or 0) + 1
     step_due = cur_step is not None and last_step is not None and (int(cur_step) - int(last_step)) >= STEP_CADENCE
     time_due = (last_notified_at > 0.0) and ((now - last_notified_at) >= IDLE_RENOTIFY_S) and (bool((delta_metrics or {}).get("calls", 0) > 0) or delta["apprentice_used"])
     drift_due = (step_due or ((cur_step is None) and inv_since >= 25) or time_due) if state_ready else False
@@ -653,8 +679,7 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
     draft_due = can_draft and missed_drafts >= 2
     nudge_due = state_ready and not gpu_busy and not degraded and ((inv_nudge >= cooldown_inv and (missed_reads >= 3 or draft_due or second_eyes_due)) or (delta["precommit_seen"] and second_eyes_due))
 
-    eff_ctx = 0 if compacted else (delta["latest_ctx_tokens"] or int(prev.get("last_ctx_tokens") or 0))
-    prev_adv = 0 if compacted else int(prev.get("compact_advised_at_ctx") or 0)
+    eff_ctx, prev_adv = _ctx_window_state(prev, delta, compacted=compacted)
     new_adv = prev_adv
     compact_msg, cand_adv = (None, prev_adv) if compacted else _compact_hint_msg(eff_ctx, committed=bool(delta["committed"]), prev_advised=prev_adv)
     par_inv = 999 if prev.get("invocations_since_parallel_hint") is None else int(prev["invocations_since_parallel_hint"]) + 1

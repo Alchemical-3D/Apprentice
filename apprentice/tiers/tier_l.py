@@ -1,10 +1,10 @@
 """Tier L (Powerhouse >=30B @ >=49K / >=27B dense @ >=65K, <=3 slots) isolated strategy module."""
 from __future__ import annotations
 
-from .base import BaseTierStrategy, TierProfileSpec
+from .base import MultiSlotTierStrategy, TierProfileSpec
 
 
-class TierLStrategy(BaseTierStrategy):
+class TierLStrategy(MultiSlotTierStrategy):
     spec = TierProfileSpec(
         tier="L", pp_seed=1400.0, tg_seed=45.0, max_slots=3, allow_deep=True,
         max_raw_chunks=32, max_post_pf_targeted=32, max_post_pf_untargeted=32,
@@ -15,52 +15,6 @@ class TierLStrategy(BaseTierStrategy):
         eta_guard_enabled=False, multi_file_auto_fallback=False, allow_second_eyes_nudge=True,
         draft_max_out=3584,
     )
-
-    def arch_c_task_rules(self) -> str:
-        return (
-            "1. Cover EVERY numbered item, sub-question, and listed Required target present in this chunk (up to 8 concise, non-overlapping spans per chunk; "
-            "keep each span tight—<=16 lines on the exact enforcement/guard/config/table/definition lines, preferring real logic/tables over doc/help strings; "
-            "never emit whole multi-branch bodies, bare import lines, tangential helpers, or redundant sub-spans).\n"
-            "2. For any named function, class, constant, or heading, set start_line on its `def`/`class`/assignment/heading header line. "
-            "When an answer depends on module constants/enums/tables referenced by a function, include their definition lines too."
-        )
-
-    def review_task_rules(self) -> str:
-        return (
-            "1. Report ONLY concrete defects directly introduced or exposed in the changed diff hunks (<=25 words, 1 crisp sentence per finding): "
-            "'error' = broken logic, runtime crash, security bypass, race/lock leak, inverted condition, deleted safety/zero/null/verification checks, or wrong slice indexing; "
-            "'warn' = concrete unhandled edge case or resource hazard that can fail at runtime.\n"
-            "2. If the diff is clean and has no concrete defects, return items: []. NEVER emit items that confirm logic is preserved, "
-            "narrate equivalent refactors, flag intentional upper bounds or defensive guards, assume a variable/helper defined or updated outside the shown hunks is missing, "
-            "or comment on style, type hints, docstrings, or untouched code."
-        )
-
-    def build_routing_hint(self, *, wave: str, kb: int, eff_slots: int) -> str:
-        if wave == "1":
-            return f"[APPRENTICE TIER L] Wave 1 Tier L (1-file sync, <~{kb}KB/chunk): use `apprentice_read` (auto/answer 1-file >=4KB; extract multi-file 0-GPU)."
-        if wave == "2":
-            return (
-                f"[APPRENTICE TIER L] Wave 2 Tier L (1-slot async/sync, <~{kb}KB/chunk): "
-                "overlap `apprentice_read(async_job=True)` with `0-GPU extract`/`outline`/edits/`apprentice_review(focus='tests', async_job=True)`; "
-                f"use 1-file `apprentice_review(files=[f], focus='gpu')` (<={self.spec.review_1file_max_bytes // 1024}KB code diffs; never solo async+collect)."
-            )
-        slot_lbl = f"{eff_slots} slots" if eff_slots > 1 else "1-file sync"
-        parts = [f"Wave {wave} Tier L ({slot_lbl}, <~{kb}KB/chunk): use `apprentice_read`", f"`tasks=[<= {eff_slots} sync]` & diff-only `apprentice_review`"]
-        if wave in {"3B", "4"}:
-            parts.append("bounded 30-80L `apprentice_draft`")
-        parts.append("overlap heavy/multi-file GPU calls via `async_job=True` (collect on `ready_jobs`)")
-        return "[APPRENTICE TIER L] " + "; ".join(parts) + "."
-
-    def build_contract_rule(self, *, wave: str) -> str:
-        cap_kb = self.spec.review_1file_max_bytes // 1024
-        if wave in {"3A", "3B", "4"}:
-            dr = ", draft(<=80L new files)" if wave in {"3B", "4"} else ""
-            return f"Tier L ({self.spec.max_slots}-slot parallel tasks=[<={self.spec.max_slots}]): mode='extract' for exact-symbol/table lookups, 'outline' for maps, 'auto' (+include_git_diff for diffs/conceptual), review(focus='gpu'|'tests:<path>'){dr}."
-        return (
-            f"Wave {wave} Tier L: 1-file GPU reads (Prefilter-First; offline/degraded auto falls back to 0-GPU extract) & opt-in 1-file code diff critic "
-            f"focus='gpu' (pass files=[1_file], <={cap_kb}KB; non-code auto-skips). "
-            "Use mode='outline' (2ms, 100% symbols) for whole-file architecture maps, mode='extract' for multi-file batches; NEVER pair outline+extract."
-        )
 
 
 STRATEGY = TierLStrategy()
