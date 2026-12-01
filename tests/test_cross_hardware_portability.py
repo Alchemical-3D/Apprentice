@@ -265,6 +265,50 @@ class TestCrossHardwarePortability(unittest.TestCase):
                 hw_b = backends._detect_hw_fingerprint()
             self.assertNotEqual(hw_a, hw_b)
             self.assertIsNone(backends._HW_FINGERPRINT_CACHE)
+
+            # Dual Linux DRM GPUs: reboot cardN reorder (card0/card1 -> card1/card2) keeps identical hw fingerprint
+            boot1_b60_hot = [
+                {"card": "card0", "driver": "xe", "vendor": "0x8086", "device": "0xe211", "pci_slot": "0000:11:00.0", "total_gib": 23.91, "used_gib": 17.53, "free_gib": 6.38},
+                {"card": "card1", "driver": "amdgpu", "vendor": "0x1002", "device": "0x7550", "pci_slot": "0000:0e:00.0", "total_gib": 15.92, "used_gib": 1.46, "free_gib": 14.46},
+            ]
+            boot2_b60_hot = [
+                {"card": "card1", "driver": "xe", "vendor": "0x8086", "device": "0xe211", "pci_slot": "0000:11:00.0", "total_gib": 23.91, "used_gib": 17.53, "free_gib": 6.38},
+                {"card": "card2", "driver": "amdgpu", "vendor": "0x1002", "device": "0x7550", "pci_slot": "0000:0e:00.0", "total_gib": 15.92, "used_gib": 1.46, "free_gib": 14.46},
+            ]
+            boot2_amd_hot = [
+                {"card": "card1", "driver": "xe", "vendor": "0x8086", "device": "0xe211", "pci_slot": "0000:11:00.0", "total_gib": 23.91, "used_gib": 0.10, "free_gib": 23.81},
+                {"card": "card2", "driver": "amdgpu", "vendor": "0x1002", "device": "0x7550", "pci_slot": "0000:0e:00.0", "total_gib": 15.92, "used_gib": 13.50, "free_gib": 2.42},
+            ]
+            with mock.patch("apprentice.backends.probe_local_gpus", return_value=boot1_b60_hot):
+                hw_b1 = backends._detect_hw_fingerprint()
+            with mock.patch("apprentice.backends.probe_local_gpus", return_value=boot2_b60_hot):
+                hw_b2 = backends._detect_hw_fingerprint()
+            with mock.patch("apprentice.backends.probe_local_gpus", return_value=boot2_amd_hot):
+                hw_amd = backends._detect_hw_fingerprint()
+            self.assertEqual(hw_b1, hw_b2)
+            self.assertNotEqual(hw_b1, hw_amd)
+
+            # Dual identical GPUs in different PCI slots still isolate when active slot swaps, independent of cardN
+            twin_slot_a = [
+                {"card": "card0", "driver": "xe", "vendor": "0x8086", "device": "0xe211", "pci_slot": "0000:0e:00.0", "total_gib": 23.91, "used_gib": 17.50, "free_gib": 6.41},
+                {"card": "card1", "driver": "xe", "vendor": "0x8086", "device": "0xe211", "pci_slot": "0000:11:00.0", "total_gib": 23.91, "used_gib": 0.10, "free_gib": 23.81},
+            ]
+            twin_slot_a_reordered = [
+                {"card": "card2", "driver": "xe", "vendor": "0x8086", "device": "0xe211", "pci_slot": "0000:0e:00.0", "total_gib": 23.91, "used_gib": 17.50, "free_gib": 6.41},
+                {"card": "card0", "driver": "xe", "vendor": "0x8086", "device": "0xe211", "pci_slot": "0000:11:00.0", "total_gib": 23.91, "used_gib": 0.10, "free_gib": 23.81},
+            ]
+            twin_slot_b = [
+                {"card": "card0", "driver": "xe", "vendor": "0x8086", "device": "0xe211", "pci_slot": "0000:0e:00.0", "total_gib": 23.91, "used_gib": 0.10, "free_gib": 23.81},
+                {"card": "card1", "driver": "xe", "vendor": "0x8086", "device": "0xe211", "pci_slot": "0000:11:00.0", "total_gib": 23.91, "used_gib": 17.50, "free_gib": 6.41},
+            ]
+            with mock.patch("apprentice.backends.probe_local_gpus", return_value=twin_slot_a):
+                hw_ta = backends._detect_hw_fingerprint()
+            with mock.patch("apprentice.backends.probe_local_gpus", return_value=twin_slot_a_reordered):
+                hw_ta2 = backends._detect_hw_fingerprint()
+            with mock.patch("apprentice.backends.probe_local_gpus", return_value=twin_slot_b):
+                hw_tb = backends._detect_hw_fingerprint()
+            self.assertEqual(hw_ta, hw_ta2)
+            self.assertNotEqual(hw_ta, hw_tb)
         finally:
             backends._HW_FINGERPRINT_CACHE = old_cache
 

@@ -1,4 +1,4 @@
-"""Fail-closed safety firewalls for Apprentice r1.0.0.
+"""Fail-closed safety firewalls for Apprentice r1.0.1.
 
 Enforces:
   1. Loopback-only inference endpoints (127.0.0.1 / localhost / ::1).
@@ -12,21 +12,12 @@ Enforces:
 """
 from __future__ import annotations
 
-import json
-import math
-import os
-import re
-import stat
-import tempfile
-import urllib.parse
+import json, math, os, re, stat, tempfile, urllib.parse
 from pathlib import Path
 from typing import Any, Iterable
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
-
-FORBIDDEN_CAD_EXTENSIONS = frozenset(
-    {".step", ".stp", ".stl", ".3mf", ".iges", ".igs", ".fcstd"}
-)
+FORBIDDEN_CAD_EXTENSIONS = frozenset({".step", ".stp", ".stl", ".3mf", ".iges", ".igs", ".fcstd"})
 
 BINARY_EXTENSIONS = frozenset({
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp", ".tif", ".tiff", ".psd",

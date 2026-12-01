@@ -1,4 +1,4 @@
-"""Wave-gated core orchestration for Apprentice r1.0.0 (Waves 0-3B: 0-GPU, Arch-C read, diff critic, bounded draft & runtime)."""
+"""Wave-gated core orchestration for Apprentice r1.0.1 (Waves 0-3B: 0-GPU, Arch-C read, diff critic, bounded draft & runtime)."""
 from __future__ import annotations
 
 import hashlib, json, os, threading, time
@@ -663,6 +663,11 @@ def _execute_wave1_arch_c_read(
             else:
                 fb_resp = _execute_wave0_read(eff_mode=fb_mode, task=("" if fb_mode == "outline" else task), context_items=context_items, repo_root=repo_root, emit_telemetry=emit_telemetry)
                 fb_resp.update({"routed_from": "auto", "fallback_from": "answer", "route_reason": fb_reason, "backend_state": prof.state, "vram_regime": prof.vram_regime})
+                if fb_reason == "fallback_degraded_offload":
+                    fb_resp["warning"] = prof.vram_warning or (
+                        f"Local GPU backend degraded ({prof.pp_tok_s:.0f} pp / {prof.tg_tok_s:.1f} tg tok/s); "
+                        "fell back to 0-GPU. Check runtime build version, GPU device selection, or partial VRAM offload."
+                    )
                 if fb_resp.get("status") == "ok":
                     _cache_put(fb_key, fb_resp)
             return {**mgr.register_instant_job("read", fb_resp), "wave": wave, "mode": fb_mode, "routed_from": "auto", "fallback_from": "answer"} if async_job else fb_resp

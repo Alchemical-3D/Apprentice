@@ -1,11 +1,7 @@
-"""Portable, user-engaged, wave-aware lifecycle hook adapter for Apprentice r1.0.0."""
+"""Portable, user-engaged, wave-aware lifecycle hook adapter for Apprentice r1.0.1."""
 from __future__ import annotations
 
-import json
-import os
-import re
-import sys
-import time
+import json, os, re, sys, time
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -14,16 +10,7 @@ from .backends import ModelProfile, atomic_write_json, discover_backend, get_eff
 from .capabilities import build_inline_contract, build_tier_routing_hint, check_allowed, get_active_wave, get_tier_profile, is_wave_enabled
 from .planner import compute_context_budgets, compute_effective_chunk_cap
 from .safety import load_apprentice_config, strip_context_slice, strip_dot_slash
-from .sprint import (
-    format_conversation_ledger,
-    get_session_control,
-    is_pid_alive,
-    read_live_active_jobs,
-    resolve_gpu_gate,
-    set_host_tier_gate,
-    set_session_control,
-    summarize_goal_metrics,
-)
+from .sprint import format_conversation_ledger, get_session_control, is_pid_alive, read_live_active_jobs, resolve_gpu_gate, set_host_tier_gate, set_session_control, summarize_goal_metrics
 
 IDLE_RENOTIFY_S = 900.0
 STEP_CADENCE = 80

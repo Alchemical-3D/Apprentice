@@ -18,7 +18,7 @@ Run these read-only checks from the `Apprentice` repository root (swap `python3`
 # 1. Verify Python >= 3.10, OS, CPU count, and discrete GPUs/VRAM (pure stdlib)
 python3 -B -c "import os, platform, sys; from apprentice.backends import probe_local_gpus; print({'python': sys.version.split()[0], 'exe': sys.executable, 'os': platform.system(), 'arch': platform.machine(), 'cpu_cores': os.cpu_count(), 'gpus': probe_local_gpus()})"
 
-# 2. Check active Apprentice status & auto-discover any live loopback backend (:1234 / :11434 / :8080)
+# 2. Check active Apprentice status & auto-discover any live loopback backend (:8080 / :1234 / :11434)
 python3 -B -m apprentice status
 ```
 
@@ -28,7 +28,7 @@ python3 -B -m apprentice status
 
 ## Phase 2 — Machine-Specific Decision Slices (Confirm With User Once)
 
-Summarize what you detected on **this exact machine**, then walk the user through these three decision slices—explicitly naming **which hardware on their machine** powers each option and giving concrete examples of how it works:
+Summarize what you detected on **this exact machine**, then walk the user through these decision slices—explicitly naming **which hardware on their machine** powers each option and giving concrete examples of how it works:
 
 ### Slice A — Operating Mode & Hardware Tier (`0-GPU` vs. `Tier S` vs. `Tier M` vs. `Tier L`)
 Map the user's detected CPU and GPU/VRAM directly onto the options below (call out which tiers fit `>= 85%` in their VRAM vs. which would spill onto CPU RAM and trigger `degraded_offload`):
@@ -40,13 +40,27 @@ Map the user's detected CPU and GPU/VRAM directly onto the options below (call o
 | **`Tier M` (`12–24 GiB` VRAM, `2` slots)** | **Your `<detected GPU>`** running a `12B–26B` model (`> 12K` ctx, e.g., `49K` ctx + `2` parallel slots). | Adds **2-slot parallel** multi-file reads (`tasks=`), multi-file PR diff critic (`<= 160 KB`, `0%` false-alarm clutter), and bounded `30–80` line brand-new file drafting (`apprentice_draft`) with syntax + smoke checks. | `12–24 GiB` discrete GPUs or unified-memory Apple Silicon. *(Recommended GPU sweet spot.)* |
 | **`Tier L` (`24–32+ GiB` VRAM, up to `3` slots)** | **Your `<detected GPU>`** running `>= 30B` @ `>= 49K` ctx (or `>= 27B` dense @ `>= 65K`). | Same Wave `3B` capabilities with wider `3`-slot headroom and `<= 320 KB` diff ceiling (`Wave 4` deep features remain safely gated until validated). | High-VRAM workstations (`24–32+ GiB`). |
 
-### Slice B — Local GPU Gate Policy (`APPRENTICE_GPU_GATE`)
+### Slice B — Local GPU Backend Selection *(Only If Opting Above `0-GPU`)*
+> [!TIP]
+> **Two-Speed GPU Tuning Above `0-GPU` ([`APPRENTICE_GPU_OPTIMIZATION_GUIDE.md`](APPRENTICE_GPU_OPTIMIZATION_GUIDE.md))**:
+> - **Default (`Quick Optimization`, `~1–2 min`)**: As soon as the user selects `Tier S`, `Tier M`, or `Tier L`, use [`docs/Quick_Start_and_Setup_Guide.md`](docs/Quick_Start_and_Setup_Guide.md#3-path-b--add-a-local-gpu-workstations--plugged-in-laptops) for binary/service installation, then follow **Track 1 (Quick Optimization)** in [`APPRENTICE_GPU_OPTIMIZATION_GUIDE.md`](APPRENTICE_GPU_OPTIMIZATION_GUIDE.md) to set hardware-matched safe flags (`--kv-unified`, host-RAM-tiered `--cache-ram`, `--flash-attn on`, multi-GPU pinning) and close the loop with one `~6 s` calibration.
+> - **Opt-In Later (`Deep Optimization`, `~5–15 min`)**: Explicitly let the user know they can ask anytime after setup to run **Track 2 (Deep Optimization)** in [`APPRENTICE_GPU_OPTIMIZATION_GUIDE.md`](APPRENTICE_GPU_OPTIMIZATION_GUIDE.md) (`llama-bench` `-ub` / KV sweeps + multi-slot VRAM verification) for maximum efficiency.
+
+Explicitly **ask the user if they have a preferred local LLM backend**, while **strongly recommending Direct Pinned `llama-server` (`:8080`, official `ggml-org/llama.cpp` release)** as Apprentice `r1.0.1`'s hardened cross-OS default backbone:
+- **Direct Pinned `llama-server` (`http://127.0.0.1:8080`) *(Strongly Recommended Default)***: Single pure-C++ binary across Linux, Windows, and macOS (Vulkan, CUDA, ROCm, SYCL, Metal), **zero background auto-updaters**, zero GUI/Electron/FUSE dependencies, identical CLI flags, native `--kv-unified --parallel 2`, native `/props` build-ID tracking (`engine_build`), optional multi-model Router Mode (`--models-preset`), and 1-command symlink/junction rollback. *(See [`docs/Quick_Start_and_Setup_Guide.md`](docs/Quick_Start_and_Setup_Guide.md#3-path-b--add-a-local-gpu-workstations--plugged-in-laptops) for hardened per-OS base setup.)*
+- **User-Chosen Alternatives *(Supported on Your Own Accord)***:
+  - **`llama-swap` (`:8080`)**: Multi-model proxy over pinned `llama-server` binaries (Apprentice probes `/running` for zero-JIT discovery).
+  - **`LM Studio` (`:1234`)**: Visual desktop/headless runtime *(note: disable extension auto-updates to avoid silent runtime regressions)*.
+  - **`Ollama` (`:11434`)**: Lightweight service *(note: per-slot KV cache, typically `1` effective slot)*.
+  - **`vLLM` / `SGLang` (`APPRENTICE_API_URL`)**: Any loopback OpenAI-compatible server.
+
+### Slice C — Local GPU Gate Policy (`APPRENTICE_GPU_GATE`)
 Explain how each policy behaves on their machine and ask which they prefer:
 - **`auto` *(Recommended default)***: `0-GPU` stays ON from Turn 1 for every cloud model; local GPU engages automatically for **Mid-Deep / Frontier** cloud models and automatically pauses to `0-GPU` on **Fast** cloud models. You can pause GPU anytime mid-chat (`action="0gpu"`) when unplugging or gaming.
 - **`ask`**: `0-GPU` stays ON from Turn 1; local GPU stays OFF until you explicitly approve it per session (great for laptops frequently on battery).
 - **`off`**: Permanently locks **`0-GPU` Mode** (zero local GPU probes or spin-ups).
 
-### Slice C — AI Client & Safe Destination Directory
+### Slice D — AI Client & Safe Destination Directory
 Confirm which editor harness(es) to wire up and display the exact safe destination path:
 - `antigravity` $\rightarrow$ `~/.gemini/config/plugins/apprentice` *(Windows: `%USERPROFILE%\.gemini\config\plugins\apprentice`)*
 - `claude` $\rightarrow$ `~/.claude/apprentice` *(Windows: `%USERPROFILE%\.claude\apprentice`)*
@@ -88,16 +102,17 @@ python3 -B -m unittest discover -s tests -v
 
 ## Phase 5 — Optional Local GPU Calibration, Tuning & Benchmark
 
-If Phase 1 found a live local backend (`LM Studio :1234`, `Ollama :11434`, or `llama.cpp :8080`) and the user opted into Hybrid GPU mode:
+If Phase 1 found a live local backend (**Direct Pinned `llama-server :8080`** recommended default, or user-chosen `LM Studio :1234`, `Ollama :11434`, `llama-swap :8080`, or `APPRENTICE_API_URL`) and the user opted into Hybrid GPU mode:
 
 1. **Run 2-Phase Micro-Calibration**:
    ```bash
    python3 -B -m apprentice calibrate
    ```
 2. **Interpret the live readout for the user's specific GPU**:
-   - Confirm `state == "ONLINE_READY"`, `tier` (`S`/`M`/`L`), `vram_regime == "full_vram"`, `pp_tok_s`, `tg_tok_s`, `max_slots`, and `context_length`.
-   - **If `vram_regime == "degraded_offload"`** (`tg < 25 tok/s`, `pp < 400 tok/s`, or `< 85%` VRAM): Explain clearly that the loaded model spilled onto system RAM and recommend a smaller quant/model that fits `100%` in their detected VRAM (Apprentice safely falls back to `0-GPU` in the meantime).
-   - **Tier M (`16–24 GiB`) Tuning Checklist**: Recommend **`2` parallel slots** (`--parallel 2`), **Flash Attention `on`**, **`f16` KV cache** (`q8_0` if VRAM is tight), and **thinking `off`** (`enableThinking: false`) so parallel reads and drafts hit peak speed.
+   - Confirm `state == "ONLINE_READY"`, `tier` (`S`/`M`/`L`), `vram_regime == "full_vram"`, `pp_tok_s`, `tg_tok_s`, `max_slots`, `context_length`, and `runtime_sig` (which isolates profiles by hardware PCI slot and `engine_build` so runtime upgrades never reuse stale speed profiles).
+   - **If `vram_regime == "degraded_offload"`** (`tg < 25 tok/s`, `pp < 400 tok/s`, `< 85%` VRAM, weights `> 96%` of GPU VRAM, or a `> 45%` throughput drop vs. prior baseline): Surface Apprentice's `warning`, explain clearly whether a runtime update or RAM spillover caused the regression, and recommend a smaller quant/model or rolling back the pinned `llama-server` directory (Apprentice safely falls back to `0-GPU` in the meantime).
+   - **Hardware-Specific GPU Optimization**: Follow **Track 1 (Quick Optimization, `~1–2 min`)** in [`APPRENTICE_GPU_OPTIMIZATION_GUIDE.md`](APPRENTICE_GPU_OPTIMIZATION_GUIDE.md) to verify VRAM/host-RAM headroom (`--kv-unified`, host-RAM-tiered `--cache-ram 512/1024/2048/4096` — never `0`, `--flash-attn on`, `-b 2048`, `-ub 512` or `1024`, `f16` KV default, `--jinja`, and multi-GPU pinning). Tell the user they can opt into **Track 2 (Deep Optimization, `~5–15 min`)** anytime later to squeeze additional throughput out of their specific GPU/model.
+   - **Canary-Before-Promote Rule**: Never overwrite a working `llama-server` binary in place. Extract any new `llama.cpp` release into its own versioned folder, test it on `:8081` via `APPRENTICE_API_URL=http://127.0.0.1:8081/v1 python3 -B -m apprentice calibrate`, and repoint your `current` symlink/junction only after `full_vram` throughput is confirmed.
 3. **Optional Empirical Proof (Ask Before Running)**:
    - Offer a fast cross-hardware 1-trial sanity check (auto-adapts to `0-GPU`, `Tier S`, `Tier M`, `Tier L`, and `1`-slot backends like Ollama):
      ```bash

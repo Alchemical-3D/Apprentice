@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Apprentice r1.0.0 Cross-Platform POSIX Installer Shim (Linux / macOS)
+# Apprentice r1.0.1 Cross-Platform POSIX Installer Shim (Linux / macOS)
 # Pure Python 3.10+ stdlib — 0 pip installs, 0 venvs, zero-churn parity.
 # Usage: bash install.sh [--client antigravity|claude|cursor|generic|all] [--uninstall] [--dry-run] [TARGET_DIR]
 
