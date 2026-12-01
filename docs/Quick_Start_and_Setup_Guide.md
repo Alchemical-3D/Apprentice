@@ -38,6 +38,8 @@ Read APPRENTICE_START_HERE.md and set up Apprentice for my machine.
 ```
 Your AI follows [`APPRENTICE_START_HERE.md`](../APPRENTICE_START_HERE.md) to detect your OS, CPU, GPU/VRAM, and editor, explain what each tier (`0-GPU` / `Tier S` / `Tier M` / `Tier L`) uses on your specific machine, preview changes with `--dry-run`, install via `scripts/install.py`, and optionally calibrate your local GPU.
 
+---
+
 **Method 2 — Direct Terminal Install *(Linux / macOS `install.sh`)*:**
 ```bash
 # Preview first, then install for Antigravity (default target: ~/.gemini/config/plugins/apprentice)
@@ -57,6 +59,7 @@ bash install.sh --client all
 .\install.ps1 -Client antigravity
 # Or: -Client claude | cursor | generic | all (add -Uninstall anytime to remove cleanly)
 ```
+---
 
 **Method 3 — Direct Python *(Any OS)*:**
 ```bash
