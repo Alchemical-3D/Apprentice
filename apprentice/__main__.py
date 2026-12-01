@@ -1,4 +1,4 @@
-"""CLI entrypoint for Apprentice v5.0 (`python3 -m apprentice <command>`)."""
+"""CLI entrypoint for Apprentice r1.0.0 (`python3 -m apprentice <command>`)."""
 from __future__ import annotations
 
 import argparse
@@ -15,7 +15,7 @@ from .mcp_stdio import serve_stdio
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="apprentice",
-        description=f"Apprentice v{__version__} (Wave {get_active_wave()}) — Portable Local Engineering Sidecar",
+        description=f"Apprentice r{__version__} (Wave {get_active_wave()}) — Portable Local Engineering Sidecar",
     )
     sub = p.add_subparsers(dest="cmd", required=True)
 

@@ -1,4 +1,4 @@
-"""Portable, user-engaged, wave-aware lifecycle hook adapter for Apprentice v5.0."""
+"""Portable, user-engaged, wave-aware lifecycle hook adapter for Apprentice r1.0.0."""
 from __future__ import annotations
 
 import json

@@ -836,7 +836,7 @@ def _svg_footer(s: dict[str, Any], w: int, h: int, note: str) -> list[str]:
         vram_s = f"{float(c_tot):.1f} vs {float(b_tot):.1f} GiB VRAM"
     else:
         vram_s = f"{m['vram_total_gib']:.1f} GiB VRAM" if m.get("vram_total_gib") else "Local GPU"
-    right = f"Apprentice v5 (Wave {m['wave']}) · {vram_s} · {m['context_length']:,} ctx / {m['slots']} slots"
+    right = f"Apprentice r1.0.0 (Wave {m['wave']}) · {vram_s} · {m['context_length']:,} ctx / {m['slots']} slots"
     return [
         f'<line x1="36" y1="{h - 40}" x2="{w - 36}" y2="{h - 40}" stroke="{PAL["border"]}" stroke-width="1"/>',
         f'<text x="36" y="{h - 17}" font-family="{FONT_MONO}" font-size="11" fill="{PAL["dim"]}">{esc(note)}</text>',

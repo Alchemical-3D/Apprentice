@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Apprentice v5.0 Safe Cross-Platform Installer (Linux / macOS / Windows).
+"""Apprentice r1.0.0 Safe Cross-Platform Installer (Linux / macOS / Windows).
 
 Pure Python 3.10+ stdlib — 0 pip installs, 0 venvs, BOM-free UTF-8 JSON,
 safe path quoting, dangerous-target firewall, inode-preserving in-place sync,
@@ -226,12 +226,12 @@ def build_bundle(
             plugin_dir / "claude_hooks.json.template", repo_posix=repo_posix, py_bin=py_bin, hook_cmd=hook_cmd
         )
     elif kind == "cursor":
-        header = "---\ndescription: Apprentice v5 local sidecar gate\nalwaysApply: true\n---\n\n"
+        header = "---\ndescription: Apprentice r1.0 local sidecar gate\nalwaysApply: true\n---\n\n"
         files["rules/apprentice.mdc"] = (header + agents_bytes.decode("utf-8")).encode("utf-8")
 
     manifest = {
         "installer": "apprentice",
-        "version": str(plugin_meta.get("version") or "5.0.0"),
+        "version": str(plugin_meta.get("version") or "1.0.0"),
         "client": kind,
         "files": sorted([*files.keys(), MANIFEST_NAME]),
     }
@@ -366,7 +366,7 @@ def uninstall_bundle(
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="install.py",
-        description="Apprentice v5.0 Safe Cross-Platform Installer (Linux / macOS / Windows)",
+        description="Apprentice r1.0.0 Safe Cross-Platform Installer (Linux / macOS / Windows)",
     )
     p.add_argument("--client", choices=VALID_CLIENTS, default="antigravity", help="Target AI client.")
     p.add_argument("--target", dest="target_opt", default="", help="Optional custom target directory.")
@@ -396,15 +396,15 @@ def main(argv: list[str] | None = None) -> int:
             dst = Path(custom_target) if custom_target else _default_target(c)
             if args.uninstall:
                 res = uninstall_bundle(dst, dry_run=args.dry_run)
-                print(f"[OK] {res['status']} Apprentice v5.0 ({c}): {res['target']}")
+                print(f"[OK] {res['status']} Apprentice r1.0.0 ({c}): {res['target']}")
             else:
                 res = install_bundle(c, dst, python_bin=py_bin, target_os=args.target_os, dry_run=args.dry_run)
                 if res["status"] == "in_sync":
-                    print(f"[OK] Apprentice v5.0 ({c}) already in sync: {res['target']}")
+                    print(f"[OK] Apprentice r1.0.0 ({c}) already in sync: {res['target']}")
                 elif res["status"] == "dry_run":
-                    print(f"[DRY-RUN] Would install Apprentice v5.0 ({c}) to: {res['target']} ({len(res['files'])} files)")
+                    print(f"[DRY-RUN] Would install Apprentice r1.0.0 ({c}) to: {res['target']} ({len(res['files'])} files)")
                 else:
-                    print(f"[OK] Installed Apprentice v5.0 ({c}) to: {res['target']}")
+                    print(f"[OK] Installed Apprentice r1.0.0 ({c}) to: {res['target']}")
     except InstallSafetyError as exc:
         sys.stderr.write(f"[ERROR] {exc}\n")
         return 1

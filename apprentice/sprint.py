@@ -1,4 +1,4 @@
-"""Agile-Sprint parallel job pool, session control state & wave-aware goal telemetry for Apprentice v5.0."""
+"""Agile-Sprint parallel job pool, session control state & wave-aware goal telemetry for Apprentice r1.0.0."""
 from __future__ import annotations
 
 import calendar, contextlib, json, os, statistics, tempfile, threading, time, uuid

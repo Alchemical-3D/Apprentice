@@ -1,10 +1,10 @@
-# Apprentice v5.0 — Architecture, Modular Tiers & Prompt Ceilings
+# Apprentice Release `r1.0.0` — Architecture, Modular Tiers & Prompt Ceilings
 
 ## 1. Unified Pillar Matrix (`Wave 3B Active`, Wave `4` Sealed)
 
-Apprentice `v5.0.0` is a wave-gated, standalone, pure-Python `3.10+` stdlib local sidecar for **Mid-Deep cloud models** (`Neon`, `Carbon`, `Argon`, `Opus`, `Fable`) governed by `1. Accuracy & Truth > 2. Efficiency > 3. Data Safety > 4. Simplicity = Portability`:
+Apprentice `r1.0.0` (`__version__ = "1.0.0"`) is a wave-gated, standalone, pure-Python `3.10+` stdlib local sidecar for **Mid-Deep cloud models** (`Neon`, `Carbon`, `Argon`, `Opus`, `Fable`) governed by `1. Accuracy & Truth > 2. Efficiency > 3. Data Safety > 4. Simplicity = Portability`:
 
-| Governing Pillar | Architectural Treaty in Apprentice v5.0 |
+| Governing Pillar | Architectural Treaty in Apprentice `r1.0.0` |
 | :--- | :--- |
 | **0-GPU Always-On + Mid-Deep Auto GPU** | `0-GPU` tools (`extract`, `outline`, `sieve`, `slice`, CPU `review`, `tests`, `validators`, and `mode="auto"`/`tasks=[auto]` `0-GPU` routing) are **ON from Turn 1** across all host models (`0` probes, `plugin/rules/AGENTS.md <= 800 B`). Local GPU defaults to **`auto`** (`APPRENTICE_GPU_GATE=auto\|ask\|off`): **ON Turn 1** for Mid-Deep hosts (`Neon`, `Carbon`, `Argon`, `Opus`, `Fable`) with automated Turn-1 (`_host_gate.json`) and mid-session `0-GPU` cut-off on fast/light hosts (`Hydrogen`, `Haiku`, `Sonnet`, `Flash`, `Mini`, `Orchestrator`) unless `user_confirmed=True`; auto-resumes on swap back to Mid-Deep unless explicitly paused via `action="0gpu"` (`action="off"` disables all hooks/GPU). |
 | **Wave-Gated Capability Matrix** | `ENABLED_WAVE = "3B"` in `apprentice/capabilities.py` governs `23` registered capabilities across Waves `0`–`4`. Wave `0`–`3B` capabilities are live (`Tier S` stays scoped to Wave-2 1-file limits; `Tier M/L` unlock 2-slot `tasks=`, multi-file GPU reads, `include_git_diff`, multi-file diff critic, and bounded `30–80L` `apprentice_draft`); Wave `4` (`mode="map"`, `draft.large`, `deep=True`) fails closed with `status="wave_disabled"` and `0` backend probes. `APPRENTICE_WAVE_OVERRIDE=0|1|2|3A` provides instant rollback. |
@@ -24,7 +24,7 @@ Cloud-facing prompt surfaces remain strictly byte-capped (`plugin/rules/AGENTS.m
 | `plugin/rules/AGENTS.md` | Always-on `0-GPU` Turn-1 signatures & Mid-Deep GPU opt-in gate (cloud prompt tax every turn) | **`<= 800 B` (hard)** |
 | `plugin/skills/apprentice/SKILL.md` | On-demand Wave `0–3B` tool, draft & async hiding runbook | **`<= 2,300 B` W3B / `<= 3,500 B` (hard)** |
 | `apprentice/mcp_stdio.py` | Pure-stdlib JSON-RPC 2.0 MCP stdio server (`24` Wave-3B params, `<= 26` max; fail-closed Turn-1 GPU gate) | **`<= 26` params (hard)** |
-| `apprentice/__init__.py`, `__main__.py` | Package version (`5.0.0`) & CLI (`mcp`, `hook`, `on`, `0gpu`, `off`, `status`, `calibrate`, `read`, `draft`, `review`, `lifecycle`) | Standalone stdlib |
+| `apprentice/__init__.py`, `__main__.py` | Package version (`1.0.0` / `r1.0.0`) & CLI (`mcp`, `hook`, `on`, `0gpu`, `off`, `status`, `calibrate`, `read`, `draft`, `review`, `lifecycle`) | Standalone stdlib |
 | `apprentice/capabilities.py` | `ENABLED_WAVE = "3B"`, `23`-capability Wave x Tier matrix, wave-filtered MCP schemas, inline contracts | Standalone stdlib |
 | `apprentice/tiers/__init__.py`, `base.py` | `TIER_STRATEGIES` / `TIER_PROFILES` registry, frozen `TierProfileSpec`, `__init_subclass__` sealed security template | Sealed security base |
 | `apprentice/tiers/tier_0gpu.py`, `tier_s.py`, `tier_m.py`, `tier_l.py` | Isolated `0-GPU`, `Tier S`, `Tier M`, and `Tier L` limits, schemas, task rules, hints & contracts | `<= 200` lines/tier *(soft advisory)* |

@@ -29,7 +29,7 @@ benchmarks/
 ├── benchmark_suite.py       # Main CLI runner (`run`, `compare`, `verify-seal`, `seal`)
 ├── compare_runs.py          # Flat % relative performance analyzer, regression gate & SVG/PNG chart renderer
 ├── fixtures/
-│   ├── code/                # Frozen snapshots of 6 Apprentice v5 (Wave 3B) Python modules (zero drift)
+│   ├── code/                # Frozen snapshots of 6 Apprentice r1.0.0 (Wave 3B) Python modules (zero drift)
 │   │   ├── backends.py
 │   │   ├── capabilities.py
 │   │   ├── grounding.py

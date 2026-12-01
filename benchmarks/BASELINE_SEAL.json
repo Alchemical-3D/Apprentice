@@ -1,18 +1,18 @@
 {
   "schema_version": "APPRENTICE_BASELINE_SEAL_V1",
   "policy": "IMMUTABLE BASELINE \u2014 DO NOT EDIT OR RE-SEAL WITHOUT EXPRESS USER INSTRUCTIONS FOR SPECIAL CIRCUMSTANCES.",
-  "sealed_utc": "2026-11-30T21:06:56Z",
-  "reason": "Cross-hardware/cross-OS/cross-backend portability (Option 1): CRLF-normalized seal hashing, sys.executable smoke commands, multi-backend metadata (LM Studio/Ollama/llama.cpp/OpenAI-compat), adaptive --tier auto/--quick/0-GPU/Tier-S support, and cross-hardware comparison banner (zero prompt/rubric/fixture/scoring changes)",
-  "manifest_sha256": "502ca5dd6cac29d1951c3de297dfa010e07a7b40328ce27fb5f0ff7dedb7fd05",
+  "sealed_utc": "2026-12-01T00:50:59Z",
+  "reason": "Release r1.0.0 display-string alignment in benchmark_suite.py and compare_runs.py chart footer (zero prompt/rubric/fixture/scoring changes)",
+  "manifest_sha256": "801fc4fc94d18330b9b1c0e2a89089865703c482557cd60105cd936c03b646af",
   "file_count": 11,
   "files": {
     "benchmark_suite.py": {
-      "sha256": "dca331c1bfce9700e02cc758d0b3e780099ba323e089f4ccdb04f3b4bff643ee",
-      "bytes": 99890
+      "sha256": "d65dc566cdecafd77b18bb2cf3f0e73767eb097858183c41829e19379cc2debf",
+      "bytes": 99898
     },
     "compare_runs.py": {
-      "sha256": "14fd6a307c5c393ed79629ab21514d2c19fdbea1422dbbd00d0c258ccd664357",
-      "bytes": 111007
+      "sha256": "2172a02f9e07a7ca8334d30864bfad55734170ec0522c89f8465a4531873ced3",
+      "bytes": 111011
     },
     "fixtures/code/backends.py": {
       "sha256": "daa57bad761037b9e3a6edd46f07752beabf863e9329fd3c2987769ee581287d",

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Apprentice v5 (Wave 3B) — Immutable Tier-M Baseline Benchmark Suite.
+"""Apprentice r1.0.0 (Wave 3B) — Immutable Tier-M Baseline Benchmark Suite.
 
 =============================================================================
 IMMUTABLE BASELINE BENCHMARK — DO NOT EDIT WITHOUT EXPRESS USER INSTRUCTIONS
@@ -1721,7 +1721,7 @@ def _execute_suite(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
-        description="Apprentice v5 Immutable Baseline Benchmark Suite (run / compare / verify-seal).",
+        description="Apprentice r1.0.0 Immutable Baseline Benchmark Suite (run / compare / verify-seal).",
     )
     sub = ap.add_subparsers(dest="cmd", required=True)
 

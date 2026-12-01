@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Apprentice v5.0 Windows PowerShell Installer Shim (Portable Pure Python 3.10+ Stdlib).
+Apprentice r1.0.0 Windows PowerShell Installer Shim (Portable Pure Python 3.10+ Stdlib).
 .DESCRIPTION
 Resolves a real Python 3.10+ interpreter (skipping Microsoft Store stubs) and delegates to scripts/install.py.
 #>
