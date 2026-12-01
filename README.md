@@ -15,15 +15,9 @@
 [![Dependencies](https://img.shields.io/badge/Dependencies-Pure%20Python%203.10%2B-595959.svg?labelColor=1E1E24)](docs/Quick_Start_and_Setup_Guide.md)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-808080.svg?labelColor=1E1E24)](LICENSE.md)
 
-[**🚀 AI-Guided Start Here**](APPRENTICE_START_HERE.md) &nbsp;•&nbsp; [**📋 Quick-Start Guide**](docs/Quick_Start_and_Setup_Guide.md) &nbsp;•&nbsp; [**📊 Quota & Speed Charts**](docs/Benchmarks_and_Savings_Explained.md) &nbsp;•&nbsp; [**🧩 Modularity & Setup**](docs/Modularity_and_Customization_Guide.md) &nbsp;•&nbsp; [**❓ Layman's FAQ**](docs/FAQ.md) &nbsp;•&nbsp; [**🏗️ Technical Specs**](ARCHITECTURE.md)
+[**🚀 Quick-Start & Setup**](docs/Quick_Start_and_Setup_Guide.md) &nbsp;•&nbsp; [**📊 Quota & Speed Charts**](docs/Benchmarks_and_Savings_Explained.md) &nbsp;•&nbsp; [**🧩 Modularity & Setup**](docs/Modularity_and_Customization_Guide.md) &nbsp;•&nbsp; [**❓ FAQ**](docs/FAQ.md) &nbsp;•&nbsp; [**🏗️ Technical Specs**](ARCHITECTURE.md)
 
 </div>
-
----
-
-> [!TIP]
-> **Works Automatically Behind the Scenes — Zero GPU Needed to Start**
-> You do not need a heavy workstation or local LLM server to try Apprentice. Run one install script on **Windows, macOS, or Linux** and keep chatting normally—Apprentice's **`0-GPU` Mode** trims file clutter, crash logs, and bloated test runs starting on Turn 1, and automatically scales up whenever you open **LM Studio**, **Ollama**, or **llama.cpp**.
 
 ---
 
@@ -37,8 +31,12 @@ It comes from **grunt work**. Asking a cloud model to locate one function, inspe
 
 1. **Shrinks What Crosses to the Cloud (`86.3%`–`99.4%` Smaller)**: Sends only the exact lines, outlines, or verified answers your assistant needs—and proves every single quote exists verbatim on disk in under `1 ms`.
 2. **Instant `0-GPU` Savings on Any Machine**: Pure Python `3.10+` CPU tools trim exact lookups, crash logs, syntax checks, and unit-test receipts in milliseconds—ideal for CPU-only workstations or laptops running on battery. In paired live cloud testing on fast models, `0-GPU` alone cut weighted quota by **`-30.6%`** while finishing **`8.9 s` faster** at `0` GPU calls.
-3. **Optional Local GPU Offloading**: Open **LM Studio**, **Ollama**, or **llama.cpp** on a desktop workstation (or a laptop plugged into wall power) to shift fuzzy searches, second-opinion bug reviews (**`100.0%`** bug recall, **`0.0%`** false alarms), and routine `30`–`80` line file drafting onto your GPU.
+3. **Optional Local GPU Offloading**: Open **LM Studio**, **Ollama**, **llama.cpp**, or any local OpenAI-compatible server on a desktop workstation (or a laptop plugged into wall power) to shift fuzzy searches, second-opinion bug reviews (**`100.0%`** bug recall, **`0.0%`** false alarms), and routine `30`–`80` line file drafting onto your GPU.
 4. **Private & Local-Only**: Runs strictly on local loopback (`127.0.0.1`), makes zero external network calls, and blocks `.env*` secrets, private keys, and raw 3D CAD meshes automatically.
+
+> [!TIP]
+> **Works Automatically Behind the Scenes — Zero GPU Needed to Start**
+> You do not need a heavy workstation or local LLM server to try Apprentice. Deploy in minutes via the [Quick-Start & Setup Guide](docs/Quick_Start_and_Setup_Guide.md) on **Windows, macOS, or Linux** and keep chatting normally—Apprentice's **`0-GPU` Mode** trims file clutter, crash logs, and bloated test runs starting on Turn 1, and automatically scales up whenever you open **LM Studio**, **Ollama**, or **llama.cpp**.
 
 <p align="center">
   <img src="docs/images/chart_quota_shrinkage.svg" alt="Where Your Cloud Quota Actually Goes — Before vs With Apprentice" width="100%" />
@@ -54,7 +52,7 @@ It comes from **grunt work**. Asking a cloud model to locate one function, inspe
 | **Reviewing a Messy PR** | Ingests lockfiles, docs, and noisy diffs where real bugs easily hide in clutter. | Filters noise first, reviews real code locally, and returns **`1,207 B`–`1,235 B`** of proven bugs (**`100.0%`** recall, **`0.0%`** false alarms). |
 | **Running Tests & Crash Logs** | Dumps hundreds of passing lines or repetitive stack traces straight into chat. | Distills logs and tests locally into a `<= 250 B` pass receipt or only the failing tracebacks. |
 | **Writing Routine Starter Files** | Burns expensive cloud output (`~5x` input cost) writing boilerplate helpers and test fixtures. | Drafts brand-new `30`–`80` line files locally with syntax + smoke checks (**`9/9`** first-pass, never overwrites existing files). |
-| **CPU-Only Rigs & Laptops on Battery** | Forces full cloud prices or drains battery with sluggish local CPU inference. | **`0-GPU` Mode** runs in `2.79`–`28.51 ms` with negligible power draw, shrinking exact reads by **`96.0%`–`99.2%`**—then flips to local GPU when plugged in. |
+| **CPU-Only Rigs & Laptops on Battery** | Forces full cloud prices or drains battery with sluggish local CPU inference. | **`0-GPU` Mode** runs in `7.92`–`23.42 ms` with negligible power draw, shrinking exact reads by **`96.0%`–`99.2%`**—then flips to local GPU when plugged in. |
 | **Mixing Fast & Deep Cloud Models** | Treats every model alike, adding local GPU wait time even on fast, cheap cloud tiers. | Keeps instant **`0-GPU`** on Fast Everyday tiers and engages your local GPU on **Deep / Frontier** tiers automatically. |
 | **Protecting Secrets & Private Files** | One broad read can dump `.env` tokens, private keys, or raw binary CAD files into chat. | Blocks `.env*`, private keys, symlink escapes, and raw `.step`/`.stl`/`.3mf` meshes at the safety boundary. |
 
@@ -62,44 +60,15 @@ It comes from **grunt work**. Asking a cloud model to locate one function, inspe
 
 ## 👥 Built for Both Newcomers & Power Users
 
-### 🌱 Newer to AI Coding Tools?
-You don't need to learn quantization, memorize CLI flags, or wrangle Python virtual environments. Apprentice runs on Python's built-in standard library (**zero `pip` installs, zero Docker**) and works quietly behind your normal chat—start on **`0-GPU` Mode** on whatever workstation or laptop you already have and immediately get cleaner test output and slower quota burn.
+### 🌱 Getting Started Without Overhead
+Skip quantization tuning, CLI memorization, and Python virtual environments. Apprentice runs on Python's built-in standard library (**zero `pip` installs, zero Docker**) and operates quietly behind your normal chat—start in **`0-GPU` Mode** on whatever workstation or laptop you already have and immediately get cleaner test output and slower quota burn.
 
-### 🛠️ Experienced Builder or Local-AI Tinkerer?
-Apprentice bends around *your* hardware instead of locking you into one vendor or bloated rule file. It keeps its always-on cloud prompt tax tiny (**`<= 800 B`**), connects cleanly to **LM Studio**, **Ollama**, or **llama.cpp**, and self-calibrates your real GPU speed, VRAM headroom, and parallel slots across AMD, Intel, NVIDIA, or Apple Silicon. Unplug a laptop onto battery power—or close your local server to game or compile—and it drops smoothly back to `0-GPU` without breaking your session.
+### 🛠️ Power Users & Local-AI Builders
+Apprentice bends around *your* hardware instead of locking you into one vendor or bloated rule file. It keeps its always-on cloud prompt tax tiny (**`<= 800 B`**), connects cleanly to **LM Studio**, **Ollama**, **llama.cpp**, or any local OpenAI-compatible server, and auto-detects and calibrates your real GPU speed, VRAM headroom, and parallel slots across **NVIDIA**, **Apple Silicon**, **AMD**, and **Intel** on **Windows, macOS, and Linux**. Unplug a laptop onto battery power—or close your local server to game or compile—and it drops smoothly back to `0-GPU` without interrupting your session.
 
 <p align="center">
   <img src="docs/images/chart_zero_gpu_vs_local_gpu.svg" alt="No GPU? No Problem — And What Adding a Local GPU Unlocks" width="100%" />
 </p>
-
----
-
-## 🧩 Modularity: Built to Bend to Your Setup
-
-<p align="center">
-  <img src="docs/images/diagram_how_apprentice_works.svg" alt="How Apprentice Works — Modular Local AI Sidecar Architecture" width="100%" />
-</p>
-
-- **Scales Across Hardware**: Start with **No GPU (`0-GPU`)**, grow into **Compact (`Tier S`, `~8 GB`)**, unlock multi-file reads, PR reviews, and local drafting on **Workhorse (`Tier M`, `12`–`24 GB`, `2` slots)**, or scale up to **Powerhouse (`Tier L`, `24`–`32+ GB`, up to `3` slots)**—same install.
-- **Portable Across Editors & OS**: Native targets for **Antigravity**, **Claude Code**, **Cursor**, and **generic MCP** on **Windows, macOS, and Linux** (`install.sh` / `install.ps1`).
-- **Switch GPU Behavior on the Fly**: Default **`auto`** mode adapts by cloud tier, **`ask`** waits for explicit approval, **`0gpu`** pauses the GPU mid-chat, and **`off`** disables hooks and GPU anytime.
-- **Bring Your Own Models & Checks**: Pin or block local models in `.apprentice.json`, register private check scripts in `~/.config/apprentice/validators.json` (owner-only chmod permission `0600`), or roll back feature waves cleanly.
-
-> [!NOTE]
-> **100% Standalone — Pairs Cleanly With [Homunculus](https://github.com/Alchemical-3D/Homunculus)**
-> Apprentice requires no other tools. If you also use **[Homunculus](https://github.com/Alchemical-3D/Homunculus)** (our open-source drop-in upgrade for project memory, fact-checking, and session handoffs), the two run cleanly side-by-side—Homunculus keeps your project memory sharp while Apprentice protects your cloud quota locally.
-
----
-
-## ⏱️ Where the Time Savings Show Up
-
-A fair worry with local AI helpers is whether waiting on a local GPU will actually slow your chat down. Apprentice avoids that trap by stripping irrelevant lines on CPU first (`20,296` down to `8,643` local tokens), then running two GPU slots in parallel—turning a **`26.851 s`** naive local read into **`3.703 s` (`7.25x` faster)** on an Intel Arc Pro B60 and **`11.678 s`** into **`2.538 s` (`4.60x` faster)** on an AMD RX 9070 XT. Heavy drafts launch asynchronously in **`2.51`–`3.08 ms`** so your cloud AI keeps moving while the GPU finishes.
-
-<p align="center">
-  <img src="docs/images/chart_time_and_parallel_savings.svg" alt="Where the Time Savings Come From — Smart Filtering and Parallelism" width="100%" />
-</p>
-
-Explore all five visual dashboards, paired live cloud sessions, `33.29`-minute soak numbers, and full provenance in **[📊 Benchmarks & Savings Explained](docs/Benchmarks_and_Savings_Explained.md)**.
 
 ---
 
@@ -114,18 +83,46 @@ For individuals on fixed monthly plans, Apprentice stretches your usage cap furt
 
 ---
 
+## 🧩 Modularity: Built to Bend to Your Setup
+
+<p align="center">
+  <img src="docs/images/diagram_how_apprentice_works.svg" alt="How Apprentice Works — Modular Local AI Sidecar Architecture" width="100%" />
+</p>
+
+- **Scales Across Hardware**: Start with **No GPU (`0-GPU`)**, grow into **Compact (`Tier S`, `~8 GB`)**, unlock multi-file reads, PR reviews, and local drafting on **Workhorse (`Tier M`, `12`–`24 GB`, `2` slots)**, or scale up to **Powerhouse (`Tier L`, `24`–`32+ GB`, up to `3` slots)**—same install.
+- **Portable Across Editors & OS**: Native targets for **Antigravity**, **Claude Code**, **Cursor**, and **generic MCP** on **Windows, macOS, and Linux**, with multiple safe setup options in the [Quick-Start & Setup Guide](docs/Quick_Start_and_Setup_Guide.md).
+- **Switch GPU Behavior on the Fly**: Default **`auto`** mode adapts by cloud tier, **`ask`** waits for explicit approval, **`0gpu`** pauses the GPU mid-chat, and **`off`** disables hooks and GPU anytime.
+- **Bring Your Own Models & Checks**: Pin or block local models in `.apprentice.json`, register private check scripts in `~/.config/apprentice/validators.json` (owner-only chmod permission `0600`), or roll back feature waves cleanly.
+
+> [!NOTE]
+> **100% Standalone — Pairs Cleanly With [Homunculus](https://github.com/Alchemical-3D/Homunculus)**
+> Apprentice requires no other tools. If you also use **[Homunculus](https://github.com/Alchemical-3D/Homunculus)** (our open-source drop-in upgrade for project memory, fact-checking, and session handoffs), the two run cleanly side-by-side—Homunculus keeps your project memory sharp while Apprentice protects your cloud quota locally.
+
+---
+
+## ⏱️ Where the Time Savings Show Up
+
+A fair worry with local AI helpers is whether waiting on a local GPU will actually slow your chat down. Apprentice avoids that trap by stripping irrelevant lines on CPU first (`20,296` down to `8,643` local tokens), then running two GPU slots in parallel—turning a **`26.851 s`** naive local read into **`3.703 s` (`7.25x` faster)** on an Intel Arc Pro B60 and **`11.678 s`** into **`2.538 s` (`4.60x` faster)** on an AMD RX 9070 XT in our two-vendor lab tests (and works identically across NVIDIA and Apple Silicon). Heavy drafts launch asynchronously in **`2.51`–`3.08 ms`** so your cloud AI keeps moving while the GPU finishes.
+
+<p align="center">
+  <img src="docs/images/chart_time_and_parallel_savings.svg" alt="Where the Time Savings Come From — Smart Filtering and Parallelism" width="100%" />
+</p>
+
+Explore all five visual dashboards, paired live cloud sessions, `33.29`-minute soak numbers, and full provenance in **[📊 Benchmarks & Savings Explained](docs/Benchmarks_and_Savings_Explained.md)**.
+
+---
+
 ## 📚 Documentation Index
 
 | Guide | What's Inside |
 | :--- | :--- |
-| **[0. AI-Guided Start Here *(Recommended)*](APPRENTICE_START_HERE.md)** | **Default Install Path**: Point your AI editor here to inspect your OS/CPU/GPU, explain hardware-specific options, dry-run, install safely, and calibrate. |
-| **[1. Quick-Start & Setup Guide](docs/Quick_Start_and_Setup_Guide.md)** | Step-by-step AI-guided & manual terminal install across Windows/macOS/Linux, optional LM Studio / Ollama / llama.cpp setup, and first-session prompts. |
-| **[2. Benchmarks & Savings Explained](docs/Benchmarks_and_Savings_Explained.md)** | All five visual charts in plain English, real session & soak proofs, local model pitfalls, and verified data provenance. |
+| **[1. Quick-Start & Setup Guide](docs/Quick_Start_and_Setup_Guide.md)** | Centralized installation & setup across Windows/macOS/Linux (AI-guided via [`APPRENTICE_START_HERE.md`](APPRENTICE_START_HERE.md) or direct terminal scripts with `--dry-run` & clean uninstall), optional local server setup, and first-session examples. |
+| **[2. Benchmarks & Savings Explained](docs/Benchmarks_and_Savings_Explained.md)** | Visual benchmark charts, real session & soak proofs, local model pitfalls, and verified data provenance. |
 | **[3. Modularity & Customization Guide](docs/Modularity_and_Customization_Guide.md)** | GPU gate policies (`auto`/`ask`/`off`), `.apprentice.json` rules, model allowlists, private custom validators, and safe rollback. |
-| **[4. Layman's User FAQ](docs/FAQ.md)** | Jargon-free answers on workstations & laptops, API cost savings, hallucination checks, privacy, and status badges. |
+| **[4. FAQ](docs/FAQ.md)** | Direct answers on workstations & laptops, API cost savings, verification checks, privacy, and status messages. |
 | **[5. Architecture & Ceilings *(Tech Spec)*](ARCHITECTURE.md)** | Module layout, security boundaries, and hard prompt-size caps (`<= 800 B` rules, `<= 26` params). |
 | **[6. Tier Capability Matrix *(Tech Spec)*](TIER_CAPABILITY_MATRIX.md)** | Code-tested tier cutoffs (`0-GPU`/`S`/`M`/`L`/`degraded_offload`) and the `23`-capability gate matrix. |
-| **[7. Immutable Benchmark Suite *(Tech Spec)*](benchmarks/README.md)** | Run the SHA-256 sealed `26`-vector GPU suite on your machine or compete two local models head-to-head. |
+| **[7. Immutable Benchmark Suite *(Tech Spec)*](benchmarks/README.md)** | Run the SHA-256 sealed benchmark suite across any hardware (`--quick`, `--tier 0-GPU`, or full `26`-vector Tier M) or compare two models head-to-head. |
 
 ---
 
@@ -137,20 +134,7 @@ Free and open-source under **Apache License 2.0** ([`LICENSE.md`](LICENSE.md))�
 > **Public Beta (`v5.0.0`)**
 > Core `0-GPU` tools, `Tier S` (`4B–8B`, verified at `12K` & `16K` ctx for 1-file GPU reads, 1-file diff critic, and 1-slot async overlap), and `Tier M` local GPU features are verified (`224` offline unit tests + sealed `26`-vector GPU suite + endurance soaks). `Tier S` bounded drafting remains gated to `Tier M`/`L`, and `Tier L` Wave-4 deep features remain on our active roadmap and stay safely gated off until validated.
 
-**Method 1 — AI-Guided Setup *(Recommended & Safest)*:**
-Clone the repository, open your AI editor (Antigravity, Claude Code, Cursor, or any MCP harness), and tell it:
-```text
-Read APPRENTICE_START_HERE.md and set up Apprentice for my machine.
-```
-Your AI inspects your OS, CPU, and GPU/VRAM, explains which options fit your exact hardware, previews the install with `--dry-run`, and deploys safely through `scripts/install.py`.
-
-**Method 2 — Direct Terminal Install *(Power Users / CI)*:**
-```bash
-git clone https://github.com/Alchemical-3D/Apprentice.git
-cd Apprentice
-bash install.sh --dry-run && bash install.sh   # Linux / macOS (or .\install.ps1 -DryRun then .\install.ps1 on Windows)
-```
-
+- **🚀 Install & Setup**: Apprentice supports **AI-guided interactive setup** (recommended—your AI inspects your machine, explains hardware-specific options, and previews changes safely) as well as **direct terminal installers** across **Windows, macOS, and Linux** with `--dry-run` previews and manifest-tracked uninstall. See the **[🚀 Quick-Start & Setup Guide](docs/Quick_Start_and_Setup_Guide.md)** for complete installation steps.
 - **💬 Community & Setup Help**: Join the [**Alchemical-3D Discord**](https://discord.gg/aE49DW2xXe) to ask setup questions, share local GPU benchmark runs, or suggest workflows.
 - **🐛 Feedback & Issues**: Open a ticket anytime on the [**GitHub Issue Tracker**](https://github.com/Alchemical-3D/Apprentice/issues).
 - **🔗 Ecosystem**: Pairs cleanly with **[🧬 Homunculus](https://github.com/Alchemical-3D/Homunculus)** — explore all of our open-source hardware, 3D printing, and AI projects at **[🧪 Alchemical-3D](https://github.com/Alchemical-3D)**.

@@ -1,8 +1,8 @@
 <div align="center">
 
-# ❓ Apprentice User FAQ (In Plain English)
+# ❓ Apprentice FAQ
 
-**Straight Answers on What Apprentice Does, Workstations & Laptops, Quota & API Savings, Accuracy, Modularity, Privacy & Troubleshooting**
+**Direct Answers on What Apprentice Does, Workstations & Laptops, Quota & API Savings, Accuracy, Modularity, Privacy & Troubleshooting**
 
 [**🏠 Main Landing Page**](../README.md) &nbsp;•&nbsp; [**🚀 Quick-Start Guide**](Quick_Start_and_Setup_Guide.md) &nbsp;•&nbsp; [**📊 Quota & Speed Charts**](Benchmarks_and_Savings_Explained.md) &nbsp;•&nbsp; [**🧩 Modularity Guide**](Modularity_and_Customization_Guide.md) &nbsp;•&nbsp; [**🏗️ Technical Specs**](../ARCHITECTURE.md)
 
@@ -18,7 +18,7 @@
 4. [Modularity & Customizing Your Workflow](#4-modularity--customizing-your-workflow)
 5. [Privacy, Security & Company Workstations](#5-privacy-security--company-workstations)
 6. [Supported Editors, OS & Pairing With Homunculus](#6-supported-editors-os--pairing-with-homunculus)
-7. [Plain-English Status Decoder & Troubleshooting](#7-plain-english-status-decoder--troubleshooting)
+7. [Status Messages & Troubleshooting](#7-status-messages--troubleshooting)
 
 ---
 
@@ -33,7 +33,7 @@ Apprentice runs locally beside your cloud AI assistant to handle heavy file read
 Your cloud assistant still plans architecture, weighs trade-offs, and applies final edits. Apprentice simply keeps it from wasting quota reading raw `50,079 B` code modules, `720 KB` noisy diffs, crash logs, or writing routine `30`–`80` line starter scripts from scratch.
 
 ### Q1.3: Do I need to know Python or memorize CLI commands?
-**No.** Run the one-line installer once, then talk to your AI in normal plain English while Apprentice runs automatically in the background. Optional terminal commands live in the [Quick-Start Guide](Quick_Start_and_Setup_Guide.md) for power users, you never have to touch them for everyday work though.
+**No.** Complete the one-time setup in the [Quick-Start & Setup Guide](Quick_Start_and_Setup_Guide.md), then work with your AI naturally while Apprentice runs automatically in the background. Optional terminal commands live in the [Quick-Start & Setup Guide](Quick_Start_and_Setup_Guide.md) if you prefer direct CLI control.
 
 ### Q1.4: Why is it called a "sidecar"?
 Because it rides alongside your existing AI editor without taking over the handlebars. It adds a tiny always-on instruction footprint (`<= 800 B`) and four clean tools, and if you ever pause or remove it, your projects keep working normally with zero lock-in.
@@ -44,7 +44,7 @@ Because it rides alongside your existing AI editor without taking over the handl
 
 ### Q2.1: Can I use Apprentice on a CPU-only workstation—or a laptop on battery?
 **Yes—right out of the box.** Apprentice is built for any workstation (from CPU-only desktops and servers to GPU rigs and laptops). **`0-GPU` Mode** uses pure Python `3.10+` on your CPU with zero AI model downloads, zero VRAM, and negligible battery draw:
-- Exact lookups run in `7.92`–`28.51 ms`, shrinking raw code and diff payloads (`50,079 B`–`83,331 B`) by **`96.0%`–`99.2%`** before they hit the cloud.
+- Exact lookups run in `7.92`–`23.42 ms`, shrinking raw code and diff payloads (`50,079 B`–`83,331 B`) by **`96.0%`–`99.2%`** before they hit the cloud.
 - Automatic code outlines, crash-log cleanup, syntax/secret checks (`< 250 ms`), and short unit-test pass receipts (`<= 250 B`).
 - In paired live cloud tests on Fast Everyday cloud models, `0-GPU` alone cut weighted quota by **`-30.6%`** and finished **`8.9 s` faster** than stock cloud AI.
 
@@ -106,8 +106,8 @@ Under API billing, every developer pays directly per input and output token—an
 
 You can also tell your assistant mid-chat to pause GPU (`0gpu`)—for example when unplugging a laptop—re-enable it (`on`) when plugged back into wall power, or disable hooks and GPU (`off`) for that session.
 
-### Q4.2: Which local LLM servers work?
-Apprentice auto-discovers **LM Studio** (`127.0.0.1:1234`), **Ollama** (`127.0.0.1:11434`), **llama.cpp** (`127.0.0.1:8080`), or any local OpenAI-compatible loopback URL via `APPRENTICE_API_URL`.
+### Q4.2: Which local LLM servers and GPU vendors work?
+Apprentice auto-discovers **LM Studio** (`127.0.0.1:1234`), **Ollama** (`127.0.0.1:11434`), **llama.cpp** (`127.0.0.1:8080`), or any local OpenAI-compatible loopback URL via `APPRENTICE_API_URL` (such as vLLM or MLX-LM), across **NVIDIA (CUDA)**, **Apple Silicon (Metal)**, **AMD (Vulkan/ROCm)**, **Intel Arc**, and pure-CPU **`0-GPU`** machines.
 
 ### Q4.3: Can I plug in my own custom project linters or checks?
 **Yes—safely.** Register custom check commands inside your personal `~/.config/apprentice/validators.json` (locked to owner-only chmod permission `0600`). Apprentice intentionally ignores validator commands inside repository folders so cloning a stranger's repo can never trick your AI into running untrusted shell code. See **[🧩 Modularity Guide](Modularity_and_Customization_Guide.md)**.
@@ -130,7 +130,7 @@ Apprentice auto-discovers **LM Studio** (`127.0.0.1:1234`), **Ollama** (`127.0.0
 ## 6. Supported Editors, OS & Pairing With Homunculus
 
 ### Q6.1: Which operating systems and AI editors are supported?
-**Windows, macOS, and Linux** (`install.sh` / `install.ps1`) with built-in targets for **Antigravity**, **Claude Code**, **Cursor**, and **generic MCP** clients (`--client antigravity|claude|cursor|generic|all`).
+**Windows, macOS, and Linux** with built-in targets for **Antigravity**, **Claude Code**, **Cursor**, and **generic MCP** clients. See the [Quick-Start & Setup Guide](Quick_Start_and_Setup_Guide.md) for AI-guided and direct terminal installation options.
 
 ### Q6.2: Do I need Homunculus to use Apprentice?
 **No—Apprentice is 100% standalone.** If you *do* use **[Homunculus](https://github.com/Alchemical-3D/Homunculus)**, though, they pair cleanly: Homunculus owns long-term project memory, session handoffs, and doc verification while Apprentice shrinks reads, reviews diffs locally, and protects your cloud quota.
@@ -140,17 +140,17 @@ Apprentice auto-discovers **LM Studio** (`127.0.0.1:1234`), **Ollama** (`127.0.0
 
 ---
 
-## 7. Plain-English Status Decoder & Troubleshooting
+## 7. Status Messages & Troubleshooting
 
-| Status / Message | What It Means in Plain English | What to Do |
+| Status / Message | Meaning | Recommended Action |
 | :--- | :--- | :--- |
-| **`ONLINE_READY`** | Your local GPU server is reachable, calibrated, and ready. | Nothing—just keep working normally. |
-| **`0-GPU` / `OFFLINE`** | No local GPU model loaded (or on a Fast cloud tier / `0gpu` pause). | Nothing needed—CPU tools are still saving quota. Load a local model anytime to re-enable GPU. |
-| **`degraded_offload`** | Your local model spilled onto slower system RAM (`< 85%` in VRAM, `< 25.0 tok/s` decode, or `< 400.0 tok/s` prefill). | GPU calls paused so chat won't stall. Pick a smaller quantization/context so it fits `100%` in VRAM, then run `calibrate`. |
+| **`ONLINE_READY`** | Your local GPU server is reachable, calibrated, and ready. | Nothing—continue working normally. |
+| **`0-GPU` / `OFFLINE`** | No local GPU model loaded (or on a Fast cloud tier / `0gpu` pause). | Nothing needed—CPU tools keep saving quota. Load a local model anytime to re-enable GPU. |
+| **`degraded_offload`** | Your local model spilled onto slower system RAM (`< 85%` in VRAM, `< 25.0 tok/s` decode, or `< 400.0 tok/s` prefill). | GPU calls paused so chat won't stall. Pick a smaller quantization/context so it fits `100%` in VRAM and run `calibrate` (or adjust optional `APPRENTICE_DEGRADED_TG_FLOOR` / `_PP_FLOOR` overrides if an older 100%-VRAM card sits below default floors). |
 | **`handoff_to_cloud`** | A task was larger than your local GPU tier can handle accurately (e.g., giant diff on an `8 GB` `Tier S` card). | Normal—Apprentice stepped aside on purpose so your cloud AI handles it cleanly instead of returning a truncated guess. |
 | **`[APPRENTICE READY]`** | A background `async_job` just finished on your local GPU. | Your assistant picks up the finished result automatically on the next turn. |
 | **`wave_disabled`** | A future roadmap feature (Wave-4 `Tier L` `deep` or `mode="map"`) was requested while still gated off in Public Beta. | Stay on active Wave `3B` tools (`auto`, `extract`, `outline`, `sieve`, `slice`, `review`, `draft`). |
-| **`python3: command not found` (Windows)** | Windows often names Python `python` or `py -3` instead of `python3`. | Run `install.ps1` (defaults to `python`) or `python -B -m apprentice status`. |
+| **`python3: command not found` (Windows)** | Windows often names Python `python` or `py -3` instead of `python3`. | Use `python` or `py -3` on Windows—see the [Quick-Start & Setup Guide](Quick_Start_and_Setup_Guide.md) for Windows setup details. |
 
 ---
 

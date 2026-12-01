@@ -4,7 +4,7 @@
 
 **Start Saving Cloud Quota With Instant `0-GPU` Tools First — Plug In a Local GPU Whenever You're Ready**
 
-[**🏠 Main Landing Page**](../README.md) &nbsp;•&nbsp; [**📊 Quota & Speed Charts**](Benchmarks_and_Savings_Explained.md) &nbsp;•&nbsp; [**🧩 Modularity Guide**](Modularity_and_Customization_Guide.md) &nbsp;•&nbsp; [**❓ Layman's FAQ**](FAQ.md) &nbsp;•&nbsp; [**🏗️ Technical Specs**](../ARCHITECTURE.md)
+[**🏠 Main Landing Page**](../README.md) &nbsp;•&nbsp; [**📊 Quota & Speed Charts**](Benchmarks_and_Savings_Explained.md) &nbsp;•&nbsp; [**🧩 Modularity Guide**](Modularity_and_Customization_Guide.md) &nbsp;•&nbsp; [**❓ FAQ**](FAQ.md) &nbsp;•&nbsp; [**🏗️ Technical Specs**](../ARCHITECTURE.md)
 
 </div>
 
@@ -58,34 +58,47 @@ bash install.sh --client all
 # Or: -Client claude | cursor | generic | all (add -Uninstall anytime to remove cleanly)
 ```
 
-### Step 3: Verify Offline
+**Method 3 — Direct Python *(Any OS)*:**
+```bash
+python3 -B scripts/install.py --client antigravity --dry-run
+python3 -B scripts/install.py --client antigravity
+# Add --uninstall anytime to remove only Apprentice-owned files tracked in .apprentice-manifest.json
+```
+
+*(All install methods run the same pure-Python `scripts/install.py` engine: blocks dangerous targets such as `/`, drive roots, `$HOME`, `$PWD`, symlinks, and non-empty foreign directories; writes BOM-free UTF-8 JSON with safely quoted paths; preserves directory inodes on upgrades; and tracks installed files in `.apprentice-manifest.json`.)*
+
+### Step 3: Verify Offline (and Optional Quick Benchmark)
 
 ```bash
 # Check discovery & active status
 python3 -B -m apprentice status
 
-# Optional: run all 224 offline unit, safety & rollback tests
+# Optional: run all 224 offline unit, cross-hardware, safety & rollback tests
 python3 -B -m unittest discover -s tests -v
+
+# Optional: fast cross-hardware sanity benchmark (works on 0-GPU, Tier S, M, L, or 1-slot servers)
+python3 -B benchmarks/benchmark_suite.py run --quick
 ```
 
 *(On Windows, swap `python3` for `python` or `py -3` if needed.)*
 
-Open a fresh chat in your editor and talk normally—`0-GPU` tools (`extract`, `outline`, `sieve`, `slice`, syntax/secret checks, and short test receipts) are now active behind the scenes.
+Open a fresh chat in your editor and work normally—`0-GPU` tools (`extract`, `outline`, `sieve`, `slice`, syntax/secret checks, and short test receipts) are now active behind the scenes.
 
 ---
 
 ## 3. Path B — Add a Local GPU (Workstations & Plugged-In Laptops)
 
-Whenever you want fuzzy conceptual reads, second-opinion PR bug reviews, and local `30`–`80` line file drafting, turn on a local server on your desktop workstation (or on a laptop plugged into wall power—you can switch back to `0-GPU` anytime when running on battery). Apprentice auto-discovers standard loopback ports with zero config editing:
+Whenever you want fuzzy conceptual reads, second-opinion PR bug reviews, and local `30`–`80` line file drafting, turn on a local server on your desktop workstation (or on a laptop plugged into wall power—you can switch back to `0-GPU` anytime when running on battery). Apprentice auto-detects GPUs across **NVIDIA**, **Apple Silicon (Metal)**, **AMD**, and **Intel** and auto-discovers standard loopback ports with zero config editing:
 
 | Local Server | Default Loopback URL | Best For |
 | :--- | :--- | :--- |
-| **LM Studio** | `http://127.0.0.1:1234` | Clean visual UI for models, context size, and parallel slots. |
+| **LM Studio** | `http://127.0.0.1:1234` | Visual UI for models, context size, and parallel slots. |
 | **Ollama** | `http://127.0.0.1:11434` | Lightweight background service across Windows, macOS, and Linux. |
 | **llama.cpp** | `http://127.0.0.1:8080` | Direct high-performance server for power users. |
+| **OpenAI-Compatible** | `APPRENTICE_API_URL` | vLLM, MLX-LM, or any local loopback OpenAI-compatible endpoint. |
 
-### Plain-English Local Model Tips
-You don't need to chase giant models—keeping your model **`100%` inside GPU VRAM** matters far more than raw parameter count:
+### Local Model Sizing Tips
+Keeping your model **`100%` inside GPU VRAM** matters far more than raw parameter count:
 
 1. **Avoid CPU Layer Offloading**: Keep the model `>= 85%` VRAM resident. If a model spills onto slow system RAM, Apprentice flags `degraded_offload` and falls back cleanly to `0-GPU` so your chat never hangs.
 2. **Match Your VRAM Tier**:
@@ -95,23 +108,23 @@ You don't need to chase giant models—keeping your model **`100%` inside GPU VR
    ```bash
    python3 -B -m apprentice calibrate
    ```
-   Takes `4.19 s`–`7.31 s` on our reference GPUs, caches real prefill/decode speeds locally, and confirms full-VRAM speed.
+   Runs a fast 2-phase prefill and decode probe, caches real speeds locally, and confirms full-VRAM residency.
 
 ---
 
-## 4. Your First Session (Plain-English Walkthrough)
+## 4. Your First Session
 
-No special syntax needed—just talk to your AI normally:
+No special syntax required—work with your AI assistant normally:
 
 | What You Ask Your AI | What Apprentice Does Behind the Scenes |
 | :--- | :--- |
 | *"Where do we validate loopback URLs and block secret files?"* | Shrinks `50,079 B`–`70,022 B` code down to `1,730 B`–`3,805 B` of exact, disk-verified line slices. |
 | *"Review my uncommitted git changes for real bugs."* | Skips noisy docs/lockfiles, runs `< 250 ms` CPU checks + local GPU diff review (`0%` false-alarm clutter). |
 | *"Run unit tests and tell me what broke."* | Runs `unittest`/`pytest` locally and returns a `<= 250 B` PASS receipt or only failing tracebacks. |
-| *"Write a fresh 50-line unit test file for the parser helpers."* | *(Tier M/L)* Drafts, syntax-checks, and smoke-tests locally—saving `2,194`–`2,621` weighted cloud tokens with zero overwrites. |
+| *"Write a fresh unit test file (30–80 lines) for the parser helpers."* | *(Tier M/L)* Drafts, syntax-checks, and smoke-tests locally—saving `2,194`–`2,621` weighted cloud tokens with zero overwrites. |
 | *"Pause Apprentice GPU—I'm switching to battery power (or launching a game)."* | Switches cleanly to `0-GPU` Mode so GPU draw drops to zero while CPU tools keep protecting your cloud quota. |
 
-### Optional CLI Commands (For Terminal Fans)
+### Optional CLI Commands
 
 ```bash
 python3 -B -m apprentice status
@@ -127,7 +140,7 @@ python3 -B -m apprentice review --repo .
 
 - See all quota and speed charts in **[📊 Benchmarks & Savings Explained](Benchmarks_and_Savings_Explained.md)**.
 - Customize GPU gates, model lists, and private custom checks in **[🧩 Modularity Guide](Modularity_and_Customization_Guide.md)**.
-- Browse common questions and status messages in **[❓ Layman's FAQ](FAQ.md)**.
+- Browse common questions and status messages in **[❓ FAQ](FAQ.md)**.
 
 ***
 

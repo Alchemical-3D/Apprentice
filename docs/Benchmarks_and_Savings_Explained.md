@@ -4,7 +4,7 @@
 
 **Visualizing What Apprentice's Quota Reduction, Instant `0-GPU` Tools, and Parallel Local GPU Speedups Mean in Practice**
 
-[**🏠 Main Landing Page**](../README.md) &nbsp;•&nbsp; [**🚀 Quick-Start Guide**](Quick_Start_and_Setup_Guide.md) &nbsp;•&nbsp; [**🧩 Modularity Guide**](Modularity_and_Customization_Guide.md) &nbsp;•&nbsp; [**❓ Layman's FAQ**](FAQ.md) &nbsp;•&nbsp; [**🧪 Benchmark Runner Spec**](../benchmarks/README.md)
+[**🏠 Main Landing Page**](../README.md) &nbsp;•&nbsp; [**🚀 Quick-Start Guide**](Quick_Start_and_Setup_Guide.md) &nbsp;•&nbsp; [**🧩 Modularity Guide**](Modularity_and_Customization_Guide.md) &nbsp;•&nbsp; [**❓ FAQ**](FAQ.md) &nbsp;•&nbsp; [**🧪 Benchmark Runner Spec**](../benchmarks/README.md)
 
 </div>
 

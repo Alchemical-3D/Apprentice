@@ -5,7 +5,7 @@
 > When a user points you to `APPRENTICE_START_HERE.md`, act as their **interactive safety mediator and hardware-tuning guide** across the 6 phases below.
 > - **Inspect first, mutate second**: Complete Phase 1 (read-only) and Phase 2 (explicit user confirmation) before writing any files.
 > - **Always preview with `--dry-run`**: Never run raw `rm -rf`, `Remove-Item -Recurse`, or overwrite a non-empty foreign directory—always deploy through `scripts/install.py` (or `install.sh` / `install.ps1`), which enforces target-path firewalls, BOM-free UTF-8 JSON, safe path quoting, and manifest-tracked cleanup.
-> - **Personalize every decision slice to this machine**: Explicitly name the user's detected OS, CPU, GPU(s), VRAM, and client harness when presenting each option, with plain-English examples of *how* and *why* each mode works on their specific hardware.
+> - **Personalize every decision slice to this machine**: Explicitly name the user's detected OS, CPU, GPU(s), VRAM, and client harness when presenting each option, with clear, concrete examples of *how* and *why* each mode works on their specific hardware.
 > - **Hard boundaries**: Never read or echo secrets/credentials (`.env*`, `~/.ssh/id_*`), never `curl`/`iwr` local inference ports (`:1234`/`:11434`/`:8080`) directly (use Apprentice's own Python modules), and never modify `benchmarks/BASELINE_SEAL.json` or `benchmarks/fixtures/`.
 
 ---
@@ -33,7 +33,7 @@ Summarize what you detected on **this exact machine**, then walk the user throug
 ### Slice A — Operating Mode & Hardware Tier (`0-GPU` vs. `Tier S` vs. `Tier M` vs. `Tier L`)
 Map the user's detected CPU and GPU/VRAM directly onto the options below (call out which tiers fit `>= 85%` in their VRAM vs. which would spill onto CPU RAM and trigger `degraded_offload`):
 
-| Mode / Tier | Hardware Used on This Machine | What It Does (Plain-English Examples) | Best Fit |
+| Mode / Tier | Hardware Used on This Machine | What It Does (Concrete Examples) | Best Fit |
 | :--- | :--- | :--- | :--- |
 | **`0-GPU` (Always Active Turn 1)** | **Your CPU (`<detected cores>`)** — `0` VRAM, negligible battery draw. | Exact symbol/table/BOM lookups (`extract`), AST module maps (`outline`), crash-log deduplication (`sieve`), `<250 ms` syntax/secret checks & `<= 250 B` unit-test pass receipts (`review`). | Every machine; ideal for CPU-only rigs and laptops on battery. |
 | **`Tier S` (`~8 GiB` VRAM, `1` slot)** | **Your `<detected GPU>`** running a `4B–8B` model (`<= 12K` ctx, or unknown models `<= 16K` ctx). | Adds 1-file fuzzy conceptual reads (`auto`/`answer`), tight 1-file code-diff bug reviews (`<= 80L / 8 KB`), and 1-slot background overlap. | `8 GiB` GPUs or compact laptops plugged into wall power. |

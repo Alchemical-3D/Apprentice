@@ -4,7 +4,7 @@
 
 **Five Clean Dials to Bend Apprentice Around Your Machine, Your Models, Your Privacy Rules, and Your Custom Checks**
 
-[**🏠 Main Landing Page**](../README.md) &nbsp;•&nbsp; [**🚀 Quick-Start Guide**](Quick_Start_and_Setup_Guide.md) &nbsp;•&nbsp; [**📊 Quota & Speed Charts**](Benchmarks_and_Savings_Explained.md) &nbsp;•&nbsp; [**❓ Layman's FAQ**](FAQ.md) &nbsp;•&nbsp; [**🧭 Tier Matrix**](../TIER_CAPABILITY_MATRIX.md)
+[**🏠 Main Landing Page**](../README.md) &nbsp;•&nbsp; [**🚀 Quick-Start Guide**](Quick_Start_and_Setup_Guide.md) &nbsp;•&nbsp; [**📊 Quota & Speed Charts**](Benchmarks_and_Savings_Explained.md) &nbsp;•&nbsp; [**❓ FAQ**](FAQ.md) &nbsp;•&nbsp; [**🧭 Tier Matrix**](../TIER_CAPABILITY_MATRIX.md)
 
 </div>
 
@@ -61,10 +61,11 @@ Drop an optional `.apprentice.json` in any project root (or set matching environ
 | Key / Env Var | What It Controls |
 | :--- | :--- |
 | `gpu_gate` / `APPRENTICE_GPU_GATE` | Sets `auto`, `ask`, or `off` (unrecognized values fail closed safely to `ask`). |
-| `model_allowlist` / `APPRENTICE_MODEL_ALLOWLIST` | Restricts Apprentice to local models you trust, ignoring random experimental models loaded in LM Studio. |
+| `model_allowlist` / `APPRENTICE_MODEL_ALLOWLIST` | Restricts Apprentice to local models you trust, ignoring experimental models loaded in your local server. |
 | `model_denylist` / `APPRENTICE_MODEL_DENYLIST` | Blocks specific slow or forced-thinking models from being selected. |
 | `forbidden_segments` / `APPRENTICE_FORBIDDEN_SEGMENTS` | Blocks extra private paths on top of `.env*`, private-key, and CAD firewalls. |
 | `APPRENTICE_API_URL` / `_BACKEND` / `_MODEL` | Pins a specific local loopback server (`lmstudio`, `ollama`, `llamacpp`, `openai_compat`) or model ID. |
+| `APPRENTICE_DEGRADED_TG_FLOOR` / `_PP_FLOOR` | Optional speed-floor overrides (defaults `25.0` / `400.0` tok/s) for older 100%-VRAM GPUs that sit below default floors. |
 | `APPRENTICE_ALLOW_PATHS` | Explicitly permits reading an extra local folder outside the active repo. |
 | `APPRENTICE_CACHE_DIR` | Changes where local calibration cache and session state live (default: `~/.cache/apprentice`). |
 
@@ -102,7 +103,7 @@ Trigger anytime via `apprentice_review(focus="validators:doc_links")`.
 
 ## 7. Pairing With Homunculus (100% Optional)
 
-Apprentice runs **100% standalone**, it pairs cleanly with **[🧬 Homunculus](https://github.com/Alchemical-3D/Homunculus)** though if you want both halves of the Alchemical-3D AI stack:
+Apprentice runs **100% standalone**, and pairs cleanly with **[🧬 Homunculus](https://github.com/Alchemical-3D/Homunculus)** if you want both halves of the Alchemical-3D AI stack:
 
 | Tool | What It Owns |
 | :--- | :--- |
