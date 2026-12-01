@@ -147,13 +147,13 @@ def _repack_kept_chunks(
         bnd = (pts[0][0], min(a for _, a, _ in pts), max(b for _, _, b in pts)) if pts else None
         far_jump = (not allow_cross_file) and prev_bnd is not None and bnd is not None and (bnd[0] != prev_bnd[0] or (bnd[1] - prev_bnd[2]) > max_line_gap)
         if cur_texts and (far_jump or (prompt_tok + cur_tok + body_tok) > cap_tok):
-            out.append(ContextChunk(len(out) + 1, 0, "\n\n".join(cur_texts), prompt_tok + cur_tok, cur_bytes, list(cur_slices)))
+            out.append(ContextChunk(0, "\n\n".join(cur_texts), prompt_tok + cur_tok, cur_bytes, list(cur_slices)))
             cur_texts, cur_slices, cur_tok, cur_bytes = [], [], 0, 0
         cur_texts.append(ch.text); cur_slices.extend(ch.slices); cur_tok += body_tok; cur_bytes += ch.raw_bytes; prev_bnd = bnd
     if cur_texts:
-        out.append(ContextChunk(len(out) + 1, 0, "\n\n".join(cur_texts), prompt_tok + cur_tok, cur_bytes, list(cur_slices)))
-    for i, c in enumerate(out, start=1):
-        c.chunk_index, c.total_chunks = i, len(out)
+        out.append(ContextChunk(0, "\n\n".join(cur_texts), prompt_tok + cur_tok, cur_bytes, list(cur_slices)))
+    for c in out:
+        c.total_chunks = len(out)
     return out
 
 
@@ -223,7 +223,7 @@ def _scope_untargeted_git_diff_chunks(
         if d_ch and pre and (d_ch[0].est_tokens + pre_tok) <= repack_cap:
             c0 = d_ch[0]
             d_ch[0] = ContextChunk(
-                c0.chunk_index, c0.total_chunks, pre + "\n\n" + c0.text,
+                c0.total_chunks, pre + "\n\n" + c0.text,
                 c0.est_tokens + pre_tok, c0.raw_bytes + pre_b, list(c0.slices),
             )
         scoped.extend(d_ch)
@@ -270,7 +270,7 @@ def _try_split_clean_files(
             s_tok = p_tok + max(1, math.ceil(len(s_txt.encode("utf-8", errors="ignore")) / _section_fit_bpt(f_bpt, lns[1:])))
             if s_tok > r_cap:
                 return None
-            out_c.append(ContextChunk(len(out_c) + 1, len(context_items), s_txt, s_tok, rb, [f"{lbl}#L1-L{max(1, len(lns) - 1)}"]))
+            out_c.append(ContextChunk(len(context_items), s_txt, s_tok, rb, [f"{lbl}#L1-L{max(1, len(lns) - 1)}"]))
     except ValueError:
         return None
     return out_c
@@ -316,7 +316,7 @@ def _hoist_micro_chunk_consts(
             pre_tok = max(1, math.ceil(pre_b / sec_bpt))
             c0 = kept[k_indices[0]]
             kept[k_indices[0]] = ContextChunk(
-                c0.chunk_index, c0.total_chunks, pre_txt + "\n\n" + c0.text,
+                c0.total_chunks, pre_txt + "\n\n" + c0.text,
                 c0.est_tokens + pre_tok, c0.raw_bytes + pre_b, list(c0.slices),
             )
 

@@ -899,10 +899,10 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
 
         # 1) PR-06a: _prefilter_chunks_for_targets prunes untouched middle chunks AND ALWAYS pins (git diff) chunk even when `def` is in Chunk 0!
         chs = [
-            ContextChunk(1, 4, "=== FILE: big.py (lines 1-600) ===\n10: def caller_fn(x):\n11:     return helper(x)", 3000, 9000, ["big.py#L1-L600"]),
-            ContextChunk(2, 4, "=== FILE: big.py (lines 601-1200) ===\n700: def unrelated_pad():\n701:     return 0", 3000, 9000, ["big.py#L601-L1200"]),
-            ContextChunk(3, 4, "=== FILE: big.py (lines 1201-1800) ===\n1400: def other_pad():\n1401:     return 1", 3000, 9000, ["big.py#L1201-L1800"]),
-            ContextChunk(4, 4, "=== FILE: big.py (git diff) ===\n# @@ -1795,4 +1795,2 @@\n-: -    if x == 0:\n1796:     return 100 / x", 300, 900, ["big.py#L1795-L1796"]),
+            ContextChunk(4, "=== FILE: big.py (lines 1-600) ===\n10: def caller_fn(x):\n11:     return helper(x)", 3000, 9000, ["big.py#L1-L600"]),
+            ContextChunk(4, "=== FILE: big.py (lines 601-1200) ===\n700: def unrelated_pad():\n701:     return 0", 3000, 9000, ["big.py#L601-L1200"]),
+            ContextChunk(4, "=== FILE: big.py (lines 1201-1800) ===\n1400: def other_pad():\n1401:     return 1", 3000, 9000, ["big.py#L1201-L1800"]),
+            ContextChunk(4, "=== FILE: big.py (git diff) ===\n# @@ -1795,4 +1795,2 @@\n-: -    if x == 0:\n1796:     return 100 / x", 300, 900, ["big.py#L1795-L1796"]),
         ]
         kept, pf = _prefilter_chunks_for_targets(chs, "Check if the git diff affects caller_fn", ["big.py"])
         self.assertEqual(pf, 2)
@@ -2056,7 +2056,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
         # V3a: _try_split_clean_files refuses split when a file exceeds ExecutionPlan.chunk_token_cap (5333)
         p_to = _prof(tier="M", ctx=49152, max_slots=2)
         p_to.safe_chunk_tokens = 8000
-        stub_plan = ExecutionPlan(True, None, False, "M", 1536, 44000, 10000, 5.0, [object()], 25000, chunk_token_cap=5333)
+        stub_plan = ExecutionPlan(True, None, False, "M", 1536, 44000, 10000, [object()], 25000, chunk_token_cap=5333)
         self.assertIsNone(_try_split_clean_files(prof=p_to, plan=stub_plan, task="Compare files", context_items=[(fa, None), (fb, None)], repo_root=self.root, include_git_diff=False))
 
         # V3b: Wave-2 1-slot Tier M 24K (multi_slot=False) preserves full 18K cap without false 2-slot KV penalty
@@ -2071,7 +2071,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
         plan_s = build_execution_plan(p_s, prompt="Summarize", context_items=[(fb, None)], repo_root=self.root, multi_slot=False, max_output_tokens=1024)
         self.assertEqual(_effective_repack_cap(p_s, plan_s, 9000), 6000)
         p_s.safe_chunk_tokens = 3200
-        stub_zero = ExecutionPlan(True, None, False, "S", 1024, 9000, 4000, 2.0, [], 10000, chunk_token_cap=0)
+        stub_zero = ExecutionPlan(True, None, False, "S", 1024, 9000, 4000, [], 10000, chunk_token_cap=0)
         self.assertEqual(_effective_repack_cap(p_s, stub_zero, 8500), 3200)
         p_l = _prof(tier="L", ctx=65536, max_slots=3)
         p_l.pp_tok_s, p_l.tg_tok_s = 1400.0, 45.0
@@ -2099,8 +2099,8 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
             seen.clear()
             p = _prof(tier=tier, ctx=(49152 if tier == "M" else 65536), max_slots=slots)
             p.pp_tok_s, p.tg_tok_s = pp, 57.5
-            chs = [ContextChunk(i + 1, len(toks), "=== FILE: issue3_d2.py (lines 1-4) ===\n1: def alpha():\n2:     return 1", t, t * 3, ["issue3_d2.py#L1-L4"]) for i, t in enumerate(toks)]
-            pl = ExecutionPlan(True, None, False, tier, 1536, 44000, sum(toks), 10.0, chs, sum(toks) * 3, chunk_token_cap=21000)
+            chs = [ContextChunk(len(toks), "=== FILE: issue3_d2.py (lines 1-4) ===\n1: def alpha():\n2:     return 1", t, t * 3, ["issue3_d2.py#L1-L4"]) for t in toks]
+            pl = ExecutionPlan(True, None, False, tier, 1536, 44000, sum(toks), chs, sum(toks) * 3, chunk_token_cap=21000)
             with mock.patch("apprentice.core._exec_arch_c_chunk_batch", side_effect=_fake_batch):
                 _run_arch_c_chunks(
                     prof=p, plan=pl, task="t", context_items=[(f_src, None)], repo_root=self.root,
@@ -2131,7 +2131,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
         f_src.write_text("def alpha():\n    return 1\n", encoding="utf-8")
         p3 = _prof(tier="M", ctx=49152, max_slots=2)
         p3.pp_tok_s, p3.tg_tok_s = 1250.6, 57.5
-        ch_a = ContextChunk(1, 1, "=== FILE: issue3_d3.py ===\n1: def alpha():\n2:     return 1", 10000, 30000, ["issue3_d3.py#L1-L2"])
+        ch_a = ContextChunk(1, "=== FILE: issue3_d3.py ===\n1: def alpha():\n2:     return 1", 10000, 30000, ["issue3_d3.py#L1-L2"])
         seen_tos: list[float] = []
 
         def _cap_chat(_p: object, *, timeout_s: float, **_kw: object) -> dict[str, object]:

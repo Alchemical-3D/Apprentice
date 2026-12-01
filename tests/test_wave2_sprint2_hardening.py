@@ -188,9 +188,9 @@ class TestWave2Sprint2Hardening(unittest.TestCase):
         self.assertTrue(any("def build_long_hunks" in b["text"] for b in hunks["blocks"]))
 
     def test_issue3_gap_aware_repack_merges_nearby_and_splits_distant_chunks(self) -> None:
-        c_a = ContextChunk(1, 3, "=== FILE: m.py ===\n100: def a(): pass", 4000, 11000, ["m.py#L100-L300"])
-        c_b = ContextChunk(2, 3, "=== FILE: m.py ===\n750: def b(): pass", 4000, 11000, ["m.py#L750-L950"])
-        c_c = ContextChunk(3, 3, "=== FILE: m.py ===\n2831: def c(): pass", 3000, 8000, ["m.py#L2831-L2963"])
+        c_a = ContextChunk(3, "=== FILE: m.py ===\n100: def a(): pass", 4000, 11000, ["m.py#L100-L300"])
+        c_b = ContextChunk(3, "=== FILE: m.py ===\n750: def b(): pass", 4000, 11000, ["m.py#L750-L950"])
+        c_c = ContextChunk(3, "=== FILE: m.py ===\n2831: def c(): pass", 3000, 8000, ["m.py#L2831-L2963"])
 
         # Nearby (gap=450L <= 1000L): merges c_a + c_b into 1 fast chunk; distant (gap=1881L > 1000L): splits c_c!
         repacked = _repack_kept_chunks([c_a, c_b, c_c], cap_tok=18000, prompt_tok=200)
@@ -208,15 +208,15 @@ class TestWave2Sprint2Hardening(unittest.TestCase):
         prose_chunk = "21: Bend the 3mm ID aluminum tube carefully.\n80: Apply 1.2 Nm torque.\n"
         # Single numeric-unit token ('3mm') in a 23-word prose bag MUST suppress both narrow hint AND chunk prefiltering!
         self.assertEqual(_build_chunk_target_hint(prose_task, prose_chunk, ["Assembly_Guide.md"]), "")
-        c1 = ContextChunk(1, 2, "=== FILE: Assembly_Guide.md ===\n21: 3mm ID aluminum tube", 500, 1500, ["Assembly_Guide.md#L1-L80"])
-        c2 = ContextChunk(2, 2, "=== FILE: Assembly_Guide.md ===\n130: BDsensor retainer shim", 500, 1500, ["Assembly_Guide.md#L81-L152"])
+        c1 = ContextChunk(2, "=== FILE: Assembly_Guide.md ===\n21: 3mm ID aluminum tube", 500, 1500, ["Assembly_Guide.md#L1-L80"])
+        c2 = ContextChunk(2, "=== FILE: Assembly_Guide.md ===\n130: BDsensor retainer shim", 500, 1500, ["Assembly_Guide.md#L81-L152"])
         kept_p, pf_p = _prefilter_chunks_for_targets([c1, c2], prose_task, ["Assembly_Guide.md"])
         self.assertEqual((len(kept_p), pf_p), (2, 0))
 
         # 3-char technical acronyms ('CAD', 'BOM') on >=10-word queries MUST STILL prefilter & emit hint!
         cad_task = "In this safety validation module please check where the exact CAD file extension blocklist is enforced"
-        ca = ContextChunk(1, 2, "=== FILE: safety.py ===\n10: FORBIDDEN_CAD_EXTENSIONS = {'.step'}", 500, 1500, ["safety.py#L1-L50"])
-        cb = ContextChunk(2, 2, "=== FILE: safety.py ===\n90: def other_helper(): return 1", 500, 1500, ["safety.py#L51-L100"])
+        ca = ContextChunk(2, "=== FILE: safety.py ===\n10: FORBIDDEN_CAD_EXTENSIONS = {'.step'}", 500, 1500, ["safety.py#L1-L50"])
+        cb = ContextChunk(2, "=== FILE: safety.py ===\n90: def other_helper(): return 1", 500, 1500, ["safety.py#L51-L100"])
         kept_c, pf_c = _prefilter_chunks_for_targets([ca, cb], cad_task, ["safety.py"])
         self.assertEqual((len(kept_c), pf_c), (1, 1))
         cad_hint = _build_chunk_target_hint(cad_task, ca.text, ["safety.py"])

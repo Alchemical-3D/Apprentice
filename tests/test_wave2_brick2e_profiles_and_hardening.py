@@ -16,7 +16,7 @@ from unittest import mock
 import apprentice.capabilities as capabilities
 from apprentice.backends import TIER_SEED_DEFAULTS, ModelProfile
 from apprentice.core import clear_read_cache, run_read, run_runtime
-from apprentice.planner import _TIER_REVIEW_BUDGETS
+from apprentice.planner import _TIER_REVIEW_DIFF_BYTES
 from apprentice.review_critic import MAX_DIFF_CAPTURE_BYTES
 from apprentice.sprint import SprintManager
 from apprentice.tiers import get_tier_strategy
@@ -53,7 +53,7 @@ class TestWave2Brick2EProfilesAndHardening(unittest.TestCase):
             spec = capabilities.get_tier_profile(t)
             self.assertEqual(TIER_SEED_DEFAULTS[t]["max_slots"], spec.max_slots)
             self.assertEqual(TIER_SEED_DEFAULTS[t]["allow_deep"], spec.allow_deep)
-            self.assertEqual(_TIER_REVIEW_BUDGETS[t][2], spec.review_diff_bytes)
+            self.assertEqual(_TIER_REVIEW_DIFF_BYTES[t], spec.review_diff_bytes)
         self.assertEqual(capabilities.get_tier_profile("S").review_1file_max_lines, 80)
         self.assertEqual(capabilities.get_tier_profile("S").review_1file_max_bytes, 8192)
         self.assertEqual(MAX_DIFF_CAPTURE_BYTES, capabilities.TIER_PROFILES["L"].review_diff_bytes)

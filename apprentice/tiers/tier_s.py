@@ -10,7 +10,7 @@ class TierSStrategy(BaseTierStrategy):
         max_raw_chunks=64, max_post_pf_targeted=2, max_post_pf_untargeted=1,
         repack_chunk_tokens=6000, arch_c_max_out=1024,
         arch_c_prompt_delta="5. Keep findings terse and non-overlapping while covering every requested question and target.",
-        review_untracked_file_bytes=16_384, review_untracked_total_bytes=49_152, review_diff_bytes=65_536,
+        review_diff_bytes=65_536,
         review_1file_max_lines=80, review_1file_max_bytes=8192, review_max_out=512, review_error_only=False,
         review_prompt_delta="5. When in doubt on a clean refactor, return items: [] — never emit informational or approval notes.",
         schema_include_summary=True, arch_c_max_items=8,

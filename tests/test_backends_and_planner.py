@@ -42,7 +42,6 @@ from apprentice.planner import (
     compute_context_budgets,
     compute_effective_chunk_cap,
     discover_changed_files,
-    discover_untracked_files,
     format_diff_with_real_lines,
 )
 from apprentice.safety import SafetyFirewallError, env_float, env_int
@@ -513,11 +512,10 @@ class TestBackendsAndPlanner(unittest.TestCase):
             (repo / "client_vault" / "private.py").write_text("X = 1\n", encoding="utf-8")
             os.symlink(outside, repo / "escape_link.py")
             (repo / "safe.py").write_text("OK = 1\n", encoding="utf-8")
-            inc_u, _ = discover_untracked_files(repo)
             chg_f = discover_changed_files(repo)
-            self.assertIn("safe.py", {p.name for p in inc_u})
-            self.assertNotIn("outside_secret.py", {p.name for p in inc_u} | {p.name for p in chg_f})
-            self.assertNotIn("private.py", {p.name for p in inc_u} | {p.name for p in chg_f})
+            self.assertIn("safe.py", {p.name for p in chg_f})
+            self.assertNotIn("outside_secret.py", {p.name for p in chg_f})
+            self.assertNotIn("private.py", {p.name for p in chg_f})
 
     def test_slots_cap_bpt_ema_outline_sieve_and_hunk(self) -> None:
         class _OneSlotLlama(http.server.BaseHTTPRequestHandler):
@@ -963,12 +961,6 @@ class TestBackendsAndPlanner(unittest.TestCase):
             (repo / "mod_48k.py").write_text("def g(): return 2\n" * 2700, encoding="utf-8")
             (repo / ".env").write_text("SECRET=1\n", encoding="utf-8")
 
-            inc_s, skip_s = discover_untracked_files(repo, tier="S")
-            inc_m, skip_m = discover_untracked_files(repo, tier="M")
-            inc_l, skip_l = discover_untracked_files(repo, tier="L")
-            self.assertEqual(([p.name for p in inc_s], sorted(skip_s)), ([], ["mod_24k.py", "mod_48k.py"]))
-            self.assertEqual(([p.name for p in inc_m], skip_m), (["mod_24k.py"], ["mod_48k.py"]))
-            self.assertEqual((sorted(p.name for p in inc_l), skip_l), (["mod_24k.py", "mod_48k.py"], []))
             self.assertIn("diff truncated at 65536 bytes", capture_git_diff(repo, tier="S"))
             self.assertNotIn("diff truncated", capture_git_diff(repo, tier="M"))
 
@@ -1003,12 +995,12 @@ class TestBackendsAndPlanner(unittest.TestCase):
             r4 = chat_completion(p_st, system_prompt="s", user_prompt="u", max_tokens=64, deep=False)
         self.assertEqual((r4["obs_tg_direct"], r4["obs_pp_direct"]), (74.5, None))
 
-        # 5) Roofline ETA & CLI/MCP parity
+        # 5) ExecutionPlan & CLI/MCP parity
         p_vram = ModelProfile("lmstudio", "http://127.0.0.1:1234/v1", "ONLINE_READY", "gemma-4-26b-a4b-it", 49152, "M", True, 4000.0, 77.0, 2, False, effective_slots=2, bytes_per_token=2.7)
         f_small = Path(self._tmp.name) / "wt05_small.py"
         f_small.write_text("x = 1\n" * 100, encoding="utf-8")
         pl1 = build_execution_plan(p_vram, prompt="map", context_items=[(f_small, None)], deep=False)
-        self.assertEqual(pl1.predicted_eta_s, round(pl1.chunks[0].est_tokens / 4000.0 + 500.0 / 77.0 + 0.5, 2))
+        self.assertTrue(pl1.allowed and len(pl1.chunks) == 1)
         self.assertIn("2-phase", main_mod.build_parser().format_help())
         self.assertIn("26 parameters", mcp_mod.__doc__ or "")
 

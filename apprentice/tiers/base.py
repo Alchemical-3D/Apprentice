@@ -20,8 +20,6 @@ class TierProfileSpec:
     repack_chunk_tokens: int
     arch_c_max_out: int
     arch_c_prompt_delta: str
-    review_untracked_file_bytes: int
-    review_untracked_total_bytes: int
     review_diff_bytes: int
     review_1file_max_lines: int
     review_1file_max_bytes: int

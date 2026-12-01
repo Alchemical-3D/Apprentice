@@ -9,7 +9,7 @@ class Tier0GpuStrategy(BaseTierStrategy):
         tier="0-GPU", pp_seed=0.0, tg_seed=0.0, max_slots=0, allow_deep=False,
         max_raw_chunks=0, max_post_pf_targeted=0, max_post_pf_untargeted=0,
         repack_chunk_tokens=0, arch_c_max_out=0, arch_c_prompt_delta="",
-        review_untracked_file_bytes=16_384, review_untracked_total_bytes=65_536, review_diff_bytes=65_536,
+        review_diff_bytes=65_536,
         review_1file_max_lines=0, review_1file_max_bytes=0, review_max_out=0, review_error_only=False, review_prompt_delta="",
         schema_include_summary=True, arch_c_max_items=8,
         eta_guard_enabled=False, multi_file_auto_fallback=False, allow_second_eyes_nudge=False,

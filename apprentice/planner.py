@@ -19,7 +19,7 @@ from .safety import detect_text_encoding, inspect_path_security, is_binary_file,
 __all__ = [
     "ContextChunk", "ExecutionPlan", "MAX_FILE_READ_BYTES",
     "build_execution_plan", "capture_git_diff", "compute_context_budgets",
-    "compute_effective_chunk_cap", "discover_changed_files", "discover_diff_manifest", "discover_untracked_files",
+    "compute_effective_chunk_cap", "discover_changed_files", "discover_diff_manifest",
     "estimate_tokens", "format_diff_with_real_lines",
     "format_line_numbered_block", "split_structural_units", "stable_fit_bpt",
 ]
@@ -38,7 +38,6 @@ _CFG_SUFFIXES = frozenset({".toml", ".ini", ".cfg", ".conf"})
 @dataclass
 class ContextChunk:
     """One line-numbered, bounded text payload ready for a single inference call."""
-    chunk_index: int
     total_chunks: int
     text: str
     est_tokens: int
@@ -56,7 +55,6 @@ class ExecutionPlan:
     max_output_tokens: int
     single_shot_input_budget: int
     est_input_tokens: int
-    predicted_eta_s: float
     chunks: list[ContextChunk]
     raw_input_bytes: int
     chunk_token_cap: int = 0
@@ -164,40 +162,11 @@ def _git_porcelain_lines(repo_root: Path) -> list[str]:
     return proc.stdout.splitlines() if proc.returncode == 0 else []
 
 
-_TIER_REVIEW_BUDGETS: dict[str, tuple[int, int, int]] = {
-    t: (s.review_untracked_file_bytes, s.review_untracked_total_bytes, s.review_diff_bytes)
+_TIER_REVIEW_DIFF_BYTES: dict[str, int] = {
+    t: s.review_diff_bytes
     for t, s in TIER_PROFILES.items()
     if t != "0-GPU"
 }
-
-
-def discover_untracked_files(
-    repo_root: Path, *, max_files: int = 16, max_file_bytes: int | None = None,
-    max_total_bytes: int | None = None, tier: str | None = None,
-) -> tuple[list[Path], list[str]]:
-    """Return tier-scaled, size-capped untracked repo files plus any skipped relative paths."""
-    tb = _TIER_REVIEW_BUDGETS.get((tier or "").upper())
-    eff_file_b = max_file_bytes if max_file_bytes is not None else (tb[0] if tb else 16_384)
-    eff_total_b = max_total_bytes if max_total_bytes is not None else (tb[1] if tb else 65_536)
-    if not (lines := _git_porcelain_lines(repo_root)):
-        return [], []
-    forbid, included, skipped, tot_b = load_forbidden_segments(repo_root), [], [], 0
-    for ln in lines:
-        if not ln.startswith("?? "):
-            continue
-        rel = ln[3:].strip().strip('"')
-        p = (repo_root / rel).resolve(strict=False)
-        if not p.is_file() or not is_path_within(p, repo_root) or inspect_path_security(p, forbidden_segments=forbid) is not None or is_binary_file(p):
-            continue
-        try:
-            sz = p.stat().st_size
-        except OSError:
-            continue
-        if len(included) < max_files and sz <= eff_file_b and (tot_b + sz) <= eff_total_b:
-            included.append(p); tot_b += sz
-        else:
-            skipped.append(rel)
-    return included, skipped
 
 
 def discover_changed_files(repo_root: Path, *, max_files: int = 64) -> list[Path]:
@@ -277,8 +246,8 @@ def capture_git_diff(
     paths: list[Path] | None = None, context_lines: int = 3,
 ) -> str:
     """Capture tier-scaled staged + unstaged git diff (unborn HEAD safe) filtering sensitive/CAD paths."""
-    tb = _TIER_REVIEW_BUDGETS.get((tier or "").upper())
-    eff_max_b = max_bytes if max_bytes is not None else (tb[2] if tb else 120_000)
+    tb = _TIER_REVIEW_DIFF_BYTES.get((tier or "").upper())
+    eff_max_b = max_bytes if max_bytes is not None else (tb if tb is not None else 120_000)
     if not (repo_root / ".git").exists():
         return ""
     forbid = load_forbidden_segments(repo_root)
@@ -630,7 +599,7 @@ def _pack_section_chunks(
         chunk_lines = [c_hdr, *([banner] if banner else []), *part_body]
         c_text = "\n".join(chunk_lines)
         c_tok = prompt_tok + max(1, math.ceil(_utf8_line_bytes(chunk_lines) / fit_bpt))
-        out.append(ContextChunk(0, 0, c_text, c_tok, _utf8_line_bytes(part_body), [_slice_label(label, part_body)]))
+        out.append(ContextChunk(0, c_text, c_tok, _utf8_line_bytes(part_body), [_slice_label(label, part_body)]))
         prev_p_start = p_start
     return out
 
@@ -644,7 +613,7 @@ def build_execution_plan(
 ) -> ExecutionPlan:
     """Build a dynamically sized, Tier-governed execution plan with structural-boundary chunking."""
     def _reject(reason: str, *, max_out: int = 0, in_b: int = 0, est_in: int = 0, chs: list[ContextChunk] | None = None, raw_b: int = 0) -> ExecutionPlan:
-        return ExecutionPlan(False, reason, deep, profile.tier, max_out, in_b, est_in, 0.0, chs or [], raw_b)
+        return ExecutionPlan(False, reason, deep, profile.tier, max_out, in_b, est_in, chs or [], raw_b)
 
     if profile.state != "ONLINE_READY":
         return _reject(f"Local backend '{profile.backend}' is {profile.state}; use Wave 0 0-GPU tools or handle natively.")
@@ -715,7 +684,7 @@ def build_execution_plan(
     chunks: list[ContextChunk] = []
     if not will_split:
         all_slices = [_slice_label(lbl, lns[1:]) for lbl, lns, _, _, _ in sections]
-        chunks.append(ContextChunk(1, 1, full_text, est_in_tok, total_raw_bytes, all_slices))
+        chunks.append(ContextChunk(1, full_text, est_in_tok, total_raw_bytes, all_slices))
     else:
         cur_blocks: list[str] = []
         cur_slices: list[str] = []
@@ -725,7 +694,7 @@ def build_execution_plan(
             nonlocal cur_blocks, cur_slices, cur_tok, cur_bytes
             if not cur_blocks:
                 return
-            chunks.append(ContextChunk(len(chunks) + 1, 0, "\n\n".join(cur_blocks), prompt_tok + cur_tok, cur_bytes, list(cur_slices)))
+            chunks.append(ContextChunk(0, "\n\n".join(cur_blocks), prompt_tok + cur_tok, cur_bytes, list(cur_slices)))
             cur_blocks, cur_slices, cur_tok, cur_bytes = [], [], 0, 0
 
         for (label, lines, rbytes, suf, is_diff), sec_bpt in zip(sections, sec_bpts):
@@ -753,8 +722,7 @@ def build_execution_plan(
                 raise
             chunks.extend(sec_chunks)
         _flush()
-        for ci, c in enumerate(chunks, start=1):
-            c.chunk_index = ci
+        for c in chunks:
             c.total_chunks = len(chunks)
 
     eff_max_chunks = max(1, int(max_chunks))
@@ -763,7 +731,4 @@ def build_execution_plan(
             f"Payload requires {len(chunks)} chunks (cap={eff_max_chunks}). Narrow `files` or pass #L slices.",
             max_out=max_out, in_b=input_budget, est_in=est_in_tok, chs=chunks, raw_b=total_raw_bytes,
         )
-    est_out = min(max_out, 2400 if deep else 500)
-    conc = 1 if deep else max(1, min(get_effective_slots(profile, deep=deep), len(chunks)))
-    predicted_eta = round((sum(c.est_tokens for c in chunks) / max(50.0, profile.pp_tok_s)) + ((est_out * len(chunks)) / max(5.0, profile.tg_tok_s)) / (1.0 + 0.5 * (conc - 1)) + 0.5, 2)
-    return ExecutionPlan(True, None, deep, profile.tier, max_out, input_budget, est_in_tok, predicted_eta, chunks, total_raw_bytes, chunk_tok_cap)
+    return ExecutionPlan(True, None, deep, profile.tier, max_out, input_budget, est_in_tok, chunks, total_raw_bytes, chunk_tok_cap)
