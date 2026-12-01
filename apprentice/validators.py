@@ -1,4 +1,4 @@
-"""Wave 0 `0-GPU` deterministic validators, test receipt distiller, and user validator registry."""
+"""0-GPU deterministic validators, test receipt distiller, and user validator registry."""
 from __future__ import annotations
 
 import os, re, shlex, subprocess, sys, tempfile, time

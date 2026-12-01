@@ -1601,7 +1601,7 @@ def run_runtime(
         p_dict: dict[str, Any] = {**asdict(prof), "wave": wave}
     else:
         tier_eff, vram_eff = "0-GPU", "full_vram"
-        p_dict = {"state": "WAVE_0_READY", "wave": ("0" if wave == "0" else wave), "tier": "0-GPU", "model_id": "0-gpu-python", "context_length": 0}
+        p_dict = {"state": "WAVE_0_READY", "wave": wave, "tier": "0-GPU", "model_id": "0-gpu-python", "context_length": 0}
 
     if act == "on":
         allow_g = (gate != "off") and is_wave_enabled("1", wave=wave)

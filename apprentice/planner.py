@@ -666,7 +666,7 @@ def build_execution_plan(
             f"[PROMPT_TOO_LARGE] Prompt ({prompt_tok} tok) leaves <512 payload tokens in input_budget={input_budget}; shorten prompt or handle natively.",
             max_out=max_out, in_b=input_budget, est_in=prompt_tok,
         )
-    payload_budget = max(768, raw_payload_budget) if raw_payload_budget >= 768 else raw_payload_budget
+    payload_budget = raw_payload_budget
 
     # Each section tuple: (label, lines, raw_bytes, suffix, is_diff)
     sections: list[tuple[str, list[str], int, str, bool]] = []

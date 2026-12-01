@@ -1,4 +1,4 @@
-"""0-GPU (Offline / Unloaded / Wave 0) tier strategy (Branch B + 2a)."""
+"""0-GPU (Offline / Unloaded / Wave 0) tier strategy."""
 from __future__ import annotations
 
 from .base import BaseTierStrategy, TierProfileSpec
@@ -17,7 +17,7 @@ class Tier0GpuStrategy(BaseTierStrategy):
 
     def build_routing_hint(self, *, wave: str, kb: int, eff_slots: int) -> str:
         return (
-            "[APPRENTICE WAVE 0 — 0-GPU] Keep ALL <4KB single files native. For >=4KB files/logs/batches, use 1-call OR-matched "
+            f"[APPRENTICE WAVE {wave} — 0-GPU] Keep ALL <4KB single files native. For >=4KB files/logs/batches, use 1-call OR-matched "
             "`apprentice_read(mode='extract'|'outline'|'sieve'|'slice')` (never pair outline+extract). Use `apprentice_review(repo, focus='tests:<a.py b.py>'|'validators:<a,b>')` for 1-call checks+receipts."
         )
 

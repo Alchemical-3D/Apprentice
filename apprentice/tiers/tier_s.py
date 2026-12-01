@@ -1,4 +1,4 @@
-"""Tier S (Compact 4B-8B / <=12K ctx, 1-slot) isolated strategy module (Branch B+)."""
+"""Tier S (Compact 4B-8B / <=12K ctx, 1-slot) isolated strategy module."""
 from __future__ import annotations
 
 from .base import BaseTierStrategy, TierProfileSpec

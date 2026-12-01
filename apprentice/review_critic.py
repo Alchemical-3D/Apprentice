@@ -394,7 +394,7 @@ def run_gpu_1file_critic(
         "elapsed_s": elapsed_s, "gpu_elapsed_s": gpu_s, "raw_input_bytes": raw_b,
         **({"files_skipped": len(skipped_files), "skipped_changed_lines": sk_chg_lns} if skipped_files else {}),
         "prompt_tokens": int(res.get("prompt_tokens") or 0), "completion_tokens": int(res.get("completion_tokens") or 0),
-        "wave": wave, "tier": prof.tier, **({"async_job": True} if is_async else {}), **quota,
+        **({"async_job": True} if is_async else {}), **quota,
     }
     if emit_telemetry:
         record_telemetry_event({
@@ -528,7 +528,7 @@ def run_gpu_multifile_critic(
         "files_reviewed": len(risky_items), "files_skipped": len(skipped_files),
         **({"skipped_changed_lines": sk_chg_lns} if skipped_files else {}),
         "raw_input_bytes": raw_b, "prompt_tokens": prompt_tok, "completion_tokens": comp_tok,
-        "wave": wave, "tier": prof.tier, **({"async_job": True} if is_async else {}), **quota,
+        **({"async_job": True} if is_async else {}), **quota,
     }
     record_telemetry_event({
         "tool": "review", "mode": "gpu_multifile", "status": agg_status, "wave": wave, "tier": prof.tier,

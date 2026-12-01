@@ -1,4 +1,4 @@
-"""Permanent unit tests for Apprentice `apprentice.tiers` Sealed-Template Strategy Pack (Branch B+)."""
+"""Permanent unit tests for Apprentice `apprentice.tiers` Sealed-Template Strategy Pack."""
 from __future__ import annotations
 
 import dataclasses

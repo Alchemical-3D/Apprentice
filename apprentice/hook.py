@@ -24,7 +24,6 @@ COMPACTION_TYPES = frozenset({"CHECKPOINT", "compact_boundary"})
 READ_TOOLS = frozenset({"read_file", "Read", "view_file"})
 WRITE_TOOLS = frozenset({"write_file", "Write"})
 EDIT_TOOLS = frozenset({"edit_file", "Edit", "write_file", "Write"})
-APPRENTICE_TOOLS = frozenset({"apprentice_read", "apprentice_draft", "apprentice_review"})
 RAW_LOOPBACK_INFERENCE_RE = re.compile(
     r"\b(?:curl|wget|http|xh|invoke-webrequest|invoke-restmethod|iwr|irm)\s+[^\n]*(?:127\.0\.0\.1|localhost|\[::1\]):(?:(?:1234|11434)\b|8080/(?:v1/|api/|completion\b|props\b|slots\b|tokenize\b|embedding\b|infill\b))",
     re.IGNORECASE,
@@ -340,7 +339,7 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
                 sync_reads_turn = 0
                 for name, args in calls:
                     tname = _clean_arg(args.get("ToolName")) if name == "call_mcp_tool" else name
-                    if tname in APPRENTICE_TOOLS or "apprentice_" in tname:
+                    if "apprentice_" in tname:
                         out["apprentice_used"] = True
                         if tname == "apprentice_read":
                             raw_a = args.get("Arguments") if name == "call_mcp_tool" else args
@@ -564,7 +563,7 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
             if str(prev.get("rebind_notified_key") or "") != rb_key:
                 args_s = '{"action":"on","user_confirmed":true}' if forced else '{"action":"on"}'
                 rebind_msg = f'[APPRENTICE GPU REBIND] MCP server restarted after user GPU approval. Call `call_mcp_tool(ServerName="apprentice_sidecar", ToolName="apprentice_runtime", Arguments={args_s})` once to restore GPU (0 ask-first).'
-            _save_state(conv_id, _base(state=None, pending_notice=True, rebind_notified_key=rb_key, rebind_notified_ts=ctrl_ts))
+            _save_state(conv_id, _base(state=None, pending_notice=True, rebind_notified_key=rb_key))
             return _format_hook_output(dialect, msg=rebind_msg)
 
     if not (gpu_enabled or (wave == "0" and ctrl_ts > 0.0 and enabled)):

@@ -940,7 +940,7 @@ def build_verbatim_hunks(
     return {
         "provenance": "disk_verbatim", "coverage": "partial" if partial_reasons else "complete",
         "partial_reasons": partial_reasons, "budget_bytes": budget, "used_bytes": used_bytes,
-        "merged_span_count": len(merged_spans), "blocks": blocks, "items": overflow_items[:8],
+        "blocks": blocks, "items": overflow_items[:8],
         **({"overflow_more": len(overflow_items) - 8} if len(overflow_items) > 8 else {}),
         **({"unrepresented_files": unrepresented_files} if unrepresented_files else {}),
         "missed_task_terms": missed_terms, "uncovered_flagged_count": uncovered_flagged,
@@ -972,7 +972,7 @@ def _build_allowlisted_smoke_cmd(staged_path: Path, smoke_cmd: list[str] | str) 
     if not args:
         return [sys.executable, "-B", str(staged_path)], None
 
-    if Path(args[0]).name.lower() in ALLOWED_PYTHON_BINS or args[0] == sys.executable:
+    if Path(args[0]).name.lower() in ALLOWED_PYTHON_BINS:
         args = args[1:]
         while args and args[0] in {"-B", "-u", "-I"}:
             args = args[1:]

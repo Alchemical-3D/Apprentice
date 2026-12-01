@@ -92,8 +92,8 @@ def check_vram_weight_headroom(sel_meta: dict[str, Any], active_gpu: dict[str, A
     size_b = sel_meta.get("model_size_bytes")
     if not (isinstance(size_b, (int, float)) and size_b > 0 and isinstance(active_gpu, dict)):
         return None
-    vg, vb = active_gpu.get("total_gib"), active_gpu.get("vram_bytes")
-    vram_gib = float(vg) if (isinstance(vg, (int, float)) and vg > 0) else ((float(vb) / (1024.0 ** 3)) if (isinstance(vb, (int, float)) and vb > 0) else 0.0)
+    vg = active_gpu.get("total_gib")
+    vram_gib = float(vg) if (isinstance(vg, (int, float)) and vg > 0) else 0.0
     model_gib = float(size_b) / (1024.0 ** 3)
     return f"Model weights ({model_gib:.1f} GiB) exceed 96% of active GPU VRAM ({vram_gib:.1f} GiB) — partial RAM offload likely; use a smaller quant or lower context." if (vram_gib > 0.0 and model_gib > vram_gib * 0.96) else None
 

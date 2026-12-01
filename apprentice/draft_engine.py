@@ -114,7 +114,7 @@ def _draft_quota_metrics(
         return {
             "native_baseline_tokens": native_base, "wire_bytes": wire_bytes,
             "net_tokens_saved": 0, "weighted_tokens_saved": 0,
-            "net_savings_pct": 0.0 if not draft_ok else None,
+            "net_savings_pct": 0.0,
         }
     prompt_tok = math.ceil(len(prompt.encode("utf-8", errors="ignore")) / 3.4)
     wire_tok = math.ceil(wire_bytes / 3.4) + 40 + prompt_tok
@@ -364,7 +364,7 @@ def execute_bounded_draft(
         "elapsed_s": elapsed_s, "gpu_elapsed_s": gpu_elapsed_s,
         "raw_input_bytes": plan.raw_input_bytes, "prompt_tokens": prompt_tok, "completion_tokens": comp_tok,
         **({"async_job": True} if is_async else {}),
-        "wave": wave, "tier": prof.tier, **quota,
+        **quota,
     }
     record_telemetry_event({
         "tool": "draft", "status": resp["status"], "wave": wave, "tier": prof.tier, "model_id": prof.model_id,

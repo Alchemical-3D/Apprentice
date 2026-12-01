@@ -226,7 +226,7 @@ def build_bundle(
             plugin_dir / "claude_hooks.json.template", repo_posix=repo_posix, py_bin=py_bin, hook_cmd=hook_cmd
         )
     elif kind == "cursor":
-        header = "---\ndescription: Apprentice r1.0 local sidecar gate\nalwaysApply: true\n---\n\n"
+        header = "---\ndescription: Apprentice r1.0.1 local sidecar gate\nalwaysApply: true\n---\n\n"
         files["rules/apprentice.mdc"] = (header + agents_bytes.decode("utf-8")).encode("utf-8")
 
     manifest = {

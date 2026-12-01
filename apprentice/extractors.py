@@ -1,4 +1,4 @@
-"""Wave 0 `0-GPU` deterministic extraction engines for Apprentice r1.0.1 (pure Python 3.10+ stdlib)."""
+"""0-GPU deterministic extraction engines for Apprentice r1.0.1 (pure Python 3.10+ stdlib)."""
 from __future__ import annotations
 
 import ast, json, re
@@ -78,7 +78,7 @@ def _extract_query_terms(task: str, *, exclude_file: str = "") -> list[str]:
     for tok in re.findall(r"[A-Za-z0-9_./:-]{2,}", task):
         clean = tok.strip(".,:;()[]{}\"'`?")
         low = clean.lower()
-        if not clean or len(clean) < 2 or low in _QUERY_STOP or low in excl or (clean.isdigit() and len(clean) < 2):
+        if not clean or len(clean) < 2 or low in _QUERY_STOP or low in excl:
             continue
         if low not in seen:
             seen.add(low)

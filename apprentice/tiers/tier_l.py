@@ -1,4 +1,4 @@
-"""Tier L (Powerhouse >=30B @ >=49K / >=27B dense @ >=65K, <=3 slots) isolated strategy module (Branch B+)."""
+"""Tier L (Powerhouse >=30B @ >=49K / >=27B dense @ >=65K, <=3 slots) isolated strategy module."""
 from __future__ import annotations
 
 from .base import BaseTierStrategy, TierProfileSpec

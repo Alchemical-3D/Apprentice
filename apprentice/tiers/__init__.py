@@ -1,11 +1,9 @@
-"""Runtime-selected Tier Strategy registry (`0-GPU`, `S`, `M`, `L`) — Branch B + 2a."""
+"""Runtime-selected Tier Strategy registry (`0-GPU`, `S`, `M`, `L`)."""
 from __future__ import annotations
 
 from .base import (
     ARCH_C_MANDATORY_RULES,
-    ARCH_C_SYSTEM_BASE,
     REVIEW_1FILE_MANDATORY_RULES,
-    REVIEW_1FILE_SYSTEM_BASE,
     BaseTierStrategy,
     TierProfileSpec,
 )
@@ -40,8 +38,8 @@ def get_tier_profile(tier: str | None) -> TierProfileSpec:
 
 
 __all__ = [
-    "ARCH_C_MANDATORY_RULES", "ARCH_C_SYSTEM_BASE",
-    "REVIEW_1FILE_MANDATORY_RULES", "REVIEW_1FILE_SYSTEM_BASE",
+    "ARCH_C_MANDATORY_RULES",
+    "REVIEW_1FILE_MANDATORY_RULES",
     "BaseTierStrategy", "TierProfileSpec",
     "TIER_PROFILES", "TIER_STRATEGIES", "get_tier_profile", "get_tier_strategy", "normalize_tier",
 ]

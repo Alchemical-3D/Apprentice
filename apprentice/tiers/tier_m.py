@@ -1,4 +1,4 @@
-"""Tier M (Workhorse 12B-26B / >12K ctx, <=2 slots) isolated strategy module (Branch B+)."""
+"""Tier M (Workhorse 12B-26B / >12K ctx, <=2 slots) isolated strategy module."""
 from __future__ import annotations
 
 from .base import BaseTierStrategy, TierProfileSpec

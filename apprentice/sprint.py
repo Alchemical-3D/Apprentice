@@ -351,10 +351,6 @@ class SprintManager:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 atomic_write_json(path, rows)
 
-    def has_priority_waiter(self, priority: int = 0) -> bool:
-        with self._gate_cond:
-            return any(p <= priority for p, _s, _r, _d in self._gate_waiters)
-
     def submit(
         self, kind: str, fn: Callable[[], dict[str, Any]], *, max_slots: int = 2, exclusive: bool = False, gate_timeout_s: float = 300.0,
     ) -> dict[str, Any]:
@@ -644,7 +640,6 @@ def summarize_goal_metrics(
     *,
     since_ts: float | None = None,
     after_ts: float | None = None,
-    until_ts: float | None = None,
     session_id: str | None = None,
     session_ids: set[str] | None = None,
     exclude_session_ids: set[str] | None = None,
@@ -686,8 +681,6 @@ def summarize_goal_metrics(
         if since_ts is not None and (row_ts is None or row_ts < since_ts):
             continue
         if after_ts is not None and (row_ts is None or row_ts <= after_ts):
-            continue
-        if until_ts is not None and (row_ts is None or row_ts > until_ts):
             continue
         if session_id is not None and r.get("session_id") != session_id:
             continue
