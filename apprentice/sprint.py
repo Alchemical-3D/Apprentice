@@ -27,10 +27,6 @@ class SprintJob:
     notified_inline: bool = False
 
 
-def _active_jobs_path() -> Path:
-    return resolve_cache_dir() / "active_jobs.json"
-
-
 def _active_jobs_dir() -> Path:
     return resolve_cache_dir() / "active_jobs"
 
@@ -69,13 +65,11 @@ def read_live_active_jobs(
     session_ids: set[str] | None = None, job_ids: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Read uncollected live sprint jobs across per-session files, pruning dead PIDs & scoping ownership."""
-    aj_dir, legacy = _active_jobs_dir(), _active_jobs_path()
+    aj_dir = _active_jobs_dir()
     files: list[Path] = []
     with contextlib.suppress(OSError):
         if aj_dir.is_dir():
             files.extend(sorted(aj_dir.glob("*.json")))
-    if legacy.is_file():
-        files.append(legacy)
     ts, live = (now if now is not None else time.time()), []
     for fp in files:
         try:
@@ -98,7 +92,7 @@ def read_live_active_jobs(
                 if (job_ids is not None and j.get("job_id") not in job_ids) or (job_ids is None and (not session_ids or sid not in session_ids)):
                     continue
             live.append(j)
-        if file_live == 0 and fp != legacy:
+        if file_live == 0:
             with contextlib.suppress(OSError):
                 fp.unlink()
     return live
@@ -350,21 +344,6 @@ class SprintManager:
             with contextlib.suppress(OSError):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 atomic_write_json(path, rows)
-
-    def submit(
-        self, kind: str, fn: Callable[[], dict[str, Any]], *, max_slots: int = 2, exclusive: bool = False, gate_timeout_s: float = 300.0,
-    ) -> dict[str, Any]:
-        """Compatibility wrapper over submit_gpu_managed() with per-call gpu_slot permit & busy telemetry."""
-        def _guarded() -> dict[str, Any]:
-            with self.gpu_slot(priority=1, is_deep=exclusive, timeout_s=gate_timeout_s, max_slots=max_slots) as (ok, owner):
-                if not ok:
-                    record_telemetry_event({"tool": kind.split("[", 1)[0], "status": "busy", "deep": exclusive})
-                    return {"status": "busy", "error": f"GPU gate busy ({owner})", "retry_hint": "Retry when GPU is idle or collect active jobs."}
-                return fn()
-
-        res = self.submit_gpu_managed(kind, _guarded, max_slots=(1 if exclusive else max_slots))
-        res["exclusive"] = bool(exclusive)
-        return res
 
     def submit_gpu_managed(
         self, kind: str, fn: Callable[[], dict[str, Any]], *, max_slots: int = 1,
@@ -717,9 +696,9 @@ def summarize_goal_metrics(
                 std_lat.append(float(r["elapsed_s"]))
         if isinstance(r.get("gpu_elapsed_s"), (int, float)):
             gpu_s += float(r["gpu_elapsed_s"])
-        r_net = int(r["net_tokens_saved"]) if "net_tokens_saved" in r else max(0, int(r.get("cloud_tokens_saved_est") or 0))
+        r_net = int(r.get("net_tokens_saved") or 0)
         r_wtok = int(r["weighted_tokens_saved"]) if "weighted_tokens_saved" in r else r_net
-        r_nbase = int(r["native_baseline_tokens"]) if "native_baseline_tokens" in r else max(0, int(r.get("cloud_baseline_tokens_est") or 0))
+        r_nbase = int(r.get("native_baseline_tokens") or 0)
         net_tok += r_net
         w_tok += r_wtok
         if r_nbase > 0:

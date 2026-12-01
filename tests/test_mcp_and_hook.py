@@ -218,7 +218,8 @@ class TestMcpAndHook(unittest.TestCase):
                 self.assertIn("[APPRENTICE SECOND-EYES]", r_se["injectSteps"][0]["systemMessage"]["systemMessage"])
 
                 # One-shot [APPRENTICE READY] at Wave 2+
-                aj = Path(os.environ["APPRENTICE_CACHE_DIR"]) / "active_jobs.json"
+                aj = Path(os.environ["APPRENTICE_CACHE_DIR"]) / "active_jobs" / "SES-ready1.json"
+                aj.parent.mkdir(parents=True, exist_ok=True)
                 aj.write_text(json.dumps([{"job_id": "SPR-ready1", "kind": "draft", "status": "done", "pid": os.getpid(), "updated_at": 1028.0, "collected": False}]), encoding="utf-8")
                 r_rdy1 = evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_r1", "initialNumSteps": 12, "transcriptPath": str(tr)}, api_url=srv.api_url, now_override=1029.0)
                 self.assertIn("[APPRENTICE READY]", r_rdy1["injectSteps"][0]["systemMessage"]["systemMessage"])

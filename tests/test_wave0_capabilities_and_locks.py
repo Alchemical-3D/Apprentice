@@ -160,8 +160,8 @@ class TestWave0CapabilitiesAndLocks(unittest.TestCase):
         set_session_control(sid, enabled=True)
         tr.write_text(json.dumps({"step_index": 0, "type": "GENERIC", "content": json.dumps({"session_id": sid, "status": "ok", "enabled": True})}) + "\n", encoding="utf-8")
 
-        # Write a fake done job to active_jobs.json — Wave 0 must NOT emit [APPRENTICE READY]
-        aj = Path(os.environ["APPRENTICE_CACHE_DIR"]) / "active_jobs.json"
+        # Write a fake done job to active_jobs/ — Wave 0 must NOT emit [APPRENTICE READY]
+        aj = Path(os.environ["APPRENTICE_CACHE_DIR"]) / "active_jobs" / f"{sid}.json"
         aj.parent.mkdir(parents=True, exist_ok=True)
         aj.write_text(json.dumps([{"job_id": "SPR-11223344", "kind": "draft", "status": "done", "pid": os.getpid(), "updated_at": 1005.0, "collected": False}]), encoding="utf-8")
 

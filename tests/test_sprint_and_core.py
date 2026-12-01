@@ -23,7 +23,7 @@ from apprentice.grounding import extract_fenced_code, validate_staged_file
 from apprentice.safety import SafetyFirewallError
 from apprentice.sprint import (
     SprintManager,
-    _active_jobs_path,
+    _active_jobs_dir,
     format_conversation_ledger,
     format_ledger_status_line,
     parse_utc_iso,
@@ -174,7 +174,7 @@ class TestSprintAndCore(unittest.TestCase):
         t_bg.join(2.0); t_fg.join(2.0)
         self.assertEqual(order, ["sync", "async"])
 
-        aj = Path(os.environ["APPRENTICE_CACHE_DIR"]) / "active_jobs.json"
+        aj = Path(os.environ["APPRENTICE_CACHE_DIR"]) / "active_jobs" / "SES-testlive.json"
         aj.parent.mkdir(parents=True, exist_ok=True)
         now = 5000.0
         aj.write_text(json.dumps([
@@ -186,10 +186,19 @@ class TestSprintAndCore(unittest.TestCase):
         self.assertEqual([j["job_id"] for j in read_live_active_jobs(now=now)], ["SPR-live"])
 
     def test_slot_gate_duality_batch_busy_and_soft_proc_lock_hardening(self) -> None:
+        def _submit_guarded(m: SprintManager, kind: str, fn: Any, *, max_slots: int = 2, exclusive: bool = False) -> dict[str, Any]:
+            def _body() -> dict[str, Any]:
+                with m.gpu_slot(priority=1, is_deep=exclusive, timeout_s=5.0, max_slots=max_slots) as (ok, owner):
+                    if not ok:
+                        record_telemetry_event({"tool": kind.split("[", 1)[0], "status": "busy", "deep": exclusive})
+                        return {"status": "busy", "error": f"GPU gate busy ({owner})"}
+                    return fn()
+            return m.submit_gpu_managed(kind, _body, max_slots=(1 if exclusive else max_slots))
+
         # 1) Background busy logs error_calls
         m1 = SprintManager()
         with mock.patch.object(m1, "acquire_gpu_batch", return_value=(False, "external_process")):
-            sub = m1.submit("read[4]", lambda: {"status": "ok"})
+            sub = _submit_guarded(m1, "read[4]", lambda: {"status": "ok"})
             col = m1.collect([sub["job_id"]], wait_seconds=5.0)
         self.assertEqual(col["results"][sub["job_id"]]["status"], "busy")
         self.assertEqual(summarize_goal_metrics()["error_calls"], 1)
@@ -197,19 +206,19 @@ class TestSprintAndCore(unittest.TestCase):
         # 2) Barrier(2) concurrency + deep anti-starvation + ref-counted proc lock
         mgr = SprintManager()
         bar = threading.Barrier(2, timeout=2.0)
-        j1 = mgr.submit("draft", lambda: (bar.wait(), {"status": "ok"})[1], max_slots=2, exclusive=False)
-        j2 = mgr.submit("read", lambda: (bar.wait(), {"status": "ok"})[1], max_slots=2, exclusive=False)
+        j1 = _submit_guarded(mgr, "draft", lambda: (bar.wait(), {"status": "ok"})[1], max_slots=2, exclusive=False)
+        j2 = _submit_guarded(mgr, "read", lambda: (bar.wait(), {"status": "ok"})[1], max_slots=2, exclusive=False)
         self.assertEqual(mgr.collect([j1["job_id"], j2["job_id"]], wait_seconds=5.0)["completed_count"], 2)
         self.assertIsNone(mgr._gate_owner)
 
         s1_r, s2_r, rel1, rel2 = threading.Event(), threading.Event(), threading.Event(), threading.Event()
         events: list[str] = []
-        ja = mgr.submit("read", lambda: (events.append("start:std1"), s1_r.set(), rel1.wait(3.0), events.append("end:std1"), {"status": "ok"})[-1], max_slots=2, exclusive=False)
-        jb = mgr.submit("read", lambda: (events.append("start:std2"), s2_r.set(), rel2.wait(3.0), events.append("end:std2"), {"status": "ok"})[-1], max_slots=2, exclusive=False)
+        ja = _submit_guarded(mgr, "read", lambda: (events.append("start:std1"), s1_r.set(), rel1.wait(3.0), events.append("end:std1"), {"status": "ok"})[-1], max_slots=2, exclusive=False)
+        jb = _submit_guarded(mgr, "read", lambda: (events.append("start:std2"), s2_r.set(), rel2.wait(3.0), events.append("end:std2"), {"status": "ok"})[-1], max_slots=2, exclusive=False)
         self.assertTrue(s1_r.wait(2.0) and s2_r.wait(2.0))
-        jd = mgr.submit("review", lambda: (events.append(f"start:deep:slots={mgr.active_slots()}"), time.sleep(0.02), events.append("end:deep"), {"status": "ok"})[-1], max_slots=2, exclusive=True)
+        jd = _submit_guarded(mgr, "review", lambda: (events.append(f"start:deep:slots={mgr.active_slots()}"), time.sleep(0.02), events.append("end:deep"), {"status": "ok"})[-1], max_slots=2, exclusive=True)
         time.sleep(0.04)
-        jc = mgr.submit("read", lambda: (events.append("start:std3"), {"status": "ok"})[-1], max_slots=2, exclusive=False)
+        jc = _submit_guarded(mgr, "read", lambda: (events.append("start:std3"), {"status": "ok"})[-1], max_slots=2, exclusive=False)
         time.sleep(0.04); rel1.set(); time.sleep(0.05); rel2.set()
         self.assertEqual(mgr.collect([ja["job_id"], jb["job_id"], jd["job_id"], jc["job_id"]], wait_seconds=5.0)["completed_count"], 4)
         self.assertGreater(events.index("start:deep:slots=1"), events.index("end:std2"))
@@ -237,9 +246,9 @@ class TestSprintAndCore(unittest.TestCase):
         a2 = parser.parse_args(_normalize_argv(["read", "--mode", "extract", "--task", "q", "--file", "a.py"]))
         self.assertEqual(a2.mode, "extract")
 
-        # 2) Telemetry canonical fields + by_wave + legacy compatibility + partial_calls on needs_review
+        # 2) Telemetry canonical fields + by_wave + partial_calls on needs_review
         sid = "SES-tele0001"
-        record_telemetry_event({"session_id": sid, "tool": "read", "wave": "0", "tier": "0-GPU", "status": "ok", "deep": False, "cloud_tokens_saved_est": 500})
+        record_telemetry_event({"session_id": sid, "tool": "read", "wave": "0", "tier": "0-GPU", "status": "ok", "deep": False, "net_tokens_saved": 500})
         gm_leg = summarize_goal_metrics(session_id=sid)
         self.assertEqual((gm_leg["net_tokens_saved"], gm_leg["native_baseline_tokens"], gm_leg["net_savings_pct"]), (500, 0, None))
         self.assertEqual(gm_leg["by_wave"]["0"], 1)
@@ -272,9 +281,9 @@ class TestSprintAndCore(unittest.TestCase):
         self.assertEqual((errs, list(cache_dir.glob("*.tmp"))), ([], []))
 
         mgr = SprintManager()
-        subs = [mgr.submit(f"read_{i}", lambda idx=i: {"status": "ok", "i": idx}, max_slots=4) for i in range(8)]
+        subs = [mgr.submit_gpu_managed(f"read_{i}", lambda idx=i: {"status": "ok", "i": idx}, max_slots=4) for i in range(8)]
         self.assertEqual(mgr.collect([s["job_id"] for s in subs], wait_seconds=5.0)["completed_count"], 8)
-        self.assertFalse(_active_jobs_path().exists())
+        self.assertEqual(list(_active_jobs_dir().glob("*.json")), [])
 
         profs = [ModelProfile("lmstudio", "http://127.0.0.1:1234/v1", "ONLINE_READY", f"model-{k}b", 16384 * (k + 1), "M", True, 1000.0 + k * 500, 50.0 + k, 2, False, runtime_sig=f"hw=test|slots=2|m={k}") for k in range(4)]
         with ThreadPoolExecutor(max_workers=8) as ex:
@@ -298,7 +307,7 @@ class TestSprintAndCore(unittest.TestCase):
     def test_h5_slim_stage1_sprint_open_slots_unified_submit_and_jobs_cap(self) -> None:
         # RT-01: Zero removed-feature residue on SprintManager
         mgr = SprintManager()
-        for dead in ("_recent_heavy_keys", "_warm_prefixes", "submit_batch", "try_acquire_gpu_slot"):
+        for dead in ("_recent_heavy_keys", "_warm_prefixes", "submit_batch", "try_acquire_gpu_slot", "submit"):
             self.assertFalse(hasattr(mgr, dead), f"Dead attr/method still present: {dead}")
 
         # RT-06/17: open_slots ignores 0.2ms _proc_lock_acquiring window & zeroes on _deep_active
@@ -315,10 +324,10 @@ class TestSprintAndCore(unittest.TestCase):
             mgr._active_slots = 0
             mgr._proc_lock_acquiring = False
 
-        # RT-07/08: Unified submit(exclusive=True) metadata + collected<=64 pruning under 120-job flood
-        sub = mgr.submit("read[test]", lambda: {"status": "ok"}, max_slots=2, exclusive=True)
+        # RT-07/08: submit_gpu_managed() metadata + collected<=64 pruning under 120-job flood
+        sub = mgr.submit_gpu_managed("read[test]", lambda: {"status": "ok"}, max_slots=2)
         self.assertEqual(sub["status"], "submitted")
-        self.assertTrue(sub["exclusive"])
+        self.assertFalse(sub["exclusive"])
         self.assertIn("queue_depth", sub)
         self.assertIn("open_slots", sub)
         mgr.collect([sub["job_id"]], wait_seconds=5.0)

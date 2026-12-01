@@ -217,8 +217,8 @@ class TestWave1Brick1DSurfaceAndLocks(unittest.TestCase):
         on_payload = {"session_id": sid, "status": "ok", "enabled": True, "wave": "1", "contract": {"gpu_calls": True}}
         tr.write_text(json.dumps({"step_index": 0, "type": "GENERIC", "content": json.dumps(on_payload)}) + "\n", encoding="utf-8")
 
-        # Plant a fake finished background job in active_jobs.json
-        aj = Path(os.environ["APPRENTICE_CACHE_DIR"]) / "active_jobs.json"
+        # Plant a fake finished background job in active_jobs/
+        aj = Path(os.environ["APPRENTICE_CACHE_DIR"]) / "active_jobs" / f"{sid}.json"
         aj.parent.mkdir(parents=True, exist_ok=True)
         aj.write_text(json.dumps([{"job_id": "SPR-w1leak01", "kind": "draft", "status": "done", "pid": os.getpid(), "updated_at": 1005.0, "collected": False}]), encoding="utf-8")
 
