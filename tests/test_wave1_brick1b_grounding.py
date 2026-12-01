@@ -137,10 +137,10 @@ class TestWave1Brick1BGrounding(unittest.TestCase):
 
         res_fail = build_verbatim_hunks(
             ver_empty, source_paths=[fp], repo_root=self.root,
-            chunks_failed=1, chunks_skipped=2, all_parsed_json=False,
+            chunks_failed=1, all_parsed_json=False,
         )
         self.assertEqual(res_fail["coverage"], "partial")
-        self.assertEqual(set(res_fail["partial_reasons"]), {"chunks_failed", "chunks_skipped", "unparsed_model_output"})
+        self.assertEqual(set(res_fail["partial_reasons"]), {"chunks_failed", "unparsed_model_output"})
 
     def test_audit_task_term_recall_catches_dotenv_skips_docstrings_and_respects_ranges(self) -> None:
         src_lines = [

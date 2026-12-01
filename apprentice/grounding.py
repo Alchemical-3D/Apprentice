@@ -688,7 +688,7 @@ def build_verbatim_hunks(
     virtual_sources: dict[str, list[str]] | None = None,
     allowed_ranges: dict[str, list[tuple[int, int]]] | None = None,
     diff_blocks: list[dict[str, Any]] | None = None, max_gap: int = 4, max_ratio: float = 0.35,
-    min_budget: int = 1500, max_budget: int = 6500, chunks_failed: int = 0, chunks_skipped: int = 0,
+    min_budget: int = 1500, max_budget: int = 6500, chunks_failed: int = 0,
     all_parsed_json: bool = True, auto_splice_missed: bool = False,
 ) -> dict[str, Any]:
     """Merge verified spans, slice proportional disk-verbatim hunks, and enforce fail-closed coverage."""
@@ -930,7 +930,7 @@ def build_verbatim_hunks(
     )
     partial_reasons = [
         lbl for cond, lbl in (
-            (int(chunks_failed) > 0, "chunks_failed"), (int(chunks_skipped) > 0, "chunks_skipped"),
+            (int(chunks_failed) > 0, "chunks_failed"),
             (not all_parsed_json, "unparsed_model_output"), (uncovered_flagged > 0, "uncovered_flagged_items"),
             (trimmed_any, "budget_trimmed"), (bool(overflow_items), "budget_overflow"),
             (unresolvable_span, "unresolvable_span"), (bool(missed_terms), "missed_task_terms"),

@@ -180,9 +180,11 @@ class TestWave2Brick2CReview(unittest.TestCase):
                  mock.patch("apprentice.core.chat_completion", return_value=fake_s):
                 r_sb = run_review(repo=str(self.repo), files=["buggy.py"], focus="gpu")
                 self.assertEqual((r_sb["status"], r_sb["tier"], len(r_sb["gpu_review"]["findings"])), ("ok", "S", 2))
-                r_se = run_review(repo=str(self.repo), files=["buggy.py"], focus="gpu", _error_only=True)
-                self.assertEqual((r_se["status"], r_se["tier"], len(r_se["gpu_review"]["findings"])), ("ok", "S", 1))
-                self.assertEqual(r_se["gpu_review"]["dropped_severity"], 1)
+            with mock.patch("apprentice.core.discover_backend", return_value=_prof(tier="M", ctx=49152)), \
+                 mock.patch("apprentice.core.chat_completion", return_value=fake_s):
+                r_me = run_review(repo=str(self.repo), files=["buggy.py"], focus="gpu")
+                self.assertEqual((r_me["status"], r_me["tier"], len(r_me["gpu_review"]["findings"])), ("ok", "M", 1))
+                self.assertEqual(r_me["gpu_review"]["dropped_severity"], 1)
 
             # Tier S diff >80 changed lines fails closed with zero-turn-loss inline cpu_checks + 0 GPU calls!
             (self.repo / "buggy.py").write_text("".join(f"def f_{i}(x): return x + {i}\n" for i in range(95)), encoding="utf-8")

@@ -437,7 +437,7 @@ def _assemble_arch_c_response(
         task=task, allowed_ranges=allowed_ranges or None, diff_blocks=diff_blocks or None,
         max_ratio=(0.55 if plan.raw_input_bytes <= 16384 else 0.35),
         min_budget=min(min_b, max_hunk_budget), max_budget=max_hunk_budget,
-        chunks_failed=chunks_failed, chunks_skipped=0, all_parsed_json=all_parsed_json, auto_splice_missed=True,
+        chunks_failed=chunks_failed, all_parsed_json=all_parsed_json, auto_splice_missed=True,
     )
     if len(context_items) > 1 and hunks.get("unrepresented_files") and (task or "").strip():
         missed_set = set(hunks["unrepresented_files"])
@@ -1201,7 +1201,7 @@ def _triage_review_diff_sections(
 def _dispatch_gpu_review_1file(
     *, prof: Any, spec: Any, repo_root: Path, risky_item: tuple[str, Path, list[str], int, set[int], int],
     risky_diff_b: int, ok_diff_b: bool, tier_diff_cap: int, skipped_files: list[dict[str, Any]],
-    cpu_checks: dict[str, Any], alerts: list[str], wave: str, async_job: bool, error_only: bool,
+    cpu_checks: dict[str, Any], alerts: list[str], wave: str, async_job: bool,
     mgr: Any, t0: float, inline_return: Any,
 ) -> dict[str, Any]:
     """Enforce 1-file critic ceilings, plan single-shot diff, and dispatch sync/async 1-file GPU critic."""
@@ -1245,7 +1245,7 @@ def _dispatch_gpu_review_1file(
         "prof": prof, "repo_root": repo_root, "target_path": target_path, "target_rel": target_rel,
         "diff_lines": sec_lines, "diff_bytes": sec_bytes, "changed_lines": chg_lines,
         "cpu_checks": cpu_checks, "alerts": alerts, "wave": wave,
-        "sync_budget_s": SYNC_TURN_BUDGET_S, "error_only": bool(error_only or spec.review_error_only),
+        "sync_budget_s": SYNC_TURN_BUDGET_S, "error_only": bool(spec.review_error_only),
         "chat_fn": chat_completion, "mgr": mgr, "gate_wait_s": gate_wait_s,
         "max_slots": rev_eff_slots, "skipped_files": (skipped_files or None),
     }
@@ -1259,7 +1259,7 @@ def _dispatch_gpu_review_1file(
 def _dispatch_gpu_review_multifile(
     *, prof: Any, spec: Any, repo_root: Path, risky_items: list[tuple[str, Path, list[str], int, set[int], int]],
     risky_diff_b: int, ok_diff_b: bool, tier_diff_cap: int, skipped_files: list[dict[str, Any]],
-    cpu_checks: dict[str, Any], alerts: list[str], wave: str, async_job: bool, error_only: bool,
+    cpu_checks: dict[str, Any], alerts: list[str], wave: str, async_job: bool,
     mgr: Any, t0: float, inline_return: Any,
 ) -> dict[str, Any]:
     """Wave 3A Tier M/L multi-file diff critic: validate per-file single-shot plans & fan out across slots."""
@@ -1290,7 +1290,7 @@ def _dispatch_gpu_review_multifile(
     mf_kw: dict[str, Any] = {
         "prof": prof, "repo_root": repo_root, "risky_items": mf_items, "skipped_files": skipped_files,
         "cpu_checks": cpu_checks, "alerts": alerts, "wave": wave, "eff_slots": eff_slots,
-        "sync_budget_s": SYNC_TURN_BUDGET_S, "error_only": bool(error_only or spec.review_error_only),
+        "sync_budget_s": SYNC_TURN_BUDGET_S, "error_only": bool(spec.review_error_only),
         "chat_fn": chat_completion, "mgr": mgr, "gate_wait_s": gate_wait_s,
     }
     if async_job:
@@ -1303,7 +1303,7 @@ def _dispatch_gpu_review_multifile(
 def run_review(
     *, repo: str, files: list[str] | None = None, include_git_diff: bool = True, focus: str = "",
     deep: bool = False, async_job: bool = False, api_url: str | None = None,
-    _error_only: bool = False, gpu_allowed: bool | None = None,
+    gpu_allowed: bool | None = None,
 ) -> dict[str, Any]:
     """Wave 0 CPU verification + Wave 2/3A hardened 1-file & multi-file diff GPU critic & CPU/GPU async jobs."""
     wave = get_active_wave()
@@ -1384,6 +1384,7 @@ def run_review(
         _emit_wave0_telemetry("review", mode=eff_mode, status=status, elapsed_s=elapsed_s, verified_count=1 if resp["all_passed"] else 0, quota=quota)
         return resp
 
+    # GPU critic is architecturally diff-only; intentionally keep include_git_diff=True to avoid LLM retry turns.
     if explicit_files and len(target_paths) > 1 and not is_wave_enabled("3A", wave=wave):
         cpu_checks = run_builtin_cpu_checks(
             repo_root, target_paths, include_git_diff=True, include_diff_preview=True, scope_diff_to_targets=True,
@@ -1490,13 +1491,13 @@ def run_review(
             prof=prof, spec=spec, repo_root=repo_root, risky_item=risky_items[0],
             risky_diff_b=risky_diff_b, ok_diff_b=ok_diff_b, tier_diff_cap=tier_diff_cap,
             skipped_files=skipped_files, cpu_checks=cpu_checks, alerts=alerts, wave=wave,
-            async_job=async_job, error_only=_error_only, mgr=mgr, t0=t0, inline_return=_inline_return,
+            async_job=async_job, mgr=mgr, t0=t0, inline_return=_inline_return,
         )
     return _dispatch_gpu_review_multifile(
         prof=prof, spec=spec, repo_root=repo_root, risky_items=risky_items,
         risky_diff_b=risky_diff_b, ok_diff_b=ok_diff_b, tier_diff_cap=tier_diff_cap,
         skipped_files=skipped_files, cpu_checks=cpu_checks, alerts=alerts, wave=wave,
-        async_job=async_job, error_only=_error_only, mgr=mgr, t0=t0, inline_return=_inline_return,
+        async_job=async_job, mgr=mgr, t0=t0, inline_return=_inline_return,
     )
 
 
