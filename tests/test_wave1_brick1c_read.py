@@ -14,9 +14,11 @@ import apprentice.core as core
 import apprentice.hook as hook
 import apprentice.mcp_stdio as mcp_stdio
 from apprentice.backends import ModelProfile
-from apprentice.core import ARCH_C_SYSTEM, _build_arch_c_schema, _chunk_required_targets, clear_read_cache, run_read, run_runtime
+from apprentice.core import clear_read_cache, run_read, run_runtime
 from apprentice.grounding import audit_task_term_recall
+from apprentice.read_pipeline import _chunk_required_targets
 from apprentice.sprint import get_sprint_manager, summarize_goal_metrics
+from apprentice.tiers import get_tier_strategy
 
 
 def _make_prof(
@@ -197,16 +199,18 @@ class TestWave1Brick1CRead(unittest.TestCase):
             self.assertIn("[BINARY_FILE]", r_bin["reason"])
 
     def test_d3_closed_loop_prompt_schema_compact_budget_and_recall_fixes(self) -> None:
-        # 1) ARCH_C_SYSTEM enforces all 4 closed-loop rules
-        self.assertIn("Required target", ARCH_C_SYSTEM)
-        self.assertIn("module constants/enums", ARCH_C_SYSTEM)
-        self.assertIn("# [in: ...]", ARCH_C_SYSTEM)
-        self.assertIn("items: []", ARCH_C_SYSTEM)
+        # 1) Tier M Arch-C system prompt enforces all 4 closed-loop rules
+        arch_c_sys = get_tier_strategy("M").build_arch_c_system()
+        self.assertIn("Required target", arch_c_sys)
+        self.assertIn("module constants/enums", arch_c_sys)
+        self.assertIn("# [in: ...]", arch_c_sys)
+        self.assertIn("items: []", arch_c_sys)
 
         # 2) 1-file schema omits `file`; multi-file uses per-chunk enum
-        s1 = _build_arch_c_schema(["engine.py"])["json_schema"]["schema"]["properties"]["items"]["items"]
+        strat_m = get_tier_strategy("M")
+        s1 = strat_m.build_arch_c_schema(["engine.py"])["json_schema"]["schema"]["properties"]["items"]["items"]
         self.assertNotIn("file", s1["properties"])
-        s2 = _build_arch_c_schema(["a.py", "b.py"])["json_schema"]["schema"]["properties"]["items"]["items"]
+        s2 = strat_m.build_arch_c_schema(["a.py", "b.py"])["json_schema"]["schema"]["properties"]["items"]["items"]
         self.assertEqual(s2["properties"]["file"]["enum"], ["a.py", "b.py"])
 
         # 3) _chunk_required_targets filters strictly to explicit terms present in chunk

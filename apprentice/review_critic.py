@@ -23,8 +23,6 @@ REVIEW_CRITIC_MAX_OUTPUT_TOKENS = TIER_PROFILES["M"].review_max_out
 REVIEW_HUNK_PROXIMITY_LINES = 3
 MAX_REVIEW_GPU_FILES = 8
 MAX_SKIPPED_FILES_WIRE = 20
-TIER_S_REVIEW_MAX_CHANGED_LINES = TIER_PROFILES["S"].review_1file_max_lines
-TIER_S_REVIEW_MAX_DIFF_BYTES = TIER_PROFILES["S"].review_1file_max_bytes
 MAX_DIFF_CAPTURE_BYTES = TIER_PROFILES["L"].review_diff_bytes  # 327,680 B (Tier L max pre-triage capture)
 
 
@@ -49,12 +47,6 @@ def check_tier_diff_ceiling(tier: str, diff_bytes: int) -> tuple[bool, int]:
     """Enforce exact post-discovery tier diff byte cap (S: 64KB, M: 160KB, L: 320KB)."""
     cap = get_tier_profile(tier).review_diff_bytes or TIER_PROFILES["M"].review_diff_bytes
     return (int(diff_bytes) <= cap), cap
-
-
-def build_review_1file_schema(*, error_only: bool = False, include_summary: bool = True, tier: str | None = None) -> dict[str, Any]:
-    """Delegate strict 1-file diff critic JSON schema to active TierStrategy."""
-    strat = get_tier_strategy(tier or ("S" if include_summary else "M"))
-    return strat.build_review_1file_schema(error_only=error_only, include_summary=include_summary)
 
 
 def filter_hunk_proximity(

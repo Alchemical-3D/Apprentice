@@ -17,13 +17,9 @@ import apprentice.capabilities as capabilities
 from apprentice.backends import TIER_SEED_DEFAULTS, ModelProfile
 from apprentice.core import clear_read_cache, run_read, run_runtime
 from apprentice.planner import _TIER_REVIEW_BUDGETS
-from apprentice.review_critic import (
-    MAX_DIFF_CAPTURE_BYTES,
-    TIER_S_REVIEW_MAX_CHANGED_LINES,
-    TIER_S_REVIEW_MAX_DIFF_BYTES,
-    build_review_1file_schema,
-)
+from apprentice.review_critic import MAX_DIFF_CAPTURE_BYTES
 from apprentice.sprint import SprintManager
+from apprentice.tiers import get_tier_strategy
 
 
 def _prof(*, tier: str = "M", ctx: int = 49152, slots: int = 2) -> ModelProfile:
@@ -58,8 +54,8 @@ class TestWave2Brick2EProfilesAndHardening(unittest.TestCase):
             self.assertEqual(TIER_SEED_DEFAULTS[t]["max_slots"], spec.max_slots)
             self.assertEqual(TIER_SEED_DEFAULTS[t]["allow_deep"], spec.allow_deep)
             self.assertEqual(_TIER_REVIEW_BUDGETS[t][2], spec.review_diff_bytes)
-        self.assertEqual(TIER_S_REVIEW_MAX_CHANGED_LINES, capabilities.TIER_PROFILES["S"].review_1file_max_lines)
-        self.assertEqual(TIER_S_REVIEW_MAX_DIFF_BYTES, capabilities.TIER_PROFILES["S"].review_1file_max_bytes)
+        self.assertEqual(capabilities.get_tier_profile("S").review_1file_max_lines, 80)
+        self.assertEqual(capabilities.get_tier_profile("S").review_1file_max_bytes, 8192)
         self.assertEqual(MAX_DIFF_CAPTURE_BYTES, capabilities.TIER_PROFILES["L"].review_diff_bytes)
 
         # 2) Shared base prompt + tier deltas compose cleanly; D-2b has no rigid <=90 chars quote cap
@@ -71,8 +67,8 @@ class TestWave2Brick2EProfilesAndHardening(unittest.TestCase):
         self.assertIn("terse and non-overlapping", sys_s)
 
         # 3) D-1 grammar schema supports optional error-only mode without post-hoc waste
-        s_all = build_review_1file_schema(error_only=False)
-        s_err = build_review_1file_schema(error_only=True)
+        s_all = get_tier_strategy("S").build_review_1file_schema(error_only=False)
+        s_err = get_tier_strategy("S").build_review_1file_schema(error_only=True)
         self.assertEqual(s_all["json_schema"]["schema"]["properties"]["items"]["items"]["properties"]["severity"]["enum"], ["warn", "error"])
         self.assertEqual(s_err["json_schema"]["schema"]["properties"]["items"]["items"]["properties"]["severity"]["enum"], ["error"])
 

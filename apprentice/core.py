@@ -9,19 +9,15 @@ from pathlib import Path
 from typing import Any
 
 from .backends import calibrate_profile, chat_completion, discover_backend, record_profile_timeout, run_lifecycle_action, tier_effective_slots, validate_lifecycle_request
-from .capabilities import CAPABILITY_MATRIX, MIN_READ_FLOOR_BYTES, TIER_PROFILES, active_runtime_actions, build_arch_c_system, build_inline_contract, check_allowed, get_active_wave, get_tier_profile, get_tier_strategy, is_wave_enabled
+from .capabilities import CAPABILITY_MATRIX, MIN_READ_FLOOR_BYTES, TIER_PROFILES, active_runtime_actions, build_inline_contract, check_allowed, get_active_wave, get_tier_profile, get_tier_strategy, is_wave_enabled
 from .draft_engine import execute_bounded_draft, prepare_draft_request, validate_draft_inputs
 from .extractors import AST_OUTLINE_SUFFIXES, LOG_EXTENSIONS, MAX_FILE_READ_BYTES, _MARKER_QUERY_RE, _rel_label, build_code_outline, extract_from_file, scan_markers, sieve_log_text, slice_files
 from .grounding import _extract_recall_terms, build_verbatim_hunks, compute_quota_metrics, parse_structured_response, redact_secrets, verify_grounded_items
 from .planner import _git_porcelain_lines, build_execution_plan, capture_git_diff, compute_effective_chunk_cap, discover_changed_files, format_diff_with_real_lines
 from .read_pipeline import (
     _build_chunk_target_hint,
-    _chunk_required_targets,
-    _has_untargeted_subtask,
     _is_stray_unit_prose_query,
     _micro_prefilter_and_repack,
-    _prefilter_chunks_for_targets,
-    _repack_kept_chunks,
     build_bounded_outline_anchors,
 )
 from .review_critic import MAX_DIFF_CAPTURE_BYTES, MAX_REVIEW_GPU_FILES, REVIEW_CRITIC_MAX_OUTPUT_TOKENS, _ground_diff_removed_fallbacks, _pack_skipped_files, build_verbatim_diff_blocks, check_tier_diff_ceiling, run_gpu_1file_critic, run_gpu_multifile_critic
@@ -32,7 +28,6 @@ from .validators import classify_diff_risk, classify_path_diff_skip, compact_cpu
 SYNC_TURN_BUDGET_S = env_float("APPRENTICE_SYNC_BUDGET_S", 90.0, minimum=15.0)
 ASYNC_JOB_BUDGET_S = env_float("APPRENTICE_ASYNC_BUDGET_S", 180.0, minimum=30.0)
 ARCH_C_MAX_OUTPUT_TOKENS = TIER_PROFILES["M"].arch_c_max_out
-ARCH_C_SYSTEM = build_arch_c_system("M")
 
 _READ_MODE_TO_CAP: dict[str, str] = {
     "outline": "read.outline", "extract": "read.extract", "sieve": "read.sieve", "slice": "read.slice",
@@ -262,12 +257,6 @@ def _resolve_auto_route(
     if not (task or "").strip():
         return "outline", "in:empty_task"
     return "answer", "in:arch_c_gpu"
-
-
-def _build_arch_c_schema(files_in_chunk: list[str], *, include_summary: bool = True, max_items: int = 8, tier: str | None = None) -> dict[str, Any]:
-    """Delegate strict Arch-C JSON schema to active TierStrategy (preserves legacy keyword overrides)."""
-    strat = get_tier_strategy(tier or ("S" if include_summary else "M"))
-    return strat.build_arch_c_schema(files_in_chunk, include_summary=include_summary, max_items=max_items)
 
 
 def _exec_arch_c_chunk_batch(
@@ -559,11 +548,7 @@ def _run_arch_c_chunks(
     diff_lines_all: list[str] | None = None, emit_telemetry: bool = True, max_hunk_budget: int = 4800,
 ) -> dict[str, Any]:
     """Execute planned Arch-C chunks (per-chunk GPU slot; 2-slot parallel on Wave 3A M/L), verify grounding & build hunks."""
-    if pre_chunks is not None:
-        active_chunks = list(pre_chunks)
-    else:
-        exclude_names = [s.split("#", 1)[0] for ch in plan.chunks for s in ch.slices] + [p.name for p, _ in context_items]
-        active_chunks, chunks_prefiltered = _prefilter_chunks_for_targets(list(plan.chunks), task, exclude_names)
+    active_chunks = list(pre_chunks) if pre_chunks is not None else list(plan.chunks)
 
     strat = get_tier_strategy(prof.tier)
     use_parallel = is_wave_enabled("3A", wave=wave) and eff_slots >= 2 and len(active_chunks) >= 2

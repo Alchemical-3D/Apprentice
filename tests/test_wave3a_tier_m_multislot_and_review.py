@@ -894,7 +894,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
     def test_decision4_pr06_git_diff_pin_truncation_and_scheduler_fixes(self) -> None:
         """Decision 4 (PR-06 Option A + PR-06a/b + SCH-01/02): diff chunk pinned on large files, fail-closed >160KB diff, 1-file review Slot-2 concurrency, & req_workers."""
         import time as _time
-        from apprentice.core import _prefilter_chunks_for_targets
+        from apprentice.read_pipeline import _prefilter_chunks_for_targets
         from apprentice.planner import ContextChunk
 
         # 1) PR-06a: _prefilter_chunks_for_targets prunes untouched middle chunks AND ALWAYS pins (git diff) chunk even when `def` is in Chunk 0!
@@ -1583,7 +1583,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
             self.assertIn("draft.validation.smoke", rules_j)
 
         # 3) Compound symbol + substantial conceptual/broad-scope clause skips micro-prefilter drop while keeping short back-refs targeted
-        from apprentice.core import _has_untargeted_subtask
+        from apprentice.read_pipeline import _has_untargeted_subtask
         from apprentice.extractors import extract_from_file, slice_files
         self.assertTrue(_has_untargeted_subtask(
             "inspect calibrate_profile and get_effective_slots in backends.py and explain with exact line numbers how concurrent timeout slot-stepdown works and how slots recover",

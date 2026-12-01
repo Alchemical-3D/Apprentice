@@ -278,7 +278,7 @@ class TestWave1Brick1DSurfaceAndLocks(unittest.TestCase):
 
     def test_ll16_chunk_prefilter_and_empty_chunk_summary_isolation(self) -> None:
         from types import SimpleNamespace
-        from apprentice.core import _prefilter_chunks_for_targets
+        from apprentice.read_pipeline import _prefilter_chunks_for_targets
 
         ch1 = SimpleNamespace(text="=== FILE: big.py#L1-L50 ===\n1: # Nav map: def enforce_seal (#L120)\n2: # Note: ensure_fresh (#L220)", slices=["big.py#L1-L50"])
         ch2 = SimpleNamespace(text="=== FILE: big.py#L100-L150 ===\n120: def enforce_seal(x):\n121:     return x", slices=["big.py#L100-L150"])

@@ -20,9 +20,10 @@ from pathlib import Path
 from unittest import mock
 
 from apprentice.backends import ModelProfile
-from apprentice.core import _repack_kept_chunks, clear_read_cache, run_read, run_review
+from apprentice.core import clear_read_cache, run_read, run_review
 from apprentice.grounding import build_verbatim_hunks, parse_structured_response, verify_grounded_items
 from apprentice.planner import ContextChunk
+from apprentice.read_pipeline import _repack_kept_chunks
 from apprentice.review_critic import filter_hunk_proximity
 from apprentice.sprint import SprintManager
 
@@ -198,7 +199,7 @@ class TestWave2Sprint2Hardening(unittest.TestCase):
         self.assertEqual(repacked[1].slices, ["m.py#L2831-L2963"])
 
     def test_t4_prose_keyword_bag_suppresses_narrow_stray_unit_hint(self) -> None:
-        from apprentice.core import _build_chunk_target_hint, _prefilter_chunks_for_targets
+        from apprentice.read_pipeline import _build_chunk_target_hint, _prefilter_chunks_for_targets
 
         prose_task = (
             "torque Nm overtighten printed parts threadlocker plastic 3mm ID aluminum tube "
@@ -231,8 +232,7 @@ class TestWave2Sprint2Hardening(unittest.TestCase):
 
     def test_phase1b_asymmetric_summary_schema_maxitems_fair_hunks_and_trailing_comma(self) -> None:
         from apprentice.capabilities import TIER_PROFILES, build_arch_c_system, build_review_1file_system
-        from apprentice.core import _build_arch_c_schema
-        from apprentice.review_critic import build_review_1file_schema
+        from apprentice.tiers import get_tier_strategy
 
         # 1) Asymmetric Win #1: Tier S keeps CoT summary scratchpad; Tier M & L omit dead summary!
         self.assertTrue(TIER_PROFILES["S"].schema_include_summary)
@@ -243,13 +243,13 @@ class TestWave2Sprint2Hardening(unittest.TestCase):
         self.assertIn("no summary", build_review_1file_system("M"))
         self.assertNotIn("no summary", build_review_1file_system("S"))
 
-        sc_s = _build_arch_c_schema(["a.py"], include_summary=True)["json_schema"]["schema"]
-        sc_m = _build_arch_c_schema(["a.py"], include_summary=False)["json_schema"]["schema"]
+        sc_s = get_tier_strategy("S").build_arch_c_schema(["a.py"])["json_schema"]["schema"]
+        sc_m = get_tier_strategy("M").build_arch_c_schema(["a.py"])["json_schema"]["schema"]
         self.assertEqual(sc_s["required"], ["summary", "items"])
         self.assertEqual(sc_m["required"], ["items"])
         self.assertEqual(sc_m["properties"]["items"]["maxItems"], 8)
-        rv_s = build_review_1file_schema(include_summary=True)["json_schema"]["schema"]
-        rv_m = build_review_1file_schema(include_summary=False)["json_schema"]["schema"]
+        rv_s = get_tier_strategy("S").build_review_1file_schema()["json_schema"]["schema"]
+        rv_m = get_tier_strategy("M").build_review_1file_schema()["json_schema"]["schema"]
         self.assertEqual(rv_s["required"], ["summary", "items"])
         self.assertEqual(rv_m["required"], ["items"])
 
