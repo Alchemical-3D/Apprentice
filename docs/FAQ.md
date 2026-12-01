@@ -51,7 +51,7 @@ Because it rides alongside your existing AI editor without taking over the handl
 If you're working on a laptop with a local GPU or unified memory, you can stay in **`0-GPU` Mode while on battery power**, then switch local GPU offloading back on whenever you plug into wall power.
 
 ### Q2.2: What does adding a local GPU unlock?
-Opening **LM Studio**, **Ollama**, or **llama.cpp** on a desktop workstation (or a plugged-in laptop) lets Apprentice handle tasks plain keyword search cannot do:
+Running **`llama.cpp`** (`llama-server`), **LM Studio**, or **Ollama** on a desktop workstation (or a plugged-in laptop) lets Apprentice handle tasks plain keyword search cannot do:
 - **Fuzzy / Meaning-Based Reads**: Finds answers across `70,022 B`–`157,753 B` codebases even when your prompt uses different words (**`100.0%`** recall vs. `50.0%`–`66.7%` on CPU).
 - **Second-Opinion Bug Reviews**: Reviews real git diffs locally (**`100.0%`** bug recall, **`0.0%`** false alarms) while returning only `1,207 B`–`2,224 B` to the cloud.
 - **Routine Local Drafting**: Writes, syntax-checks, and smoke-tests brand-new `30`–`80` line unit tests and utilities locally (**`9/9`** first-pass), saving `2,194`–`2,621` weighted cloud tokens per file.
@@ -66,7 +66,7 @@ Apprentice auto-detects your hardware across four clean tiers with zero manual l
 | **Workhorse GPU (`12`–`24 GB`)** | **`Tier M`** | `12B`–`26B` (`2` slots) | Multi-file GPU reads, parallel 2-slot tasks, full PR bug reviews & `30`–`80` line local drafting. |
 | **Powerhouse GPU (`24`–`32+ GB`)** | **`Tier L`** | `30B+` (up to `3` slots) | Higher parallel throughput today; planned Wave-4 deep features on roadmap. |
 
-### Q2.4: What happens if I close LM Studio / Ollama to play a game, or run low on VRAM?
+### Q2.4: What happens if I close my local server (`llama.cpp` / LM Studio / Ollama) to play a game, or run low on VRAM?
 **Nothing breaks.** Apprentice immediately notices if your local server stops—or if a loaded model spills out of VRAM onto slower system RAM (`degraded_offload`)—and drops cleanly back to instant **`0-GPU` Mode** without crashing your chat or wasting a turn. Load your model again later and Apprentice picks right back up automatically.
 
 ---
@@ -107,7 +107,7 @@ Under API billing, every developer pays directly per input and output token—an
 You can also tell your assistant mid-chat to pause GPU (`0gpu`)—for example when unplugging a laptop—re-enable it (`on`) when plugged back into wall power, or disable hooks and GPU (`off`) for that session.
 
 ### Q4.2: Which local LLM servers and GPU vendors work?
-Apprentice auto-discovers **LM Studio** (`127.0.0.1:1234`), **Ollama** (`127.0.0.1:11434`), **llama.cpp** (`127.0.0.1:8080`), or any local OpenAI-compatible loopback URL via `APPRENTICE_API_URL` (such as vLLM or MLX-LM), across **NVIDIA (CUDA)**, **Apple Silicon (Metal)**, **AMD (Vulkan/ROCm)**, **Intel Arc**, and pure-CPU **`0-GPU`** machines.
+Apprentice auto-discovers **`llama.cpp`** (`127.0.0.1:8080`, recommended pinned default), **`llama-swap`** (`127.0.0.1:8080`), **LM Studio** (`127.0.0.1:1234`), **Ollama** (`127.0.0.1:11434`), or any local OpenAI-compatible loopback URL via `APPRENTICE_API_URL` (such as vLLM or MLX-LM), across **NVIDIA (CUDA)**, **Apple Silicon (Metal)**, **AMD (Vulkan/ROCm)**, **Intel Arc**, and pure-CPU **`0-GPU`** machines.
 
 ### Q4.3: Can I plug in my own custom project linters or checks?
 **Yes—safely.** Register custom check commands inside your personal `~/.config/apprentice/validators.json` (locked to owner-only chmod permission `0600`). Apprentice intentionally ignores validator commands inside repository folders so cloning a stranger's repo can never trick your AI into running untrusted shell code. See **[🧩 Modularity Guide](Modularity_and_Customization_Guide.md)**.

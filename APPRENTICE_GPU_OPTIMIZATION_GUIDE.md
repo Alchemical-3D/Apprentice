@@ -2,6 +2,7 @@
 
 > [!IMPORTANT]
 > **Purpose-Driven Tuning Companion to [`APPRENTICE_START_HERE.md`](APPRENTICE_START_HERE.md)**
+>
 > Load this guide whenever a user opts **above `0-GPU` Mode** (`Tier S`, `Tier M`, or `Tier L`).
 > - **This guide covers GPU & model optimization only** — VRAM/RAM budgeting, flag hardening, multi-GPU pinning, `Quick` vs. `Deep` tuning loops, and diagnostics.
 > - **Need binary installation, `wait_ready.py`, or `systemd`/`launchd`/Windows service templates?** Follow [`docs/Quick_Start_and_Setup_Guide.md`](docs/Quick_Start_and_Setup_Guide.md#3-path-b--add-a-local-gpu-workstations--plugged-in-laptops) first, then return here to optimize the running server.
@@ -90,6 +91,7 @@ python3 -B -m apprentice status
 python3 -B -m apprentice calibrate
 ```
 **Quick-Optimization Pass Criteria**:
+
 - `state == "ONLINE_READY"` and `backend == "llamacpp"`
 - `vram_regime == "full_vram"` and `vram_warning == null`
 - `runtime_sig` contains both `hw=<hash>` and `eng=<build-tag>`
@@ -108,6 +110,7 @@ Run this **only when the user asks for deeper tuning** (or wants to diagnose/max
 
 > [!WARNING]
 > **The "Single-Prompt Benchmark Trap" (Never Promote `--flash-attn off` From `llama-bench` Alone)**
+>
 > On heterogeneous-head-dim models (such as Gemma 4), `--flash-attn off` can appear `+25%` to `+57%` faster in single-slot `llama-bench` probes while silently padding the V-cache (`+2+ GiB` idle VRAM). Under sustained `--parallel >= 2` mixed-shape multi-slot workloads, non-FA Vulkan compute BOs can creep by `+4+ GiB` to `99.8%` VRAM — causing TTM PCIe swap stalls (`10–17 s` freezes per slot switch) or `vk::Queue::submit: ErrorDeviceLost`. **Keep `--flash-attn on` as the default** unless a candidate passes a full multi-slot mixed-shape VRAM stability check with flat VRAM (`< 0.5 GiB` growth) and `>= 3.5 GiB` free headroom.
 
 ### Deep Stage 1 — Micro-Batch Sweep (`-ub 512` vs. `1024` at `-b 2048`)

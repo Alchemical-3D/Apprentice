@@ -15,7 +15,7 @@ Apprentice enforces a clean split between offline deterministic verification and
 
 | Suite | Directory | Requires Live GPU? | Purpose & Policy |
 | --- | --- | --- | --- |
-| **Offline Unit, Security & Rollback Tests** | `tests/` | No (`0` GPU) | Runs `python3 -B -m unittest discover -s tests` (`224` tests). Verifies safety firewalls, cross-hardware/OS/backend portability, AST stdlib purity, `AGENTS.md`/`SKILL.md` byte caps, Wave `0`/`1`/`2` rollback locks, cache isolation, and deterministic extractors. Updated alongside production code changes. |
+| **Offline Unit, Security & Rollback Tests** | `tests/` | No (`0` GPU) | Runs `python3 -B -m unittest discover -s tests` (`232` tests). Verifies safety firewalls, cross-hardware/OS/backend portability, AST stdlib purity, `AGENTS.md`/`SKILL.md` byte caps, Wave `0`/`1`/`2` rollback locks, cache isolation, and deterministic extractors. Updated alongside production code changes. |
 | **Immutable Baseline Benchmark** | `benchmarks/` | Optional (any loopback backend, or `--tier 0-GPU`) | Runs up to `26` end-to-end vectors (`N=3` cold-cache trials on Tier M/L `2`-slot rigs; auto-adapts on `Tier S`, `1`-slot backends, `--quick`, or `--tier 0-GPU`) against **frozen, zero-drift fixtures** across NVIDIA, Apple Silicon, AMD, Intel, and CPU-only hosts. **Sealed & immutable.** |
 
 ---
@@ -54,7 +54,7 @@ Why `benchmarks/fixtures/` is frozen:
 1. **Python**: Python `3.10+` standard library only (zero pip dependencies; works across Linux, macOS, and Windows with LF-normalized SHA-256 seal checks).
 2. **Optional Chart PNG Rasterizer**: `rsvg-convert` (`apt install librsvg2-bin` on Debian/Ubuntu, `brew install librsvg` on macOS) for 2400 px PNG output when `--charts` is passed. If absent, SVG charts are still written cleanly on every OS.
 3. **Local LLM Server (Optional — Any Vendor & Backend)**:
-   - Works with **LM Studio** (`http://127.0.0.1:1234/v1`), **Ollama** (`http://127.0.0.1:11434/v1`), **llama.cpp** (`http://127.0.0.1:8080/v1`), or any OpenAI-compatible loopback server (`APPRENTICE_API_URL`, e.g., vLLM or MLX-LM) on **NVIDIA (CUDA), Apple Silicon (Metal/MLX), AMD (Vulkan/ROCm), or Intel Arc**—or run pure CPU via `--tier 0-GPU`.
+   - Works with **`llama.cpp`** (`http://127.0.0.1:8080/v1`, recommended pinned default), **LM Studio** (`http://127.0.0.1:1234/v1`), **Ollama** (`http://127.0.0.1:11434/v1`), or any OpenAI-compatible loopback server (`APPRENTICE_API_URL`, e.g., `llama-swap`, vLLM, or MLX-LM) on **NVIDIA (CUDA), Apple Silicon (Metal/MLX), AMD (Vulkan/ROCm), or Intel Arc**—or run pure CPU via `--tier 0-GPU`.
    - For the full official `26`-vector **Tier M Reference Setup**, load a Tier-M model with:
      - **Context length**: `49,152` tokens
      - **Parallel slots**: `2` (`--parallel 2`)

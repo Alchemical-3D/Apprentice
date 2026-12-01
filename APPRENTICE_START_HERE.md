@@ -2,6 +2,7 @@
 
 > [!IMPORTANT]
 > **AI Agent Bootstrap & Safety Directive (Default Preferred Install Method)**
+>
 > When a user points you to `APPRENTICE_START_HERE.md`, act as their **interactive safety mediator and hardware-tuning guide** across the 6 phases below.
 > - **Inspect first, mutate second**: Complete Phase 1 (read-only) and Phase 2 (explicit user confirmation) before writing any files.
 > - **Always preview with `--dry-run`**: Never run raw `rm -rf`, `Remove-Item -Recurse`, or overwrite a non-empty foreign directory—always deploy through `scripts/install.py` (or `install.sh` / `install.ps1`), which enforces target-path firewalls, BOM-free UTF-8 JSON, safe path quoting, and manifest-tracked cleanup.
@@ -43,6 +44,7 @@ Map the user's detected CPU and GPU/VRAM directly onto the options below (call o
 ### Slice B — Local GPU Backend Selection *(Only If Opting Above `0-GPU`)*
 > [!TIP]
 > **Two-Speed GPU Tuning Above `0-GPU` ([`APPRENTICE_GPU_OPTIMIZATION_GUIDE.md`](APPRENTICE_GPU_OPTIMIZATION_GUIDE.md))**:
+>
 > - **Default (`Quick Optimization`, `~1–2 min`)**: As soon as the user selects `Tier S`, `Tier M`, or `Tier L`, use [`docs/Quick_Start_and_Setup_Guide.md`](docs/Quick_Start_and_Setup_Guide.md#3-path-b--add-a-local-gpu-workstations--plugged-in-laptops) for binary/service installation, then follow **Track 1 (Quick Optimization)** in [`APPRENTICE_GPU_OPTIMIZATION_GUIDE.md`](APPRENTICE_GPU_OPTIMIZATION_GUIDE.md) to set hardware-matched safe flags (`--kv-unified`, host-RAM-tiered `--cache-ram`, `--flash-attn on`, multi-GPU pinning) and close the loop with one `~6 s` calibration.
 > - **Opt-In Later (`Deep Optimization`, `~5–15 min`)**: Explicitly let the user know they can ask anytime after setup to run **Track 2 (Deep Optimization)** in [`APPRENTICE_GPU_OPTIMIZATION_GUIDE.md`](APPRENTICE_GPU_OPTIMIZATION_GUIDE.md) (`llama-bench` `-ub` / KV sweeps + multi-slot VRAM verification) for maximum efficiency.
 

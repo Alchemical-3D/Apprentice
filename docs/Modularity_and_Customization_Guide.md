@@ -77,6 +77,7 @@ Plug in your own linters, link checkers, or project checks so Apprentice runs th
 
 > [!IMPORTANT]
 > **Security First: User-Owned Config Only (chmod permission `0600`)**
+>
 > Custom validators load **strictly** from your personal `~/.config/apprentice/validators.json` (owner-only chmod permission (`0600`))—**never** from a repository's `.apprentice.json`—so cloning an untrusted GitHub repo can never inject arbitrary shell commands.
 
 ```json

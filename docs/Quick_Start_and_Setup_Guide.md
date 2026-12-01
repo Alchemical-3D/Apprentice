@@ -32,6 +32,7 @@ cd Apprentice
 ### Step 2: Deploy Apprentice (Choose AI-Guided or Direct Terminal)
 
 **Method 1 — AI-Guided Setup *(Recommended & Default)*:**
+
 Open your AI editor inside the cloned `Apprentice` folder and say:
 ```text
 Read APPRENTICE_START_HERE.md and set up Apprentice for my machine.
@@ -93,6 +94,7 @@ Open a fresh chat in your editor and work normally—`0-GPU` tools (`extract`, `
 
 > [!TIP]
 > **Looking to Optimize Your GPU & Model Settings?**
+>
 > This section covers **top-level installation, persistent background services, and upgrades** only. Once your local server is installed and running, use **[`APPRENTICE_GPU_OPTIMIZATION_GUIDE.md`](../APPRENTICE_GPU_OPTIMIZATION_GUIDE.md)** for **Quick Optimization (`~1–2 min` safe hardware tuning)** or **Deep Optimization (`~5–15 min` opt-in efficiency sweeps)**.
 
 Whenever you want fuzzy conceptual reads, second-opinion PR bug reviews, and local `30`–`80` line file drafting, turn on a local server on your desktop workstation (or on a laptop plugged into wall power—you can switch back to `0-GPU` anytime when running on battery). Apprentice auto-detects GPUs across **NVIDIA**, **Apple Silicon (Metal)**, **AMD**, and **Intel** and auto-discovers standard loopback ports with zero config editing:
