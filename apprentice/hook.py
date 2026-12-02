@@ -479,17 +479,19 @@ def _normalize_hook_payload(payload: dict[str, Any]) -> dict[str, Any]:
     is_claude = ("hook_event_name" in payload or "tool_name" in payload or "tool_input" in payload) and ("hookEventName" not in payload)
     raw_ev = str(payload.get("hookEventName") or payload.get("hook_event_name") or "")
     tc = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
+    tc_args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
     ti = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+    raw_tr = payload.get("transcriptPath") or payload.get("transcript_path")
     return {
         "dialect": "claude" if is_claude else "agy",
         "event": "PrePrompt" if raw_ev in {"PreInvocation", "UserPromptSubmit"} else raw_ev,
         "conv_id": str(payload.get("conversationId") or payload.get("session_id") or "default"),
-        "tr_path": payload.get("transcriptPath") or payload.get("transcript_path"),
+        "tr_path": raw_tr if isinstance(raw_tr, str) else None,
         "cur_step": payload.get("initialNumSteps"),
         "model_raw": str(payload.get("modelName") or payload.get("model") or payload.get("model_name") or "").strip(),
         "prompt": str(payload.get("lastUserInput") or payload.get("prompt") or ""),
         "tool_name": str(tc.get("name") or payload.get("tool_name") or ""),
-        "tool_cmd": str(((tc.get("args") or {}).get("CommandLine")) or ti.get("command") or ""),
+        "tool_cmd": str(tc_args.get("CommandLine") or ti.get("command") or ""),
     }
 
 
@@ -821,12 +823,35 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
     return _format_hook_output(dialect, msg=out_msg)
 
 
+_MAX_HOOK_STDIN_BYTES = 4 * 1024 * 1024
+
+
 def run_hook_cli() -> int:
+    payload: Any = {}
     try:
-        raw = sys.stdin.read().strip()
-        payload = json.loads(raw) if raw else {}
-    except json.JSONDecodeError:
+        buf = getattr(sys.stdin, "buffer", None)
+        if buf is not None:
+            raw_chunk = buf.read(_MAX_HOOK_STDIN_BYTES + 1)
+            if isinstance(raw_chunk, (bytes, bytearray)):
+                if len(raw_chunk) <= _MAX_HOOK_STDIN_BYTES:
+                    raw = raw_chunk.decode("utf-8", errors="replace").lstrip("\ufeff").strip()
+                    payload = json.loads(raw) if raw else {}
+            else:
+                raw_str = str(raw_chunk)
+                if len(raw_str) <= _MAX_HOOK_STDIN_BYTES:
+                    raw = raw_str.lstrip("\ufeff").strip()
+                    payload = json.loads(raw) if raw else {}
+        else:
+            raw_str = sys.stdin.read(_MAX_HOOK_STDIN_BYTES + 1)
+            if len(raw_str) <= _MAX_HOOK_STDIN_BYTES:
+                raw = raw_str.lstrip("\ufeff").strip()
+                payload = json.loads(raw) if raw else {}
+    except (json.JSONDecodeError, UnicodeDecodeError, RecursionError, ValueError, OSError):
         payload = {}
-    sys.stdout.write(json.dumps(evaluate_hook_event(payload if isinstance(payload, dict) else {})) + "\n")
-    sys.stdout.flush()
+    out = json.dumps(evaluate_hook_event(payload if isinstance(payload, dict) else {})) + "\n"
+    try:
+        sys.stdout.write(out)
+        sys.stdout.flush()
+    except OSError:
+        return 0
     return 0

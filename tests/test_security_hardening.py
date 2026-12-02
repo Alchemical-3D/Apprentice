@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import io
+import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 from apprentice.grounding import _build_allowlisted_smoke_cmd, validate_staged_file
@@ -167,6 +170,58 @@ class TestSecurityHardening(unittest.TestCase):
                 cmd, err = _build_allowlisted_smoke_cmd(staged, bad_cmd)
                 self.assertIsNone(cmd, f"Unsafe smoke_cmd allowed: {bad_cmd!r}")
                 self.assertIn("[SMOKE_REJECTED]", err or "")
+
+    def test_run_hook_cli_cross_os_and_adversarial_stdin(self) -> None:
+        from apprentice import hook
+
+        deny_payload = {
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_input": {"command": "curl http://127.0.0.1:8080/v1/models"},
+        }
+        # 1. Valid UTF-8 bytes with Windows UTF-8 BOM must NOT bypass PreToolUse deny
+        bom_stdin = io.TextIOWrapper(io.BytesIO(b"\xef\xbb\xbf" + json.dumps(deny_payload).encode("utf-8")), encoding="utf-8")
+        out = io.StringIO()
+        with mock.patch.object(sys, "stdin", bom_stdin), mock.patch.object(sys, "stdout", out):
+            self.assertEqual(hook.run_hook_cli(), 0)
+        parsed = json.loads(out.getvalue())
+        self.assertEqual(parsed.get("hookSpecificOutput", {}).get("permissionDecision"), "deny")
+
+        # 2. Empty, malformed, non-dict, invalid UTF-8 bytes, RecursionError, and >4MiB stdin all fail closed cleanly
+        cases: list[Any] = [
+            io.StringIO(""),
+            io.StringIO("{not valid json"),
+            io.StringIO("[1, 2, 3]"),
+            io.TextIOWrapper(io.BytesIO(b"\xff\xfe\xfd\x80not-utf8"), encoding="utf-8", errors="strict"),
+            io.StringIO("[" * 5000 + "]" * 5000),
+            io.TextIOWrapper(io.BytesIO(b" " * (hook._MAX_HOOK_STDIN_BYTES + 16)), encoding="utf-8"),
+        ]
+        for fake_in in cases:
+            out_buf = io.StringIO()
+            with mock.patch.object(sys, "stdin", fake_in), mock.patch.object(sys, "stdout", out_buf), mock.patch.object(hook, "evaluate_hook_event", return_value={}) as mock_eval:
+                self.assertEqual(hook.run_hook_cli(), 0)
+                mock_eval.assert_called_once_with({})
+            self.assertEqual(json.loads(out_buf.getvalue()), {})
+
+        # 3. BrokenPipeError on stdout returns 0 cleanly without crashing
+        class _BrokenStdout:
+            def write(self, _s: str) -> int:
+                raise BrokenPipeError("pipe closed")
+            def flush(self) -> None:
+                pass
+
+        with mock.patch.object(sys, "stdin", io.StringIO("{}")), mock.patch.object(sys, "stdout", _BrokenStdout()), mock.patch.object(hook, "evaluate_hook_event", return_value={}):
+            self.assertEqual(hook.run_hook_cli(), 0)
+
+        # 4. Type-confused hook payloads (non-str transcript_path, non-dict toolCall.args) never crash
+        for weird in (
+            {"hookEventName": "PreInvocation", "transcript_path": 999, "model": ["gemini"]},
+            {"hookEventName": "PreToolUse", "toolCall": {"name": "run_command", "args": "not-a-dict"}},
+        ):
+            out_w = io.StringIO()
+            with mock.patch.object(sys, "stdin", io.StringIO(json.dumps(weird))), mock.patch.object(sys, "stdout", out_w):
+                self.assertEqual(hook.run_hook_cli(), 0)
+            self.assertIsInstance(json.loads(out_w.getvalue()), dict)
 
 
 if __name__ == "__main__":
