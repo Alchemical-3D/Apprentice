@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import subprocess
 import tempfile
 import time
 import types
@@ -12,6 +13,7 @@ from unittest import mock
 
 import apprentice.backends as backends
 import apprentice.draft_engine as draft_engine
+import apprentice.planner as planner
 from apprentice.backends import ModelProfile
 
 
@@ -90,6 +92,31 @@ class TestErrorHardening(unittest.TestCase):
                 )
             self.assertEqual(res_ok["status"], "ok")
             self.assertNotIn("outline", res_ok)
+
+    def test_item3_3_planner_git_helpers_narrow_excepts_and_utf8_replace(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / ".git").mkdir()
+            # 1. Subprocess/OS failures degrade cleanly to [] / ""
+            for exc in (OSError("git missing"), subprocess.TimeoutExpired(["git"], 10)):
+                with mock.patch.object(planner.subprocess, "run", side_effect=exc):
+                    self.assertEqual(planner._git_porcelain_lines(root), [])
+                    self.assertEqual(planner._run_git_diff_fallback(root, [], []), "")
+
+            # 2. Non-subprocess programming bugs (e.g. TypeError) are NOT silently swallowed
+            with mock.patch.object(planner.subprocess, "run", side_effect=TypeError("bad arg")):
+                with self.assertRaises(TypeError):
+                    planner._git_porcelain_lines(root)
+                with self.assertRaises(TypeError):
+                    planner._run_git_diff_fallback(root, [], [])
+
+            # 3. encoding='utf-8' + errors='replace' passed explicitly
+            fake_proc = types.SimpleNamespace(returncode=0, stdout=" M a.py\n")
+            with mock.patch.object(planner.subprocess, "run", return_value=fake_proc) as m_run:
+                self.assertEqual(planner._git_porcelain_lines(root), [" M a.py"])
+                _, kw = m_run.call_args
+                self.assertEqual(kw.get("encoding"), "utf-8")
+                self.assertEqual(kw.get("errors"), "replace")
 
 
 if __name__ == "__main__":

@@ -156,9 +156,9 @@ def _git_porcelain_lines(repo_root: Path) -> list[str]:
     try:
         proc = subprocess.run(
             ["git", "--no-optional-locks", "-C", str(repo_root), "status", "--porcelain", "-uall"],
-            cwd=safe_subprocess_cwd(repo_root), capture_output=True, text=True, timeout=10, check=False,
+            cwd=safe_subprocess_cwd(repo_root), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, check=False,
         )
-    except Exception:
+    except (OSError, subprocess.SubprocessError):
         return []
     return proc.stdout.splitlines() if proc.returncode == 0 else []
 
@@ -206,11 +206,11 @@ def _run_git_diff_fallback(repo_root: Path, base_args: list[str], path_args: lis
         try:
             proc = subprocess.run(
                 ["git", "--no-optional-locks", "-C", str(repo_root), "diff", *base_args, *ref, *path_args],
-                cwd=safe_subprocess_cwd(repo_root), capture_output=True, text=True, timeout=10, check=False,
+                cwd=safe_subprocess_cwd(repo_root), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, check=False,
             )
             if proc.returncode == 0 and (proc.stdout.strip() if require_nonblank else proc.stdout):
                 return proc.stdout
-        except Exception:
+        except (OSError, subprocess.SubprocessError):
             continue
     return ""
 
