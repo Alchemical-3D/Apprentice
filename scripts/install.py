@@ -55,7 +55,7 @@ def _has_symlink_component(path: Path) -> bool:
     for cand in (cur, *cur.parents):
         if cand in os_roots or cand.parent == cand:
             break
-        if cand.is_symlink():
+        if cand.is_symlink() or (hasattr(cand, "is_junction") and cand.is_junction()):
             return True
     return False
 

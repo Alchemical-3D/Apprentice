@@ -10,6 +10,7 @@ from unittest import mock
 from apprentice.grounding import validate_staged_file
 from apprentice.mcp_stdio import _MAX_FRAME_BYTES, serve_stdio
 from apprentice.validators import _parse_test_focus
+from scripts import install as install_mod
 
 
 class TestSecurityHardening(unittest.TestCase):
@@ -84,6 +85,20 @@ class TestSecurityHardening(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertEqual(fake_out_buf.getvalue(), b"")
             self.assertIn("out of bounds", fake_err.getvalue())
+
+    def test_install_blocks_ntfs_junction_component(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            junc_parent = Path(tmp) / "junc_dir"
+            junc_parent.mkdir()
+            target = junc_parent / "apprentice"
+
+            def _fake_is_junction(self_p: Path) -> bool:
+                return self_p == junc_parent
+
+            with mock.patch.object(Path, "is_junction", _fake_is_junction, create=True):
+                self.assertTrue(install_mod._has_symlink_component(target))
+                with self.assertRaises(install_mod.InstallSafetyError):
+                    install_mod.validate_target_dir(target, home=Path(tmp) / "home", cwd=Path(tmp) / "cwd")
 
 
 if __name__ == "__main__":
