@@ -181,6 +181,47 @@ class TestEngagementNudges(unittest.TestCase):
         self.assertIn("9 modified code file(s)", m9)
         self.assertIn("split into <=8-file batches via `files=[...]`", m9)
 
+    def test_item1_3_native_unittest_pytest_nudge_and_redteam_exclusions(self) -> None:
+        # Positive command detection
+        for cmd in (
+            "python3 -m unittest discover -s tests",
+            "python -m unittest tests/test_hook.py",
+            "cd /repo && pytest -q tests/",
+            "python3.12 -m pytest tests/test_foo.py",
+        ):
+            self.assertTrue(hook._is_native_test_cmd(cmd), f"Missed native test cmd: {cmd}")
+
+        # Red-team exclusions: sandbox, bwrap, benchmark_suite, git commit, rg/echo MUST NOT trigger
+        for cmd in (
+            "python3 /path/sandbox_runner.py --cmd \"python3 -m unittest discover -s tests\"",
+            "bwrap --ro-bind / / python3 -m unittest",
+            "python3 benchmarks/benchmark_suite.py verify-seal && python3 -m unittest",
+            "git commit -m 'fix unittest regression'",
+            "rg -n unittest tests/",
+            "echo pytest",
+        ):
+            self.assertFalse(hook._is_native_test_cmd(cmd), f"False-triggered on exempt cmd: {cmd}")
+
+        # Active GPU mode: 1 native test run -> silent; 2nd -> nudges focus='tests:<path>'
+        tr = self._init_conv("c_ut_gpu")
+        one_ut = [{"step_index": 2, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high",
+                   "tool_calls": [{"name": "run_command", "args": {"CommandLine": "python3 -m unittest tests/test_a.py"}}]}]
+        self.assertEqual(self._step(tr, "c_ut_gpu", one_ut, step=3, now=1010.0), "")
+        m_ut = self._step(tr, "c_ut_gpu", one_ut, step=4, now=1015.0)
+        self.assertIn("[APPRENTICE NUDGE]", m_ut)
+        self.assertIn("focus='tests:<path>'", m_ut)
+
+        # apprentice_review resets missed_tests (0-GPU mode verified too)
+        tr0 = self._init_conv("c_ut_0gpu")
+        self.assertEqual(self._step(tr0, "c_ut_0gpu", one_ut, step=3, gpu_gate="off", now=1010.0), "")
+        rev = [{"step_index": 4, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high",
+                "tool_calls": [{"name": "call_mcp_tool", "args": {"ToolName": "apprentice_review", "Arguments": "{}"}}]}]
+        self.assertEqual(self._step(tr0, "c_ut_0gpu", rev, step=5, gpu_gate="off", now=1012.0), "")
+        # After reset, 1 more native test run stays silent; 2nd fires in 0-GPU mode
+        self.assertEqual(self._step(tr0, "c_ut_0gpu", one_ut, step=6, gpu_gate="off", now=1014.0), "")
+        m_ut0 = self._step(tr0, "c_ut_0gpu", one_ut, step=7, gpu_gate="off", now=1016.0)
+        self.assertIn("focus='tests:<path>'", m_ut0)
+
 
 if __name__ == "__main__":
     unittest.main()

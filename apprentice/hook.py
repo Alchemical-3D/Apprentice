@@ -17,6 +17,7 @@ STEP_CADENCE = 80
 NUDGE_BASE_COOLDOWN = 10
 SECOND_EYES_IMMEDIATE_FILES = 4
 SECOND_EYES_MAX_BATCH_FILES = 8
+NATIVE_TEST_NUDGE_THRESHOLD = 2
 MAX_TAIL_SCAN_BYTES = 512 * 1024
 CPU_FAST_FLOOR_BYTES = 4096
 COMPACT_COMMIT_CTX_FLOOR = 180_000
@@ -47,6 +48,29 @@ _OFFER_WORK_RE = re.compile(r"\b(?:audit|refactor|review|debug|implement|test|te
 _OFFER_CODE_FILE_RE = re.compile(r"\b[A-Za-z0-9_.-]+\.(?:py|ts|tsx|js|rs|go|c|cpp|h|json|toml|cfg|ini|log|jsonl|sh)\b", re.IGNORECASE)
 _OFFER_CODE_VERB_RE = re.compile(r"\b(?:fix|bug|summarize|architecture|benchmark|extract|inspect|check|verify|outline|triage)\b", re.IGNORECASE)
 _OFFER_PATH_RE, _QUICK_LOOKUP_RE = re.compile(r"(?:[A-Za-z]:\\|/)[^\s\"'`,;:)]+"), re.compile(r"\bquick\s+lookup\b", re.IGNORECASE)
+_NATIVE_TEST_CMD_RE = re.compile(r"(?:^|[;&|]\s*)(?:python3?(?:\.\d+)?\s+-m\s+(?:unittest|pytest)\b|pytest\b)", re.IGNORECASE)
+_NATIVE_TEST_EXEMPT_RE = re.compile(r"\b(?:sandbox_runner\.py|bwrap|benchmark_suite\.py)\b", re.IGNORECASE)
+
+
+def _is_native_test_cmd(cmd: str) -> bool:
+    return bool(cmd and _NATIVE_TEST_CMD_RE.search(cmd) and not _NATIVE_TEST_EXEMPT_RE.search(cmd))
+
+
+def _format_work_nudge(*, wave: str, zero_gpu_only: bool, reads_due: bool, draft_due: bool, tests_due: bool) -> str:
+    if tests_due and not reads_due and not draft_due:
+        return "[APPRENTICE NUDGE] Native test runs detected: offload via 0-GPU `apprentice_review(repo=..., focus='tests:<path>')`."
+    r_hint = (
+        "offload via 0-GPU `apprentice_read(mode='extract'|'outline'|'sieve')`"
+        if zero_gpu_only
+        else ("offload via Wave 0 `apprentice_read(mode='outline'|'extract'|'sieve')`" if wave == "0" else "offload via `apprentice_read`")
+    )
+    hints = (
+        ([r_hint] if reads_due else [])
+        + (["offload bounded drafts via `apprentice_draft`"] if draft_due else [])
+        + (["offload test runs via 0-GPU `apprentice_review(focus='tests:<path>')`"] if tests_due else [])
+    )
+    kinds = ([k for k, on in (("reads", reads_due), ("drafts", draft_due), ("tests", tests_due)) if on])
+    return f"[APPRENTICE NUDGE] Wide native {'/'.join(kinds)} detected: {' and '.join(hints)}."
 
 
 def _token_boundary_re(tokens: list[str]) -> re.Pattern[str] | None:
@@ -290,7 +314,7 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
         "compacted": False, "new_offset": prev_offset, "wide_read_paths": [], "mapped_files": [], "scratch_drafts": 0,
         "code_edits": [], "precommit_seen": False, "committed": False, "apprentice_used": False, "review_used": False, "draft_used": False,
         "session_ids": [], "owned_job_ids": [], "latest_host_model": None, "on_contract_seen": False,
-        "latest_ctx_tokens": 0, "serial_multi_reads": 0,
+        "latest_ctx_tokens": 0, "serial_multi_reads": 0, "native_test_runs": 0,
     }
     if not transcript_path:
         return out
@@ -380,6 +404,8 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
                             out["committed"] = True
                         elif re.search(r"\bgit\b.*\badd\b", cmd):
                             out["precommit_seen"] = True
+                        if _is_native_test_cmd(cmd):
+                            out["native_test_runs"] += 1
                 if sync_reads_turn >= 2:
                     out["serial_multi_reads"] += 1
     except OSError:
@@ -629,15 +655,17 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
             )
         eff_ctx_0, prev_adv_0 = _ctx_window_state(prev, delta, compacted=compacted)
         new_adv_0 = prev_adv_0
+        missed_tests_0 = 0 if delta["review_used"] else int(prev.get("missed_tests") or 0) + int(delta.get("native_test_runs") or 0)
+        tests_due_0 = missed_tests_0 >= NATIVE_TEST_NUDGE_THRESHOLD
         if msg is None:
-            if inv_nudge >= NUDGE_BASE_COOLDOWN * (2 ** min(ignored_nudges, 2)) and missed_reads >= 3:
-                msg = "[APPRENTICE NUDGE] Wide native reads detected: offload via 0-GPU `apprentice_read(mode='extract'|'outline'|'sieve')`."
-                missed_reads = 0; ignored_nudges += 1; inv_nudge = 0
+            if inv_nudge >= NUDGE_BASE_COOLDOWN * (2 ** min(ignored_nudges, 2)) and (missed_reads >= 3 or tests_due_0):
+                msg = _format_work_nudge(wave=wave, zero_gpu_only=True, reads_due=(missed_reads >= 3), draft_due=False, tests_due=tests_due_0)
+                missed_reads = missed_tests_0 = 0; ignored_nudges += 1; inv_nudge = 0
             else:
                 c_msg, new_adv_0 = _compact_hint_msg(eff_ctx_0, committed=bool(delta["committed"]), prev_advised=prev_adv_0)
                 if c_msg:
                     msg = c_msg
-        _save_state(conv_id, _base(offered=offered, used_any=used_any, state=None, pending_notice=True, missed_reads=missed_reads, ignored_nudges=ignored_nudges, invocations_since_nudge=inv_nudge, last_ctx_tokens=eff_ctx_0, compact_advised_at_ctx=new_adv_0, mapped_files=sorted(mapped_files)[-32:], announced_done_jobs=sorted(announced_done)[-32:]))
+        _save_state(conv_id, _base(offered=offered, used_any=used_any, state=None, pending_notice=True, missed_reads=missed_reads, missed_tests=missed_tests_0, ignored_nudges=ignored_nudges, invocations_since_nudge=inv_nudge, last_ctx_tokens=eff_ctx_0, compact_advised_at_ctx=new_adv_0, mapped_files=sorted(mapped_files)[-32:], announced_done_jobs=sorted(announced_done)[-32:]))
         return _format_hook_output(dialect, msg=msg)
 
     # Wave 0 stays strictly 0-GPU (no backend discovery); Wave 1+ discovers live backend
@@ -658,6 +686,7 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
     eff_vram = prof.vram_regime if prof is not None else "full_vram"
     can_draft = check_allowed("draft.bounded", tier=eff_tier, wave=wave, vram_regime=eff_vram)[0]
     missed_drafts = 0 if (delta["draft_used"] or not can_draft) else int(prev.get("missed_drafts") or 0) + delta["scratch_drafts"]
+    missed_tests = 0 if delta["review_used"] else int(prev.get("missed_tests") or 0) + int(delta.get("native_test_runs") or 0)
     code_files = (set() if (delta["review_used"] or delta["committed"] or not is_wave_enabled("3A", wave=wave)) else set(prev.get("unreviewed_code_files") or [])) | (set(delta["code_edits"]) if is_wave_enabled("3A", wave=wave) else set())
 
     announced_done, newly_done = _partition_done_jobs(prev, live_jobs)
@@ -681,7 +710,8 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
     second_eyes_due = is_wave_enabled("3A", wave=wave) and not degraded and prof is not None and get_tier_profile(prof.tier).allow_second_eyes_nudge and (len(code_files) >= 2 or (delta["precommit_seen"] and len(code_files) >= 1))
     second_eyes_urgent = second_eyes_due and (delta["precommit_seen"] or len(code_files) >= SECOND_EYES_IMMEDIATE_FILES)
     draft_due = can_draft and missed_drafts >= 2
-    nudge_due = state_ready and not gpu_busy and not degraded and ((inv_nudge >= cooldown_inv and (missed_reads >= 3 or draft_due or second_eyes_due)) or second_eyes_urgent)
+    tests_due = missed_tests >= NATIVE_TEST_NUDGE_THRESHOLD
+    nudge_due = state_ready and not gpu_busy and not degraded and ((inv_nudge >= cooldown_inv and (missed_reads >= 3 or draft_due or tests_due or second_eyes_due)) or second_eyes_urgent)
 
     eff_ctx, prev_adv = _ctx_window_state(prev, delta, compacted=compacted)
     new_adv = prev_adv
@@ -718,11 +748,8 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
                 out_msg = f"[APPRENTICE SECOND-EYES] {len(code_files)} modified code file(s) with 0 reviews. Launch `apprentice_review(repo=..., focus='gpu', async_job=True)` while finishing tests/edits{split_sfx}."
                 code_files.clear()
             else:
-                r_hint = "offload via Wave 0 `apprentice_read(mode='outline'|'extract'|'sieve')`" if wave == "0" else "offload via `apprentice_read`"
-                hints = ([r_hint] if missed_reads >= 3 else []) + (["offload bounded drafts via `apprentice_draft`"] if draft_due else [])
-                kind_lbl = "reads/drafts" if (missed_reads >= 3 and draft_due) else ("drafts" if draft_due else "reads")
-                out_msg = f"[APPRENTICE NUDGE] Wide native {kind_lbl} detected: {' and '.join(hints)}."
-                missed_reads = missed_drafts = 0
+                out_msg = _format_work_nudge(wave=wave, zero_gpu_only=False, reads_due=(missed_reads >= 3), draft_due=draft_due, tests_due=tests_due)
+                missed_reads = missed_drafts = missed_tests = 0
             ignored_nudges += 1; inv_nudge = 0
         else:
             out_msg, emitted_notice, emitted_conv_ledger = f"APPRENTICE={ledger_line}{job_sfx}\n{_build_routing_hint(prof, wave=wave)}", True, True
@@ -745,7 +772,7 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
         state=p_dict["state"], model_id=p_dict["model_id"], tier=p_dict["tier"], ctx=p_dict["context_length"],
         slots=(prof.max_slots if prof is not None else 0), vram_regime=eff_vram, pending_notice=False, last_notified_at=last_notified_at,
         last_notified_step=last_step, invocations_since_notice=inv_since, invocations_since_nudge=inv_nudge,
-        missed_reads=missed_reads, missed_drafts=missed_drafts, ignored_nudges=ignored_nudges,
+        missed_reads=missed_reads, missed_drafts=missed_drafts, missed_tests=missed_tests, ignored_nudges=ignored_nudges,
         last_ctx_tokens=eff_ctx, compact_advised_at_ctx=new_adv, invocations_since_parallel_hint=par_inv,
         unreviewed_code_files=sorted(code_files)[-32:], mapped_files=sorted(mapped_files)[-32:], announced_done_jobs=sorted(announced_done)[-32:],
     ))
