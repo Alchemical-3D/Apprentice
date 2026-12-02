@@ -1,0 +1,164 @@
+"""Front-to-back and red-team tests for Apprentice engagement nudges (hook.py)."""
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import apprentice.hook as hook
+from apprentice.backends import ModelProfile
+
+
+def _mk_prof(tier: str = "M", *, slots: int = 2, state: str = "ONLINE_READY", vram: str = "full_vram") -> ModelProfile:
+    return ModelProfile(
+        backend="llama_cpp", api_url="http://127.0.0.1:8080/v1", state=state,
+        model_id=f"mock-{tier}", context_length=(8192 if tier == "S" else 49152),
+        tier=tier, is_thinking_model=False, pp_tok_s=1500.0, tg_tok_s=68.0,
+        max_slots=slots, allow_deep=(tier == "L"), effective_slots=slots, vram_regime=vram,
+    )
+
+
+def _extract_msg(res: dict) -> str:
+    steps = res.get("injectSteps") or []
+    return steps[0]["systemMessage"]["systemMessage"] if steps else ""
+
+
+class TestEngagementNudges(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.cache = self.tmp / "cache"
+        self.cache.mkdir()
+        self._old_cache = os.environ.get("APPRENTICE_CACHE_DIR")
+        os.environ["APPRENTICE_CACHE_DIR"] = str(self.cache)
+        self._patch_cache = mock.patch.object(hook, "resolve_cache_dir", return_value=self.cache)
+        self._patch_cache.start()
+
+    def tearDown(self) -> None:
+        self._patch_cache.stop()
+        if self._old_cache is None:
+            os.environ.pop("APPRENTICE_CACHE_DIR", None)
+        else:
+            os.environ["APPRENTICE_CACHE_DIR"] = self._old_cache
+        self._tmp.cleanup()
+
+    def _init_conv(self, cid: str, *, tier: str = "M", slots: int = 2, vram: str = "full_vram", wave: str = "3B") -> Path:
+        tr = self.tmp / f"{cid}.jsonl"
+        tr.write_text(json.dumps({"step_index": 0, "type": "USER_INPUT"}) + "\n", encoding="utf-8")
+        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": wave, "APPRENTICE_GPU_GATE": "auto"}), \
+             mock.patch.object(hook, "discover_backend", return_value=_mk_prof(tier, slots=slots, vram=vram)), \
+             mock.patch.object(hook, "read_live_active_jobs", return_value=[]):
+            hook.evaluate_hook_event({"hookEventName": "SessionStart", "conversationId": cid}, now_override=1000.0)
+            hook.evaluate_hook_event(
+                {"hookEventName": "PreInvocation", "conversationId": cid, "model": "gemini-4-neon-high",
+                 "initialNumSteps": 1, "transcriptPath": str(tr)},
+                now_override=1001.0,
+            )
+        return tr
+
+    def _step(
+        self, tr: Path, cid: str, rows: list[dict], step: int, *,
+        tier: str = "M", slots: int = 2, vram: str = "full_vram", wave: str = "3B",
+        gpu_gate: str = "auto", live_jobs: list[dict] | None = None, now: float = 1020.0,
+    ) -> str:
+        if rows:
+            with tr.open("a", encoding="utf-8") as fh:
+                for row in rows:
+                    fh.write(json.dumps(row) + "\n")
+        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": wave, "APPRENTICE_GPU_GATE": gpu_gate}), \
+             mock.patch.object(hook, "discover_backend", return_value=_mk_prof(tier, slots=slots, vram=vram)), \
+             mock.patch.object(hook, "read_live_active_jobs", return_value=list(live_jobs or [])):
+            res = hook.evaluate_hook_event(
+                {"hookEventName": "PreInvocation", "conversationId": cid, "model": "gemini-4-neon-high",
+                 "initialNumSteps": step, "transcriptPath": str(tr)},
+                now_override=now,
+            )
+        return _extract_msg(res)
+
+    def test_item1_1_nudge_base_cooldown_10_20_40_gpu_and_0gpu(self) -> None:
+        self.assertEqual(hook.NUDGE_BASE_COOLDOWN, 10)
+        big = self.tmp / "big_mod.py"
+        big.write_text("# line\n" * 1200, encoding="utf-8")
+        three_reads = [{
+            "step_index": 2, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high",
+            "tool_calls": [{"name": "read_file", "args": {"Path": str(big)}} for _ in range(3)],
+        }]
+
+        # GPU mode: first nudge fires immediately, then backoff is 20 (ignored=1), or 10 after apprentice_used
+        tr = self._init_conv("c_cool_gpu")
+        m0 = self._step(tr, "c_cool_gpu", three_reads, step=3, now=1010.0)
+        self.assertIn("[APPRENTICE NUDGE]", m0)
+
+        # Still ignored (ignored_nudges=1 -> cooldown 20): 19 invocations stay silent, 20th fires
+        self._step(tr, "c_cool_gpu", three_reads, step=4, now=1015.0)
+        for i in range(18):
+            self.assertEqual(self._step(tr, "c_cool_gpu", [], step=5 + i, now=1020.0 + i), "")
+        m20 = self._step(tr, "c_cool_gpu", [], step=25, now=1050.0)
+        self.assertIn("[APPRENTICE NUDGE]", m20)
+
+        # Reset ignored_nudges via apprentice_read -> next base cooldown is 10 (not 20)
+        used = [{"step_index": 26, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high",
+                 "tool_calls": [{"name": "call_mcp_tool", "args": {"ToolName": "apprentice_read", "Arguments": "{}"}}]}]
+        self._step(tr, "c_cool_gpu", used, step=27, now=1060.0)
+        self._step(tr, "c_cool_gpu", three_reads, step=28, now=1065.0)
+        for i in range(7):
+            self.assertEqual(self._step(tr, "c_cool_gpu", [], step=29 + i, now=1070.0 + i), "")
+        m10 = self._step(tr, "c_cool_gpu", [], step=38, now=1085.0)
+        self.assertIn("[APPRENTICE NUDGE]", m10)
+
+        # 0-GPU mode uses the same 10-invocation base cooldown
+        tr0 = self._init_conv("c_cool_0gpu")
+        m0_first = self._step(tr0, "c_cool_0gpu", three_reads, step=3, gpu_gate="off", now=1010.0)
+        self.assertIn("[APPRENTICE NUDGE]", m0_first)
+        self._step(tr0, "c_cool_0gpu", used, step=4, gpu_gate="off", now=1012.0)
+        self._step(tr0, "c_cool_0gpu", three_reads, step=5, gpu_gate="off", now=1014.0)
+        for i in range(7):
+            self.assertEqual(self._step(tr0, "c_cool_0gpu", [], step=6 + i, gpu_gate="off", now=1016.0 + i), "")
+        m0_10 = self._step(tr0, "c_cool_0gpu", [], step=15, gpu_gate="off", now=1030.0)
+        self.assertIn("[APPRENTICE NUDGE]", m0_10)
+
+    def test_item1_1_second_eyes_immediate_at_4_files_with_redteam_gates(self) -> None:
+        self.assertEqual(hook.SECOND_EYES_IMMEDIATE_FILES, 4)
+        tr = self._init_conv("c_se4")
+        # Burn initial inv_nudge=999 with 2-file Second-Eyes so we are deep inside cooldown (inv_nudge=0)
+        two_edits = [{"step_index": 2, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high",
+                      "tool_calls": [{"name": "edit_file", "args": {"Path": "/repo/a.py"}},
+                                     {"name": "edit_file", "args": {"Path": "/repo/b.py"}}]}]
+        self.assertIn("[APPRENTICE SECOND-EYES]", self._step(tr, "c_se4", two_edits, step=3, now=1010.0))
+
+        # 3 files inside cooldown -> silent
+        three_edits = [{"step_index": 4, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high",
+                        "tool_calls": [{"name": "edit_file", "args": {"Path": f"/repo/f{i}.py"}} for i in range(3)]}]
+        self.assertEqual(self._step(tr, "c_se4", three_edits, step=5, now=1015.0), "")
+
+        # 4th distinct file -> fires immediately despite cooldown, and clears code_files (no spam on next turn)
+        fourth = [{"step_index": 6, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high",
+                   "tool_calls": [{"name": "edit_file", "args": {"Path": "/repo/f3.py"}}]}]
+        m_se = self._step(tr, "c_se4", fourth, step=7, now=1020.0)
+        self.assertIn("[APPRENTICE SECOND-EYES]", m_se)
+        self.assertIn("4 modified code file(s)", m_se)
+        fifth = [{"step_index": 8, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high",
+                  "tool_calls": [{"name": "edit_file", "args": {"Path": "/repo/f4.py"}}]}]
+        self.assertEqual(self._step(tr, "c_se4", fifth, step=9, now=1025.0), "")
+
+        # Red-team negative gates: Tier S, Wave 2, degraded_offload, and gpu_busy MUST stay silent on >=4 files
+        four_edits = [{"step_index": 2, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high",
+                       "tool_calls": [{"name": "edit_file", "args": {"Path": f"/repo/g{i}.py"}} for i in range(4)]}]
+        for label, kw in (
+            ("tier_s", {"tier": "S", "slots": 1}),
+            ("wave_2", {"wave": "2"}),
+            ("degraded", {"vram": "degraded_offload"}),
+            ("gpu_busy", {"live_jobs": [{"job_id": "SPR-11112222", "status": "running", "kind": "read"}]}),
+        ):
+            cid = f"c_rt_{label}"
+            tr_n = self._init_conv(cid, tier=kw.get("tier", "M"), slots=kw.get("slots", 2),
+                                   vram=kw.get("vram", "full_vram"), wave=kw.get("wave", "3B"))
+            msg = self._step(tr_n, cid, four_edits, step=3, **kw)
+            self.assertNotIn("[APPRENTICE SECOND-EYES]", msg, f"Leaked Second-Eyes under {label}")
+
+
+if __name__ == "__main__":
+    unittest.main()

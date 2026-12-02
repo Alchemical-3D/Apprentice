@@ -14,6 +14,8 @@ from .sprint import format_conversation_ledger, get_session_control, is_pid_aliv
 
 IDLE_RENOTIFY_S = 900.0
 STEP_CADENCE = 80
+NUDGE_BASE_COOLDOWN = 10
+SECOND_EYES_IMMEDIATE_FILES = 4
 MAX_TAIL_SCAN_BYTES = 512 * 1024
 CPU_FAST_FLOOR_BYTES = 4096
 COMPACT_COMMIT_CTX_FLOOR = 180_000
@@ -627,7 +629,7 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
         eff_ctx_0, prev_adv_0 = _ctx_window_state(prev, delta, compacted=compacted)
         new_adv_0 = prev_adv_0
         if msg is None:
-            if inv_nudge >= 20 * (2 ** min(ignored_nudges, 2)) and missed_reads >= 3:
+            if inv_nudge >= NUDGE_BASE_COOLDOWN * (2 ** min(ignored_nudges, 2)) and missed_reads >= 3:
                 msg = "[APPRENTICE NUDGE] Wide native reads detected: offload via 0-GPU `apprentice_read(mode='extract'|'outline'|'sieve')`."
                 missed_reads = 0; ignored_nudges += 1; inv_nudge = 0
             else:
@@ -674,10 +676,11 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
     drift_due = (step_due or ((cur_step is None) and inv_since >= 25) or time_due) if state_ready else False
 
     gpu_busy = any(j.get("status") in {"queued", "running"} for j in all_live_jobs) or bool(sess.get("recent_failure"))
-    cooldown_inv = 20 * (2 ** min(ignored_nudges, 2))
+    cooldown_inv = NUDGE_BASE_COOLDOWN * (2 ** min(ignored_nudges, 2))
     second_eyes_due = is_wave_enabled("3A", wave=wave) and not degraded and prof is not None and get_tier_profile(prof.tier).allow_second_eyes_nudge and (len(code_files) >= 2 or (delta["precommit_seen"] and len(code_files) >= 1))
+    second_eyes_urgent = second_eyes_due and (delta["precommit_seen"] or len(code_files) >= SECOND_EYES_IMMEDIATE_FILES)
     draft_due = can_draft and missed_drafts >= 2
-    nudge_due = state_ready and not gpu_busy and not degraded and ((inv_nudge >= cooldown_inv and (missed_reads >= 3 or draft_due or second_eyes_due)) or (delta["precommit_seen"] and second_eyes_due))
+    nudge_due = state_ready and not gpu_busy and not degraded and ((inv_nudge >= cooldown_inv and (missed_reads >= 3 or draft_due or second_eyes_due)) or second_eyes_urgent)
 
     eff_ctx, prev_adv = _ctx_window_state(prev, delta, compacted=compacted)
     new_adv = prev_adv
