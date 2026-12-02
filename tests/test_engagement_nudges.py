@@ -242,7 +242,7 @@ class TestEngagementNudges(unittest.TestCase):
         self.assertFalse(hook._is_substantial_draft("/repo/memory/scripts/v.py", {"Content": mk_lines(45)}))
         self.assertFalse(hook._is_substantial_draft("/repo/apprentice/core.py", {"Content": mk_lines(45)}))
 
-        # End-to-end: 2x 40L (<1200B) native scratch writes trigger draft nudge on Tier M
+        # End-to-end: 2x 40L (<1200B) native scratch writes DO NOT fire draft nudge (disabled for cloud quota efficiency)
         tr = self._init_conv("c_dr40")
         body40 = mk_lines(40)
         self.assertLess(len(body40), 1200)
@@ -250,8 +250,7 @@ class TestEngagementNudges(unittest.TestCase):
                        "tool_calls": [{"name": "write_file", "args": {"Path": "/repo/scratch/d1.py", "Content": body40}},
                                       {"name": "write_file", "args": {"Path": "/repo/scratch/d2.py", "Content": body40}}]}]
         m_dr = self._step(tr, "c_dr40", two_drafts, step=3, now=1010.0)
-        self.assertIn("[APPRENTICE NUDGE]", m_dr)
-        self.assertIn("apprentice_draft", m_dr)
+        self.assertEqual(m_dr, "")
 
     def test_item1_5_parallel_hint_skips_0gpu_modes_and_keeps_gpu_modes(self) -> None:
         def _rd(mode: str | None) -> dict:
@@ -280,14 +279,16 @@ class TestEngagementNudges(unittest.TestCase):
         agents_p = Path(__file__).resolve().parents[1] / "plugin" / "rules" / "AGENTS.md"
         self.assertLessEqual(agents_p.stat().st_size, 800)
         agents_txt = agents_p.read_text(encoding="utf-8")
-        for req in ('post-edit `focus:"gpu"` `async_job:true` `<=8f`', "`apprentice_draft` `30-80L` new", "`user_confirmed:true` overrides"):
+        for req in ('sync post-edit `focus:"gpu"` `<=8f`', "no `slice` pagination", "`user_confirmed:true` overrides"):
             self.assertIn(req, agents_txt)
+        self.assertNotIn("apprentice_draft", agents_txt)
 
-        # Tier M/L Wave 3A/3B routing hints expose focus='gpu' <=8f and 'tests:<path>' without leaking to Wave 1/Tier S
+        # Tier M/L Wave 3A/3B routing hints expose focus='tests:<path>' | 'gpu' <=8f without advertising apprentice_draft
         hm = hook._build_routing_hint(_mk_prof("M", slots=2), wave="3B")
         self.assertIn("tasks=[<= 2 sync]", hm)
-        self.assertIn("focus='gpu' <=8f | 'tests:<path>'", hm)
-        self.assertIn("bounded 30-80L `apprentice_draft`", hm)
+        self.assertIn("focus='tests:<path>' | 'gpu' <=8f", hm)
+        self.assertIn("full-file audits/edits -> `read_file`", hm)
+        self.assertNotIn("apprentice_draft", hm)
         hs = hook._build_routing_hint(_mk_prof("S", slots=1), wave="3B")
         self.assertNotIn("tasks=[", hs)
 

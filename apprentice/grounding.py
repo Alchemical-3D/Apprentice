@@ -912,6 +912,49 @@ def build_verbatim_hunks(
             blocks.sort(key=lambda b: (file_order.get(b["file"], 9999), b["file"], int(b["start_line"])))
             missed_terms = audit_task_term_recall(task, blocks, indexed_files=indexed_files, allowed_ranges=allowed_ranges, extra_covered=diff_covered_by_file or None)
 
+    # 0-GPU same-file referenced symbol auto-attachment (eliminates follow-up extract round-trips for constants/errors)
+    if auto_splice_missed and blocks and not (chunks_failed > 0 or not all_parsed_json):
+        ref_max_tot = eff_max + 600 if eff_max >= 4000 else eff_max
+        ref_used, ref_cnt, ref_added = 0, 0, False
+        by_f_txt: dict[str, str] = {}
+        for blk in blocks:
+            f_rel = str(blk.get("file") or "")
+            if f_rel.endswith(".py"):
+                by_f_txt[f_rel] = by_f_txt.get(f_rel, "") + "\n" + str(blk.get("text") or "")
+        for f_rel, f_txt in by_f_txt.items():
+            lines_f = indexed_files.get(f_rel)
+            if not lines_f or ref_cnt >= 4:
+                continue
+            cov_f = covered_by_file.setdefault(f_rel, set())
+            refs = set(re.findall(r"\b(?:[A-Z][A-Z0-9_]{2,}|[A-Z][A-Za-z0-9]*(?:Error|Exception))\b", f_txt))
+            if not refs:
+                continue
+            for ln_idx, ln_s in enumerate(lines_f, start=1):
+                if ref_cnt >= 4 or ln_idx in cov_f:
+                    continue
+                m_def = re.match(r"^(?:([A-Z][A-Z0-9_]{2,})\s*(?::[^=]+)?=|class\s+([A-Z][A-Za-z0-9]*(?:Error|Exception))\b)", ln_s)
+                if not m_def:
+                    continue
+                sym = m_def.group(1) or m_def.group(2)
+                if sym not in refs:
+                    continue
+                refs.discard(sym)
+                end_idx = ln_idx
+                if ln_s.startswith("class "):
+                    while end_idx < len(lines_f) and end_idx < ln_idx + 3 and (lines_f[end_idx].startswith((" ", "\t")) or not lines_f[end_idx].strip()):
+                        end_idx += 1
+                    while end_idx > ln_idx and not lines_f[end_idx - 1].strip():
+                        end_idx -= 1
+                s_txt = "\n".join(f"{k}: {lines_f[k - 1]}" for k in range(ln_idx, end_idx + 1))
+                sb = len(s_txt.encode("utf-8", errors="ignore"))
+                if ref_used + sb > 700 or used_bytes + sb > ref_max_tot:
+                    continue
+                blocks.append({"file": f_rel, "start_line": ln_idx, "end_line": end_idx, "lines": f"L{ln_idx}-L{end_idx}", "labels": [f"auto-ref: {sym}"], "truncated": False, "text": s_txt})
+                cov_f.update(range(ln_idx, end_idx + 1))
+                ref_used += sb; used_bytes += sb; ref_cnt += 1; ref_added = True
+        if ref_added:
+            blocks.sort(key=lambda b: (file_order.get(b["file"], 9999), b["file"], int(b["start_line"])))
+
     uncovered_flagged = 0
     for it in raw_items or []:
         if not isinstance(it, dict) or it.get("verified"):

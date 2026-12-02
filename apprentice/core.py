@@ -461,9 +461,9 @@ def _assemble_arch_c_response(
                     repo_root=repo_root, emit_telemetry=False, max_wire_chars=bs_cap,
                 )
                 spliced_files: set[str] = set()
+                bs_used = 0
                 if fb_r.get("status") == "ok" and fb_r.get("blocks"):
                     fb_single = str(fb_r.get("file") or "")
-                    bs_used = 0
                     for fb_blk in fb_r["blocks"]:
                         if not isinstance(fb_blk, dict):
                             continue
@@ -487,15 +487,46 @@ def _assemble_arch_c_response(
                         })
                         spliced_files.add(b_file)
                         bs_used += b_bytes
-                    if spliced_files:
-                        hunks["used_bytes"] = used_b + bs_used
-                        rem_unrep = [f for f in hunks["unrepresented_files"] if f not in spliced_files]
-                        if rem_unrep:
-                            hunks["unrepresented_files"] = rem_unrep
-                        else:
-                            hunks.pop("unrepresented_files", None)
-                            hunks["partial_reasons"] = [r for r in hunks["partial_reasons"] if r != "unrepresented_files"]
-                            hunks["coverage"] = "partial" if hunks["partial_reasons"] else "complete"
+                # Zero-drop backstop: if a requested small (<=4KB) unsliced code file had 0 extract hits (e.g. tier_m.py), pass it through verbatim
+                still_missed = [(p, sl) for p, sl in missed_ctx if sl is None and p.suffix.lower() in AST_OUTLINE_SUFFIXES and _rel_label(p, repo_root) not in spliced_files]
+                for mp, _msl in still_missed:
+                    rem_cap = (bs_cap + 400) - bs_used
+                    if rem_cap < 300:
+                        break
+                    m_rel = _rel_label(mp, repo_root)
+                    try:
+                        m_small = mp.stat().st_size <= 4096
+                    except OSError:
+                        m_small = False
+                    if not m_small:
+                        continue
+                    fb2 = _execute_wave0_read(
+                        eff_mode="slice", task=task, context_items=[(mp, None)],
+                        repo_root=repo_root, emit_telemetry=False, max_wire_chars=rem_cap,
+                    )
+                    items2 = fb2.get("slices")
+                    if fb2.get("status") == "ok" and items2:
+                        it2 = items2[0]
+                        t2 = str(it2.get("text") or "")
+                        if t2.strip():
+                            b2 = len(t2.encode("utf-8", errors="ignore"))
+                            if bs_used + b2 <= bs_cap + 800:
+                                hunks["blocks"].append({
+                                    "file": m_rel, "lines": str(it2.get("lines") or ""),
+                                    "labels": ["0-gpu-backstop:passthrough"],
+                                    "truncated": bool(it2.get("truncated", False)), "text": t2,
+                                })
+                                spliced_files.add(m_rel)
+                                bs_used += b2
+                if spliced_files:
+                    hunks["used_bytes"] = used_b + bs_used
+                    rem_unrep = [f for f in hunks["unrepresented_files"] if f not in spliced_files]
+                    if rem_unrep:
+                        hunks["unrepresented_files"] = rem_unrep
+                    else:
+                        hunks.pop("unrepresented_files", None)
+                        hunks["partial_reasons"] = [r for r in hunks["partial_reasons"] if r != "unrepresented_files"]
+                        hunks["coverage"] = "partial" if hunks["partial_reasons"] else "complete"
     ver_c, flag_c = int(vrf["verified_count"]), int(vrf["flagged_count"])
     is_partial_fault = (chunks_failed > 0) or (not all_parsed_json) or (flag_c > 0 and ver_c == 0)
     status = "partial" if is_partial_fault else "ok"
@@ -923,12 +954,22 @@ def _run_read_tasks_fanout(
                 "reason": f"Sync tasks=[...] accepts <={eff_slots} GPU sub-task(s) on Tier {prof.tier} (got {len(gpu_indices)}); split batch or pass async_job=True.",
             }
         if not async_job and len(gpu_indices) >= 2:
-            tot_gpu_b = sum(p_f.stat().st_size for gi in gpu_indices for p_f, sl in prepared[gi]["context_items"] if sl is None and p_f.is_file())
+            tot_gpu_b = 0
+            for gi in gpu_indices:
+                for p_f, sl in prepared[gi]["context_items"]:
+                    if not p_f.is_file():
+                        continue
+                    f_sz = p_f.stat().st_size
+                    tot_gpu_b += f_sz if sl is None else min(f_sz, max(0, sl[1] - sl[0] + 1) * 80)
             if tot_gpu_b > 80_000:
                 return {
                     "status": "handoff_to_cloud", "capability": "read.tasks", "mode": "tasks", "wave": wave, "tier": prof.tier,
                     "gpu_tasks": len(gpu_indices), "raw_input_bytes": tot_gpu_b,
-                    "reason": f"Sync multi-task GPU batch ({tot_gpu_b:,} B > 80KB) risks sync timeout; pass async_job=True or narrow files/#L slices.",
+                    "reason": (
+                        f"Sync multi-task GPU batch ({tot_gpu_b:,} B > 80KB) risks sync timeout; "
+                        "for exhaustive/full-file audits use native read_file directly (do NOT split into separate apprentice_read calls), "
+                        "or pass async_job=True / narrow #L slices."
+                    ),
                 }
         batch_tier, batch_model = prof.tier, prof.model_id
     else:

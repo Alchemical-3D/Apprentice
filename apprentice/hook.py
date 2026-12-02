@@ -70,6 +70,21 @@ _NATIVE_TEST_CMD_RE = re.compile(
 _NATIVE_TEST_EXEMPT_RE = re.compile(r"\b(?:sandbox_runner\.py|bwrap|benchmark_suite\.py)\b", re.IGNORECASE)
 
 
+_EXHAUSTIVE_AUDIT_RE = re.compile(
+    r"\b(?:exhaustive(?:ly)?|(?:list|trace|audit|map|document)\s+(?:every|all)\s+(?:cap|constant|limit|line|function|endpoint|rule|invariant|field|symbol)s?|(?:every|all)\s+(?:cap|constant|limit|invariant)(?:/[a-z]+)?s?)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_exhaustive_multifile_audit(prompt: str) -> bool:
+    if not isinstance(prompt, str) or not prompt.strip():
+        return False
+    if not _EXHAUSTIVE_AUDIT_RE.search(prompt):
+        return False
+    files_named = {f.lower() for f in _OFFER_CODE_FILE_RE.findall(prompt.replace("\\", "/"))}
+    return len(files_named) >= 3
+
+
 def _matches_path_ref(full_path: str, ref: str) -> bool:
     nf, nr = full_path.replace("\\", "/"), strip_dot_slash(ref.replace("\\", "/")).lstrip("/")
     return bool(nr) and (nf == nr or nf.endswith("/" + nr))
@@ -754,7 +769,7 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
     se_force = can_se and ((bool(delta["precommit_seen"]) and len(code_files) >= 1) or (len(code_files) > SECOND_EYES_MAX_BATCH_FILES and new_unreviewed >= 1))
     second_eyes_due = can_se and ((len(code_files) >= 2 and new_unreviewed >= 2) or se_force)
     second_eyes_urgent = se_force or (second_eyes_due and ((dialect != "agy") or not delta["code_edits"]) and new_unreviewed >= SECOND_EYES_IMMEDIATE_FILES)
-    draft_due = can_draft and missed_drafts >= 2
+    draft_due = False  # Disabled: empirical A/B proved 30-80L draft delegation adds cloud round-trips (+47-72% WTok5x).
     tests_due = missed_tests >= NATIVE_TEST_NUDGE_THRESHOLD
     nudge_due = state_ready and not gpu_busy and not degraded and ((inv_nudge >= cooldown_inv and (missed_reads >= 3 or draft_due or tests_due or second_eyes_due)) or second_eyes_urgent)
 
@@ -778,7 +793,12 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
         elif compacted:
             out_msg, emitted_notice, emitted_conv_ledger = f"APPRENTICE={ledger_line}{job_sfx}\n[COMPACTION RE-SYNC] {_build_compaction_recap(prof, wave=wave)}", True, True
         elif first_or_pending or cap_changed:
-            out_msg, emitted_notice, emitted_conv_ledger = f"APPRENTICE={ledger_line}{job_sfx}\n{_build_routing_hint(prof, wave=wave)}", True, True
+            ex_sfx = (
+                " [EXHAUSTIVE AUDIT: use native `read_file` directly — do not run exploratory `apprentice_read` first.]"
+                if (first_or_pending and wave != "0" and _is_exhaustive_multifile_audit(norm.get("prompt") or ""))
+                else ""
+            )
+            out_msg, emitted_notice, emitted_conv_ledger = f"APPRENTICE={ledger_line}{job_sfx}\n{_build_routing_hint(prof, wave=wave)}{ex_sfx}", True, True
         elif newly_done:
             done_txt = ", ".join(f"{j['job_id']} ({j['kind']}:{j['status']})" for j in newly_done[:4])
             emitted_notice = emitted_conv_ledger = drift_due

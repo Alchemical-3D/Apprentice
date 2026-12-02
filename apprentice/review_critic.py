@@ -43,6 +43,25 @@ def _pack_skipped_files(skipped_files: list[dict[str, Any]] | None) -> dict[str,
     }
 
 
+def _should_keep_small_diff_preview(
+    cpu_checks: dict[str, Any], *, findings: list[Any], dropped_sev: int,
+) -> bool:
+    """Keep compact secret-redacted `git_diff.sections` inline on clean small diffs to prevent cloud chase turns."""
+    if findings or not isinstance(cpu_checks, dict):
+        return False
+    gd = cpu_checks.get("git_diff")
+    if not isinstance(gd, dict) or gd.get("truncated"):
+        return False
+    secs = gd.get("sections")
+    if not isinstance(secs, list) or not secs:
+        return False
+    cap = 2500 if dropped_sev > 0 else 1500
+    changed = int(gd.get("added_lines") or 0) + int(gd.get("removed_lines") or 0)
+    if changed > (40 if dropped_sev > 0 else 25):
+        return False
+    return sum(len(str(s.get("diff") or "")) for s in secs if isinstance(s, dict)) <= cap
+
+
 def check_tier_diff_ceiling(tier: str, diff_bytes: int) -> tuple[bool, int]:
     """Enforce exact post-discovery tier diff byte cap (S: 64KB, M: 160KB, L: 320KB)."""
     cap = get_tier_profile(tier).review_diff_bytes or TIER_PROFILES["M"].review_diff_bytes
@@ -357,7 +376,8 @@ def run_gpu_1file_critic(
     elapsed_s = round(time.perf_counter() - t0, 4)
     gpu_s = round(float(res.get("elapsed_s") or 0.0), 3)
     raw_b = (target_path.stat().st_size if target_path.is_file() else 0) + diff_bytes
-    out_cpu_checks = compact_cpu_checks_diff(cpu_checks) if status == "ok" else cpu_checks
+    keep_prev = _should_keep_small_diff_preview(cpu_checks, findings=kept, dropped_sev=dropped_sev)
+    out_cpu_checks = cpu_checks if (status != "ok" or keep_prev) else compact_cpu_checks_diff(cpu_checks)
     add_n, rem_n = _diff_line_counts(diff_lines)
     resp: dict[str, Any] = {
         "status": status, "wave": wave, "tier": prof.tier, "model_id": prof.model_id,
@@ -490,7 +510,8 @@ def run_gpu_multifile_critic(
     all_passed = bool(cpu_checks.get("ok")) and err_c == 0
     elapsed_s = round(time.perf_counter() - t0, 4)
     tot_v = ver_c + flag_c
-    out_cpu_checks = compact_cpu_checks_diff(cpu_checks) if agg_status == "ok" else cpu_checks
+    keep_prev = _should_keep_small_diff_preview(cpu_checks, findings=findings, dropped_sev=dropped_sev)
+    out_cpu_checks = cpu_checks if (agg_status != "ok" or keep_prev) else compact_cpu_checks_diff(cpu_checks)
     resp: dict[str, Any] = {
         "status": agg_status, "wave": wave, "tier": prof.tier, "model_id": prof.model_id,
         "all_passed": all_passed, "cpu_checks": out_cpu_checks,

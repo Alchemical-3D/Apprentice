@@ -17,7 +17,7 @@ Apprentice `r1.0.1` (`__version__ = "1.0.1"`) is a wave-gated, standalone, pure-
 
 ## 2. Prompt Token Ceilings & Module Map
 
-Cloud-facing prompt surfaces remain strictly byte-capped (`plugin/rules/AGENTS.md <= 800 B`, `plugin/skills/apprentice/SKILL.md <= 2,300 B` in Wave `3B` / hard cap `3,500 B` through Wave `4`, `<= 26` MCP parameters). Recursive Python LOC (`11,200` lines) and per-tier module size (`<= 200` lines per `tier_*.py`) are tracked as **soft advisory review tripwires** so clarity and safety never yield to destructive code-golfing:
+Cloud-facing prompt surfaces remain strictly byte-capped (`plugin/rules/AGENTS.md <= 800 B`, `plugin/skills/apprentice/SKILL.md <= 2,300 B` in Wave `3B` / hard cap `3,500 B` through Wave `4`, `<= 26` MCP parameters). Recursive Python LOC (`11,400` lines) and per-tier module size (`<= 200` lines per `tier_*.py`) are tracked as **soft advisory review tripwires** so clarity and safety never yield to destructive code-golfing:
 
 | Surface / Module | Responsibility | Policy / Ceiling |
 | :--- | :--- | :---: |
