@@ -1137,11 +1137,11 @@ def validate_staged_file(
             run_cwd = exec_path.parent if (is_mod_cmd or base_root is None or not base_root.is_dir()) else base_root
             t0 = time.perf_counter()
             try:
-                proc = subprocess.run(cmd, cwd=safe_subprocess_cwd(run_cwd), env=env, capture_output=True, text=True, timeout=timeout_s, check=False, preexec_fn=_smoke_rlimits(timeout_s))
-                result["smoke"] = {"ran": True, "ok": proc.returncode == 0, "returncode": proc.returncode, "elapsed_s": round(time.perf_counter() - t0, 3), "stdout": proc.stdout.strip()[-1200:], "stderr": proc.stderr.strip()[-1200:]}
+                proc = subprocess.run(cmd, cwd=safe_subprocess_cwd(run_cwd), env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout_s, check=False, preexec_fn=_smoke_rlimits(timeout_s))
+                result["smoke"] = {"ran": True, "ok": proc.returncode == 0, "returncode": proc.returncode, "elapsed_s": round(time.perf_counter() - t0, 3), "stdout": redact_secrets(proc.stdout.strip())[-1200:], "stderr": redact_secrets(proc.stderr.strip())[-1200:]}
             except (subprocess.TimeoutExpired, OSError) as exc:
                 is_to = isinstance(exc, subprocess.TimeoutExpired)
-                result["smoke"] = {"ran": True, "ok": False, "returncode": -1, "elapsed_s": timeout_s if is_to else round(time.perf_counter() - t0, 3), "stderr": f"Smoke command timed out after {timeout_s}s." if is_to else f"Smoke command failed: {exc}"}
+                result["smoke"] = {"ran": True, "ok": False, "returncode": -1, "elapsed_s": timeout_s if is_to else round(time.perf_counter() - t0, 3), "stderr": f"Smoke command timed out after {timeout_s}s." if is_to else f"Smoke command failed: {redact_secrets(str(exc))}"}
     return result
 
 

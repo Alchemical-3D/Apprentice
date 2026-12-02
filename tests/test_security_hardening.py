@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from apprentice.grounding import validate_staged_file
 from apprentice.validators import _parse_test_focus
 
 
@@ -46,6 +47,27 @@ class TestSecurityHardening(unittest.TestCase):
             self.assertIsNone(err)
             assert argv is not None
             self.assertIn("tests", argv)
+
+    def test_validate_staged_file_redacts_smoke_secrets(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            staged = Path(tmp) / "smoke_secret_probe.py"
+            # Build synthetic token at runtime so test source contains zero literal secrets.
+            staged.write_text(
+                "import sys\n"
+                "tok = 'ghp_' + 'A' * 36\n"
+                "print('OUT=' + tok)\n"
+                "print('ERR=' + tok, file=sys.stderr)\n"
+                "sys.exit(1)\n",
+                encoding="utf-8",
+            )
+            res = validate_staged_file(staged, smoke_cmd="python3 {file}")
+            smoke = res["smoke"]
+            assert smoke is not None
+            self.assertFalse(smoke["ok"])
+            self.assertNotIn("ghp_" + "A" * 36, smoke["stdout"])
+            self.assertNotIn("ghp_" + "A" * 36, smoke["stderr"])
+            self.assertIn("[REDACTED:SECRET]", smoke["stdout"])
+            self.assertIn("[REDACTED:SECRET]", smoke["stderr"])
 
 
 if __name__ == "__main__":
