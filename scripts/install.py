@@ -290,13 +290,25 @@ def install_bundle(
             expected_dirs.add(cur.resolve(strict=False))
             cur = cur.parent
 
-    # Write/update all bundle files first (inode of dst is never disturbed)
+    # Write/update all bundle files atomically first (inode of dst is never disturbed)
     for rel, content in bundle.items():
         out_p = dst / rel
         out_p.parent.mkdir(parents=True, exist_ok=True)
         if out_p.is_symlink():
             out_p.unlink()
-        out_p.write_bytes(content)
+        tmp_name: str | None = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=out_p.parent, prefix=f".{out_p.name}.", suffix=".tmp", delete=False) as tf:
+                tmp_name = tf.name
+                tf.write(content)
+            os.replace(tmp_name, out_p)
+            tmp_name = None
+        finally:
+            if tmp_name is not None:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
 
     # Remove stale files/dirs strictly inside verified Apprentice-owned dst (bottom-up, never touching dst itself)
     removed: list[str] = []
@@ -330,15 +342,18 @@ def uninstall_bundle(
         raise InstallSafetyError(f"[UNINSTALL_BLOCKED] Target is not owned by Apprentice: {dst}")
 
     manifest_p = dst / MANIFEST_NAME
-    tracked: list[str]
+    default_tracked = [
+        "plugin.json", "mcp_config.json", "hooks.json",
+        "rules/AGENTS.md", "rules/apprentice.mdc", "skills/apprentice/SKILL.md", MANIFEST_NAME,
+    ]
+    tracked = default_tracked
     if manifest_p.is_file() and not manifest_p.is_symlink():
-        mdata = json.loads(manifest_p.read_text(encoding="utf-8"))
-        tracked = [str(f) for f in (mdata.get("files") or []) if isinstance(f, str)]
-    else:
-        tracked = [
-            "plugin.json", "mcp_config.json", "hooks.json",
-            "rules/AGENTS.md", "rules/apprentice.mdc", "skills/apprentice/SKILL.md", MANIFEST_NAME,
-        ]
+        try:
+            mdata = json.loads(manifest_p.read_text(encoding="utf-8"))
+            if isinstance(mdata, dict) and isinstance(mdata.get("files"), list):
+                tracked = [str(f) for f in mdata["files"] if isinstance(f, str)] or default_tracked
+        except (OSError, json.JSONDecodeError):
+            tracked = default_tracked
 
     to_remove: list[Path] = []
     for rel in tracked:

@@ -118,6 +118,37 @@ class TestErrorHardening(unittest.TestCase):
                 self.assertEqual(kw.get("encoding"), "utf-8")
                 self.assertEqual(kw.get("errors"), "replace")
 
+    def test_item3_4_installer_atomic_write_cleanup_and_corrupt_manifest_uninstall(self) -> None:
+        import importlib.util
+        inst_path = Path(__file__).resolve().parents[1] / "scripts" / "install.py"
+        spec = importlib.util.spec_from_file_location("apprentice_install_test", inst_path)
+        assert spec and spec.loader
+        inst = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(inst)
+
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td) / "home"
+            home.mkdir()
+            dst = home / ".gemini" / "config" / "plugins" / "apprentice"
+            # 1. Normal atomic install leaves zero .tmp files behind
+            res = inst.install_bundle("antigravity", dst, home=home, cwd=home)
+            self.assertEqual(res["status"], "installed")
+            self.assertEqual(list(dst.rglob("*.tmp")), [])
+
+            # 2. Simulated failure during os.replace cleans up orphan .tmp file and preserves existing hooks.json
+            orig_hooks = (dst / "hooks.json").read_bytes()
+            (dst / "hooks.json").write_bytes(orig_hooks + b" ")  # force out-of-sync
+            with mock.patch.object(inst.os, "replace", side_effect=OSError("disk full")):
+                with self.assertRaises(OSError):
+                    inst.install_bundle("antigravity", dst, home=home, cwd=home)
+            self.assertEqual(list(dst.rglob("*.tmp")), [])
+
+            # 3. Corrupt .apprentice-manifest.json falls back cleanly on uninstall_bundle
+            (dst / inst.MANIFEST_NAME).write_text("{corrupt json", encoding="utf-8")
+            ures = inst.uninstall_bundle(dst, home=home, cwd=home)
+            self.assertEqual(ures["status"], "uninstalled")
+            self.assertFalse(dst.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
