@@ -29,6 +29,7 @@ COMPACT_COMMIT_MIN_DELTA = 20_000
 COMPACT_CEILING_MIN_DELTA = 120_000
 COMPACTION_TYPES = frozenset({"CHECKPOINT", "compact_boundary"})
 READ_TOOLS = frozenset({"read_file", "Read", "view_file"})
+_ZERO_GPU_READ_MODES = frozenset({"extract", "outline", "sieve", "slice"})
 WRITE_TOOLS = frozenset({"write_file", "Write"})
 EDIT_TOOLS = frozenset({"edit_file", "Edit", "write_file", "Write"})
 RAW_LOOPBACK_INFERENCE_RE = re.compile(
@@ -377,7 +378,8 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
                         out["apprentice_used"] = True
                         if tname == "apprentice_read":
                             raw_a = _parse_json_args(args.get("Arguments") if name == "call_mcp_tool" else args)
-                            if isinstance(raw_a, dict) and not raw_a.get("tasks") and not raw_a.get("async_job"):
+                            rmode = str(raw_a.get("mode") or "auto").strip().lower() if isinstance(raw_a, dict) else "auto"
+                            if isinstance(raw_a, dict) and not raw_a.get("tasks") and not raw_a.get("async_job") and rmode not in _ZERO_GPU_READ_MODES:
                                 sync_reads_turn += 1
                         if "read" in tname:
                             out["mapped_files"].extend(_extract_mapped_files(args))

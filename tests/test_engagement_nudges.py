@@ -246,6 +246,29 @@ class TestEngagementNudges(unittest.TestCase):
         self.assertIn("[APPRENTICE NUDGE]", m_dr)
         self.assertIn("apprentice_draft", m_dr)
 
+    def test_item1_5_parallel_hint_skips_0gpu_modes_and_keeps_gpu_modes(self) -> None:
+        def _rd(mode: str | None) -> dict:
+            arg = {"files": ["a.py"], "repo": "/repo", "task": "q"}
+            if mode is not None:
+                arg["mode"] = mode
+            return {"name": "call_mcp_tool", "args": {"ToolName": "apprentice_read", "Arguments": json.dumps(arg)}}
+
+        # 2+ 0-GPU calls (slice/extract/outline/sieve, mixed case) MUST NOT fire GPU parallel hint
+        tr0 = self._init_conv("c_par_0gpu")
+        zero_gpu_turn = [{"step_index": 2, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high",
+                          "tool_calls": [_rd("slice"), _rd("EXTRACT"), _rd("outline"), _rd("sieve")]}]
+        self.assertEqual(self._step(tr0, "c_par_0gpu", zero_gpu_turn, step=3, now=1010.0), "")
+
+        # 1 auto + 1 slice in one turn -> only 1 GPU-eligible read -> silent
+        mixed_turn = [{"step_index": 4, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high",
+                       "tool_calls": [_rd("auto"), _rd("slice")]}]
+        self.assertEqual(self._step(tr0, "c_par_0gpu", mixed_turn, step=5, now=1015.0), "")
+
+        # 2 sync GPU-eligible calls (omitted mode / 'answer') -> fires [APPRENTICE PARALLEL HINT]
+        gpu_turn = [{"step_index": 6, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high",
+                     "tool_calls": [_rd(None), _rd("answer")]}]
+        self.assertIn("[APPRENTICE PARALLEL HINT]", self._step(tr0, "c_par_0gpu", gpu_turn, step=7, now=1020.0))
+
 
 if __name__ == "__main__":
     unittest.main()
