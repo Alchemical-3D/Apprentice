@@ -1,11 +1,18 @@
 """Pass 3 error-handling, fail-closed, and cross-OS resilience tests."""
 from __future__ import annotations
 
+import contextlib
 import io
+import tempfile
+import time
+import types
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import apprentice.backends as backends
+import apprentice.draft_engine as draft_engine
+from apprentice.backends import ModelProfile
 
 
 class _FakeResp(io.BytesIO):
@@ -39,6 +46,50 @@ class TestErrorHardening(unittest.TestCase):
                 with self.assertRaises(RuntimeError) as ctx:
                     backends.http_json(url)
                 self.assertIn("Invalid JSON object", str(ctx.exception))
+
+    def test_item3_2_draft_engine_timeout_and_outline_oserror(self) -> None:
+        class _FakeMgr:
+            def active_slots(self) -> int:
+                return 1
+
+            @contextlib.contextmanager
+            def gpu_slot(self, **kw: object):
+                yield True, None
+
+        prof = ModelProfile(
+            backend="llama_cpp", api_url="http://127.0.0.1:8080/v1", state="ONLINE_READY",
+            model_id="mock-M", context_length=49152, tier="M", is_thinking_model=False,
+            pp_tok_s=1500.0, tg_tok_s=68.0, max_slots=2, allow_deep=False, effective_slots=2,
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            plan = types.SimpleNamespace(raw_input_bytes=0, chunks=[])
+            prepared = {
+                "target_file": "scratch/demo.py", "safe_name": "demo.py", "prompt": "write demo",
+                "repo_root": root, "stage_root": root / "stage", "plan": plan,
+                "in_tok": 64, "draft_max_out": 1024, "eff_ctx": 24576, "eff_slots": 2, "need_exclusive": False,
+            }
+            # 1. Both TimeoutError and RuntimeError('Read timeout') classify as status='timeout'
+            for exc in (TimeoutError("socket wait"), RuntimeError("Read timeout from backend")):
+                with mock.patch.object(draft_engine, "record_telemetry_event"):
+                    res = draft_engine.execute_bounded_draft(
+                        prof=prof, prepared=prepared, wave="3B", smoke_cmd=None, apply_on_ok=False,
+                        is_async=False, turn_budget_s=60.0, chat_fn=mock.Mock(side_effect=exc),
+                        mgr=_FakeMgr(), t0=time.perf_counter(),
+                    )
+                self.assertEqual(res["status"], "timeout")
+
+            # 2. OSError during post-draft build_code_outline degrades gracefully without crashing
+            ok_comp = {"content": "```python\nx = 1\n```", "completion_tokens": 10, "prompt_tokens": 20, "finish_reason": "stop", "elapsed_s": 0.1}
+            with mock.patch.object(draft_engine, "record_telemetry_event"), \
+                 mock.patch.object(draft_engine, "build_code_outline", side_effect=OSError("gone")):
+                res_ok = draft_engine.execute_bounded_draft(
+                    prof=prof, prepared=prepared, wave="3B", smoke_cmd=None, apply_on_ok=False,
+                    is_async=False, turn_budget_s=60.0, chat_fn=mock.Mock(return_value=ok_comp),
+                    mgr=_FakeMgr(), t0=time.perf_counter(),
+                )
+            self.assertEqual(res_ok["status"], "ok")
+            self.assertNotIn("outline", res_ok)
 
 
 if __name__ == "__main__":

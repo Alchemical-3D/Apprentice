@@ -252,7 +252,7 @@ def execute_bounded_draft(
                     workers=max(1, mgr.active_slots()),
                 )
             except Exception as exc:
-                st = "timeout" if "timed out" in str(exc).lower() else "error"
+                st = "timeout" if (isinstance(exc, TimeoutError) or "timed out" in str(exc).lower() or "timeout" in str(exc).lower()) else "error"
                 return None, {"status": st, "wave": wave, "tier": prof.tier, "model_id": prof.model_id, "error": str(exc)}
         gpu_elapsed_s += float(comp.get("elapsed_s") or 0.0)
         prompt_tok += int(comp.get("prompt_tokens") or 0)
@@ -339,7 +339,7 @@ def execute_bounded_draft(
     if draft_ok and code_bytes > 0 and out_path.suffix.lower() in AST_OUTLINE_SUFFIXES:
         try:
             outline = list(build_code_outline(out_path, repo_root=stage_dir, include_doc=False).get("items") or [])[:12]
-        except ValueError:
+        except (ValueError, OSError):
             outline = []
 
     resp: dict[str, Any] = {
