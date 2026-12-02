@@ -1,11 +1,14 @@
 """Pass 4 regression tests: Security, Input Validation & Boundary Hardening."""
 from __future__ import annotations
 
+import io
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from apprentice.grounding import validate_staged_file
+from apprentice.mcp_stdio import _MAX_FRAME_BYTES, serve_stdio
 from apprentice.validators import _parse_test_focus
 
 
@@ -68,6 +71,19 @@ class TestSecurityHardening(unittest.TestCase):
             self.assertNotIn("ghp_" + "A" * 36, smoke["stderr"])
             self.assertIn("[REDACTED:SECRET]", smoke["stdout"])
             self.assertIn("[REDACTED:SECRET]", smoke["stderr"])
+
+    def test_mcp_stdio_rejects_oversized_and_negative_content_length(self) -> None:
+        for bad_len in (-5, 0, _MAX_FRAME_BYTES + 1):
+            raw_in = f"Content-Length: {bad_len}\r\n\r\n{{}}".encode("ascii")
+            fake_in = mock.Mock(buffer=io.BytesIO(raw_in))
+            fake_out_buf = io.BytesIO()
+            fake_out = mock.Mock(buffer=fake_out_buf)
+            fake_err = io.StringIO()
+            with mock.patch("sys.stdin", fake_in), mock.patch("sys.stdout", fake_out), mock.patch("sys.stderr", fake_err):
+                rc = serve_stdio()
+            self.assertEqual(rc, 0)
+            self.assertEqual(fake_out_buf.getvalue(), b"")
+            self.assertIn("out of bounds", fake_err.getvalue())
 
 
 if __name__ == "__main__":

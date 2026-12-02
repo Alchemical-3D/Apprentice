@@ -163,6 +163,9 @@ def _write_reply(stdout: Any, reply: dict[str, Any], use_content_length: bool, w
         stdout.flush()
 
 
+_MAX_FRAME_BYTES = 16 * 1024 * 1024
+
+
 def serve_stdio() -> int:
     """Run the pure-stdlib MCP JSON-RPC stdio event loop with concurrent tools/call dispatch."""
     stdin, stdout, use_content_length, write_lock = sys.stdin.buffer, sys.stdout.buffer, False, threading.Lock()
@@ -186,7 +189,11 @@ def serve_stdio() -> int:
                     continue
                 while (hdr := stdin.readline()) and hdr not in (b"\r\n", b"\n"):
                     pass
-                raw_body = stdin.read(max(0, length))
+                if length <= 0 or length > _MAX_FRAME_BYTES:
+                    sys.stderr.write(f"[apprentice-mcp] Content-Length out of bounds ({length}); closing framed stream\n")
+                    sys.stderr.flush()
+                    break
+                raw_body = stdin.read(length)
             else:
                 raw_body = stripped
             try:
