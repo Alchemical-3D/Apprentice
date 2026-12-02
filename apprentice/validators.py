@@ -299,7 +299,7 @@ def run_test_distiller(repo_root: Path, *, focus: str = "tests", timeout_s: floa
         return {"ok": False, "runner": runner, "ran": False, "returncode": -1, "receipt": err or "[TEST_REJECTED]", "failures": []}
     t0 = time.perf_counter()
     try:
-        proc = subprocess.run(argv, cwd=safe_subprocess_cwd(repo_root), env=_clean_env(repo_root), capture_output=True, text=True, timeout=timeout_s, check=False, preexec_fn=_smoke_rlimits(timeout_s))
+        proc = subprocess.run(argv, cwd=safe_subprocess_cwd(repo_root), env=_clean_env(repo_root), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout_s, check=False, preexec_fn=_smoke_rlimits(timeout_s))
         elapsed_s = round(time.perf_counter() - t0, 3)
         raw_b = len((proc.stdout + proc.stderr).encode("utf-8", errors="ignore"))
         receipt, failures = _distill_test_output(runner, proc.returncode, proc.stdout, proc.stderr, elapsed_s)
@@ -363,7 +363,7 @@ def run_user_validators(
             continue
         argv, t0 = _expand_validator_argv(spec["cmd"], repo_root, matched), time.perf_counter()
         try:
-            proc = subprocess.run(argv, cwd=safe_subprocess_cwd(repo_root), env=_clean_env(repo_root), capture_output=True, text=True, timeout=spec["timeout_s"], check=False, preexec_fn=_smoke_rlimits(spec["timeout_s"]))
+            proc = subprocess.run(argv, cwd=safe_subprocess_cwd(repo_root), env=_clean_env(repo_root), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=spec["timeout_s"], check=False, preexec_fn=_smoke_rlimits(spec["timeout_s"]))
             ms = round((time.perf_counter() - t0) * 1000.0, 2)
             comb = (proc.stdout + "\n" + proc.stderr).strip()
             raw_b = len(comb.encode("utf-8", errors="ignore"))

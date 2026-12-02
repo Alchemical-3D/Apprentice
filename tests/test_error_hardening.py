@@ -14,6 +14,7 @@ from unittest import mock
 import apprentice.backends as backends
 import apprentice.draft_engine as draft_engine
 import apprentice.planner as planner
+import apprentice.validators as validators
 from apprentice.backends import ModelProfile
 
 
@@ -148,6 +149,22 @@ class TestErrorHardening(unittest.TestCase):
             ures = inst.uninstall_bundle(dst, home=home, cwd=home)
             self.assertEqual(ures["status"], "uninstalled")
             self.assertFalse(dst.exists())
+
+    def test_item3_5_validators_non_utf8_subprocess_output_does_not_crash(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            tfile = root / "test_bin_out.py"
+            tfile.write_text(
+                "import sys, unittest\n"
+                "class T(unittest.TestCase):\n"
+                "    def test_non_utf8(self):\n"
+                "        sys.stdout.buffer.write(b'bad:\\xff\\xfe\\n')\n"
+                "        sys.stdout.buffer.flush()\n",
+                encoding="utf-8",
+            )
+            res = validators.run_test_distiller(root, focus="tests:test_bin_out.py", timeout_s=15.0)
+            self.assertTrue(res["ok"], f"Expected PASS on non-UTF-8 test stdout, got: {res}")
+            self.assertIn("PASS", res["receipt"])
 
 
 if __name__ == "__main__":
