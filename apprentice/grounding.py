@@ -29,7 +29,8 @@ SECRET_PATTERN_RE = re.compile(
     r")"
 )
 ALLOWED_SMOKE_MODULES = frozenset({"unittest", "pytest"})
-ALLOWED_PYTHON_BINS = frozenset({"python", "python3", "python.exe", "python3.exe", Path(sys.executable).name.lower()})
+ALLOWED_PYTHON_BINS = frozenset({"python", "python3", "python.exe", "python3.exe", "py", "py.exe", Path(sys.executable).name.lower()})
+_PY_LAUNCHER_VER_RE = re.compile(r"^-3(?:\.\d+)?(?:-\d+)?$")
 
 
 _UNTRUSTED_DIRECTIVE_RE = re.compile(
@@ -972,8 +973,11 @@ def _build_allowlisted_smoke_cmd(staged_path: Path, smoke_cmd: list[str] | str) 
     if not args:
         return [sys.executable, "-B", str(staged_path)], None
 
-    if Path(args[0]).name.lower() in ALLOWED_PYTHON_BINS:
+    bin_name = Path(args[0].replace("\\", "/")).name.lower()
+    if bin_name in ALLOWED_PYTHON_BINS:
         args = args[1:]
+        if bin_name in {"py", "py.exe"} and args and _PY_LAUNCHER_VER_RE.match(args[0]):
+            args = args[1:]
         while args and args[0] in {"-B", "-u", "-I"}:
             args = args[1:]
     if not args:

@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from apprentice.grounding import validate_staged_file
+from apprentice.grounding import _build_allowlisted_smoke_cmd, validate_staged_file
 from apprentice.mcp_stdio import _MAX_FRAME_BYTES, serve_stdio
 from apprentice.validators import _parse_test_focus, _unquote_nonposix_token
 from scripts import install as install_mod
@@ -142,6 +142,31 @@ class TestSecurityHardening(unittest.TestCase):
             _, argv_bs, err_bs = _parse_test_focus(root, r"tests:unittest 'tests\my suite\test_ok.py'")
             self.assertIsNone(err_bs)
             assert argv_bs is not None
+
+    def test_smoke_cmd_windows_py_launcher_and_negative_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            staged = Path(tmp) / "mod_smoke.py"
+            staged.write_text("print('ok')\n", encoding="utf-8")
+
+            for ok_cmd in (
+                "py -3 {file}",
+                "py.exe -3.12 -B {file}",
+                "py -3 -m unittest {file}",
+                r'"C:\Program Files\Python312\python.exe" -B {file}',
+            ):
+                cmd, err = _build_allowlisted_smoke_cmd(staged, ok_cmd)
+                self.assertIsNone(err, f"Unexpected reject for {ok_cmd!r}: {err}")
+                self.assertIsNotNone(cmd)
+
+            for bad_cmd in (
+                "py -3 -c 'import os'",
+                "py.exe -3.12 -m http.server",
+                "py.exe -e '1+1'",
+                "powershell.exe -Command ls",
+            ):
+                cmd, err = _build_allowlisted_smoke_cmd(staged, bad_cmd)
+                self.assertIsNone(cmd, f"Unsafe smoke_cmd allowed: {bad_cmd!r}")
+                self.assertIn("[SMOKE_REJECTED]", err or "")
 
 
 if __name__ == "__main__":
