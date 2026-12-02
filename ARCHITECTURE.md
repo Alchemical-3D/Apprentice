@@ -17,29 +17,29 @@ Apprentice `r1.0.1` (`__version__ = "1.0.1"`) is a wave-gated, standalone, pure-
 
 ## 2. Prompt Token Ceilings & Module Map
 
-Cloud-facing prompt surfaces remain strictly byte-capped (`plugin/rules/AGENTS.md <= 800 B`, `plugin/skills/apprentice/SKILL.md <= 2,300 B` in Wave `3B` / hard cap `3,500 B` through Wave `4`, `<= 26` MCP parameters). Recursive Python LOC (`11,000` lines) and per-tier module size (`<= 200` lines per `tier_*.py`) are tracked as **soft advisory review tripwires** so clarity and safety never yield to destructive code-golfing:
+Cloud-facing prompt surfaces remain strictly byte-capped (`plugin/rules/AGENTS.md <= 800 B`, `plugin/skills/apprentice/SKILL.md <= 2,300 B` in Wave `3B` / hard cap `3,500 B` through Wave `4`, `<= 26` MCP parameters). Recursive Python LOC (`11,200` lines) and per-tier module size (`<= 200` lines per `tier_*.py`) are tracked as **soft advisory review tripwires** so clarity and safety never yield to destructive code-golfing:
 
 | Surface / Module | Responsibility | Policy / Ceiling |
 | :--- | :--- | :---: |
 | `plugin/rules/AGENTS.md` | Always-on `0-GPU` Turn-1 signatures & Mid-Deep GPU opt-in gate (cloud prompt tax every turn) | **`<= 800 B` (hard)** |
 | `plugin/skills/apprentice/SKILL.md` | On-demand Wave `0–3B` tool, draft & async hiding runbook | **`<= 2,300 B` W3B / `<= 3,500 B` (hard)** |
-| `apprentice/mcp_stdio.py` | Pure-stdlib JSON-RPC 2.0 MCP stdio server (`24` Wave-3B params, `<= 26` max; fail-closed Turn-1 GPU gate) | **`<= 26` params (hard)** |
+| `apprentice/mcp_stdio.py` | Pure-stdlib JSON-RPC 2.0 MCP stdio server (`24` Wave-3B params, `<= 26` max; `16 MiB` fail-closed frame cap; Turn-1 GPU gate) | **`<= 26` params (hard)** |
 | `apprentice/__init__.py`, `__main__.py` | Package version (`1.0.1` / `r1.0.1`) & CLI (`mcp`, `hook`, `on`, `0gpu`, `off`, `status`, `calibrate`, `read`, `draft`, `review`, `lifecycle`) | Standalone stdlib |
 | `apprentice/capabilities.py` | `ENABLED_WAVE = "3B"`, `23`-capability Wave x Tier matrix, wave-filtered MCP schemas, inline contracts | Standalone stdlib |
 | `apprentice/tiers/__init__.py`, `base.py` | `TIER_STRATEGIES` / `TIER_PROFILES` registry, frozen `TierProfileSpec`, `__init_subclass__` sealed security template | Sealed security base |
 | `apprentice/tiers/tier_0gpu.py`, `tier_s.py`, `tier_m.py`, `tier_l.py` | Isolated `0-GPU`, `Tier S`, `Tier M`, and `Tier L` limits, schemas, task rules, hints & contracts | `<= 200` lines/tier *(soft advisory)* |
 | `apprentice/extractors.py` | Wave-0 `0-GPU` deterministic AST/heading `outline` (`public_only`), OR-matched verbatim `extract`, log `sieve`, `#L` `slice` | Standalone stdlib |
-| `apprentice/validators.py` | `< 250 ms` CPU checks, distilled `tests` runner, user-owned chmod permission (`0600`) `validators.json`, Stage-1 diff risk triage | Standalone stdlib |
+| `apprentice/validators.py` | `< 250 ms` CPU checks, distilled `tests` runner (`-s`/`--start-directory` containment, Windows quote/path normalization), user-owned chmod (`0600`) `validators.json`, Stage-1 diff risk triage | Standalone stdlib |
 | `apprentice/review_critic.py` | Wave `2–3A` opt-in 1-file & multi-file code diff GPU critic, `±3 L` hunk-proximity filter, diff-removed quote grounding | Standalone stdlib |
 | `apprentice/draft_engine.py` | Wave-3B bounded `30–80L` file-grounded drafter, fail-closed single-shot context, secret scan, `smoke_cmd`, brand-new promote | Standalone stdlib |
 | `apprentice/safety.py` | Loopback URL lock (`0.0.0.0` rejected), binary/CAD & secret firewalls, `.apprentice.json` loader | Standalone stdlib |
-| `apprentice/backends.py`, `gpu_probe.py` | Loopback auto-discovery, cross-OS GPU/VRAM telemetry (NVIDIA, Metal, Windows `winreg`, Linux DRM), `classify_capability_tier()`, `degraded_offload` guard, 2-phase `calibrate`, lifecycle | Standalone stdlib |
+| `apprentice/backends.py`, `backend_probes.py`, `gpu_probe.py` | Loopback auto-discovery, Router Mode / `llama-swap` probes, cross-OS GPU/VRAM telemetry (NVIDIA, Metal, Windows `winreg`, Linux DRM), `classify_capability_tier()`, `degraded_offload` guard, 2-phase `calibrate`, lifecycle | Standalone stdlib |
 | `apprentice/planner.py` | Structural chunker, scope breadcrumbs, 2-Law chunk/token budgets, roofline ETA guard | Standalone stdlib |
-| `apprentice/grounding.py` | `raw_decode` JSON parser, `verify_grounded_items()`, `SPAN_TOO_WIDE`/`CLAMPED_LONG_SPAN`, fair hunk water-filling, single-source `slim_wire_dict()`, `sanitize_untrusted_label()` | Standalone stdlib |
+| `apprentice/grounding.py` | `raw_decode` JSON parser, `verify_grounded_items()`, `SPAN_TOO_WIDE`/`CLAMPED_LONG_SPAN`, pre-slice secret redaction, `py`/`py.exe` `smoke_cmd` allowlist, fair hunk water-filling, `slim_wire_dict()`, `sanitize_untrusted_label()` | Standalone stdlib |
 | `apprentice/sprint.py` | Per-chunk slot-counting GPU gate (`gpu_gate.lock`), `submit_cpu` (`0` GPU slots), session-scoped `active_jobs/` | Standalone stdlib |
 | `apprentice/read_pipeline.py` | Stateless Arch-C micro-prefilter, per-file `ALL_CAPS` constant hoisting, gap-aware chunk repack & bounded `outline_anchors` | Standalone stdlib |
 | `apprentice/core.py` | Unified orchestration for `read`, `draft`, `review`, `runtime`, Arch-C chunk batching & diff critic dispatch | Standalone stdlib |
 | `apprentice/hook.py` | Portable Antigravity + Claude Code hook adapter, Mid-Deep bar, `PreToolUse` HTTP guard, `vram_regime` flip detection, `[APPRENTICE READY]` wakeup | Standalone stdlib |
-| `apprentice/` total Python (`rglob`) | Full standalone engine, modular tiers, MCP server & portable hooks | `<= 11,000` lines *(soft advisory)* |
+| `apprentice/` total Python (`rglob`) | Full standalone engine, modular tiers, MCP server & portable hooks | `<= 11,200` lines *(soft advisory)* |
 
 See [`TIER_CAPABILITY_MATRIX.md`](TIER_CAPABILITY_MATRIX.md) for the full code-tested `23`-capability pass-through table and model-sizing cutoffs.

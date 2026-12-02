@@ -69,7 +69,7 @@ python3 -B scripts/install.py --client antigravity
 # Add --uninstall anytime to remove only Apprentice-owned files tracked in .apprentice-manifest.json
 ```
 
-*(All install methods run the same pure-Python `scripts/install.py` engine: blocks dangerous targets such as `/`, drive roots, `$HOME`, `$PWD`, symlinks, and non-empty foreign directories; writes BOM-free UTF-8 JSON with safely quoted paths; preserves directory inodes on upgrades; and tracks installed files in `.apprentice-manifest.json`.)*
+*(All install methods run the same pure-Python `scripts/install.py` engine: blocks dangerous targets such as `/`, drive roots, `$HOME`, `$PWD`, symlinks/Windows NTFS junctions, and non-empty foreign directories; writes BOM-free UTF-8 JSON with safely quoted paths; preserves directory inodes on upgrades; and tracks installed files in `.apprentice-manifest.json`.)*
 
 ### Step 3: Verify Offline (and Optional Quick Benchmark)
 
