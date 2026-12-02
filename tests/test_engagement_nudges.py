@@ -23,7 +23,9 @@ def _mk_prof(tier: str = "M", *, slots: int = 2, state: str = "ONLINE_READY", vr
 
 def _extract_msg(res: dict) -> str:
     steps = res.get("injectSteps") or []
-    return steps[0]["systemMessage"]["systemMessage"] if steps else ""
+    if steps:
+        return steps[0]["systemMessage"]["systemMessage"]
+    return str(res.get("systemMessage") or "")
 
 
 class TestEngagementNudges(unittest.TestCase):
@@ -134,15 +136,20 @@ class TestEngagementNudges(unittest.TestCase):
                         "tool_calls": [{"name": "edit_file", "args": {"Path": f"/repo/f{i}.py"}} for i in range(3)]}]
         self.assertEqual(self._step(tr, "c_se4", three_edits, step=5, now=1015.0), "")
 
-        # 4th distinct file -> fires immediately despite cooldown, and clears code_files (no spam on next turn)
+        # 4th new file while still actively editing (agy) defers until quiescence; fires immediately once editing pauses
         fourth = [{"step_index": 6, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high",
                    "tool_calls": [{"name": "edit_file", "args": {"Path": "/repo/f3.py"}}]}]
-        m_se = self._step(tr, "c_se4", fourth, step=7, now=1020.0)
+        self.assertEqual(self._step(tr, "c_se4", fourth, step=7, now=1020.0), "")
+        ignored_before = int(hook._load_state("c_se4").get("ignored_nudges") or 0)
+        # Quiescent turn (no code_edits) -> fires immediately with full unreviewed count (6) and does NOT bump ignored_nudges
+        m_se = self._step(tr, "c_se4", [], step=8, now=1022.0)
         self.assertIn("[APPRENTICE SECOND-EYES]", m_se)
-        self.assertIn("4 modified code file(s)", m_se)
-        fifth = [{"step_index": 8, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high",
+        self.assertIn("6 modified code file(s)", m_se)
+        self.assertEqual(int(hook._load_state("c_se4").get("ignored_nudges") or 0), ignored_before)
+        # Watermark prevents spam on next single edit
+        fifth = [{"step_index": 9, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high",
                   "tool_calls": [{"name": "edit_file", "args": {"Path": "/repo/f4.py"}}]}]
-        self.assertEqual(self._step(tr, "c_se4", fifth, step=9, now=1025.0), "")
+        self.assertEqual(self._step(tr, "c_se4", fifth, step=10, now=1025.0), "")
 
         # Red-team negative gates: Tier S, Wave 2, degraded_offload, and gpu_busy MUST stay silent on >=4 files
         four_edits = [{"step_index": 2, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high",
@@ -308,11 +315,12 @@ class TestEngagementNudges(unittest.TestCase):
 
         # 2. File-scoped GPU review clears ONLY matched files (supports relative & backslash paths, no suffix collision)
         tr2 = self._init_conv("c_a2_scoped")
-        # Burn initial cooldown via a 2-file nudge so subsequent 3-file setup stays inside cooldown
+        # Burn initial cooldown via a 3-read nudge so subsequent 3-file setup stays inside cooldown
+        big_a2 = self.tmp / "a2_big.py"
+        big_a2.write_text("# line\n" * 1200, encoding="utf-8")
         burn = [{"step_index": 2, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high",
-                 "tool_calls": [{"name": "edit_file", "args": {"Path": "/repo/apprentice/init1.py"}},
-                                {"name": "edit_file", "args": {"Path": "/repo/apprentice/init2.py"}}]}]
-        self.assertIn("[APPRENTICE SECOND-EYES]", self._step(tr2, "c_a2_scoped", burn, step=3, now=1002.0))
+                 "tool_calls": [{"name": "read_file", "args": {"Path": str(big_a2)}} for _ in range(3)]}]
+        self.assertIn("[APPRENTICE NUDGE]", self._step(tr2, "c_a2_scoped", burn, step=3, now=1002.0))
         edits_mix = [{"step_index": 4, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high",
                       "tool_calls": [{"name": "edit_file", "args": {"Path": "/repo/apprentice/a.py"}},
                                      {"name": "edit_file", "args": {"Path": "/repo/apprentice/ba.py"}},
@@ -333,6 +341,55 @@ class TestEngagementNudges(unittest.TestCase):
         # 4. Path ref helper negative check
         self.assertTrue(hook._matches_path_ref("C:\\repo\\apprentice\\a.py", "apprentice/a.py"))
         self.assertFalse(hook._matches_path_ref("/repo/apprentice/ba.py", "a.py"))
+
+    def test_item_b3_quiescence_sequential_split8_and_claude_portability(self) -> None:
+        # 1. Sequential 9-file refactor on agy: stays silent mid-edit through 8 files, fires split_8 at file #9
+        tr = self._init_conv("c_b3_seq9")
+        # Burn initial cooldown via a 3-read nudge so inv_nudge=0
+        big = self.tmp / "b3_big.py"
+        big.write_text("# line\n" * 1200, encoding="utf-8")
+        burn = [{"step_index": 2, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high",
+                 "tool_calls": [{"name": "read_file", "args": {"Path": str(big)}} for _ in range(3)]}]
+        self.assertIn("[APPRENTICE NUDGE]", self._step(tr, "c_b3_seq9", burn, step=3, now=1002.0))
+        # Sequential edits: 4 files then 4 files -> silent while actively editing
+        batch1 = [{"step_index": 4, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high",
+                   "tool_calls": [{"name": "edit_file", "args": {"Path": f"/repo/s{i}.py"}} for i in range(1, 5)]}]
+        self.assertEqual(self._step(tr, "c_b3_seq9", batch1, step=5, now=1005.0), "")
+        batch2 = [{"step_index": 6, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high",
+                   "tool_calls": [{"name": "edit_file", "args": {"Path": f"/repo/s{i}.py"}} for i in range(5, 9)]}]
+        self.assertEqual(self._step(tr, "c_b3_seq9", batch2, step=7, now=1008.0), "")
+        # File #9 crosses SECOND_EYES_MAX_BATCH_FILES (8) -> fires immediately WITH split_8 guidance
+        file9 = [{"step_index": 8, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high",
+                  "tool_calls": [{"name": "edit_file", "args": {"Path": "/repo/s9.py"}}]}]
+        m9 = self._step(tr, "c_b3_seq9", file9, step=9, now=1011.0)
+        self.assertIn("[APPRENTICE SECOND-EYES] 9 modified code file(s)", m9)
+        self.assertIn("(split into <=8-file batches via `files=[...]`)", m9)
+
+        # 2. Pre-commit safety gate still fires immediately even when watermark == len(code_files)
+        stage = [{"step_index": 10, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high",
+                  "tool_calls": [{"name": "run_command", "args": {"CommandLine": "git add apprentice/"}}]}]
+        self.assertIn("[APPRENTICE SECOND-EYES] 9 modified code file(s)", self._step(tr, "c_b3_seq9", stage, step=11, now=1014.0))
+
+        # 3. Claude Code dialect (UserPromptSubmit) is always quiescent -> 4 new files fire immediately without waiting
+        tr_cl = self.tmp / "c_b3_claude.jsonl"
+        tr_cl.write_text("", encoding="utf-8")
+        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3B", "APPRENTICE_GPU_GATE": "auto"}), \
+             mock.patch.object(hook, "discover_backend", return_value=_mk_prof("M", slots=2)), \
+             mock.patch.object(hook, "read_live_active_jobs", return_value=[]):
+            hook.evaluate_hook_event({"hook_event_name": "SessionStart", "session_id": "c_b3_claude", "transcript_path": str(tr_cl)}, now_override=1000.0)
+            hook.evaluate_hook_event({"hook_event_name": "UserPromptSubmit", "session_id": "c_b3_claude", "model": "claude-opus-4-6", "transcript_path": str(tr_cl)}, now_override=1001.0)
+            # Burn initial cooldown
+            with tr_cl.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"type": "assistant", "message": {"model": "claude-opus-4-6", "content": [
+                    {"type": "tool_use", "name": "Read", "input": {"file_path": str(big)}} for _ in range(3)
+                ]}}) + "\n")
+            hook.evaluate_hook_event({"hook_event_name": "UserPromptSubmit", "session_id": "c_b3_claude", "model": "claude-opus-4-6", "transcript_path": str(tr_cl)}, now_override=1002.0)
+            with tr_cl.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"type": "assistant", "message": {"model": "claude-opus-4-6", "content": [
+                    {"type": "tool_use", "name": "Edit", "input": {"file_path": f"/repo/cl{i}.py"}} for i in range(4)
+                ]}}) + "\n")
+            res_cl = hook.evaluate_hook_event({"hook_event_name": "UserPromptSubmit", "session_id": "c_b3_claude", "model": "claude-opus-4-6", "transcript_path": str(tr_cl)}, now_override=1005.0)
+        self.assertIn("[APPRENTICE SECOND-EYES] 4 modified code file(s)", _extract_msg(res_cl))
 
 
 if __name__ == "__main__":

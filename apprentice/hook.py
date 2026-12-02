@@ -57,8 +57,7 @@ _NATIVE_TEST_EXEMPT_RE = re.compile(r"\b(?:sandbox_runner\.py|bwrap|benchmark_su
 
 
 def _matches_path_ref(full_path: str, ref: str) -> bool:
-    nf = full_path.replace("\\", "/")
-    nr = strip_dot_slash(ref.replace("\\", "/")).lstrip("/")
+    nf, nr = full_path.replace("\\", "/"), strip_dot_slash(ref.replace("\\", "/")).lstrip("/")
     return bool(nr) and (nf == nr or nf.endswith("/" + nr))
 
 
@@ -710,13 +709,10 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
     can_draft = check_allowed("draft.bounded", tier=eff_tier, wave=wave, vram_regime=eff_vram)[0]
     missed_drafts = 0 if (delta["draft_used"] or not can_draft) else int(prev.get("missed_drafts") or 0) + delta["scratch_drafts"]
     missed_tests = 0 if delta["test_review_used"] else int(prev.get("missed_tests") or 0) + int(delta.get("native_test_runs") or 0)
-    if delta["code_review_all"] or delta["committed"] or not is_wave_enabled("3A", wave=wave):
-        prev_code_files: set[str] = set()
-    else:
-        prev_code_files = set(prev.get("unreviewed_code_files") or [])
-        if delta["code_review_files"]:
-            prev_code_files = {fp for fp in prev_code_files if not any(_matches_path_ref(fp, rf) for rf in delta["code_review_files"])}
-    code_files = prev_code_files | (set(delta["code_edits"]) if is_wave_enabled("3A", wave=wave) else set())
+    prev_cf = set() if (delta["code_review_all"] or delta["committed"] or not is_wave_enabled("3A", wave=wave)) else set(prev.get("unreviewed_code_files") or [])
+    if delta["code_review_files"]:
+        prev_cf = {fp for fp in prev_cf if not any(_matches_path_ref(fp, rf) for rf in delta["code_review_files"])}
+    code_files = prev_cf | (set(delta["code_edits"]) if is_wave_enabled("3A", wave=wave) else set())
 
     announced_done, newly_done = _partition_done_jobs(prev, live_jobs)
 
@@ -736,8 +732,12 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
 
     gpu_busy = any(j.get("status") in {"queued", "running"} for j in all_live_jobs) or bool(sess.get("recent_failure"))
     cooldown_inv = NUDGE_BASE_COOLDOWN * (2 ** min(ignored_nudges, 2))
-    second_eyes_due = is_wave_enabled("3A", wave=wave) and not degraded and prof is not None and get_tier_profile(prof.tier).allow_second_eyes_nudge and (len(code_files) >= 2 or (delta["precommit_seen"] and len(code_files) >= 1))
-    second_eyes_urgent = second_eyes_due and (delta["precommit_seen"] or len(code_files) >= SECOND_EYES_IMMEDIATE_FILES)
+    nudged_count = 0 if not code_files else min(int(prev.get("second_eyes_nudged_count") or 0), len(code_files))
+    new_unreviewed = max(0, len(code_files) - nudged_count)
+    can_se = is_wave_enabled("3A", wave=wave) and not degraded and prof is not None and get_tier_profile(prof.tier).allow_second_eyes_nudge
+    se_force = can_se and ((bool(delta["precommit_seen"]) and len(code_files) >= 1) or (len(code_files) > SECOND_EYES_MAX_BATCH_FILES and new_unreviewed >= 1))
+    second_eyes_due = can_se and ((len(code_files) >= 2 and new_unreviewed >= 2) or se_force)
+    second_eyes_urgent = se_force or (second_eyes_due and ((dialect != "agy") or not delta["code_edits"]) and new_unreviewed >= SECOND_EYES_IMMEDIATE_FILES)
     draft_due = can_draft and missed_drafts >= 2
     tests_due = missed_tests >= NATIVE_TEST_NUDGE_THRESHOLD
     nudge_due = state_ready and not gpu_busy and not degraded and ((inv_nudge >= cooldown_inv and (missed_reads >= 3 or draft_due or tests_due or second_eyes_due)) or second_eyes_urgent)
@@ -769,17 +769,15 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
             out_msg = f"{f'APPRENTICE={ledger_line}\n' if drift_due else ''}[APPRENTICE READY] Uncollected sprint job(s) finished: {done_txt}. Call `apprentice_runtime(action='collect')` to retrieve."
         elif nudge_due and not drift_due:
             if second_eyes_due:
-                split_sfx = (
-                    f" (split into <={SECOND_EYES_MAX_BATCH_FILES}-file batches via `files=[...]`)"
-                    if len(code_files) > SECOND_EYES_MAX_BATCH_FILES
-                    else ""
-                )
+                split_sfx = f" (split into <={SECOND_EYES_MAX_BATCH_FILES}-file batches via `files=[...]`)" if len(code_files) > SECOND_EYES_MAX_BATCH_FILES else ""
                 out_msg = f"[APPRENTICE SECOND-EYES] {len(code_files)} modified code file(s) with 0 reviews. Launch `apprentice_review(repo=..., focus='gpu', async_job=True)` while finishing tests/edits{split_sfx}."
-                code_files.clear()
+                nudged_count = len(code_files)
+                if not second_eyes_urgent:
+                    ignored_nudges += 1; inv_nudge = 0
             else:
                 out_msg = _format_work_nudge(wave=wave, zero_gpu_only=False, reads_due=(missed_reads >= 3), draft_due=draft_due, tests_due=tests_due)
                 missed_reads = missed_drafts = missed_tests = 0
-            ignored_nudges += 1; inv_nudge = 0
+                ignored_nudges += 1; inv_nudge = 0
         else:
             out_msg, emitted_notice, emitted_conv_ledger = f"APPRENTICE={ledger_line}{job_sfx}\n{_build_routing_hint(prof, wave=wave)}", True, True
         if state_ready and newly_done:
@@ -803,6 +801,7 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
         last_notified_step=last_step, invocations_since_notice=inv_since, invocations_since_nudge=inv_nudge,
         missed_reads=missed_reads, missed_drafts=missed_drafts, missed_tests=missed_tests, ignored_nudges=ignored_nudges,
         last_ctx_tokens=eff_ctx, compact_advised_at_ctx=new_adv, invocations_since_parallel_hint=par_inv,
+        second_eyes_nudged_count=nudged_count,
         unreviewed_code_files=sorted(code_files)[-32:], mapped_files=sorted(mapped_files)[-32:], announced_done_jobs=sorted(announced_done)[-32:],
     ))
     return _format_hook_output(dialect, msg=out_msg)
