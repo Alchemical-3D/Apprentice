@@ -56,6 +56,12 @@ _NATIVE_TEST_CMD_RE = re.compile(r"(?:^|[;&|]\s*)(?:python3?(?:\.\d+)?\s+-m\s+(?
 _NATIVE_TEST_EXEMPT_RE = re.compile(r"\b(?:sandbox_runner\.py|bwrap|benchmark_suite\.py)\b", re.IGNORECASE)
 
 
+def _matches_path_ref(full_path: str, ref: str) -> bool:
+    nf = full_path.replace("\\", "/")
+    nr = strip_dot_slash(ref.replace("\\", "/")).lstrip("/")
+    return bool(nr) and (nf == nr or nf.endswith("/" + nr))
+
+
 def _is_native_test_cmd(cmd: str) -> bool:
     return bool(cmd and _NATIVE_TEST_CMD_RE.search(cmd) and not _NATIVE_TEST_EXEMPT_RE.search(cmd))
 
@@ -316,7 +322,8 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
     """Incremental JSONL scan (<0.3ms) across Antigravity & Claude Code transcripts."""
     out: dict[str, Any] = {
         "compacted": False, "new_offset": prev_offset, "wide_read_paths": [], "mapped_files": [], "scratch_drafts": 0,
-        "code_edits": [], "precommit_seen": False, "committed": False, "apprentice_used": False, "review_used": False, "draft_used": False,
+        "code_edits": [], "precommit_seen": False, "committed": False, "apprentice_used": False, "review_used": False,
+        "code_review_all": False, "code_review_files": [], "test_review_used": False, "draft_used": False,
         "session_ids": [], "owned_job_ids": [], "latest_host_model": None, "on_contract_seen": False,
         "latest_ctx_tokens": 0, "serial_multi_reads": 0, "native_test_runs": 0,
     }
@@ -385,6 +392,17 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
                             out["mapped_files"].extend(_extract_mapped_files(args))
                         if "review" in tname:
                             out["review_used"] = True
+                            rev_a = _parse_json_args(args.get("Arguments") if name == "call_mcp_tool" else args)
+                            rfocus = str(rev_a.get("focus") or "").strip().lower() if isinstance(rev_a, dict) else ""
+                            if rfocus == "tests" or rfocus.startswith("tests:"):
+                                out["test_review_used"] = True
+                            elif rfocus != "validators" and not rfocus.startswith("validators:"):
+                                rfiles = rev_a.get("files") if isinstance(rev_a, dict) else None
+                                clean_rf = [strip_dot_slash(strip_context_slice(x.strip())) for x in (rfiles if isinstance(rfiles, list) else []) if isinstance(x, str) and x.strip()]
+                                if clean_rf:
+                                    out["code_review_files"].extend(clean_rf)
+                                else:
+                                    out["code_review_all"] = True
                         if "draft" in tname:
                             out["draft_used"] = True
                     elif name in READ_TOOLS:
@@ -660,7 +678,7 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
             )
         eff_ctx_0, prev_adv_0 = _ctx_window_state(prev, delta, compacted=compacted)
         new_adv_0 = prev_adv_0
-        missed_tests_0 = 0 if delta["review_used"] else int(prev.get("missed_tests") or 0) + int(delta.get("native_test_runs") or 0)
+        missed_tests_0 = 0 if delta["test_review_used"] else int(prev.get("missed_tests") or 0) + int(delta.get("native_test_runs") or 0)
         tests_due_0 = missed_tests_0 >= NATIVE_TEST_NUDGE_THRESHOLD
         if msg is None:
             if inv_nudge >= NUDGE_BASE_COOLDOWN * (2 ** min(ignored_nudges, 2)) and (missed_reads >= 3 or tests_due_0):
@@ -691,8 +709,14 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
     eff_vram = prof.vram_regime if prof is not None else "full_vram"
     can_draft = check_allowed("draft.bounded", tier=eff_tier, wave=wave, vram_regime=eff_vram)[0]
     missed_drafts = 0 if (delta["draft_used"] or not can_draft) else int(prev.get("missed_drafts") or 0) + delta["scratch_drafts"]
-    missed_tests = 0 if delta["review_used"] else int(prev.get("missed_tests") or 0) + int(delta.get("native_test_runs") or 0)
-    code_files = (set() if (delta["review_used"] or delta["committed"] or not is_wave_enabled("3A", wave=wave)) else set(prev.get("unreviewed_code_files") or [])) | (set(delta["code_edits"]) if is_wave_enabled("3A", wave=wave) else set())
+    missed_tests = 0 if delta["test_review_used"] else int(prev.get("missed_tests") or 0) + int(delta.get("native_test_runs") or 0)
+    if delta["code_review_all"] or delta["committed"] or not is_wave_enabled("3A", wave=wave):
+        prev_code_files: set[str] = set()
+    else:
+        prev_code_files = set(prev.get("unreviewed_code_files") or [])
+        if delta["code_review_files"]:
+            prev_code_files = {fp for fp in prev_code_files if not any(_matches_path_ref(fp, rf) for rf in delta["code_review_files"])}
+    code_files = prev_code_files | (set(delta["code_edits"]) if is_wave_enabled("3A", wave=wave) else set())
 
     announced_done, newly_done = _partition_done_jobs(prev, live_jobs)
 

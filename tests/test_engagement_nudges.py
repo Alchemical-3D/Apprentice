@@ -211,11 +211,11 @@ class TestEngagementNudges(unittest.TestCase):
         self.assertIn("[APPRENTICE NUDGE]", m_ut)
         self.assertIn("focus='tests:<path>'", m_ut)
 
-        # apprentice_review resets missed_tests (0-GPU mode verified too)
+        # apprentice_review(focus='tests:...') resets missed_tests (0-GPU mode verified too)
         tr0 = self._init_conv("c_ut_0gpu")
         self.assertEqual(self._step(tr0, "c_ut_0gpu", one_ut, step=3, gpu_gate="off", now=1010.0), "")
         rev = [{"step_index": 4, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high",
-                "tool_calls": [{"name": "call_mcp_tool", "args": {"ToolName": "apprentice_review", "Arguments": "{}"}}]}]
+                "tool_calls": [{"name": "call_mcp_tool", "args": {"ToolName": "apprentice_review", "Arguments": json.dumps({"focus": "tests:tests/test_a.py"})}}]}]
         self.assertEqual(self._step(tr0, "c_ut_0gpu", rev, step=5, gpu_gate="off", now=1012.0), "")
         # After reset, 1 more native test run stays silent; 2nd fires in 0-GPU mode
         self.assertEqual(self._step(tr0, "c_ut_0gpu", one_ut, step=6, gpu_gate="off", now=1014.0), "")
@@ -283,6 +283,56 @@ class TestEngagementNudges(unittest.TestCase):
         self.assertIn("bounded 30-80L `apprentice_draft`", hm)
         hs = hook._build_routing_hint(_mk_prof("S", slots=1), wave="3B")
         self.assertNotIn("tasks=[", hs)
+
+    def test_item_a2_review_focus_split_and_file_scoped_clear(self) -> None:
+        def _rev(focus: str, files: list[str] | None = None) -> dict:
+            arg: dict = {"repo": "/repo", "focus": focus}
+            if files is not None:
+                arg["files"] = files
+            return {"name": "call_mcp_tool", "args": {"ToolName": "apprentice_review", "Arguments": json.dumps(arg)}}
+
+        # 1. focus='tests:...' and focus='validators:...' MUST NOT wipe unreviewed_code_files
+        tr = self._init_conv("c_a2_split")
+        edit1 = [{"step_index": 2, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high",
+                  "tool_calls": [{"name": "edit_file", "args": {"Path": "/repo/apprentice/f1.py"}}]}]
+        self.assertEqual(self._step(tr, "c_a2_split", edit1, step=3, now=1005.0), "")
+        tests_and_vals = [{"step_index": 4, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high",
+                           "tool_calls": [_rev("tests:tests/test_x.py"), _rev("validators:lint")]}]
+        self.assertEqual(self._step(tr, "c_a2_split", tests_and_vals, step=5, now=1010.0), "")
+        self.assertEqual(hook._load_state("c_a2_split").get("unreviewed_code_files"), ["/repo/apprentice/f1.py"])
+        # Adding 3 more files must still see all 4 files (1 prior + 3 new) and fire urgent Second-Eyes
+        edits3 = [{"step_index": 6, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high",
+                   "tool_calls": [{"name": "edit_file", "args": {"Path": f"/repo/apprentice/f{i}.py"}} for i in range(2, 5)]}]
+        m4 = self._step(tr, "c_a2_split", edits3, step=7, now=1015.0)
+        self.assertIn("[APPRENTICE SECOND-EYES] 4 modified code file(s)", m4)
+
+        # 2. File-scoped GPU review clears ONLY matched files (supports relative & backslash paths, no suffix collision)
+        tr2 = self._init_conv("c_a2_scoped")
+        # Burn initial cooldown via a 2-file nudge so subsequent 3-file setup stays inside cooldown
+        burn = [{"step_index": 2, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high",
+                 "tool_calls": [{"name": "edit_file", "args": {"Path": "/repo/apprentice/init1.py"}},
+                                {"name": "edit_file", "args": {"Path": "/repo/apprentice/init2.py"}}]}]
+        self.assertIn("[APPRENTICE SECOND-EYES]", self._step(tr2, "c_a2_scoped", burn, step=3, now=1002.0))
+        edits_mix = [{"step_index": 4, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high",
+                      "tool_calls": [{"name": "edit_file", "args": {"Path": "/repo/apprentice/a.py"}},
+                                     {"name": "edit_file", "args": {"Path": "/repo/apprentice/ba.py"}},
+                                     {"name": "edit_file", "args": {"Path": "/repo/apprentice/c.py"}}]}]
+        self.assertEqual(self._step(tr2, "c_a2_scoped", edits_mix, step=5, now=1005.0), "")
+        rev_scoped = [{"step_index": 6, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high",
+                       "tool_calls": [_rev("gpu", files=["apprentice\\a.py"])]}]
+        self.assertEqual(self._step(tr2, "c_a2_scoped", rev_scoped, step=7, now=1010.0), "")
+        st = hook._load_state("c_a2_scoped")
+        self.assertEqual(st.get("unreviewed_code_files"), ["/repo/apprentice/ba.py", "/repo/apprentice/c.py"])
+
+        # 3. Whole-repo GPU review (no files arg) clears all tracked code files
+        rev_all = [{"step_index": 8, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high",
+                    "tool_calls": [_rev("gpu")]}]
+        self.assertEqual(self._step(tr2, "c_a2_scoped", rev_all, step=9, now=1015.0), "")
+        self.assertEqual(hook._load_state("c_a2_scoped").get("unreviewed_code_files"), [])
+
+        # 4. Path ref helper negative check
+        self.assertTrue(hook._matches_path_ref("C:\\repo\\apprentice\\a.py", "apprentice/a.py"))
+        self.assertFalse(hook._matches_path_ref("/repo/apprentice/ba.py", "a.py"))
 
 
 if __name__ == "__main__":
