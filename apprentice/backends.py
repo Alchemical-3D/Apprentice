@@ -228,9 +228,11 @@ def http_json(url: str, payload: dict[str, Any] | None = None, *, timeout_s: flo
     try:
         with _LOOPBACK_OPENER.open(req, timeout=timeout_s) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
-            return json.loads(raw) if raw.strip() else {}
+            parsed = json.loads(raw) if raw.strip() else {}
     except SafetyFirewallError:
         raise
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"Invalid JSON from {url}: {exc}") from exc
     except urllib.error.HTTPError as exc:
         body = ""
         with contextlib.closing(exc), contextlib.suppress(Exception):
@@ -238,6 +240,9 @@ def http_json(url: str, payload: dict[str, Any] | None = None, *, timeout_s: flo
         raise RuntimeError(f"HTTP {exc.code} from {url}: {body}") from exc
     except Exception as exc:
         raise RuntimeError(f"Connection failed to {url}: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise RuntimeError(f"Invalid JSON object from {url}: expected dict, got {type(parsed).__name__}")
+    return parsed
 
 
 def _parse_param_regex(pattern: re.Pattern[str], group_idx: int, model_id: str, params_string: str | None) -> float | None:
