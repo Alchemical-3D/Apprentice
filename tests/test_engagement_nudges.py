@@ -401,8 +401,15 @@ class TestEngagementNudges(unittest.TestCase):
             ".venv\\Scripts\\pytest.exe tests/",
             "C:\\venv\\Scripts\\python.exe -m unittest tests/test_a.py",
             "D:\\proj\\.venv\\Scripts\\pytest.exe tests/",
+            "\"C:\\Program Files\\Python312\\python.exe\" -m unittest discover -s tests",
+            "'C:\\My Projects\\App\\.venv\\Scripts\\python.exe' -m pytest -q",
+            "& \"C:\\Program Files\\Python312\\python.exe\" -B -m unittest tests/test_a.py",
+            "\"C:\\My Projects\\App\\.venv\\Scripts\\pytest.exe\" tests/",
+            "\"/opt/My Projects/My Repo/.venv/bin/python3\" -m pytest",
+            "py -3.12 -m unittest discover -s tests",
             "  python3 -B -m unittest discover -s tests",
             "cd /repo && python3 -B -m unittest",
+            "cd \"C:\\My Repo\" && \"C:\\Program Files\\Python312\\python.exe\" -m pytest",
         ):
             self.assertTrue(hook._is_native_test_cmd(pos), f"Missed cross-OS test cmd: {pos}")
         for neg in (
@@ -411,7 +418,9 @@ class TestEngagementNudges(unittest.TestCase):
             "python3 sandbox_runner.py --cmd \"python3 -B -m unittest\"",
             "bwrap --ro-bind / / python3 -B -m pytest",
             "git commit -m \"run pytest.exe\"",
+            "git commit -m '\"C:\\Program Files\\Python312\\python.exe\" -m unittest'",
             "echo \"py -3 -m unittest\"",
+            "python3 -c \"print('unittest')\"",
         ):
             self.assertFalse(hook._is_native_test_cmd(neg), f"False-positive test cmd: {neg}")
 
