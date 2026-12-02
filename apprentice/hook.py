@@ -18,6 +18,9 @@ NUDGE_BASE_COOLDOWN = 10
 SECOND_EYES_IMMEDIATE_FILES = 4
 SECOND_EYES_MAX_BATCH_FILES = 8
 NATIVE_TEST_NUDGE_THRESHOLD = 2
+DRAFT_MIN_BYTES = 1200
+DRAFT_MIN_LINES = 30
+DRAFT_MAX_LINES = 95
 MAX_TAIL_SCAN_BYTES = 512 * 1024
 CPU_FAST_FLOOR_BYTES = 4096
 COMPACT_COMMIT_CTX_FLOOR = 180_000
@@ -248,12 +251,12 @@ def _is_substantial_draft(fp: str, args: dict[str, Any]) -> bool:
         return False
     txt = args.get("Content") if "Content" in args else args.get("content")
     if isinstance(txt, str) and txt:
-        lns = len(txt.splitlines())
-        return (len(txt) >= 2000 or lns >= 60) and lns <= 95
-    if not os.path.exists(fp):
+        size, lns = len(txt), len(txt.splitlines())
+    elif os.path.exists(fp):
+        size, lns = os.path.getsize(fp), _file_line_count(fp)
+    else:
         return False
-    lns = _file_line_count(fp)
-    return (os.path.getsize(fp) >= 2000 or lns >= 60) and lns <= 95
+    return (size >= DRAFT_MIN_BYTES or lns >= DRAFT_MIN_LINES) and lns <= DRAFT_MAX_LINES
 
 
 def _safe_pos_int(val: Any) -> int:

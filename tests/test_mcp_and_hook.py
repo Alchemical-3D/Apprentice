@@ -272,8 +272,8 @@ class TestMcpAndHook(unittest.TestCase):
 
         # Helper checks
         self.assertEqual(_extract_mapped_files({"repo": "C:\\repo", "files": ["C:\\repo\\foo.py"]}), ["C:/repo/foo.py"])
-        self.assertTrue(_is_substantial_draft("tests/helpers.py", {"Content": "x = 1\n" * 60}))
-        self.assertFalse(_is_substantial_draft("tests/helpers.py", {"Content": "x = 1\n" * 59}))
+        self.assertTrue(_is_substantial_draft("tests/helpers.py", {"Content": "x = 1\n" * 30}))
+        self.assertFalse(_is_substantial_draft("tests/helpers.py", {"Content": "x = 1\n" * 29}))
 
     def test_routing_hints_degraded_offload_and_tier_s_second_eyes_silence(self) -> None:
         from tests.test_backends_and_planner import _MockBackendServer

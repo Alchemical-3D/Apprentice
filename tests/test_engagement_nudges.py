@@ -222,6 +222,30 @@ class TestEngagementNudges(unittest.TestCase):
         m_ut0 = self._step(tr0, "c_ut_0gpu", one_ut, step=7, gpu_gate="off", now=1016.0)
         self.assertIn("focus='tests:<path>'", m_ut0)
 
+    def test_item1_4_substantial_draft_30_to_95_floor_and_boundaries(self) -> None:
+        mk_lines = lambda n: "\n".join(f"x_{i} = {i}" for i in range(n))
+        # Boundary checks: 29L (<1200B) False, 30L True, 45L (<1200B) True, 95L True, 96L False
+        self.assertFalse(hook._is_substantial_draft("/repo/tests/test_short.py", {"Content": mk_lines(29)}))
+        self.assertTrue(hook._is_substantial_draft("/repo/tests/test_min.py", {"Content": mk_lines(30)}))
+        self.assertTrue(hook._is_substantial_draft("/repo/scripts/helper.py", {"Content": mk_lines(45)}))
+        self.assertTrue(hook._is_substantial_draft("/repo/tests/test_max.py", {"Content": mk_lines(95)}))
+        self.assertFalse(hook._is_substantial_draft("/repo/tests/test_over.py", {"Content": mk_lines(96)}))
+        # Red-team exclusions: /brain/, /memory/, and non-draft production paths stay False
+        self.assertFalse(hook._is_substantial_draft("/tmp/work/.gemini/brain/id/scratch/v.py", {"Content": mk_lines(45)}))
+        self.assertFalse(hook._is_substantial_draft("/repo/memory/scripts/v.py", {"Content": mk_lines(45)}))
+        self.assertFalse(hook._is_substantial_draft("/repo/apprentice/core.py", {"Content": mk_lines(45)}))
+
+        # End-to-end: 2x 40L (<1200B) native scratch writes trigger draft nudge on Tier M
+        tr = self._init_conv("c_dr40")
+        body40 = mk_lines(40)
+        self.assertLess(len(body40), 1200)
+        two_drafts = [{"step_index": 2, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high",
+                       "tool_calls": [{"name": "write_file", "args": {"Path": "/repo/scratch/d1.py", "Content": body40}},
+                                      {"name": "write_file", "args": {"Path": "/repo/scratch/d2.py", "Content": body40}}]}]
+        m_dr = self._step(tr, "c_dr40", two_drafts, step=3, now=1010.0)
+        self.assertIn("[APPRENTICE NUDGE]", m_dr)
+        self.assertIn("apprentice_draft", m_dr)
+
 
 if __name__ == "__main__":
     unittest.main()
