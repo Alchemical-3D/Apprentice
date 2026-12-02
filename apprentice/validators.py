@@ -11,6 +11,7 @@ from .safety import SafetyFirewallError, inspect_path_security, is_path_within, 
 
 _SAFE_TEST_FLAGS = frozenset({"-v", "--verbose", "-q", "--quiet", "-f", "--failfast", "-c", "--catch", "-b", "--buffer", "-x", "--exitfirst", "discover"})
 _SAFE_TEST_VAL_FLAGS = frozenset({"-k", "-s", "-p", "--pattern", "--start-directory", "--tb", "--maxfail"})
+_SAFE_TEST_PATH_VAL_FLAGS = frozenset({"-s", "--start-directory"})
 _PY_MODULE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*$")
 _UNITTEST_RAN_RE = re.compile(r"Ran\s+(\d+)\s+tests?\s+in\s+([0-9.]+s)")
 _PYTEST_SUM_RE = re.compile(r"(\d+\s+(?:passed|failed|error|skipped)[^\n]{0,120})", re.I)
@@ -230,20 +231,34 @@ def _parse_test_focus(repo_root: Path, focus: str) -> tuple[str, list[str] | Non
     except ValueError as exc:
         return "unittest", None, f"[TEST_REJECTED] Invalid test focus syntax: {exc}"
     runner = tokens.pop(0).lower() if (tokens and tokens[0].lower() in {"unittest", "pytest"}) else "unittest"
-    forbid, safe_args, expect_val = load_forbidden_segments(repo_root), [], False
+    forbid, safe_args, expect_flag = load_forbidden_segments(repo_root), [], ""
+
+    def _check_flag_val(flag_name: str, val: str, raw_tok: str) -> str | None:
+        if not val or any(c in val for c in (";", "|", "&", "`", "$")):
+            return f"[TEST_REJECTED] Unsafe flag value: {raw_tok!r}"
+        if flag_name in _SAFE_TEST_PATH_VAL_FLAGS:
+            cand_dir = (repo_root / val).resolve(strict=False)
+            if not is_path_within(cand_dir, repo_root):
+                return f"[TEST_REJECTED] Test path escapes repo: {raw_tok!r}"
+            if (sec_dir := inspect_path_security(cand_dir, forbidden_segments=forbid)) is not None:
+                return f"[TEST_REJECTED] {sec_dir}"
+        return None
+
     for tok in tokens:
-        if expect_val:
-            if tok.startswith("-") or any(c in tok for c in (";", "|", "&", "`", "$")):
+        if expect_flag:
+            if tok.startswith("-"):
                 return runner, None, f"[TEST_REJECTED] Unsafe flag value: {tok!r}"
-            safe_args.append(tok); expect_val = False; continue
+            if (val_err := _check_flag_val(expect_flag, tok, tok)) is not None:
+                return runner, None, val_err
+            safe_args.append(tok); expect_flag = ""; continue
         if tok in _SAFE_TEST_FLAGS:
             safe_args.append(tok); continue
-        if any(tok.startswith(f + "=") for f in _SAFE_TEST_VAL_FLAGS):
-            if any(c in tok.split("=", 1)[1] for c in (";", "|", "&", "`", "$")):
-                return runner, None, f"[TEST_REJECTED] Unsafe flag value: {tok!r}"
+        if (eq_flag := next((f for f in _SAFE_TEST_VAL_FLAGS if tok.startswith(f + "=")), None)) is not None:
+            if (val_err := _check_flag_val(eq_flag, tok.split("=", 1)[1], tok)) is not None:
+                return runner, None, val_err
             safe_args.append(tok); continue
         if tok in _SAFE_TEST_VAL_FLAGS:
-            safe_args.append(tok); expect_val = True; continue
+            safe_args.append(tok); expect_flag = tok; continue
         if tok.startswith("-"):
             return runner, None, f"[TEST_REJECTED] Disallowed test flag: {tok!r}"
         path_part = tok.split("::", 1)[0] if (runner == "pytest" and "::" in tok) else tok
@@ -258,7 +273,7 @@ def _parse_test_focus(repo_root: Path, focus: str) -> tuple[str, list[str] | Non
             safe_args.append(tok)
         else:
             return runner, None, f"[TEST_REJECTED] Unknown or out-of-repo test target: {tok!r}"
-    if expect_val:
+    if expect_flag:
         return runner, None, "[TEST_REJECTED] Missing value after test flag."
     if runner == "pytest" and "-q" not in safe_args and "-v" not in safe_args:
         safe_args.insert(0, "-q")
