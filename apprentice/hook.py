@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from .backends import ModelProfile, atomic_write_json, discover_backend, get_effective_slots, resolve_cache_dir
-from .capabilities import build_inline_contract, build_tier_routing_hint, check_allowed, get_active_wave, get_tier_profile, is_wave_enabled
+from .capabilities import build_inline_contract, build_tier_routing_hint, check_allowed, get_active_wave, get_tier_profile, is_wave_enabled, wave0_profile_dict
 from .planner import compute_context_budgets, compute_effective_chunk_cap
 from .safety import load_apprentice_config, strip_context_slice, strip_dot_slash
 from .sprint import format_conversation_ledger, get_session_control, is_pid_alive, read_live_active_jobs, resolve_gpu_gate, set_host_tier_gate, set_session_control, summarize_goal_metrics
@@ -639,7 +639,7 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
 
     # Wave 0 stays strictly 0-GPU (no backend discovery); Wave 1+ discovers live backend
     prof: ModelProfile | None = None if wave == "0" else discover_backend(api_url=api_url, timeout_s=0.25)
-    p_dict = {"state": "WAVE_0_READY", "wave": "0", "tier": "0-GPU", "model_id": "0-gpu-python", "context_length": 0} if prof is None else {**asdict(prof), "wave": wave}
+    p_dict = wave0_profile_dict("0") if prof is None else {**asdict(prof), "wave": wave}
     state_ready = (prof is None) or (prof.state == "ONLINE_READY")
     degraded = bool(prof is not None and prof.vram_regime == "degraded_offload")
 

@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .backends import calibrate_profile, chat_completion, discover_backend, record_profile_timeout, run_lifecycle_action, tier_effective_slots, validate_lifecycle_request
-from .capabilities import CAPABILITY_MATRIX, MIN_READ_FLOOR_BYTES, TIER_PROFILES, active_runtime_actions, build_inline_contract, check_allowed, get_active_wave, get_tier_profile, get_tier_strategy, is_wave_enabled
+from .capabilities import CAPABILITY_MATRIX, MIN_READ_FLOOR_BYTES, TIER_PROFILES, active_runtime_actions, build_inline_contract, check_allowed, get_active_wave, get_tier_profile, get_tier_strategy, is_wave_enabled, wave0_profile_dict
 from .draft_engine import execute_bounded_draft, prepare_draft_request, validate_draft_inputs
 from .extractors import AST_OUTLINE_SUFFIXES, LOG_EXTENSIONS, MAX_FILE_READ_BYTES, _MARKER_QUERY_RE, _rel_label, build_code_outline, extract_from_file, scan_markers, sieve_log_text, slice_files
 from .grounding import _extract_recall_terms, build_verbatim_hunks, compute_quota_metrics, parse_structured_response, redact_secrets, verify_grounded_items
@@ -130,6 +130,22 @@ def _emit_wave0_telemetry(tool: str, *, mode: str, status: str, elapsed_s: float
     })
 
 
+def _finalize_wave0_response(
+    resp: dict[str, Any], *, tool: str, mode: str, status: str, wave: str, tier: str,
+    raw_bytes: int, elapsed_s: float, verified_count: int,
+    emit_telemetry: bool = True, include_zero_tokens: bool = False,
+) -> dict[str, Any]:
+    quota = compute_quota_metrics(raw_bytes, resp)
+    resp["metrics"] = {
+        "elapsed_s": elapsed_s, "gpu_elapsed_s": 0.0, "raw_input_bytes": raw_bytes,
+        **({"prompt_tokens": 0, "completion_tokens": 0, "mode": mode} if include_zero_tokens else {}),
+        "wave": wave, "tier": tier, **quota,
+    }
+    if emit_telemetry:
+        _emit_wave0_telemetry(tool, mode=mode, status=status, elapsed_s=elapsed_s, verified_count=verified_count, quota=quota)
+    return resp
+
+
 def _execute_wave0_read(
     *, eff_mode: str, task: str, context_items: list[tuple[Path, tuple[int, int] | None]], repo_root: Path | None,
     emit_telemetry: bool = True, max_wire_chars: int | None = None,
@@ -149,11 +165,11 @@ def _execute_wave0_read(
             "coverage": sl_res["coverage"], "summary": sl_res["summary"], **({"file": single_file} if single_file else {}),
             "slices": s_list, "grounding": {"verified_count": len(s_list), "flagged_count": 0, "verified_pct": 100.0 if s_list else None, "verify_ms": round(elapsed_s * 1000.0, 2)},
         }
-        quota = compute_quota_metrics(int(sl_res["raw_bytes"]), resp)
-        resp["metrics"] = {"elapsed_s": elapsed_s, "gpu_elapsed_s": 0.0, "raw_input_bytes": int(sl_res["raw_bytes"]), "prompt_tokens": 0, "completion_tokens": 0, "mode": "slice", "wave": wave, "tier": "0-GPU", **quota}
-        if emit_telemetry:
-            _emit_wave0_telemetry("read", mode="slice", status="ok", elapsed_s=elapsed_s, verified_count=len(s_list), quota=quota)
-        return resp
+        return _finalize_wave0_response(
+            resp, tool="read", mode="slice", status="ok", wave=wave, tier="0-GPU",
+            raw_bytes=int(sl_res["raw_bytes"]), elapsed_s=elapsed_s, verified_count=len(s_list),
+            emit_telemetry=emit_telemetry, include_zero_tokens=True,
+        )
 
     items_out, blocks_out, summaries, seen_files, total_raw, total_more, any_partial = [], [], [], [], 0, 0, False
     per_ex = max(1800, (max_wire_chars or 7000) // len(context_items)) if (eff_mode == "extract" and (max_wire_chars or len(context_items) > 1)) else None
@@ -190,11 +206,11 @@ def _execute_wave0_read(
         **({"markers": markers} if markers else {}), **({"more": total_more} if total_more > 0 else {}),
         "grounding": {"verified_count": ver_cnt, "flagged_count": 0, "verified_pct": 100.0 if ver_cnt else None, "verify_ms": round(elapsed_s * 1000.0, 2)},
     }
-    quota = compute_quota_metrics(total_raw, resp)
-    resp["metrics"] = {"elapsed_s": elapsed_s, "gpu_elapsed_s": 0.0, "raw_input_bytes": total_raw, "prompt_tokens": 0, "completion_tokens": 0, "mode": eff_mode, "wave": wave, "tier": "0-GPU", **quota}
-    if emit_telemetry:
-        _emit_wave0_telemetry("read", mode=eff_mode, status="ok", elapsed_s=elapsed_s, verified_count=ver_cnt, quota=quota)
-    return resp
+    return _finalize_wave0_response(
+        resp, tool="read", mode=eff_mode, status="ok", wave=wave, tier="0-GPU",
+        raw_bytes=total_raw, elapsed_s=elapsed_s, verified_count=ver_cnt,
+        emit_telemetry=emit_telemetry, include_zero_tokens=True,
+    )
 
 
 def _pick_0gpu_fallback_mode(task: str, context_items: list[tuple[Path, tuple[int, int] | None]]) -> str:
@@ -336,6 +352,18 @@ def _exec_arch_c_chunk_batch(
     prompt_tok = comp_tok = chunks_done = chunks_failed = 0
     all_parsed_json, last_err, had_timeout, busy_owner = True, "", False, None
 
+    def _accumulate_ok(cr: dict[str, Any], *, add_gpu_s: bool) -> None:
+        nonlocal chunks_done, chunks_failed, prompt_tok, comp_tok, all_parsed_json, gpu_elapsed_s
+        chunks_done += 1
+        if add_gpu_s:
+            gpu_elapsed_s += cr["gpu_s"]
+        prompt_tok += cr["prompt_tokens"]; comp_tok += cr["completion_tokens"]
+        if cr["truncated"]:
+            chunks_failed += 1
+        if not cr["parsed_json"]:
+            all_parsed_json = False
+        raw_items.extend(cr["items"])
+
     if use_parallel:
         gpu_wall_t0 = time.perf_counter()
         lpt_order = sorted(enumerate(active_chunks), key=lambda pair: -int(pair[1].est_tokens))
@@ -346,13 +374,7 @@ def _exec_arch_c_chunk_batch(
         for cr in chunk_results:
             st_c = cr["status"]
             if st_c == "ok":
-                chunks_done += 1
-                prompt_tok += cr["prompt_tokens"]; comp_tok += cr["completion_tokens"]
-                if cr["truncated"]:
-                    chunks_failed += 1
-                if not cr["parsed_json"]:
-                    all_parsed_json = False
-                raw_items.extend(cr["items"])
+                _accumulate_ok(cr, add_gpu_s=False)
             else:
                 chunks_failed += 1
                 last_err = cr.get("err") or last_err
@@ -376,12 +398,7 @@ def _exec_arch_c_chunk_batch(
                             "model_id": prof.model_id, "deep": False, "elapsed_s": round(time.perf_counter() - t0, 4),
                             "gpu_elapsed_s": 0.0, "route_reason": route_reason, **({"async_job": True} if is_async else {}),
                         })
-                    return {
-                        "early_resp": {
-                            "status": "busy", "mode": "answer", "wave": wave, "tier": prof.tier, "owner": cr.get("owner"),
-                            "reason": f"Local GPU gate busy ({cr.get('owner')}); retry shortly or read natively.",
-                        }
-                    }
+                    return {"early_resp": _make_busy_read_response(wave, prof.tier, cr.get("owner"))}
                 chunks_failed += len(active_chunks) - idx
                 last_err = cr["err"]
                 break
@@ -395,14 +412,7 @@ def _exec_arch_c_chunk_batch(
                     chunks_failed += max(0, len(active_chunks) - idx - 1)
                     break
                 continue
-            chunks_done += 1
-            gpu_elapsed_s += cr["gpu_s"]
-            prompt_tok += cr["prompt_tokens"]; comp_tok += cr["completion_tokens"]
-            if cr["truncated"]:
-                chunks_failed += 1
-            if not cr["parsed_json"]:
-                all_parsed_json = False
-            raw_items.extend(cr["items"])
+            _accumulate_ok(cr, add_gpu_s=True)
 
     return {
         "raw_items": raw_items, "gpu_elapsed_s": gpu_elapsed_s, "prompt_tok": prompt_tok, "comp_tok": comp_tok,
@@ -587,10 +597,7 @@ def _run_arch_c_chunks(
         if batch["busy_owner"] is not None and not batch["had_timeout"]:
             if (zfb := _busy_zero_loss(batch["busy_owner"])) is not None:
                 return zfb
-            return {
-                "status": "busy", "mode": "answer", "wave": wave, "tier": prof.tier, "owner": batch["busy_owner"],
-                "reason": f"Local GPU gate busy ({batch['busy_owner']}); retry shortly or read natively.",
-            }
+            return _make_busy_read_response(wave, prof.tier, batch["busy_owner"])
         st_fail = "timeout" if batch["had_timeout"] else "error"
         if emit_telemetry:
             record_telemetry_event({
@@ -617,6 +624,53 @@ def _run_arch_c_chunks(
     )
 
 
+def _make_busy_read_response(wave: str, tier: str, owner: Any) -> dict[str, Any]:
+    return {
+        "status": "busy", "mode": "answer", "wave": wave, "tier": tier, "owner": owner,
+        "reason": f"Local GPU gate busy ({owner}); retry shortly or read natively.",
+    }
+
+
+def _reject_multifile_before_w3a(wave: str) -> dict[str, Any]:
+    _, rej_mf = check_allowed("read.multi_file_gpu", tier="M", wave=wave)
+    return {
+        **(rej_mf or {"status": "wave_disabled", "capability": "read.multi_file_gpu", "active_wave": wave, "required_wave": "3A"}),
+        "reason": f"Capability 'read.multi_file_gpu' requires Wave 3A (active: Wave {wave}). Use Wave 0 mode='extract'|'outline'|'slice' for multi-file batches, or pass 1 file per mode='answer' call.",
+    }
+
+
+def _validate_read_mode(raw_mode: str, *, wave: str, sub_idx: int | None = None) -> tuple[str, dict[str, Any] | None]:
+    m_norm = raw_mode.strip().lower()
+    cap = _READ_MODE_TO_CAP.get(m_norm)
+    if cap is None:
+        if sub_idx is not None:
+            raise ValueError(f"Sub-task #{sub_idx} has unknown mode {m_norm!r}.")
+        allowed_m = "auto, answer, outline, extract, sieve, slice" if is_wave_enabled("1", wave=wave) else "outline, extract, sieve, slice"
+        raise ValueError(f"Unknown mode '{raw_mode}'. Use: {allowed_m}.")
+    if not is_wave_enabled(str(CAPABILITY_MATRIX[cap]["min_wave"]), wave=wave):
+        _, rej = check_allowed(cap, tier="0-GPU", wave=wave)
+        return m_norm, rej
+    if m_norm not in {"outline", "extract", "sieve", "slice", "auto", "answer"}:
+        return m_norm, {"status": "wave_disabled", "capability": cap, "active_wave": wave, "reason": f"GPU read mode '{m_norm}' not yet activated."}
+    return m_norm, None
+
+
+def _fallback_to_0gpu_read(
+    *, mgr: Any, wave: str, fb_mode: str, task: str, context_items: list[tuple[Path, tuple[int, int] | None]],
+    repo_root: Path | None, route_reason: str, emit_telemetry: bool, async_job: bool,
+    extra: dict[str, Any] | None = None, cache_backend_key: str | None = None,
+) -> dict[str, Any]:
+    fb_key = _read_cache_key(wave, fb_mode, task, context_items, repo_root, backend_key=cache_backend_key) if cache_backend_key else None
+    if fb_key and (fb_hit := _cache_get(fb_key)) is not None:
+        fb_resp = _stamp_cache_hit(fb_hit)
+    else:
+        fb_resp = _execute_wave0_read(eff_mode=fb_mode, task=("" if fb_mode == "outline" else task), context_items=context_items, repo_root=repo_root, emit_telemetry=emit_telemetry)
+        fb_resp.update({"routed_from": "auto", "fallback_from": "answer", "route_reason": route_reason, **(extra or {})})
+        if fb_key and fb_resp.get("status") == "ok":
+            _cache_put(fb_key, fb_resp)
+    return {**mgr.register_instant_job("read", fb_resp), "wave": wave, "mode": fb_mode, "routed_from": "auto", "fallback_from": "answer"} if async_job else fb_resp
+
+
 def _execute_wave1_arch_c_read(
     *, task: str, context_items: list[tuple[Path, tuple[int, int] | None]], repo_root: Path | None,
     wave: str, api_url: str | None, routed_from: str | None, route_reason: str, async_job: bool = False,
@@ -627,11 +681,7 @@ def _execute_wave1_arch_c_read(
     """Wave 1/2 1-file & Wave 3A multi-file/git-diff Architecture C Span-Locator Read."""
     t0 = time.perf_counter()
     if len(context_items) > 1 and not is_wave_enabled("3A", wave=wave):
-        _, rej_mf = check_allowed("read.multi_file_gpu", tier="M", wave=wave)
-        return {
-            **(rej_mf or {"status": "wave_disabled", "capability": "read.multi_file_gpu", "active_wave": wave, "required_wave": "3A"}),
-            "reason": f"Capability 'read.multi_file_gpu' requires Wave 3A (active: Wave {wave}). Use Wave 0 mode='extract'|'outline'|'slice' for multi-file batches, or pass 1 file per mode='answer' call.",
-        }
+        return _reject_multifile_before_w3a(wave)
     if include_git_diff and repo_root is None:
         raise SafetyFirewallError("[MISSING_REPO] `repo` is required when `include_git_diff=True`.")
 
@@ -641,21 +691,18 @@ def _execute_wave1_arch_c_read(
     if prof.state != "ONLINE_READY" or prof.vram_regime == "degraded_offload":
         if routed_from == "auto" and not include_git_diff:
             fb_reason = "fallback_degraded_offload" if (prof.state == "ONLINE_READY" and prof.vram_regime == "degraded_offload") else f"fallback_backend_{prof.state.lower()}"
-            fb_mode = _pick_0gpu_fallback_mode(task, context_items)
-            fb_key = _read_cache_key(wave, fb_mode, task, context_items, repo_root, backend_key=f"{prof.state}:{prof.vram_regime}:0-GPU")
-            if (fb_hit := _cache_get(fb_key)) is not None:
-                fb_resp = _stamp_cache_hit(fb_hit)
-            else:
-                fb_resp = _execute_wave0_read(eff_mode=fb_mode, task=("" if fb_mode == "outline" else task), context_items=context_items, repo_root=repo_root, emit_telemetry=emit_telemetry)
-                fb_resp.update({"routed_from": "auto", "fallback_from": "answer", "route_reason": fb_reason, "backend_state": prof.state, "vram_regime": prof.vram_regime})
-                if fb_reason == "fallback_degraded_offload":
-                    fb_resp["warning"] = prof.vram_warning or (
-                        f"Local GPU backend degraded ({prof.pp_tok_s:.0f} pp / {prof.tg_tok_s:.1f} tg tok/s); "
-                        "fell back to 0-GPU. Check runtime build version, GPU device selection, or partial VRAM offload."
-                    )
-                if fb_resp.get("status") == "ok":
-                    _cache_put(fb_key, fb_resp)
-            return {**mgr.register_instant_job("read", fb_resp), "wave": wave, "mode": fb_mode, "routed_from": "auto", "fallback_from": "answer"} if async_job else fb_resp
+            fb_extra: dict[str, Any] = {"backend_state": prof.state, "vram_regime": prof.vram_regime}
+            if fb_reason == "fallback_degraded_offload":
+                fb_extra["warning"] = prof.vram_warning or (
+                    f"Local GPU backend degraded ({prof.pp_tok_s:.0f} pp / {prof.tg_tok_s:.1f} tg tok/s); "
+                    "fell back to 0-GPU. Check runtime build version, GPU device selection, or partial VRAM offload."
+                )
+            return _fallback_to_0gpu_read(
+                mgr=mgr, wave=wave, fb_mode=_pick_0gpu_fallback_mode(task, context_items), task=task,
+                context_items=context_items, repo_root=repo_root, route_reason=fb_reason,
+                emit_telemetry=emit_telemetry, async_job=async_job, extra=fb_extra,
+                cache_backend_key=f"{prof.state}:{prof.vram_regime}:0-GPU",
+            )
         cap_fail = "read.git_diff" if include_git_diff else "read.answer"
         _, rej = check_allowed(cap_fail, tier=eff_tier, wave=wave, vram_regime=prof.vram_regime)
         return {**(rej or {"status": "handoff_to_cloud", "capability": cap_fail, "active_wave": wave}), "mode": "answer", "backend_state": prof.state, "vram_regime": prof.vram_regime}
@@ -676,9 +723,11 @@ def _execute_wave1_arch_c_read(
         ok_mf, rej_mf = check_allowed("read.multi_file_gpu", tier=prof.tier, wave=wave, vram_regime=prof.vram_regime)
         if not ok_mf:
             if routed_from == "auto" and not include_git_diff and spec.multi_file_auto_fallback:
-                fb_resp = _execute_wave0_read(eff_mode="extract", task=task, context_items=context_items, repo_root=repo_root, emit_telemetry=emit_telemetry)
-                fb_resp.update({"routed_from": "auto", "fallback_from": "answer", "route_reason": f"fallback_tier_{spec.tier.lower()}_multi_file", "tier_attempted": spec.tier})
-                return {**mgr.register_instant_job("read", fb_resp), "wave": wave, "mode": "extract", "routed_from": "auto", "fallback_from": "answer"} if async_job else fb_resp
+                return _fallback_to_0gpu_read(
+                    mgr=mgr, wave=wave, fb_mode="extract", task=task, context_items=context_items, repo_root=repo_root,
+                    route_reason=f"fallback_tier_{spec.tier.lower()}_multi_file", emit_telemetry=emit_telemetry,
+                    async_job=async_job, extra={"tier_attempted": spec.tier},
+                )
             return rej_mf  # type: ignore[return-value]
     diff_txt = ""
     diff_sha = ""
@@ -755,22 +804,13 @@ def _execute_wave1_arch_c_read(
         fb_reason = f"fallback_tier_{spec.tier.lower()}_eta_cap" if eta_exceeded else f"fallback_tier_{spec.tier.lower()}_chunk_cap"
         # P-2: Zero-Turn-Loss mode='auto' fallback -> 0-GPU extract (targeted) or outline (untargeted) in ~2.5 ms!
         if routed_from == "auto" and not include_git_diff:
-            fb_mode = "extract" if has_targets else "outline"
-            fb_key = _read_cache_key(wave, fb_mode, task, context_items, repo_root, backend_key=f"{bkey}:{fb_reason}:0-GPU")
-            if (fb_hit := _cache_get(fb_key)) is not None:
-                fb_resp = _stamp_cache_hit(fb_hit)
-            else:
-                fb_task = "" if fb_mode == "outline" else task
-                fb_resp = _execute_wave0_read(eff_mode=fb_mode, task=fb_task, context_items=context_items, repo_root=repo_root, emit_telemetry=emit_telemetry)
-                fb_resp.update({
-                    "routed_from": "auto", "fallback_from": "answer", "route_reason": fb_reason,
-                    "tier_attempted": spec.tier, "chunks_needed": len(active_chunks), "max_chunks": max_ch_post,
-                })
-                if fb_resp.get("status") == "ok":
-                    _cache_put(fb_key, fb_resp)
-            if async_job:
-                return {**mgr.register_instant_job("read", fb_resp), "wave": wave, "mode": fb_mode, "routed_from": "auto", "fallback_from": "answer"}
-            return fb_resp
+            return _fallback_to_0gpu_read(
+                mgr=mgr, wave=wave, fb_mode=("extract" if has_targets else "outline"), task=task,
+                context_items=context_items, repo_root=repo_root, route_reason=fb_reason,
+                emit_telemetry=emit_telemetry, async_job=async_job,
+                extra={"tier_attempted": spec.tier, "chunks_needed": len(active_chunks), "max_chunks": max_ch_post},
+                cache_backend_key=f"{bkey}:{fb_reason}:0-GPU",
+            )
         reason_txt = (
             f"Tier {spec.tier} predicted GPU ETA ({est_post_s:.1f}s) exceeds {eta_limit_s:.0f}s bound across {len(active_chunks)} chunks."
             if eta_exceeded
@@ -837,15 +877,9 @@ def _run_read_tasks_fanout(
             ok_d, rej_d = check_allowed("deep", tier="0-GPU", wave=wave)
             if not ok_d:
                 return rej_d  # type: ignore[return-value]
-        sub_mode = str(raw_t.get("mode") or "auto").strip().lower()
-        cap = _READ_MODE_TO_CAP.get(sub_mode)
-        if cap is None:
-            raise ValueError(f"Sub-task #{idx} has unknown mode {sub_mode!r}.")
-        if not is_wave_enabled(str(CAPABILITY_MATRIX[cap]["min_wave"]), wave=wave):
-            _, rej_m = check_allowed(cap, tier="0-GPU", wave=wave)
-            return rej_m  # type: ignore[return-value]
-        if sub_mode not in {"outline", "extract", "sieve", "slice", "auto", "answer"}:
-            return {"status": "wave_disabled", "capability": cap, "active_wave": wave, "reason": f"GPU read mode '{sub_mode}' not yet activated."}
+        sub_mode, rej_m = _validate_read_mode(str(raw_t.get("mode") or "auto"), wave=wave, sub_idx=idx)
+        if rej_m is not None:
+            return rej_m
         sub_task = str(raw_t.get("task") or "")
         sub_files = raw_t.get("files")
         sub_repo = str(raw_t.get("repo") or default_repo or "").strip() or None
@@ -1026,17 +1060,9 @@ def run_read(
     if tasks is not None:
         return _run_read_tasks_fanout(tasks=tasks, default_repo=repo, wave=wave, async_job=async_job, api_url=api_url, gpu_allowed=eff_gpu_ok)
 
-    m_norm = (mode or ("auto" if is_wave_enabled("1", wave=wave) else "extract")).strip().lower()
-    cap = _READ_MODE_TO_CAP.get(m_norm)
-    if cap is None:
-        allowed_m = "auto, answer, outline, extract, sieve, slice" if is_wave_enabled("1", wave=wave) else "outline, extract, sieve, slice"
-        raise ValueError(f"Unknown mode '{mode}'. Use: {allowed_m}.")
-    req_wave = str(CAPABILITY_MATRIX[cap]["min_wave"])
-    if not is_wave_enabled(req_wave, wave=wave):
-        _, rej = check_allowed(cap, tier="0-GPU", wave=wave)
-        return rej  # type: ignore[return-value]
-    if m_norm not in {"outline", "extract", "sieve", "slice", "auto", "answer"}:
-        return {"status": "wave_disabled", "capability": cap, "active_wave": wave, "reason": f"GPU read mode '{m_norm}' not yet activated."}
+    m_norm, rej_m = _validate_read_mode(mode or ("auto" if is_wave_enabled("1", wave=wave) else "extract"), wave=wave)
+    if rej_m is not None:
+        return rej_m
 
     repo_root = _resolve_repo(repo, files)
     context_items = resolve_context_items(files or [], repo_root=repo_root, require_exists=True)
@@ -1049,11 +1075,7 @@ def run_read(
         eff_mode, route_reason = _resolve_auto_route(context_items, task=task, include_git_diff=include_git_diff)
 
     if eff_mode == "answer" and len(context_items) > 1 and not is_wave_enabled("3A", wave=wave):
-        _, rej_mf = check_allowed("read.multi_file_gpu", tier="M", wave=wave)
-        return {
-            **(rej_mf or {"status": "wave_disabled", "capability": "read.multi_file_gpu", "active_wave": wave, "required_wave": "3A"}),
-            "reason": f"Capability 'read.multi_file_gpu' requires Wave 3A (active: Wave {wave}). Use Wave 0 mode='extract'|'outline'|'slice' for multi-file batches, or pass 1 file per mode='answer' call.",
-        }
+        return _reject_multifile_before_w3a(wave)
     if eff_mode == "answer" and not eff_gpu_ok:
         if routed_from == "auto" and not include_git_diff:
             eff_mode = _pick_0gpu_fallback_mode(task, context_items)
@@ -1114,15 +1136,12 @@ def run_draft(
         return _gpu_gate_handoff("draft.bounded", wave=wave)
     prof = discover_backend(api_url=api_url)
     eff_tier = prof.tier if prof.state == "ONLINE_READY" else "0-GPU"
-    if prof.state != "ONLINE_READY" or prof.vram_regime == "degraded_offload":
-        _, rej = check_allowed("draft.bounded", tier=eff_tier, wave=wave, vram_regime=prof.vram_regime)
-        return {
-            **(rej or {"status": "handoff_to_cloud", "capability": "draft.bounded", "active_wave": wave}),
-            "backend_state": prof.state, "vram_regime": prof.vram_regime,
-        }
-    ok_dr, rej_dr = check_allowed("draft.bounded", tier=prof.tier, wave=wave, vram_regime=prof.vram_regime)
+    ok_dr, rej_dr = check_allowed("draft.bounded", tier=eff_tier, wave=wave, vram_regime=prof.vram_regime)
     if not ok_dr:
-        return rej_dr  # type: ignore[return-value]
+        out_rej = dict(rej_dr or {"status": "handoff_to_cloud", "capability": "draft.bounded", "active_wave": wave})
+        if prof.state != "ONLINE_READY" or prof.vram_regime == "degraded_offload":
+            out_rej.update({"backend_state": prof.state, "vram_regime": prof.vram_regime})
+        return out_rej
 
     prepared, reject = prepare_draft_request(prof=prof, validated=validated)
     if reject is not None or prepared is None:
@@ -1347,10 +1366,10 @@ def run_review(
             **({"validators": val_res} if val_res is not None else {}),
             **({"security_alerts": alerts} if alerts else {}),
         }
-        quota = compute_quota_metrics(raw_b, resp)
-        resp["metrics"] = {"elapsed_s": elapsed_s, "gpu_elapsed_s": 0.0, "raw_input_bytes": raw_b, "wave": wave, "tier": "0-GPU", **quota}
-        _emit_wave0_telemetry("review", mode=(f_low.split(":", 1)[0] or "cpu"), status="ok", elapsed_s=elapsed_s, verified_count=1 if all_passed else 0, quota=quota)
-        return resp
+        return _finalize_wave0_response(
+            resp, tool="review", mode=(f_low.split(":", 1)[0] or "cpu"), status="ok", wave=wave, tier="0-GPU",
+            raw_bytes=raw_b, elapsed_s=elapsed_s, verified_count=1 if all_passed else 0,
+        )
 
     mgr = get_sprint_manager()
     if not wants_gpu_critic:
@@ -1379,10 +1398,10 @@ def run_review(
             **({"security_alerts": alerts} if alerts else {}),
             **(extra or {}),
         }
-        quota = compute_quota_metrics(raw_b, resp)
-        resp["metrics"] = {"elapsed_s": elapsed_s, "gpu_elapsed_s": 0.0, "raw_input_bytes": raw_b, "wave": wave, "tier": tier, **quota}
-        _emit_wave0_telemetry("review", mode=eff_mode, status=status, elapsed_s=elapsed_s, verified_count=1 if resp["all_passed"] else 0, quota=quota)
-        return resp
+        return _finalize_wave0_response(
+            resp, tool="review", mode=eff_mode, status=status, wave=wave, tier=tier,
+            raw_bytes=raw_b, elapsed_s=elapsed_s, verified_count=1 if resp["all_passed"] else 0,
+        )
 
     # GPU critic is architecturally diff-only; intentionally keep include_git_diff=True to avoid LLM retry turns.
     if explicit_files and len(target_paths) > 1 and not is_wave_enabled("3A", wave=wave):
@@ -1454,14 +1473,14 @@ def run_review(
 
     eff_gpu_ok = is_session_gpu_allowed(mgr.session_id, via_mcp=False) if gpu_allowed is None else bool(gpu_allowed)
     req_cap = "review.gpu" if len(risky_items) > 1 else "review.gpu_1file"
+    risky_scope = {"file": risky_items[0][0]} if len(risky_items) == 1 else {"files": [r[0] for r in risky_items]}
     if not eff_gpu_ok:
         ho = _gpu_gate_handoff(req_cap, wave=wave)
-        gr_off = (
-            {"status": "handoff_to_cloud", "file": risky_items[0][0], "reason": ho["reason"], "findings": []}
-            if len(risky_items) == 1
-            else {"status": "handoff_to_cloud", "files": [r[0] for r in risky_items], "reason": ho["reason"], "findings": []}
+        return _inline_return(
+            "handoff_to_cloud", tier="0-GPU",
+            gpu_review={"status": "handoff_to_cloud", **risky_scope, "reason": ho["reason"], "findings": []},
+            extra={k: v for k, v in ho.items() if k not in {"status", "tier"}},
         )
-        return _inline_return("handoff_to_cloud", tier="0-GPU", gpu_review=gr_off, extra={k: v for k, v in ho.items() if k not in {"status", "tier"}})
 
     prof = discover_backend(api_url=api_url)
     eff_tier = prof.tier if prof.state == "ONLINE_READY" else "0-GPU"
@@ -1469,12 +1488,11 @@ def run_review(
     if not ok_cap:
         rej_d = dict(rej_cap or {"status": "handoff_to_cloud", "capability": req_cap})
         st_out = str(rej_d.pop("status", "handoff_to_cloud"))
-        gr_rej = (
-            {"status": st_out, "file": risky_items[0][0], "reason": rej_d.get("reason", ""), "findings": []}
-            if len(risky_items) == 1
-            else {"status": st_out, "files": [r[0] for r in risky_items], "reason": rej_d.get("reason", ""), "findings": []}
+        return _inline_return(
+            st_out, tier=eff_tier,
+            gpu_review={"status": st_out, **risky_scope, "reason": rej_d.get("reason", ""), "findings": []},
+            extra={**rej_d, "backend_state": prof.state, "vram_regime": prof.vram_regime},
         )
-        return _inline_return(st_out, tier=eff_tier, gpu_review=gr_rej, extra={**rej_d, "backend_state": prof.state, "vram_regime": prof.vram_regime})
 
     spec = get_tier_profile(prof.tier)
     risky_diff_b = sum(r[3] for r in risky_items)
@@ -1587,7 +1605,7 @@ def run_runtime(
         p_dict: dict[str, Any] = {**asdict(prof), "wave": wave}
     else:
         tier_eff, vram_eff = "0-GPU", "full_vram"
-        p_dict = {"state": "WAVE_0_READY", "wave": wave, "tier": "0-GPU", "model_id": "0-gpu-python", "context_length": 0}
+        p_dict = wave0_profile_dict(wave)
 
     if act == "on":
         allow_g = (gate != "off") and is_wave_enabled("1", wave=wave)

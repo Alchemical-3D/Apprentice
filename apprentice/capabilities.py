@@ -342,6 +342,11 @@ def build_tier_routing_hint(
     return get_tier_strategy(norm).build_routing_hint(wave=cur, kb=kb, eff_slots=eff_slots)
 
 
+def wave0_profile_dict(wave: str = "0") -> dict[str, Any]:
+    """Return canonical synthetic 0-GPU profile dict for Wave 0 / GPU-off status & ledgers."""
+    return {"state": "WAVE_0_READY", "wave": wave, "tier": "0-GPU", "model_id": "0-gpu-python", "context_length": 0}
+
+
 def build_inline_contract(
     wave: int | str | None = None, tier: str = "0-GPU", *, validators: list[str] | None = None, vram_regime: str = "full_vram",
 ) -> dict[str, Any]:
@@ -354,6 +359,7 @@ def build_inline_contract(
     degraded = (vram_regime == "degraded_offload") and has_w1 and (norm != "0-GPU")
     spec = get_tier_profile(norm)
     has_gpu = (spec.max_slots > 0) and not degraded
+    can_draft = check_allowed("draft.bounded", tier=norm, wave=cur, vram_regime=vram_regime)[0]
     eff_modes = [m for m in active_read_modes(cur, "0-GPU" if degraded else norm) if not (degraded and m in {"answer", "map"})]
     if has_w2:
         rd_args = "(task,mode,files,repo,include_git_diff,tasks,async_job)" if (has_w3a and has_gpu and spec.max_slots >= 2) else "(task,mode,files,repo,async_job)"
@@ -364,7 +370,6 @@ def build_inline_contract(
             f"Wave {cur} (degraded offload — 0-GPU): GPU paused; use mode='extract'|'outline'|'sieve'|'auto' & review CPU/tests; run runtime(action='calibrate') after freeing VRAM."
             if degraded else get_tier_strategy(norm).build_contract_rule(wave=cur)
         )
-        can_draft = check_allowed("draft.bounded", tier=norm, wave=cur, vram_regime=vram_regime)[0]
         can_mf = check_allowed("read.multi_file_gpu", tier=norm, wave=cur, vram_regime=vram_regime)[0]
         r3_draft = " & passing draft.validation.smoke" if can_draft else ""
         r3_scope = "heavy/multi-file GPU" if can_mf else "heavy GPU calls"
@@ -399,7 +404,7 @@ def build_inline_contract(
             ]
         )
     tools_map: dict[str, str] = {"apprentice_read": rd_sig}
-    if check_allowed("draft.bounded", tier=norm, wave=cur, vram_regime=vram_regime)[0]:
+    if can_draft:
         tools_map["apprentice_draft"] = "args=(target_file,prompt,context_files,repo,smoke_cmd,async_job,apply_on_ok); reads context_files internally; bounded <=80L brand-new files"
     tools_map["apprentice_review"] = rv_sig
     tools_map["apprentice_runtime"] = f"action={'|'.join(active_runtime_actions(cur))}"
