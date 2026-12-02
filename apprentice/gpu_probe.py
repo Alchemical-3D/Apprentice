@@ -17,6 +17,35 @@ _XE_IOCTL_QUERY = (3 << 30) | (40 << 16) | (ord("d") << 8) | 0x40
 _XE_QUERY_MEM_REGIONS, _XE_MEM_VRAM = 1, 1
 
 
+def make_gpu_entry(
+    card: str,
+    driver: str,
+    vendor: str,
+    device: str,
+    total_gib: float,
+    *,
+    used_gib: float | None = None,
+    pci_slot: str | None = None,
+    memory_type: str | None = None,
+) -> dict[str, Any]:
+    """Build canonical cross-OS GPU telemetry dict with derived free_gib."""
+    free_gib = round(max(0.0, total_gib - used_gib), 2) if used_gib is not None else None
+    entry: dict[str, Any] = {
+        "card": card,
+        "driver": driver,
+        "vendor": vendor,
+        "device": device,
+        "total_gib": total_gib,
+        "used_gib": used_gib,
+        "free_gib": free_gib,
+    }
+    if pci_slot:
+        entry["pci_slot"] = pci_slot
+    if memory_type:
+        entry["memory_type"] = memory_type
+    return entry
+
+
 def query_xe_vram_bytes(card_dir: Path, *, fcntl_mod: Any, open_fn: Any, close_fn: Any) -> tuple[int, int] | None:
     """Query Linux Intel `xe` discrete VRAM (total_bytes, used_bytes) via mainline UAPI ioctl."""
     if fcntl_mod is None:
@@ -86,9 +115,9 @@ def probe_macos_gpus(*, run_fn: Any, arch: str) -> list[dict[str, Any]]:
         if not is_apple and (m := re.search(r"(\d+(?:\.\d+)?)\s*(gb|mb)", str(d.get("spdisplays_vram") or d.get("spdisplays_vram_shared") or ""), re.IGNORECASE)):
             tot_b = int(float(m.group(1)) * (1024**3 if m.group(2).lower() == "gb" else 1024**2))
         if tot_b >= MIN_GPU_VRAM_BYTES:
-            gpus.append({"card": f"metal{idx}", "driver": "metal", "vendor": "0x106b" if is_apple else (ven_raw[:16] or "unknown"), "device": model[:48], "total_gib": round(tot_b / (1024**3), 2), "used_gib": None, "free_gib": None, **({"memory_type": "unified"} if is_apple else {})})
+            gpus.append(make_gpu_entry(f"metal{idx}", "metal", "0x106b" if is_apple else (ven_raw[:16] or "unknown"), model[:48], round(tot_b / (1024**3), 2), memory_type="unified" if is_apple else None))
     if not gpus and arch.lower() == "arm64" and mem_bytes >= MIN_GPU_VRAM_BYTES:
-        gpus.append({"card": "metal0", "driver": "metal", "vendor": "0x106b", "device": "apple-silicon", "total_gib": round(mem_bytes / (1024**3), 2), "used_gib": None, "free_gib": None, "memory_type": "unified"})
+        gpus.append(make_gpu_entry("metal0", "metal", "0x106b", "apple-silicon", round(mem_bytes / (1024**3), 2), memory_type="unified"))
     return gpus
 
 
@@ -124,5 +153,5 @@ def probe_windows_gpus(*, winreg_mod: Any, skip_nvidia: bool = False) -> list[di
                     if skip_nvidia and (ven == "0x10de" or "nvidia" in desc.lower()):
                         continue
                     drv = {"0x1002": "amdgpu", "0x8086": "intel", "0x10de": "nvidia"}.get(ven, "wddm")
-                    gpus.append({"card": f"win{int(sub_name)}", "driver": drv, "vendor": ven, "device": did, "total_gib": round(tot / (1024**3), 2), "used_gib": None, "free_gib": None})
+                    gpus.append(make_gpu_entry(f"win{int(sub_name)}", drv, ven, did, round(tot / (1024**3), 2)))
     return gpus

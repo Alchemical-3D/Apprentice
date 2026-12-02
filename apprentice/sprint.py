@@ -9,7 +9,7 @@ from typing import Any, Callable
 
 from .backends import atomic_write_json, resolve_cache_dir
 from .capabilities import get_active_wave
-from .safety import load_apprentice_config
+from .safety import current_user_tag, load_apprentice_config
 
 
 @dataclass
@@ -134,13 +134,8 @@ class SprintManager:
         candidates: list[Path] = []
         with contextlib.suppress(OSError):
             candidates.append(resolve_cache_dir() / "gpu_gate.lock")
-        tag = (
-            str(os.getuid())
-            if hasattr(os, "getuid")
-            else ("".join(ch for ch in (os.environ.get("USERNAME") or os.environ.get("USER") or "user") if ch.isalnum() or ch in "._-") or "user")
-        )
         with contextlib.suppress(OSError):
-            candidates.append(Path(tempfile.gettempdir()) / f"apprentice_gpu_gate_{tag}.lock")
+            candidates.append(Path(tempfile.gettempdir()) / f"apprentice_gpu_gate_{current_user_tag()}.lock")
 
         flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
         for path in candidates:
@@ -345,10 +340,9 @@ class SprintManager:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 atomic_write_json(path, rows)
 
-    def submit_gpu_managed(
-        self, kind: str, fn: Callable[[], dict[str, Any]], *, max_slots: int = 1,
-    ) -> dict[str, Any]:
-        """Submit an async GPU job whose body acquires `gpu_slot()` per chunk while tracked for lifecycle safety."""
+    def _enqueue_job(
+        self, kind: str, fn: Callable[[], dict[str, Any]], *, pool: ThreadPoolExecutor, track_gpu: bool = False,
+    ) -> tuple[str, int]:
         jid = f"SPR-{uuid.uuid4().hex[:8]}"
         jb = SprintJob(job_id=jid, kind=kind, submitted_at=time.time(), future=Future(), status="queued")
         with self._lock:
@@ -357,7 +351,8 @@ class SprintManager:
         self._sync_active_jobs_file()
 
         def _worker() -> None:
-            with self.track_gpu_job():
+            ctx = self.track_gpu_job() if track_gpu else contextlib.nullcontext()
+            with ctx:
                 jb.status = "running"
                 self._sync_active_jobs_file()
                 res = self._run_body(jb, fn)
@@ -365,7 +360,14 @@ class SprintManager:
             if jb.future is not None and not jb.future.done():
                 jb.future.set_result(res)
 
-        self._pool.submit(_worker)
+        pool.submit(_worker)
+        return jid, q_depth
+
+    def submit_gpu_managed(
+        self, kind: str, fn: Callable[[], dict[str, Any]], *, max_slots: int = 1,
+    ) -> dict[str, Any]:
+        """Submit an async GPU job whose body acquires `gpu_slot()` per chunk while tracked for lifecycle safety."""
+        jid, q_depth = self._enqueue_job(kind, fn, pool=self._pool, track_gpu=True)
         cap = max(1, int(max_slots))
         return {
             "status": "submitted", "job_id": jid, "kind": kind, "exclusive": False,
@@ -374,21 +376,7 @@ class SprintManager:
 
     def submit_cpu(self, kind: str, fn: Callable[[], dict[str, Any]]) -> dict[str, Any]:
         """Submit a 0-GPU CPU background job (tests/validators/checks) with 0 GPU slot contention."""
-        jid = f"SPR-{uuid.uuid4().hex[:8]}"
-        jb = SprintJob(job_id=jid, kind=kind, submitted_at=time.time(), future=Future(), status="queued")
-        with self._lock:
-            self._jobs[jid] = jb
-        self._sync_active_jobs_file()
-
-        def _worker() -> None:
-            jb.status = "running"
-            self._sync_active_jobs_file()
-            res = self._run_body(jb, fn)
-            self._sync_active_jobs_file()
-            if jb.future is not None and not jb.future.done():
-                jb.future.set_result(res)
-
-        self._cpu_pool.submit(_worker)
+        jid, _q_depth = self._enqueue_job(kind, fn, pool=self._cpu_pool, track_gpu=False)
         return {"status": "submitted", "job_id": jid, "kind": kind, "exclusive": False, "max_slots": 0, "cpu_async": True}
 
     def register_instant_job(self, kind: str, result: dict[str, Any]) -> dict[str, Any]:
@@ -473,17 +461,22 @@ def _sessions_dir() -> Path:
     return resolve_cache_dir() / "sessions"
 
 
-def get_session_control(session_id: str) -> dict[str, Any]:
-    """Read atomic per-session On/Off control state (`enabled`, `forced`, `updated_at`)."""
-    safe = "".join(ch for ch in (session_id or "") if ch.isalnum() or ch in "._-")[:64]
-    if not safe:
-        return {}
-    p = _sessions_dir() / f"{safe}.json"
+def _safe_session_id(session_id: str) -> str:
+    return "".join(ch for ch in (session_id or "") if ch.isalnum() or ch in "._-")[:64]
+
+
+def _read_json_dict(path: Path) -> dict[str, Any]:
     try:
-        obj = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
+        obj = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
         return obj if isinstance(obj, dict) else {}
     except (OSError, json.JSONDecodeError):
         return {}
+
+
+def get_session_control(session_id: str) -> dict[str, Any]:
+    """Read atomic per-session On/Off control state (`enabled`, `forced`, `updated_at`)."""
+    safe = _safe_session_id(session_id)
+    return _read_json_dict(_sessions_dir() / f"{safe}.json") if safe else {}
 
 
 def resolve_gpu_gate() -> str:
@@ -502,12 +495,7 @@ def _host_gate_path() -> Path:
 
 def get_host_tier_gate() -> dict[str, Any]:
     """Read latest hook host-tier GPU gate marker (`host_tier`, `gpu_allowed`, `updated_at`)."""
-    p = _host_gate_path()
-    try:
-        obj = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
-        return obj if isinstance(obj, dict) else {}
-    except (OSError, json.JSONDecodeError):
-        return {}
+    return _read_json_dict(_host_gate_path())
 
 
 def set_host_tier_gate(host_tier: str, *, gpu_allowed: bool, now: float | None = None) -> dict[str, Any]:
@@ -549,7 +537,7 @@ def set_session_control(
     forced: bool | None = None, declined: bool | None = None, pid: int | None = None,
 ) -> dict[str, Any]:
     """Persist per-session 2-axis (`enabled`, `gpu_enabled`) state atomically (0600, RO-safe)."""
-    safe = "".join(ch for ch in (session_id or "") if ch.isalnum() or ch in "._-")[:64]
+    safe = _safe_session_id(session_id)
     if not safe:
         return {}
     cur = get_session_control(safe)
@@ -735,13 +723,19 @@ def _ledger_head_and_net(profile_dict: dict[str, Any], metrics: dict[str, Any]) 
     return head, net, wtok
 
 
+def _fmt_wtok_sfx(net: int, wtok: int, *, parens: bool = True) -> str:
+    if wtok == net:
+        return ""
+    return f" ({wtok:+,} wtok)" if parens else f", {wtok:+,} wtok"
+
+
 def format_conv_summary_clause(conv_metrics: dict[str, Any]) -> str:
     """Format the shared 'Conv: X ok, Y partial, Z err (...) · Net +N tok ...' ledger clause."""
     net = int(conv_metrics.get("net_tokens_saved", 0) or 0)
     wtok = int(conv_metrics.get("weighted_tokens_saved", net) or 0)
     vp = conv_metrics.get("verified_pct")
     anc = f" · Anchored {vp}%" if vp is not None else ""
-    wt_sfx = f" ({wtok:+,} wtok)" if wtok != net else ""
+    wt_sfx = _fmt_wtok_sfx(net, wtok)
     tools_s = f" ({_fmt_tool_counts(conv_metrics.get('by_tool') or {})})" if conv_metrics.get("calls", 0) > 0 else ""
     return (
         f"Conv: {conv_metrics.get('ok_calls', 0)} ok, {conv_metrics.get('partial_calls', 0)} partial, "
@@ -761,7 +755,7 @@ def format_conversation_ledger(
         return f"{line1}\nSince Last Report: no new Apprentice calls"
     dnet = int(delta_metrics.get("net_tokens_saved", 0) or 0)
     dwt = int(delta_metrics.get("weighted_tokens_saved", dnet) or 0)
-    dwt_sfx = f" ({dwt:+,} wtok)" if dwt != dnet else ""
+    dwt_sfx = _fmt_wtok_sfx(dnet, dwt)
     dgpu = float(delta_metrics.get("gpu_elapsed_s", 0.0) or 0.0)
     return f"{line1}\nSince Last Report: {_fmt_tool_counts(delta_metrics.get('by_tool') or {}, plus=True)} · Net {dnet:+,} tok{dwt_sfx} · {dgpu:.1f}s GPU"
 
@@ -775,7 +769,7 @@ def format_ledger_status_line(
     net_pct = metrics.get("net_savings_pct")
     pct_val = f"{net_pct:.1f}% net" if (net_pct is not None and metrics.get("calls", 0) > 0) else ""
     if session_only:
-        wt_sfx = f", {wtok:+,} wtok" if wtok != net else ""
+        wt_sfx = _fmt_wtok_sfx(net, wtok, parens=False)
         pct_sfx = f", {pct_val}" if pct_val else ""
         return f"{head} | Session: {metrics.get('ok_calls', 0)} ok, {metrics.get('partial_calls', 0)} partial, {err_c} err (Net {net:+,} tok{wt_sfx}{pct_sfx})"
     err_s, pct_s = (f" ({err_c} err)" if err_c else ""), (f" ({pct_val})" if pct_val else "")

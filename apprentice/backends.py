@@ -26,11 +26,11 @@ try:
 except ImportError:  # Non-Windows
     winreg = None  # type: ignore[assignment]
 
-from .backend_probes import check_vram_weight_headroom as _bp_check_vram_headroom, detect_perf_regression as _bp_detect_perf_regression, extract_direct_timings as _bp_extract_timings, probe_openai_compat_endpoint as _bp_probe_openai_compat, sanitize_engine_build as _bp_sanitize_eng
+from .backend_probes import check_vram_weight_headroom as _bp_check_vram_headroom, detect_perf_regression as _bp_detect_perf_regression, extract_direct_timings as _bp_extract_timings, probe_openai_compat_endpoint as _bp_probe_openai_compat, probe_result as _bp_probe_result, sanitize_engine_build as _bp_sanitize_eng
 from .capabilities import TIER_PROFILES
-from .gpu_probe import MIN_GPU_VRAM_BYTES as _MIN_GPU_VRAM_BYTES, MIN_GPU_VRAM_MIB as _MIN_GPU_VRAM_MIB, find_nvidia_smi as _gp_find_nvidia_smi, probe_macos_gpus as _gp_probe_macos_gpus, probe_windows_gpus as _gp_probe_windows_gpus, query_xe_vram_bytes as _gp_query_xe_vram_bytes
+from .gpu_probe import MIN_GPU_VRAM_BYTES as _MIN_GPU_VRAM_BYTES, MIN_GPU_VRAM_MIB as _MIN_GPU_VRAM_MIB, find_nvidia_smi as _gp_find_nvidia_smi, make_gpu_entry as _gp_make_gpu_entry, probe_macos_gpus as _gp_probe_macos_gpus, probe_windows_gpus as _gp_probe_windows_gpus, query_xe_vram_bytes as _gp_query_xe_vram_bytes
 from .grounding import redact_secrets
-from .safety import SafetyFirewallError, env_int, safe_subprocess_cwd, validate_loopback_url
+from .safety import SafetyFirewallError, env_float, env_int, resolve_cache_base, safe_subprocess_cwd, validate_loopback_url
 
 DEFAULT_ENDPOINTS: tuple[tuple[str, str], ...] = (
     ("llamacpp", "http://127.0.0.1:8080/v1"),
@@ -99,20 +99,18 @@ class ModelProfile:
     def base_cache_key(self) -> str:
         return f"{self.backend}|{self.model_id}|{self.context_length}"
 
-    def cache_key(self) -> str:
+    def cache_key(self, runtime_sig: str | None = None) -> str:
         base = self.base_cache_key()
-        return f"{base}|{self.runtime_sig}" if self.runtime_sig else base
+        sig = self.runtime_sig if runtime_sig is None else runtime_sig
+        return f"{base}|{sig}" if sig else base
 
 
 def _degraded_floors() -> tuple[float, float]:
     """Return active (tg_floor, pp_floor) respecting optional env overrides."""
-    def _ef(key: str, default: float, lo: float, hi: float) -> float:
-        try:
-            v = float(os.environ.get(key, "").strip())
-            return max(lo, min(hi, v)) if math.isfinite(v) else default
-        except ValueError:
-            return default
-    return _ef("APPRENTICE_DEGRADED_TG_FLOOR", DEGRADED_TG_FLOOR, 5.0, 200.0), _ef("APPRENTICE_DEGRADED_PP_FLOOR", DEGRADED_PP_FLOOR, 50.0, 5000.0)
+    return (
+        min(200.0, env_float("APPRENTICE_DEGRADED_TG_FLOOR", DEGRADED_TG_FLOOR, minimum=5.0)),
+        min(5000.0, env_float("APPRENTICE_DEGRADED_PP_FLOOR", DEGRADED_PP_FLOOR, minimum=50.0)),
+    )
 
 
 def evaluate_vram_regime(profile: ModelProfile, *, all_cached: dict[str, dict[str, Any]] | None = None) -> str:
@@ -162,8 +160,7 @@ def tier_effective_slots(profile: ModelProfile, tier_max_slots: int | None = Non
 
 def resolve_cache_dir() -> Path:
     """Resolve isolated Apprentice cache directory (respecting bench/test overrides)."""
-    raw = os.environ.get("APPRENTICE_CACHE_DIR", "").strip()
-    base = Path(os.path.expanduser(raw)) if raw else (Path.home() / ".cache" / "apprentice")
+    base = resolve_cache_base()
     base.mkdir(parents=True, exist_ok=True)
     with contextlib.suppress(OSError):
         os.chmod(base, 0o700)
@@ -243,22 +240,21 @@ def http_json(url: str, payload: dict[str, Any] | None = None, *, timeout_s: flo
         raise RuntimeError(f"Connection failed to {url}: {exc}") from exc
 
 
+def _parse_param_regex(pattern: re.Pattern[str], group_idx: int, model_id: str, params_string: str | None) -> float | None:
+    for src in (params_string or "", model_id or ""):
+        if m := pattern.search(src):
+            return float(m.group(group_idx))
+    return None
+
+
 def parse_param_billions(model_id: str, *, params_string: str | None = None) -> float | None:
     """Extract parameter size in billions (authoritative backend metadata first, regex fallback)."""
-    for src in (params_string or "", model_id or ""):
-        m = PARAM_SIZE_RE.search(src)
-        if m:
-            return float(m.group(2))
-    return None
+    return _parse_param_regex(PARAM_SIZE_RE, 2, model_id, params_string)
 
 
 def parse_active_param_billions(model_id: str, *, params_string: str | None = None) -> float | None:
     """Extract MoE active parameter size in billions (e.g. '26B-A4B' -> 4.0), else None."""
-    for src in (params_string or "", model_id or ""):
-        m = ACTIVE_PARAM_RE.search(src)
-        if m:
-            return float(m.group(1))
-    return None
+    return _parse_param_regex(ACTIVE_PARAM_RE, 1, model_id, params_string)
 
 
 def classify_capability_tier(
@@ -352,10 +348,7 @@ def probe_local_gpus(drm_root: Path | None = None, *, include_nvidia: bool = Tru
                     tot, used = 0, 0
                 if tot >= _MIN_GPU_VRAM_BYTES:
                     tg, ug = round(tot / (1024**3), 2), round(used / (1024**3), 2)
-                    entry: dict[str, Any] = {"card": card.name, "driver": drv or "unknown", "vendor": ven, "device": did, "total_gib": tg, "used_gib": ug, "free_gib": round(max(0.0, tg - ug), 2)}
-                    if _PCI_SLOT_RE.match(pci):
-                        entry["pci_slot"] = pci
-                    gpus.append(entry)
+                    gpus.append(_gp_make_gpu_entry(card.name, drv or "unknown", ven, did, tg, used_gib=ug, pci_slot=pci if _PCI_SLOT_RE.match(pci) else None))
     nv_smi, has_nv = (_find_nvidia_smi() if include_nvidia else None), False
     if nv_smi:
         with contextlib.suppress(OSError, subprocess.SubprocessError):
@@ -367,7 +360,7 @@ def probe_local_gpus(drm_root: Path | None = None, *, include_nvidia: bool = Tru
                 used_mib = _parse_float_opt(cols[2])
                 tg = round(tot_mib / 1024.0, 2)
                 ug = round(used_mib / 1024.0, 2) if used_mib is not None else None
-                gpus.append({"card": f"nvidia{cols[0]}", "driver": "nvidia", "vendor": "0x10de", "device": cols[0], "total_gib": tg, "used_gib": ug, "free_gib": round(max(0.0, tg - ug), 2) if ug is not None else None})
+                gpus.append(_gp_make_gpu_entry(f"nvidia{cols[0]}", "nvidia", "0x10de", cols[0], tg, used_gib=ug))
                 has_nv = True
     if drm_root is None:
         if sys.platform == "darwin" and not gpus:
@@ -490,10 +483,10 @@ def _probe_single_endpoint(backend: str, api_url: str, timeout_s: float) -> dict
                         if r_off is not None:
                             m_info["reasoning_off_value"] = r_off
                         meta_by_id[mid] = m_info
-                return {"reachable": True, "loaded": loaded, "meta": meta_by_id, "api_url": v1_url, "error": None}
+                return _bp_probe_result(v1_url, loaded=loaded, meta=meta_by_id)
         except RuntimeError as exc:
             if "HTTP 404" not in str(exc) and "HTTP 405" not in str(exc) and backend == "lmstudio":
-                return {"reachable": False, "loaded": [], "meta": {}, "api_url": v1_url, "error": str(exc)}
+                return _bp_probe_result(v1_url, error=str(exc))
         try:
             data = http_json(f"{root}/api/v0/models", timeout_s=timeout_s)
             for row in data.get("data") or []:
@@ -502,10 +495,10 @@ def _probe_single_endpoint(backend: str, api_url: str, timeout_s: float) -> dict
                     loaded.append((mid, int(ctx) if ctx else None))
                     if row.get("quantization"):
                         meta_by_id[mid] = {"quantization": str(row["quantization"])}
-            return {"reachable": True, "loaded": loaded, "meta": meta_by_id, "api_url": v1_url, "error": None}
+            return _bp_probe_result(v1_url, loaded=loaded, meta=meta_by_id)
         except RuntimeError as exc:
             if "HTTP 404" not in str(exc) and backend == "lmstudio":
-                return {"reachable": False, "loaded": [], "meta": {}, "api_url": v1_url, "error": str(exc)}
+                return _bp_probe_result(v1_url, error=str(exc))
 
     if backend == "ollama":
         try:
@@ -532,9 +525,9 @@ def _probe_single_endpoint(backend: str, api_url: str, timeout_s: float) -> dict
                         if det.get("parameter_size"):
                             m_info["params_string"] = str(det["parameter_size"])
                     meta_by_id[mid] = m_info
-            return {"reachable": True, "loaded": loaded, "meta": meta_by_id, "api_url": v1_url, "error": None}
+            return _bp_probe_result(v1_url, loaded=loaded, meta=meta_by_id)
         except RuntimeError as exc:
-            return {"reachable": False, "loaded": [], "meta": {}, "api_url": v1_url, "error": str(exc)}
+            return _bp_probe_result(v1_url, error=str(exc))
 
     return _bp_probe_openai_compat(backend, root, v1_url, timeout_s, http_json)
 
@@ -681,7 +674,7 @@ def _persist_profile(profile: ModelProfile, *, now: float | None = None) -> None
         write_sig = profile.runtime_sig
         if write_sig and _SIG_SLOTS_RE.search(write_sig):
             write_sig = _SIG_SLOTS_RE.sub(rf"\1slots={profile.max_slots}", write_sig, count=1)
-        write_key = f"{profile.base_cache_key()}|{write_sig}" if write_sig else profile.base_cache_key()
+        write_key = profile.cache_key(write_sig)
         all_cached = _load_cached_profiles()
         all_cached[write_key] = {
             "backend": profile.backend, "model_id": profile.model_id, "context_length": profile.context_length,

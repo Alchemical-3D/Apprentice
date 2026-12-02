@@ -406,18 +406,27 @@ def load_user_validators_config(*, config_path: Path | None = None) -> dict[str,
     return out
 
 
+def resolve_cache_base() -> Path:
+    """Resolve Apprentice cache base path without side effects (respecting APPRENTICE_CACHE_DIR)."""
+    raw = os.environ.get("APPRENTICE_CACHE_DIR", "").strip()
+    return Path(os.path.expanduser(raw)) if raw else (Path.home() / ".cache" / "apprentice")
+
+
+def current_user_tag() -> str:
+    """Return a filesystem-safe per-user identifier (POSIX UID or sanitized username)."""
+    if hasattr(os, "getuid"):
+        return str(os.getuid())
+    raw = os.environ.get("USERNAME") or os.environ.get("USER") or "user"
+    return "".join(ch for ch in raw if ch.isalnum() or ch in "._-") or "user"
+
+
 def resolve_staging_dir(
     staging_dir: str | Path | None = None,
     *,
     repo_root: Path | None = None,
 ) -> Path:
     """Validate and create a private isolated staging directory outside Git repos and bare TMPDIR."""
-    if staging_dir:
-        raw_dir = Path(os.path.expanduser(str(staging_dir)))
-    else:
-        cache_env = os.environ.get("APPRENTICE_CACHE_DIR", "").strip()
-        cache_base = Path(os.path.expanduser(cache_env)) if cache_env else (Path.home() / ".cache" / "apprentice")
-        raw_dir = cache_base / "staging"
+    raw_dir = Path(os.path.expanduser(str(staging_dir))) if staging_dir else (resolve_cache_base() / "staging")
     if _has_unsafe_symlink_component(raw_dir):
         raise SafetyFirewallError(f"[STAGING_UNSAFE] Refusing symlink staging_dir or ancestor: {raw_dir}")
     res = raw_dir.resolve(strict=False)
@@ -440,12 +449,7 @@ def resolve_staging_dir(
     except OSError:
         if staging_dir:
             raise
-        uid_sfx = (
-            str(os.getuid())
-            if hasattr(os, "getuid")
-            else ("".join(ch for ch in (os.environ.get("USERNAME") or os.environ.get("USER") or "user") if ch.isalnum() or ch in "._-") or "user")
-        )
-        fb_raw = tmp_root / f"apprentice_staging_{uid_sfx}"
+        fb_raw = tmp_root / f"apprentice_staging_{current_user_tag()}"
         if fb_raw.is_symlink():
             raise SafetyFirewallError(f"[STAGING_UNSAFE] Refusing symlink fallback staging_dir: {fb_raw}")
         res = fb_raw.resolve(strict=False)

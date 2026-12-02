@@ -13,6 +13,24 @@ def sanitize_engine_build(raw: Any) -> str:
     return _ENG_SANITIZE_RE.sub("-", txt).strip("-")[:32] if txt else ""
 
 
+def probe_result(
+    api_url: str,
+    *,
+    loaded: list[tuple[str, int | None]] | None = None,
+    meta: dict[str, dict[str, Any]] | None = None,
+    error: str | None = None,
+) -> dict[str, Any]:
+    """Build canonical endpoint probe response dict (reachable when error is None)."""
+    ok = error is None
+    return {
+        "reachable": ok,
+        "loaded": list(loaded) if (ok and loaded) else [],
+        "meta": dict(meta) if (ok and meta) else {},
+        "api_url": api_url,
+        "error": error,
+    }
+
+
 def _extract_props_fields(props: Any) -> tuple[int | None, int | None, bool | None, str]:
     if not isinstance(props, dict):
         return None, None, None, ""
@@ -67,9 +85,9 @@ def probe_openai_compat_endpoint(backend: str, root: str, v1_url: str, timeout_s
                 **({"engine_build": row_eng} if row_eng else {}),
                 **({"model_size_bytes": int(sz)} if (isinstance(sz, (int, float)) and not isinstance(sz, bool) and sz > 0) else {}),
             }
-        return {"reachable": True, "loaded": loaded, "meta": meta_by_id, "api_url": v1_url, "error": None}
+        return probe_result(v1_url, loaded=loaded, meta=meta_by_id)
     except RuntimeError as exc:
-        return {"reachable": False, "loaded": [], "meta": {}, "api_url": v1_url, "error": str(exc)}
+        return probe_result(v1_url, error=str(exc))
 
 
 def extract_direct_timings(raw: dict[str, Any], prompt_tokens: int) -> tuple[float | None, float | None]:
