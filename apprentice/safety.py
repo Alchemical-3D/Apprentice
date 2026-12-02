@@ -417,7 +417,8 @@ def current_user_tag() -> str:
     if hasattr(os, "getuid"):
         return str(os.getuid())
     raw = os.environ.get("USERNAME") or os.environ.get("USER") or "user"
-    return "".join(ch for ch in raw if ch.isalnum() or ch in "._-") or "user"
+    cleaned = "".join(ch for ch in raw if ch.isalnum() or ch in "._-").strip(".")
+    return cleaned or "user"
 
 
 def resolve_staging_dir(
@@ -450,13 +451,13 @@ def resolve_staging_dir(
         if staging_dir:
             raise
         fb_raw = tmp_root / f"apprentice_staging_{current_user_tag()}"
-        if fb_raw.is_symlink():
-            raise SafetyFirewallError(f"[STAGING_UNSAFE] Refusing symlink fallback staging_dir: {fb_raw}")
+        if fb_raw.is_symlink() or (hasattr(fb_raw, "is_junction") and fb_raw.is_junction()):
+            raise SafetyFirewallError(f"[STAGING_UNSAFE] Refusing symlink/junction fallback staging_dir: {fb_raw}")
         res = fb_raw.resolve(strict=False)
         res.mkdir(parents=True, exist_ok=True)
 
     st = os.lstat(res)
-    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode) or (hasattr(res, "is_junction") and res.is_junction()):
         raise SafetyFirewallError(f"[STAGING_UNSAFE] Staging target is not a real directory: {res}")
     if hasattr(os, "getuid") and st.st_uid != os.getuid():
         raise SafetyFirewallError(f"[STAGING_UNSAFE] Staging dir owned by uid {st.st_uid} != {os.getuid()}: {res}")

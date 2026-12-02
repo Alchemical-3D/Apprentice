@@ -223,6 +223,67 @@ class TestSecurityHardening(unittest.TestCase):
                 self.assertEqual(hook.run_hook_cli(), 0)
             self.assertIsInstance(json.loads(out_w.getvalue()), dict)
 
+    def test_main_cli_normalize_argv_and_dispatch(self) -> None:
+        from apprentice import __main__ as cli_mod
+
+        # Flag-like --smoke-cmd value binds cleanly; known flags stay separate
+        self.assertEqual(
+            cli_mod._normalize_argv(["draft", "--smoke-cmd", "-m unittest {file}", "--repo", "/tmp/r"]),
+            ["draft", "--smoke-cmd=-m unittest {file}", "--repo", "/tmp/r"],
+        )
+        self.assertEqual(
+            cli_mod._normalize_argv(["draft", "--smoke-cmd", "--help"]),
+            ["draft", "--smoke-cmd", "--help"],
+        )
+        # main(["hook"]) dispatches to run_hook_cli()
+        with mock.patch.object(cli_mod, "run_hook_cli", return_value=0) as m_hook:
+            self.assertEqual(cli_mod.main(["hook"]), 0)
+            m_hook.assert_called_once()
+
+    def test_safety_encodings_user_tag_and_staging_boundaries(self) -> None:
+        from apprentice import safety
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Multi-encoding detection matrix (UTF-8, UTF-8-SIG, UTF-16LE/BE, UTF-32LE/BE, empty, binary NUL, missing)
+            (root / "empty.txt").write_bytes(b"")
+            (root / "u8.txt").write_bytes(b"hello\n")
+            (root / "u8bom.txt").write_bytes(b"\xef\xbb\xbfhello\n")
+            (root / "u16le.txt").write_bytes("hello".encode("utf-16"))
+            (root / "u16be.txt").write_bytes(b"\xfe\xff" + "hello".encode("utf-16-be"))
+            (root / "u32le.txt").write_bytes("hello".encode("utf-32"))
+            (root / "bin_nul.txt").write_bytes(b"abc\x00def")
+            (root / "img.png").write_bytes(b"not really png")
+
+            self.assertEqual(safety.detect_text_encoding(root / "empty.txt"), "utf-8")
+            self.assertEqual(safety.detect_text_encoding(root / "u8.txt"), "utf-8")
+            self.assertEqual(safety.detect_text_encoding(root / "u8bom.txt"), "utf-8-sig")
+            self.assertEqual(safety.detect_text_encoding(root / "u16le.txt"), "utf-16")
+            self.assertEqual(safety.detect_text_encoding(root / "u16be.txt"), "utf-16")
+            self.assertEqual(safety.detect_text_encoding(root / "u32le.txt"), "utf-32")
+            self.assertIsNone(safety.detect_text_encoding(root / "bin_nul.txt"))
+            self.assertTrue(safety.is_binary_file(root / "bin_nul.txt"))
+            self.assertTrue(safety.is_binary_file(root / "img.png"))
+            self.assertIsNone(safety.detect_text_encoding(root / "does_not_exist.txt"))
+
+            # Staging dir rejects bare TMPDIR, home, inside-repo, and Windows junction fallback
+            repo = root / "my_repo"
+            repo.mkdir()
+            with self.assertRaises(safety.SafetyFirewallError):
+                safety.resolve_staging_dir(tempfile.gettempdir())
+            with self.assertRaises(safety.SafetyFirewallError):
+                safety.resolve_staging_dir(Path.home())
+            with self.assertRaises(safety.SafetyFirewallError):
+                safety.resolve_staging_dir(repo / "sub_stage", repo_root=repo)
+
+            # Non-POSIX Windows USERNAME sanitization never yields "." or ".."
+            with mock.patch.object(safety.os, "getuid", create=True):
+                delattr(safety.os, "getuid")
+                with mock.patch.dict(safety.os.environ, {"USERNAME": ".."}, clear=True):
+                    self.assertEqual(safety.current_user_tag(), "user")
+                with mock.patch.dict(safety.os.environ, {"USERNAME": "Jane Doe!"}, clear=True):
+                    self.assertEqual(safety.current_user_tag(), "JaneDoe")
+
 
 if __name__ == "__main__":
     unittest.main()
