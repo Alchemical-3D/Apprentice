@@ -142,7 +142,7 @@ Free and open-source under **Apache License 2.0** ([`LICENSE.md`](LICENSE.md))�
 > [!NOTE]
 > **Public Beta (`Release r1.0.1`)**
 >
-> Core `0-GPU` tools, `Tier S` (`4B–8B`, verified at `12K` & `16K` ctx for 1-file GPU reads, 1-file diff critic, and 1-slot async overlap), and `Tier M` local GPU features are verified (`253` offline unit tests + sealed `26`-vector GPU suite + endurance soaks). `Tier S` bounded drafting remains gated to `Tier M`/`L`, and `Tier L` Wave-4 deep features remain on our active roadmap and stay safely gated off until validated.
+> Core `0-GPU` tools, `Tier S` (`4B–8B`, verified at `12K` & `16K` ctx for 1-file GPU reads, 1-file diff critic, and 1-slot async overlap), and `Tier M` local GPU features are verified (`256` offline unit tests + sealed `26`-vector GPU suite + endurance soaks). `Tier S` bounded drafting remains gated to `Tier M`/`L`, and `Tier L` Wave-4 deep features remain on our active roadmap and stay safely gated off until validated.
 
 - **🚀 Install & Setup**: Apprentice supports **AI-guided interactive setup** (recommended—your AI inspects your machine, explains hardware-specific options, and previews changes safely) as well as **direct terminal installers** across **Windows, macOS, and Linux** with `--dry-run` previews and manifest-tracked uninstall. See the **[🚀 Quick-Start & Setup Guide](docs/Quick_Start_and_Setup_Guide.md)** for complete installation steps.
 - **💬 Community & Setup Help**: Join the [**Alchemical-3D Discord**](https://discord.gg/aE49DW2xXe) to ask setup questions, share local GPU benchmark runs, or suggest workflows.
