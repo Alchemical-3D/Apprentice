@@ -48,6 +48,13 @@ _ADDED_DIFF_LINE_RE = re.compile(r"^(\d+):\s*\+(.*)$")
 _NUMBERED_DIFF_LINE_RE = re.compile(r"^(\d+):\s?(.*)$")
 
 
+def count_diff_lines(diff_lines: list[str]) -> tuple[int, int]:
+    """Count (+added, -removed) lines in formatted real-line diff lines (<0.05 ms, precompiled regex)."""
+    add_n = sum(1 for ln in diff_lines if _ADDED_DIFF_LINE_RE.match(ln))
+    rem_n = sum(1 for ln in diff_lines if ln.startswith("-: -"))
+    return add_n, rem_n
+
+
 def classify_path_diff_skip(fname: str) -> str | None:
     """Single-source-of-truth path triage (<0.05 ms): return skip reason for docs/lockfiles/generated assets, else None."""
     p = Path(fname)
@@ -172,8 +179,10 @@ def run_builtin_cpu_checks(
         }
         return {**base, "git_diff": gd_empty}
     sections = format_diff_with_real_lines(diff_txt)
-    added = sum(1 for _, lns, _ in sections for ln in lns[1:] if re.match(r"^\d+:\s*\+", ln))
-    removed = sum(1 for _, lns, _ in sections for ln in lns[1:] if ln.startswith("-: -"))
+    added = removed = 0
+    for _, lns, _ in sections:
+        a, r = count_diff_lines(lns[1:])
+        added += a; removed += r
     all_files = [s[0] for s in sections]
     files_meta: dict[str, Any] = {
         "files": all_files[:20],

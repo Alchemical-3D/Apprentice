@@ -10,7 +10,6 @@ Enforces `Accuracy & Truth > Simplicity = Portability > Efficiency > Speed`:
 """
 from __future__ import annotations
 
-import json
 import math
 import shutil
 import time
@@ -24,8 +23,8 @@ from .extractors import AST_OUTLINE_SUFFIXES, build_code_outline
 from .grounding import (
     SECRET_PATTERN_RE,
     extract_fenced_code,
+    measure_slim_wire_bytes,
     redact_secrets,
-    slim_wire_dict,
     validate_staged_file,
 )
 from .planner import build_execution_plan, estimate_tokens
@@ -108,8 +107,7 @@ def _draft_quota_metrics(
     code_tok = math.ceil(code_bytes / 3.5) if code_bytes > 0 else 0
     ctx_tok = int(raw_context_bytes / 3.5) if raw_context_bytes > 0 else 0
     native_base = code_tok + ctx_tok
-    slim_obj = slim_wire_dict(resp_wire_obj)
-    wire_bytes = len(json.dumps(slim_obj, separators=(",", ":"), ensure_ascii=False).encode("utf-8")) + 130
+    wire_bytes = measure_slim_wire_bytes(resp_wire_obj)
     if not draft_ok or native_base <= 0:
         return {
             "native_baseline_tokens": native_base, "wire_bytes": wire_bytes,

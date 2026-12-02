@@ -1081,6 +1081,21 @@ def _populate_smoke_mirror(repo_root: Path, mroot: Path, target_rel: str, staged
         return None
 
 
+def _check_text_syntax(text: str, suffix: str, filename: str) -> tuple[int | None, str] | None:
+    """Return (lineno, error_msg) if `.py` or `.json` text fails deterministic syntax parsing, else None."""
+    if suffix == ".py":
+        try:
+            ast.parse(text, filename=filename)
+        except SyntaxError as exc:
+            return exc.lineno, str(exc.msg)
+    elif suffix == ".json":
+        try:
+            json.loads(text)
+        except json.JSONDecodeError as exc:
+            return exc.lineno, str(exc.msg)
+    return None
+
+
 def validate_staged_file(
     staged_path: Path, *, smoke_cmd: list[str] | str | None = None, repo_root: Path | None = None,
     target_rel: str | None = None, timeout_s: float = 20.0,
@@ -1089,16 +1104,10 @@ def validate_staged_file(
     result: dict[str, Any] = {"syntax_ok": True, "syntax_error": None, "smoke": None}
     suffix = staged_path.suffix.lower()
 
-    if suffix == ".py":
-        try:
-            ast.parse(staged_path.read_text(encoding="utf-8"), filename=str(staged_path))
-        except SyntaxError as exc:
-            return {**result, "syntax_ok": False, "syntax_error": f"Line {exc.lineno}: {exc.msg}"}
-    elif suffix == ".json":
-        try:
-            json.loads(staged_path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError as exc:
-            return {**result, "syntax_ok": False, "syntax_error": str(exc)}
+    if suffix in {".py", ".json"}:
+        if (err := _check_text_syntax(staged_path.read_text(encoding="utf-8"), suffix, str(staged_path))) is not None:
+            ln, msg = err
+            return {**result, "syntax_ok": False, "syntax_error": f"Line {ln}: {msg}" if suffix == ".py" else f"{msg}: line {ln}"}
     elif suffix == ".md":
         md_txt = staged_path.read_text(encoding="utf-8", errors="replace")
         if not md_txt.strip():
@@ -1164,16 +1173,8 @@ def run_deterministic_review_checks(
         rel = fp.resolve(strict=False).relative_to(repo_root.resolve(strict=False)).as_posix() if is_path_within(fp, repo_root) else fp.name
 
         suf = fp.suffix.lower()
-        if suf == ".py":
-            try:
-                ast.parse(text, filename=rel)
-            except SyntaxError as exc:
-                py_errors.append({"file": rel, "line": exc.lineno, "error": exc.msg})
-        elif suf == ".json":
-            try:
-                json.loads(text)
-            except json.JSONDecodeError as exc:
-                json_errors.append({"file": rel, "line": exc.lineno, "error": exc.msg})
+        if suf in {".py", ".json"} and (err := _check_text_syntax(text, suf, rel)) is not None:
+            (py_errors if suf == ".py" else json_errors).append({"file": rel, "line": err[0], "error": err[1]})
 
         for ln_no, ln in enumerate(text.splitlines(), start=1):
             if SECRET_PATTERN_RE.search(ln):
@@ -1385,11 +1386,16 @@ def slim_wire_dict(obj: Any) -> Any:
     return out
 
 
+def measure_slim_wire_bytes(resp_wire_obj: dict[str, Any]) -> int:
+    """Measure canonical post-slim JSON wire payload bytes (+130 B MCP envelope overhead)."""
+    slim_obj = slim_wire_dict(resp_wire_obj)
+    return len(json.dumps(slim_obj, separators=(",", ":"), ensure_ascii=False).encode("utf-8")) + 130
+
+
 def compute_quota_metrics(raw_bytes: int, resp_wire_obj: dict[str, Any]) -> dict[str, Any]:
     """Compute honest post-slim wire byte & net token savings metrics (shared across read & review)."""
     native_base = int(raw_bytes / 3.5) + 45 if raw_bytes > 0 else 0
-    slim_obj = slim_wire_dict(resp_wire_obj)
-    wire_bytes = len(json.dumps(slim_obj, separators=(",", ":"), ensure_ascii=False).encode("utf-8")) + 130
+    wire_bytes = measure_slim_wire_bytes(resp_wire_obj)
     net_tok = (native_base - (math.ceil(wire_bytes / 3.4) + 40)) if native_base > 0 else 0
     return {
         "native_baseline_tokens": native_base, "wire_bytes": wire_bytes, "net_tokens_saved": net_tok,

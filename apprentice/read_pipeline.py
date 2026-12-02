@@ -157,15 +157,26 @@ def _repack_kept_chunks(
     return out
 
 
+def _repack_budgets(prof: Any, plan: Any, task: str) -> tuple[int, int, int, float]:
+    """Compute shared (prompt_tok, payload_b, repack_cap, fit_bpt) budgets for repack/prefilter passes."""
+    prompt_tok = estimate_tokens(task)
+    payload_b = max(1024, plan.single_shot_input_budget - prompt_tok - 128)
+    return prompt_tok, payload_b, _effective_repack_cap(prof, plan, payload_b), stable_fit_bpt(prof)
+
+
+def _needed_all_caps(lines: list[str]) -> set[str]:
+    """Return ALL_CAPS identifiers referenced in `lines` that are not already defined there."""
+    ref_caps = set(_ALL_CAPS_REF_RE.findall("\n".join(lines)))
+    if not ref_caps:
+        return set()
+    return ref_caps - {m.group(1) for ln in lines if (m := _ALL_CAPS_DEF_RE.match(ln))}
+
+
 def _hoist_diff_consts(path: Path, rel: str, diff_lines: list[str], *, max_lines: int = 16) -> str:
     """Hoist only module-level ALL_CAPS definitions referenced in diff_lines (0-GPU, bounded)."""
     if path.suffix.lower() not in AST_OUTLINE_SUFFIXES:
         return ""
-    ref_caps = set(_ALL_CAPS_REF_RE.findall("\n".join(diff_lines)))
-    if not ref_caps:
-        return ""
-    def_in = {m.group(1) for ln in diff_lines if (m := _ALL_CAPS_DEF_RE.match(ln))}
-    need = ref_caps - def_in
+    need = _needed_all_caps(diff_lines)
     if not need:
         return ""
     try:
@@ -201,11 +212,8 @@ def _scope_untargeted_git_diff_chunks(
         return None
     by_rel = {_rel_label(p, repo_root): p for p, _ in context_items}
     diff_rels = {d_rel for d_rel, _, _ in diff_secs}
-    prompt_tok = estimate_tokens(task)
-    payload_b = max(1024, plan.single_shot_input_budget - prompt_tok - 128)
-    repack_cap = _effective_repack_cap(prof, plan, payload_b)
+    prompt_tok, payload_b, repack_cap, fit_bpt = _repack_budgets(prof, plan, task)
     body_cap = max(512, min(payload_b, repack_cap - prompt_tok))
-    fit_bpt = stable_fit_bpt(prof)
     scoped: list[ContextChunk] = []
     for d_rel, d_lns, _d_b in diff_secs:
         d_bpt = _section_fit_bpt(fit_bpt, d_lns[1:])
@@ -259,9 +267,7 @@ def _try_split_clean_files(
         and plan.est_input_tokens > 8000 and all(sl is None for _, sl in context_items)
     ):
         return None
-    p_tok, f_bpt = estimate_tokens(task), stable_fit_bpt(prof)
-    p_b = max(1024, plan.single_shot_input_budget - p_tok - 128)
-    r_cap = _effective_repack_cap(prof, plan, p_b)
+    p_tok, _p_b, r_cap, f_bpt = _repack_budgets(prof, plan, task)
     out_c: list[ContextChunk] = []
     try:
         for p, _ in context_items:
@@ -289,10 +295,7 @@ def _hoist_micro_chunk_consts(
         suf, sec_bpt = file_meta.get(lbl, ("", fit_bpt))
         if suf not in AST_OUTLINE_SUFFIXES:
             continue
-        kept_txt = "\n".join(kept[i].text for i in k_indices)
-        ref_caps = set(_ALL_CAPS_REF_RE.findall(kept_txt))
-        defined_in_kept = {m.group(1) for ln in kept_txt.splitlines() if (m := _ALL_CAPS_DEF_RE.match(ln))}
-        needed_caps = ref_caps - defined_in_kept
+        needed_caps = _needed_all_caps("\n".join(kept[i].text for i in k_indices).splitlines())
         if not needed_caps:
             continue
         const_lines: list[str] = []
@@ -343,11 +346,8 @@ def _micro_prefilter_and_repack(
         and plan.est_input_tokens > 4500 and all(sl is None for _, sl in context_items)
         and (not include_git_diff or bool(diff_txt.strip()))
     ):
-        prompt_tok = estimate_tokens(task)
-        payload_b = max(1024, plan.single_shot_input_budget - prompt_tok - 128)
-        repack_cap = _effective_repack_cap(prof, plan, payload_b)
+        prompt_tok, _payload_b, repack_cap, fit_bpt = _repack_budgets(prof, plan, task)
         micro_cap = max(512, min(4500, repack_cap - prompt_tok))
-        fit_bpt = stable_fit_bpt(prof)
         micro: list[ContextChunk] = []
         file_meta: dict[str, tuple[str, float]] = {}
         try:

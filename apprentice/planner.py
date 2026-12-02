@@ -27,6 +27,7 @@ __all__ = [
 _LINE_NUM_RE = re.compile(r"^(\d+): (.*)$")
 _JSON_TOP_KEY_RE = re.compile(r'^\s{1,4}"[^"]+"\s*:')
 _DIFF_HUNK_RE = re.compile(r"^# @@ ")
+_DIFF_GIT_HDR_RE = re.compile(r"^diff --git a/(.+?) b/(.+)$")
 _PY_HDR_RE = re.compile(r"^\s*(?:async\s+)?(?:def|class)\s+[A-Za-z_]")
 _BPE_ATOM_RE = re.compile(r"[A-Za-z_]{1,8}|[0-9]|[^\sA-Za-z0-9_]|\n| {2,4}")
 _FILE_HDR_LINES_RE = re.compile(r"^(=== FILE: .+? )\(lines \d+-\d+ of ([^)]+)\)( ===)$")
@@ -186,6 +187,34 @@ def discover_changed_files(repo_root: Path, *, max_files: int = 64) -> list[Path
     return out
 
 
+def _scoped_git_path_args(repo_root: Path, paths: list[Path] | None, forbid: frozenset[str]) -> list[str] | None:
+    """Return `['--', *rels]` for security-checked paths inside repo_root, `[]` if unscoped, or `None` if all filtered."""
+    if not paths:
+        return []
+    r_res = repo_root.resolve(strict=False)
+    rels = [
+        p_res.relative_to(r_res).as_posix()
+        for p in paths
+        if is_path_within((p_res := p.resolve(strict=False)), r_res) and inspect_path_security(p_res, forbidden_segments=forbid) is None
+    ]
+    return ["--", *rels] if rels else None
+
+
+def _run_git_diff_fallback(repo_root: Path, base_args: list[str], path_args: list[str], *, require_nonblank: bool = False) -> str:
+    """Run `git diff` across HEAD -> --cached -> working-tree fallbacks safely (unborn HEAD safe)."""
+    for ref in (["HEAD"], ["--cached"], []):
+        try:
+            proc = subprocess.run(
+                ["git", "--no-optional-locks", "-C", str(repo_root), "diff", *base_args, *ref, *path_args],
+                cwd=safe_subprocess_cwd(repo_root), capture_output=True, text=True, timeout=10, check=False,
+            )
+            if proc.returncode == 0 and (proc.stdout.strip() if require_nonblank else proc.stdout):
+                return proc.stdout
+        except Exception:
+            continue
+    return ""
+
+
 def discover_diff_manifest(
     repo_root: Path, *, paths: list[Path] | None = None,
 ) -> list[dict[str, Any]]:
@@ -194,32 +223,10 @@ def discover_diff_manifest(
         return []
     forbid = load_forbidden_segments(repo_root)
     r_res = repo_root.resolve(strict=False)
-    path_args: list[str] = []
-    if paths:
-        rels: list[str] = []
-        for p in paths:
-            p_res = p.resolve(strict=False)
-            if is_path_within(p_res, r_res) and inspect_path_security(p_res, forbidden_segments=forbid) is None:
-                rels.append(p_res.relative_to(r_res).as_posix())
-        if not rels:
-            return []
-        path_args = ["--", *rels]
-    raw = ""
-    for git_args in (
-        ["diff", "HEAD", "-z", "--numstat", "--no-renames", *path_args],
-        ["diff", "--cached", "-z", "--numstat", "--no-renames", *path_args],
-        ["diff", "-z", "--numstat", "--no-renames", *path_args],
-    ):
-        try:
-            proc = subprocess.run(
-                ["git", "--no-optional-locks", "-C", str(repo_root), *git_args],
-                cwd=safe_subprocess_cwd(repo_root), capture_output=True, text=True, timeout=10, check=False,
-            )
-            if proc.returncode == 0 and proc.stdout:
-                raw = proc.stdout
-                break
-        except Exception:
-            continue
+    path_args = _scoped_git_path_args(repo_root, paths, forbid)
+    if path_args is None:
+        return []
+    raw = _run_git_diff_fallback(repo_root, ["-z", "--numstat", "--no-renames"], path_args)
     if not raw:
         return []
     out: list[dict[str, Any]] = []
@@ -251,26 +258,11 @@ def capture_git_diff(
     if not (repo_root / ".git").exists():
         return ""
     forbid = load_forbidden_segments(repo_root)
-    path_args: list[str] = []
-    if paths:
-        r_res = repo_root.resolve(strict=False)
-        rels: list[str] = []
-        for p in paths:
-            p_res = p.resolve(strict=False)
-            if is_path_within(p_res, r_res) and inspect_path_security(p_res, forbidden_segments=forbid) is None:
-                rels.append(p_res.relative_to(r_res).as_posix())
-        if not rels:
-            return ""
-        path_args = ["--", *rels]
-    diff = ""
+    path_args = _scoped_git_path_args(repo_root, paths, forbid)
+    if path_args is None:
+        return ""
     ctx_flag = [f"-U{max(0, int(context_lines))}"] if context_lines != 3 else []
-    for git_args in (["diff", *ctx_flag, "HEAD", *path_args], ["diff", *ctx_flag, "--cached", *path_args], ["diff", *ctx_flag, *path_args]):
-        try:
-            proc = subprocess.run(["git", "--no-optional-locks", "-C", str(repo_root), *git_args], cwd=safe_subprocess_cwd(repo_root), capture_output=True, text=True, timeout=10, check=False)
-            if proc.returncode == 0 and proc.stdout.strip():
-                diff = proc.stdout; break
-        except Exception:
-            continue
+    diff = _run_git_diff_fallback(repo_root, ctx_flag, path_args, require_nonblank=True)
     if not diff:
         return ""
     kept, cur, allowed = [], [], True
@@ -279,7 +271,7 @@ def capture_git_diff(
             if cur and allowed:
                 kept.append("\n".join(cur))
             cur = [ln]
-            m = re.match(r"^diff --git a/(.+?) b/(.+)$", ln)
+            m = _DIFF_GIT_HDR_RE.match(ln)
             allowed = True if not m else (is_path_within((cand := (repo_root / m.group(2).strip('"')).resolve(strict=False)), repo_root) and inspect_path_security(cand, forbidden_segments=forbid) is None)
         else:
             cur.append(ln)
@@ -301,7 +293,7 @@ def format_diff_with_real_lines(diff_txt: str) -> list[tuple[str, list[str], int
     for ln in diff_txt.splitlines():
         if ln.startswith("diff --git "):
             _flush()
-            m = re.match(r"^diff --git a/(.+?) b/(.+)$", ln)
+            m = _DIFF_GIT_HDR_RE.match(ln)
             cur_file, cur_lines, new_ln = (m.group(2).strip('"') if m else "working_tree.patch"), [], 0
         elif ln.startswith("@@ "):
             m = re.search(r"\+(\d+)", ln)

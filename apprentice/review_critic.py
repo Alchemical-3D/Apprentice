@@ -17,7 +17,7 @@ from .backends import chat_completion, record_profile_timeout
 from .capabilities import TIER_PROFILES, get_tier_profile, get_tier_strategy
 from .grounding import _quote_matches_in_order, _normalize_ws, compute_quota_metrics, parse_structured_response, redact_secrets, sanitize_untrusted_label, verify_grounded_items
 from .sprint import record_telemetry_event
-from .validators import compact_cpu_checks_diff
+from .validators import compact_cpu_checks_diff, count_diff_lines
 
 REVIEW_CRITIC_MAX_OUTPUT_TOKENS = TIER_PROFILES["M"].review_max_out
 REVIEW_HUNK_PROXIMITY_LINES = 3
@@ -94,14 +94,9 @@ def filter_hunk_proximity(
 
 _DIFF_FILE_HDR_RE = re.compile(r"^=== FILE:\s+(.+?)(?:\s+\(git diff\))?\s+===$")
 _DIFF_REM_PFX_RE = re.compile(r"^\s*(?:-:\s*)?-\s?")
-_DIFF_ADD_LINE_RE = re.compile(r"^\d+:\s*\+")
 
 
-def _diff_line_counts(diff_lines: list[str]) -> tuple[int, int]:
-    """Count (+added, -removed) lines in a single-file formatted diff section (<0.05 ms)."""
-    add_n = sum(1 for ln in diff_lines if _DIFF_ADD_LINE_RE.match(ln))
-    rem_n = sum(1 for ln in diff_lines if ln.startswith("-: -"))
-    return add_n, rem_n
+_diff_line_counts = count_diff_lines
 
 
 def _extract_diff_removed_by_file(diff_lines: list[str]) -> dict[str, list[tuple[int, str]]]:
