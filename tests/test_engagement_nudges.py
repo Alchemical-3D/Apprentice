@@ -399,6 +399,9 @@ class TestEngagementNudges(unittest.TestCase):
             ".venv/bin/python -m pytest -q",
             ".venv\\Scripts\\python.exe -m unittest tests/test_a.py",
             ".venv\\Scripts\\pytest.exe tests/",
+            "C:\\venv\\Scripts\\python.exe -m unittest tests/test_a.py",
+            "D:\\proj\\.venv\\Scripts\\pytest.exe tests/",
+            "  python3 -B -m unittest discover -s tests",
             "cd /repo && python3 -B -m unittest",
         ):
             self.assertTrue(hook._is_native_test_cmd(pos), f"Missed cross-OS test cmd: {pos}")
