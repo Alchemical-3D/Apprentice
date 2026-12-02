@@ -214,7 +214,7 @@ class MultiSlotTierStrategy(BaseTierStrategy):
                 f"use 1-file `apprentice_review(files=[f], focus='gpu')` (<={self.spec.review_1file_max_bytes // 1024}KB code diffs; never solo async+collect)."
             )
         slot_lbl = f"{eff_slots} slots" if eff_slots > 1 else "1-file sync"
-        parts = [f"Wave {wave} Tier {t} ({slot_lbl}, <~{kb}KB/chunk): use `apprentice_read`", f"`tasks=[<= {eff_slots} sync]` & diff-only `apprentice_review`"]
+        parts = [f"Wave {wave} Tier {t} ({slot_lbl}, <~{kb}KB/chunk): use `apprentice_read`", f"`tasks=[<= {eff_slots} sync]` & `apprentice_review(focus='gpu' <=8f | 'tests:<path>')`"]
         if wave in {"3B", "4"}:
             parts.append("bounded 30-80L `apprentice_draft`")
         parts.append("overlap heavy/multi-file GPU calls via `async_job=True` (collect on `ready_jobs`)")

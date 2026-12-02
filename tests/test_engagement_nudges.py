@@ -269,6 +269,21 @@ class TestEngagementNudges(unittest.TestCase):
                      "tool_calls": [_rd(None), _rd("answer")]}]
         self.assertIn("[APPRENTICE PARALLEL HINT]", self._step(tr0, "c_par_0gpu", gpu_turn, step=7, now=1020.0))
 
+    def test_item2_agents_md_and_routing_hint_triggers(self) -> None:
+        agents_p = Path(__file__).resolve().parents[1] / "plugin" / "rules" / "AGENTS.md"
+        self.assertLessEqual(agents_p.stat().st_size, 800)
+        agents_txt = agents_p.read_text(encoding="utf-8")
+        for req in ('post-edit `focus:"gpu"` `async_job:true` `<=8f`', "`apprentice_draft` `30-80L` new", "`user_confirmed:true` overrides"):
+            self.assertIn(req, agents_txt)
+
+        # Tier M/L Wave 3A/3B routing hints expose focus='gpu' <=8f and 'tests:<path>' without leaking to Wave 1/Tier S
+        hm = hook._build_routing_hint(_mk_prof("M", slots=2), wave="3B")
+        self.assertIn("tasks=[<= 2 sync]", hm)
+        self.assertIn("focus='gpu' <=8f | 'tests:<path>'", hm)
+        self.assertIn("bounded 30-80L `apprentice_draft`", hm)
+        hs = hook._build_routing_hint(_mk_prof("S", slots=1), wave="3B")
+        self.assertNotIn("tasks=[", hs)
+
 
 if __name__ == "__main__":
     unittest.main()
