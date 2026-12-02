@@ -391,6 +391,27 @@ class TestEngagementNudges(unittest.TestCase):
             res_cl = hook.evaluate_hook_event({"hook_event_name": "UserPromptSubmit", "session_id": "c_b3_claude", "model": "claude-opus-4-6", "transcript_path": str(tr_cl)}, now_override=1005.0)
         self.assertIn("[APPRENTICE SECOND-EYES] 4 modified code file(s)", _extract_msg(res_cl))
 
+    def test_item_c1_cross_os_native_test_cmd_detection(self) -> None:
+        for pos in (
+            "python3 -B -m unittest discover -s tests",
+            "PYTHONPATH=. python3 -B -u -m pytest tests/",
+            "py -3 -m pytest tests/test_a.py",
+            ".venv/bin/python -m pytest -q",
+            ".venv\\Scripts\\python.exe -m unittest tests/test_a.py",
+            ".venv\\Scripts\\pytest.exe tests/",
+            "cd /repo && python3 -B -m unittest",
+        ):
+            self.assertTrue(hook._is_native_test_cmd(pos), f"Missed cross-OS test cmd: {pos}")
+        for neg in (
+            "mypy tests/",
+            "scrapy crawl spider",
+            "python3 sandbox_runner.py --cmd \"python3 -B -m unittest\"",
+            "bwrap --ro-bind / / python3 -B -m pytest",
+            "git commit -m \"run pytest.exe\"",
+            "echo \"py -3 -m unittest\"",
+        ):
+            self.assertFalse(hook._is_native_test_cmd(neg), f"False-positive test cmd: {neg}")
+
 
 if __name__ == "__main__":
     unittest.main()

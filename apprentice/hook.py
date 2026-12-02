@@ -52,7 +52,7 @@ _OFFER_WORK_RE = re.compile(r"\b(?:audit|refactor|review|debug|implement|test|te
 _OFFER_CODE_FILE_RE = re.compile(r"\b[A-Za-z0-9_.-]+\.(?:py|ts|tsx|js|rs|go|c|cpp|h|json|toml|cfg|ini|log|jsonl|sh)\b", re.IGNORECASE)
 _OFFER_CODE_VERB_RE = re.compile(r"\b(?:fix|bug|summarize|architecture|benchmark|extract|inspect|check|verify|outline|triage)\b", re.IGNORECASE)
 _OFFER_PATH_RE, _QUICK_LOOKUP_RE = re.compile(r"(?:[A-Za-z]:\\|/)[^\s\"'`,;:)]+"), re.compile(r"\bquick\s+lookup\b", re.IGNORECASE)
-_NATIVE_TEST_CMD_RE = re.compile(r"(?:^|[;&|]\s*)(?:python3?(?:\.\d+)?\s+-m\s+(?:unittest|pytest)\b|pytest\b)", re.IGNORECASE)
+_NATIVE_TEST_CMD_RE = re.compile(r"(?:^|[;&|]\s*)(?:[A-Za-z_]\w*=\S+\s+)*(?:(?:[\w./\\-]+[/\\])?(?:python3?(?:\.\d+)?|py)(?:\.exe)?(?:\s+-[A-Za-z0-9]+)*\s+-m\s+(?:unittest|pytest)\b|(?:[\w./\\-]+[/\\])?pytest(?:\.exe)?\b)", re.IGNORECASE)
 _NATIVE_TEST_EXEMPT_RE = re.compile(r"\b(?:sandbox_runner\.py|bwrap|benchmark_suite\.py)\b", re.IGNORECASE)
 
 
