@@ -221,15 +221,28 @@ def compact_cpu_checks_diff(cpu_checks: dict[str, Any]) -> dict[str, Any]:
     return {**cpu_checks, "git_diff": compact_gd}
 
 
+def _unquote_nonposix_token(tok: str) -> str:
+    if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in {'"', "'"}:
+        return tok[1:-1]
+    if "=" in tok:
+        k, v = tok.split("=", 1)
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in {'"', "'"}:
+            return f"{k}={v[1:-1]}"
+    return tok
+
+
 def _parse_test_focus(repo_root: Path, focus: str) -> tuple[str, list[str] | None, str | None]:
     rest = focus.split(":", 1)[1].strip() if ":" in focus else ""
     if not rest:
         args = ["discover", "-s", "tests"] if (repo_root / "tests").is_dir() else ["discover"]
         return "unittest", [sys.executable, "-B", "-m", "unittest", *args], None
+    use_posix = os.name != "nt"
     try:
-        tokens = shlex.split(rest, posix=(os.name != "nt"))
+        tokens = shlex.split(rest, posix=use_posix)
     except ValueError as exc:
         return "unittest", None, f"[TEST_REJECTED] Invalid test focus syntax: {exc}"
+    if not use_posix:
+        tokens = [_unquote_nonposix_token(t) for t in tokens]
     runner = tokens.pop(0).lower() if (tokens and tokens[0].lower() in {"unittest", "pytest"}) else "unittest"
     forbid, safe_args, expect_flag = load_forbidden_segments(repo_root), [], ""
 
@@ -237,7 +250,7 @@ def _parse_test_focus(repo_root: Path, focus: str) -> tuple[str, list[str] | Non
         if not val or any(c in val for c in (";", "|", "&", "`", "$")):
             return f"[TEST_REJECTED] Unsafe flag value: {raw_tok!r}"
         if flag_name in _SAFE_TEST_PATH_VAL_FLAGS:
-            cand_dir = (repo_root / val).resolve(strict=False)
+            cand_dir = (repo_root / val.replace("\\", "/")).resolve(strict=False)
             if not is_path_within(cand_dir, repo_root):
                 return f"[TEST_REJECTED] Test path escapes repo: {raw_tok!r}"
             if (sec_dir := inspect_path_security(cand_dir, forbidden_segments=forbid)) is not None:
@@ -262,7 +275,7 @@ def _parse_test_focus(repo_root: Path, focus: str) -> tuple[str, list[str] | Non
         if tok.startswith("-"):
             return runner, None, f"[TEST_REJECTED] Disallowed test flag: {tok!r}"
         path_part = tok.split("::", 1)[0] if (runner == "pytest" and "::" in tok) else tok
-        cand = (repo_root / path_part).resolve(strict=False)
+        cand = (repo_root / path_part.replace("\\", "/")).resolve(strict=False)
         if cand.exists():
             if not is_path_within(cand, repo_root):
                 return runner, None, f"[TEST_REJECTED] Test path escapes repo: {tok!r}"

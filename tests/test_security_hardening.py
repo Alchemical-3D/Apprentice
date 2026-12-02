@@ -9,7 +9,7 @@ from unittest import mock
 
 from apprentice.grounding import validate_staged_file
 from apprentice.mcp_stdio import _MAX_FRAME_BYTES, serve_stdio
-from apprentice.validators import _parse_test_focus
+from apprentice.validators import _parse_test_focus, _unquote_nonposix_token
 from scripts import install as install_mod
 
 
@@ -99,6 +99,49 @@ class TestSecurityHardening(unittest.TestCase):
                 self.assertTrue(install_mod._has_symlink_component(target))
                 with self.assertRaises(install_mod.InstallSafetyError):
                     install_mod.validate_target_dir(target, home=Path(tmp) / "home", cwd=Path(tmp) / "cwd")
+
+    def test_parse_test_focus_cross_os_quotes_and_backslashes(self) -> None:
+        self.assertEqual(_unquote_nonposix_token('"tests/sub"'), "tests/sub")
+        self.assertEqual(_unquote_nonposix_token('--start-directory="tests/sub"'), "--start-directory=tests/sub")
+        self.assertEqual(_unquote_nonposix_token("'tests/test a.py'"), "tests/test a.py")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            (root / "tests" / "my suite").mkdir(parents=True)
+            (root / "tests" / "my suite" / "test_ok.py").write_text("import unittest\n", encoding="utf-8")
+
+            # Backslash traversal must be rejected on ALL OSes (single-quoted on POSIX so shlex preserves '\').
+            for bad in (
+                r"tests:unittest discover -s '..\outside'",
+                r"tests:unittest discover -s 'tests\..\..\outside'",
+                r"tests:unittest discover --start-directory='..\outside'",
+                'tests:unittest discover -s "../outside"',
+            ):
+                _, argv, err = _parse_test_focus(root, bad)
+                self.assertIsNone(argv, f"Expected rejection for {bad!r}")
+                self.assertIn("[TEST_REJECTED]", err or "")
+
+            # Simulate Windows shlex(posix=False) keeping quotes on unescaped backslash paths.
+            import shlex as _shlex
+            real_split = _shlex.split
+            with mock.patch("apprentice.validators.shlex.split", side_effect=lambda s, posix=True: [_unquote_nonposix_token(t) for t in real_split(s, posix=False)]):
+                _, argv_wbad, err_wbad = _parse_test_focus(root, r'tests:unittest discover -s "..\outside"')
+                self.assertIsNone(argv_wbad)
+                self.assertIn("[TEST_REJECTED]", err_wbad or "")
+                _, argv_wok, err_wok = _parse_test_focus(root, r'tests:unittest discover -s "tests\my suite"')
+                self.assertIsNone(err_wok)
+                assert argv_wok is not None
+                self.assertIn(r"tests\my suite", argv_wok)
+
+            # Valid quoted path with spaces & Windows backslash separator inside repo must pass.
+            _, argv_sp, err_sp = _parse_test_focus(root, 'tests:unittest discover -s "tests/my suite"')
+            self.assertIsNone(err_sp)
+            assert argv_sp is not None
+            self.assertIn("tests/my suite", argv_sp)
+
+            _, argv_bs, err_bs = _parse_test_focus(root, r"tests:unittest 'tests\my suite\test_ok.py'")
+            self.assertIsNone(err_bs)
+            assert argv_bs is not None
 
 
 if __name__ == "__main__":
