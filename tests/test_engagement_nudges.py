@@ -159,6 +159,28 @@ class TestEngagementNudges(unittest.TestCase):
             msg = self._step(tr_n, cid, four_edits, step=3, **kw)
             self.assertNotIn("[APPRENTICE SECOND-EYES]", msg, f"Leaked Second-Eyes under {label}")
 
+    def test_item1_2_second_eyes_over_8_files_split_guidance_and_parity(self) -> None:
+        from apprentice import review_critic
+        self.assertEqual(hook.SECOND_EYES_MAX_BATCH_FILES, review_critic.MAX_REVIEW_GPU_FILES)
+
+        # Boundary: exactly 8 files -> no split suffix
+        tr8 = self._init_conv("c_se8")
+        eight_edits = [{"step_index": 2, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high",
+                        "tool_calls": [{"name": "edit_file", "args": {"Path": f"/repo/m{i}.py"}} for i in range(8)]}]
+        m8 = self._step(tr8, "c_se8", eight_edits, step=3, now=1010.0)
+        self.assertIn("[APPRENTICE SECOND-EYES]", m8)
+        self.assertIn("8 modified code file(s)", m8)
+        self.assertNotIn("split into <=", m8)
+
+        # Over cap: 9 files -> includes explicit <=8-file batch-split guidance
+        tr9 = self._init_conv("c_se9")
+        nine_edits = [{"step_index": 2, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high",
+                       "tool_calls": [{"name": "edit_file", "args": {"Path": f"/repo/n{i}.py"}} for i in range(9)]}]
+        m9 = self._step(tr9, "c_se9", nine_edits, step=3, now=1010.0)
+        self.assertIn("[APPRENTICE SECOND-EYES]", m9)
+        self.assertIn("9 modified code file(s)", m9)
+        self.assertIn("split into <=8-file batches via `files=[...]`", m9)
+
 
 if __name__ == "__main__":
     unittest.main()

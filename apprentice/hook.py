@@ -16,6 +16,7 @@ IDLE_RENOTIFY_S = 900.0
 STEP_CADENCE = 80
 NUDGE_BASE_COOLDOWN = 10
 SECOND_EYES_IMMEDIATE_FILES = 4
+SECOND_EYES_MAX_BATCH_FILES = 8
 MAX_TAIL_SCAN_BYTES = 512 * 1024
 CPU_FAST_FLOOR_BYTES = 4096
 COMPACT_COMMIT_CTX_FLOOR = 180_000
@@ -709,7 +710,12 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
             out_msg = f"{f'APPRENTICE={ledger_line}\n' if drift_due else ''}[APPRENTICE READY] Uncollected sprint job(s) finished: {done_txt}. Call `apprentice_runtime(action='collect')` to retrieve."
         elif nudge_due and not drift_due:
             if second_eyes_due:
-                out_msg = f"[APPRENTICE SECOND-EYES] {len(code_files)} modified code file(s) with 0 reviews. Launch `apprentice_review(repo=..., focus='gpu', async_job=True)` while finishing tests/edits."
+                split_sfx = (
+                    f" (split into <={SECOND_EYES_MAX_BATCH_FILES}-file batches via `files=[...]`)"
+                    if len(code_files) > SECOND_EYES_MAX_BATCH_FILES
+                    else ""
+                )
+                out_msg = f"[APPRENTICE SECOND-EYES] {len(code_files)} modified code file(s) with 0 reviews. Launch `apprentice_review(repo=..., focus='gpu', async_job=True)` while finishing tests/edits{split_sfx}."
                 code_files.clear()
             else:
                 r_hint = "offload via Wave 0 `apprentice_read(mode='outline'|'extract'|'sieve')`" if wave == "0" else "offload via `apprentice_read`"
