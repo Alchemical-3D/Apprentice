@@ -131,6 +131,7 @@ If Phase 1 found a live local backend (**Direct Pinned `llama-server :8080`** re
 
 - **Workspace Config (`.apprentice.json`)**: Optionally configure `gpu_gate` (`"auto"` / `"ask"` / `"off"`), `model_allowlist` / `model_denylist`, or `forbidden_segments`. *(See [`docs/Modularity_and_Customization_Guide.md`](docs/Modularity_and_Customization_Guide.md).)*
 - **Private Custom Validators (`~/.config/apprentice/validators.json`, chmod `0600`)**: User-owned only—Apprentice intentionally ignores `validators` inside repository `.apprentice.json` files.
+- **Future Updates (`APPRENTICE_UPDATE.md`)**: When upgrading Apprentice later, open a fresh chat and ask your AI to follow [`APPRENTICE_UPDATE.md`](APPRENTICE_UPDATE.md) (4-wave, compaction-safe upgrade with `--inspect`, `--sync-installed`, and rollback anchors; release deltas in [`CHANGELOG.md`](CHANGELOG.md)).
 - **Safe Manifest-Tracked Uninstall**: Removes **only** Apprentice-installed files without touching foreign files:
   - **Linux / macOS**: `bash install.sh --client <client> --uninstall`
   - **Windows PowerShell**: `.\install.ps1 -Client <client> -Uninstall`

@@ -132,6 +132,7 @@ Explore all five visual dashboards, paired live cloud sessions, `33.29`-minute s
 | **[5. Architecture & Ceilings *(Tech Spec)*](ARCHITECTURE.md)** | Module layout, security boundaries, and hard prompt-size caps (`<= 800 B` rules, `<= 26` params). |
 | **[6. Tier Capability Matrix *(Tech Spec)*](TIER_CAPABILITY_MATRIX.md)** | Code-tested tier cutoffs (`0-GPU`/`S`/`M`/`L`/`degraded_offload`) and the `23`-capability gate matrix. |
 | **[7. Immutable Benchmark Suite *(Tech Spec)*](benchmarks/README.md)** | Run the SHA-256 sealed benchmark suite across any hardware (`--quick`, `--tier 0-GPU`, or full `26`-vector Tier M) or compare two models head-to-head. |
+| **[8. AI-Guided Update Guide (`APPRENTICE_UPDATE.md`)](APPRENTICE_UPDATE.md)** | 4-wave, compaction-safe AI-guided upgrade workflow (`--inspect`, `--sync-installed`, rollback anchors, and [`CHANGELOG.md`](CHANGELOG.md)). |
 
 ---
 

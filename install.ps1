@@ -10,7 +10,9 @@ param(
     [string]$TargetDir = "",
     [string]$PythonBin = "",
     [switch]$Uninstall,
-    [switch]$DryRun
+    [switch]$DryRun,
+    [switch]$Inspect,
+    [switch]$SyncInstalled
 )
 
 $ErrorActionPreference = "Stop"
@@ -52,6 +54,8 @@ $ArgsList = @("-B", (Join-Path $RepoRoot "scripts\install.py"), "--client", $Cli
 if ($TargetDir) { $ArgsList += @("--target", $TargetDir) }
 if ($Uninstall) { $ArgsList += "--uninstall" }
 if ($DryRun) { $ArgsList += "--dry-run" }
+if ($Inspect) { $ArgsList += "--inspect" }
+if ($SyncInstalled) { $ArgsList += "--sync-installed" }
 
 & $PyExe @ArgsList
 exit $LASTEXITCODE

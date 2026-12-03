@@ -220,6 +220,86 @@ class TestInstallerSafetyAndPortability(unittest.TestCase):
         self.assertIsNotNone(RAW_LOOPBACK_INFERENCE_RE.search("iwr http://localhost:11434/api/ps"))
         self.assertTrue(_is_exempt_read(r"D:\Workspace\.Cache\Apprentice\staging\a.py"))
 
+    def test_inspect_and_sync_installed_multi_client_and_archive_migration(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            fake_home = root / "home"
+            fake_cwd = root / "cwd"
+            fake_home.mkdir()
+            fake_cwd.mkdir()
+
+            # Sentinel user-owned config that must NEVER be touched
+            user_cfg_dir = fake_home / ".config" / "apprentice"
+            user_cfg_dir.mkdir(parents=True)
+            validators_p = user_cfg_dir / "validators.json"
+            validators_p.write_text('{"custom": ["echo", "ok"]}\n', encoding="utf-8")
+            val_before = validators_p.read_bytes()
+
+            def _make_archive_repo(path: Path, ver: str) -> None:
+                (path / "plugin" / "rules").mkdir(parents=True)
+                (path / "plugin" / "skills" / "apprentice").mkdir(parents=True)
+                for rel in (
+                    "plugin/mcp_config.json.template",
+                    "plugin/hooks.json.template",
+                    "plugin/claude_hooks.json.template",
+                    "plugin/rules/AGENTS.md",
+                    "plugin/skills/apprentice/SKILL.md",
+                ):
+                    (path / rel).write_bytes((REPO_ROOT / rel).read_bytes())
+                pj = json.loads((REPO_ROOT / "plugin" / "plugin.json").read_text(encoding="utf-8"))
+                pj["version"] = ver
+                (path / "plugin" / "plugin.json").write_text(json.dumps(pj, indent=2) + "\n", encoding="utf-8")
+
+            repo_v1 = root / "Apprentice-r1.0.1"
+            repo_v2 = root / "Apprentice-r1.0.2"
+            _make_archive_repo(repo_v1, "1.0.1")
+            _make_archive_repo(repo_v2, "1.0.2")
+
+            # Empty home -> inspect finds 0 clients, sync_installed fails closed
+            empty_info = inst.inspect_installs(repo_root=repo_v1, home=fake_home, cwd=fake_cwd)
+            self.assertEqual(empty_info["install_method"], "archive")
+            self.assertEqual(empty_info["installed_clients"], [])
+            empty_sync = inst.sync_installed_bundles(repo_root=repo_v1, home=fake_home, cwd=fake_cwd)
+            self.assertEqual(empty_sync["status"], "no_installed_clients")
+
+            # Install antigravity + claude from v1
+            ag_dst = fake_home / ".gemini" / "config" / "plugins" / "apprentice"
+            cl_dst = fake_home / ".claude" / "apprentice"
+            inst.install_bundle("antigravity", ag_dst, repo_root=repo_v1, home=fake_home, cwd=fake_cwd)
+            inst.install_bundle("claude", cl_dst, repo_root=repo_v1, home=fake_home, cwd=fake_cwd)
+
+            # Inspect from v2 shows both clients out of sync (read-only)
+            info_v2 = inst.inspect_installs(repo_root=repo_v2, home=fake_home, cwd=fake_cwd)
+            self.assertEqual(info_v2["repo_version"], "1.0.2")
+            self.assertEqual([c["client"] for c in info_v2["installed_clients"]], ["antigravity", "claude"])
+            self.assertTrue(all(c["installed_version"] == "1.0.1" for c in info_v2["installed_clients"]))
+            self.assertTrue(all(not c["in_sync"] for c in info_v2["installed_clients"]))
+
+            # Dry-run sync leaves v1 on disk untouched
+            dr = inst.sync_installed_bundles(repo_root=repo_v2, dry_run=True, home=fake_home, cwd=fake_cwd)
+            self.assertEqual(dr["status"], "dry_run")
+            self.assertEqual(len(dr["results"]), 2)
+            self.assertEqual(json.loads((ag_dst / "plugin.json").read_text(encoding="utf-8"))["version"], "1.0.1")
+
+            # Live sync atomically repoints BOTH clients to v2
+            synced = inst.sync_installed_bundles(repo_root=repo_v2, dry_run=False, home=fake_home, cwd=fake_cwd)
+            self.assertEqual(synced["status"], "synced")
+            self.assertEqual(len(synced["results"]), 2)
+            for dst in (ag_dst, cl_dst):
+                self.assertEqual(json.loads((dst / "plugin.json").read_text(encoding="utf-8"))["version"], "1.0.2")
+                mcp = json.loads((dst / "mcp_config.json").read_text(encoding="utf-8"))
+                self.assertEqual(mcp["mcpServers"]["sidecar"]["env"]["PYTHONPATH"], repo_v2.resolve().as_posix())
+
+            # Inspect from v2 now shows both in_sync=True, and validators.json is untouched
+            info_after = inst.inspect_installs(repo_root=repo_v2, home=fake_home, cwd=fake_cwd)
+            self.assertTrue(all(c["in_sync"] for c in info_after["installed_clients"]))
+            self.assertEqual(validators_p.read_bytes(), val_before)
+
+            # CLI rejects conflicting flags
+            self.assertEqual(inst.main(["--inspect", "--uninstall"]), 2)
+            self.assertEqual(inst.main(["--inspect", "--sync-installed"]), 2)
+            self.assertEqual(inst.main(["--sync-installed", str(root / "custom")]), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

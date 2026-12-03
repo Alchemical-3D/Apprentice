@@ -231,6 +231,7 @@ python3 -B -m apprentice review --repo .
 
 ## 5. Next Steps
 
+- **Updating Apprentice Later**: Open a fresh chat and ask your AI to follow **[🔄 APPRENTICE_UPDATE.md](../APPRENTICE_UPDATE.md)** (4-wave, compaction-safe upgrade + [`CHANGELOG.md`](../CHANGELOG.md)).
 - See all quota and speed charts in **[📊 Benchmarks & Savings Explained](Benchmarks_and_Savings_Explained.md)**.
 - Customize GPU gates, model lists, and private custom checks in **[🧩 Modularity Guide](Modularity_and_Customization_Guide.md)**.
 - Browse common questions and status messages in **[❓ FAQ](FAQ.md)**.

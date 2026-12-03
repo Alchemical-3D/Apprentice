@@ -12,6 +12,7 @@ import json
 import os
 import shlex
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -187,6 +188,43 @@ def _render_template_json(
     return (json.dumps(rendered, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
 
+def _probe_repo_git(repo_root: Path) -> dict[str, Any]:
+    """Read-only git provenance check; falls back cleanly to 'archive' when .git or git CLI is absent."""
+    if not (repo_root / ".git").exists():
+        return {
+            "install_method": "archive",
+            "git_sha": None,
+            "git_branch": None,
+            "worktree_dirty": None,
+            "dirty_files": [],
+        }
+
+    def _git(*args: str) -> tuple[int, str]:
+        try:
+            proc = subprocess.run(
+                ["git", "-C", str(repo_root), *args],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            return proc.returncode, proc.stdout
+        except (OSError, subprocess.SubprocessError):
+            return 1, ""
+
+    rc_sha, out_sha = _git("rev-parse", "--short=12", "HEAD")
+    rc_br, out_br = _git("rev-parse", "--abbrev-ref", "HEAD")
+    rc_st, out_st = _git("status", "--porcelain")
+    dirty_files = [ln.strip() for ln in out_st.splitlines() if ln.strip()] if rc_st == 0 else []
+    return {
+        "install_method": "git",
+        "git_sha": out_sha.strip() if rc_sha == 0 and out_sha.strip() else None,
+        "git_branch": out_br.strip() if rc_br == 0 and out_br.strip() else None,
+        "worktree_dirty": bool(dirty_files) if rc_st == 0 else None,
+        "dirty_files": dirty_files,
+    }
+
+
 def build_bundle(
     kind: str,
     *,
@@ -207,6 +245,7 @@ def build_bundle(
     plugin_meta = json.loads(plugin_json_bytes.decode("utf-8"))
     agents_bytes = (plugin_dir / "rules" / "AGENTS.md").read_bytes()
     skill_bytes = (plugin_dir / "skills" / "apprentice" / "SKILL.md").read_bytes()
+    git_info = _probe_repo_git(repo_root)
 
     files: dict[str, bytes] = {
         "plugin.json": plugin_json_bytes,
@@ -233,6 +272,9 @@ def build_bundle(
         "installer": "apprentice",
         "version": str(plugin_meta.get("version") or "1.0.1"),
         "client": kind,
+        "repo_root": repo_posix,
+        "python_bin": py_bin,
+        "git_sha": git_info["git_sha"],
         "files": sorted([*files.keys(), MANIFEST_NAME]),
     }
     files[MANIFEST_NAME] = (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
@@ -378,6 +420,120 @@ def uninstall_bundle(
     return {"status": "uninstalled", "target": str(dst), "removed": removed}
 
 
+def _resolve_client_python(recorded: str | None, override: str | None) -> str:
+    """Choose explicit --python override, else valid recorded python_bin, else current interpreter."""
+    if override and override.strip():
+        return override.strip()
+    if recorded and recorded.strip():
+        rec = recorded.strip()
+        if Path(rec).is_file():
+            return rec
+    return sys.executable
+
+
+def inspect_installs(
+    *,
+    repo_root: Path = REPO_ROOT,
+    python_bin: str | None = None,
+    target_os: str | None = None,
+    home: Path | None = None,
+    cwd: Path | None = None,
+) -> dict[str, Any]:
+    """Read-only inventory of repo provenance and all Apprentice-owned client installs on this machine."""
+    plugin_meta = json.loads((repo_root / "plugin" / "plugin.json").read_text(encoding="utf-8"))
+    repo_version = str(plugin_meta.get("version") or "1.0.1")
+    git_info = _probe_repo_git(repo_root)
+    installed: list[dict[str, Any]] = []
+
+    for c in ("antigravity", "claude", "cursor", "generic"):
+        dst = _default_target(c, home=home, cwd=cwd)
+        if not dst.exists() or dst.is_symlink() or _has_symlink_component(dst) or not _is_apprentice_owned_dir(dst):
+            continue
+        mdata: dict[str, Any] = {}
+        mp = dst / MANIFEST_NAME
+        if mp.is_file() and not mp.is_symlink():
+            try:
+                raw_m = json.loads(mp.read_text(encoding="utf-8"))
+                if isinstance(raw_m, dict):
+                    mdata = raw_m
+            except (OSError, json.JSONDecodeError):
+                mdata = {}
+        pj_ver = "unknown"
+        try:
+            pj_raw = json.loads((dst / "plugin.json").read_text(encoding="utf-8"))
+            if isinstance(pj_raw, dict) and pj_raw.get("version"):
+                pj_ver = str(pj_raw["version"])
+        except (OSError, json.JSONDecodeError):
+            pass
+
+        rec_py = str(mdata.get("python_bin") or "").strip() or None
+        eff_py = _resolve_client_python(rec_py, python_bin)
+        expected = build_bundle(c, repo_root=repo_root, python_bin=eff_py, target_os=target_os)
+        installed.append(
+            {
+                "client": c,
+                "target": dst.resolve(strict=False).as_posix(),
+                "installed_version": pj_ver if pj_ver != "unknown" else str(mdata.get("version") or "unknown"),
+                "installed_repo_root": mdata.get("repo_root"),
+                "installed_python_bin": rec_py,
+                "installed_git_sha": mdata.get("git_sha"),
+                "in_sync": _bundle_matches_disk(dst, expected),
+            }
+        )
+
+    return {
+        "repo_root": repo_root.resolve(strict=False).as_posix(),
+        "repo_version": repo_version,
+        "install_method": git_info["install_method"],
+        "git_sha": git_info["git_sha"],
+        "git_branch": git_info["git_branch"],
+        "worktree_dirty": git_info["worktree_dirty"],
+        "dirty_files": git_info["dirty_files"],
+        "installed_clients": installed,
+    }
+
+
+def sync_installed_bundles(
+    *,
+    repo_root: Path = REPO_ROOT,
+    python_bin: str | None = None,
+    target_os: str | None = None,
+    dry_run: bool = False,
+    home: Path | None = None,
+    cwd: Path | None = None,
+) -> dict[str, Any]:
+    """Re-sync every detected Apprentice-owned client install, preserving recorded Python paths."""
+    info = inspect_installs(
+        repo_root=repo_root, python_bin=python_bin, target_os=target_os, home=home, cwd=cwd
+    )
+    clients = info["installed_clients"]
+    if not clients:
+        return {
+            "status": "no_installed_clients",
+            "repo_version": info["repo_version"],
+            "results": [],
+        }
+    results: list[dict[str, Any]] = []
+    for entry in clients:
+        eff_py = _resolve_client_python(entry.get("installed_python_bin"), python_bin)
+        res = install_bundle(
+            entry["client"],
+            entry["target"],
+            repo_root=repo_root,
+            python_bin=eff_py,
+            target_os=target_os,
+            dry_run=dry_run,
+            home=home,
+            cwd=cwd,
+        )
+        results.append(res)
+    return {
+        "status": "dry_run" if dry_run else "synced",
+        "repo_version": info["repo_version"],
+        "results": results,
+    }
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="install.py",
@@ -388,6 +544,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("target_pos", nargs="?", default="", help="Optional positional custom target directory.")
     p.add_argument("--python", dest="python_bin", default="", help="Explicit Python 3.10+ binary path.")
     p.add_argument("--uninstall", action="store_true", help="Safely remove Apprentice-owned files from target.")
+    p.add_argument("--inspect", action="store_true", help="Read-only JSON inventory of repo & installed Apprentice clients.")
+    p.add_argument("--sync-installed", action="store_true", help="Re-sync all currently installed Apprentice clients in-place.")
     p.add_argument("--dry-run", action="store_true", help="Preview actions without modifying disk.")
     p.add_argument("--os", dest="target_os", choices=("posix", "windows"), default=None, help=argparse.SUPPRESS)
     return p
@@ -399,11 +557,49 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.write("[ERROR] Specify either --target or positional TARGET_DIR, not both.\n")
         return 2
     custom_target = (args.target_opt or args.target_pos or "").strip()
+    if args.inspect and (args.uninstall or args.sync_installed):
+        sys.stderr.write("[ERROR] --inspect cannot be combined with --uninstall or --sync-installed.\n")
+        return 2
+    if args.sync_installed and (args.uninstall or custom_target):
+        sys.stderr.write("[ERROR] --sync-installed cannot be combined with --uninstall or a custom TARGET_DIR.\n")
+        return 2
     if args.client == "all" and custom_target:
         sys.stderr.write("[ERROR] Custom TARGET_DIR cannot be combined with --client all.\n")
         return 2
 
-    py_bin = (args.python_bin or os.environ.get("APPRENTICE_PYTHON") or sys.executable).strip()
+    explicit_py = (args.python_bin or os.environ.get("APPRENTICE_PYTHON") or "").strip() or None
+    py_bin = explicit_py or sys.executable
+
+    if args.inspect:
+        info = inspect_installs(python_bin=explicit_py, target_os=args.target_os)
+        print(json.dumps(info, indent=2))
+        return 0
+
+    if args.sync_installed:
+        try:
+            sync_res = sync_installed_bundles(
+                python_bin=explicit_py, target_os=args.target_os, dry_run=args.dry_run
+            )
+        except InstallSafetyError as exc:
+            sys.stderr.write(f"[ERROR] {exc}\n")
+            return 1
+        if sync_res["status"] == "no_installed_clients":
+            sys.stderr.write(
+                "[ERROR] No installed Apprentice clients found in default locations. "
+                "Install explicitly with --client <antigravity|claude|cursor|generic|all>.\n"
+            )
+            return 1
+        ver = sync_res["repo_version"]
+        for r in sync_res["results"]:
+            if r["status"] == "in_sync":
+                print(f"[OK] Apprentice r{ver} ({r['client']}) already in sync: {r['target']}")
+            elif r["status"] == "dry_run":
+                print(f"[DRY-RUN] Would sync Apprentice r{ver} ({r['client']}) to: {r['target']} ({len(r['files'])} files)")
+            else:
+                print(f"[OK] Synced Apprentice r{ver} ({r['client']}) to: {r['target']}")
+        print(f"     Repo  : {REPO_ROOT}")
+        return 0
+
     clients = ["antigravity", "claude", "cursor"] if args.client == "all" else [args.client]
 
     try:
