@@ -179,7 +179,8 @@ class TestWave2Brick2CReview(unittest.TestCase):
             with mock.patch("apprentice.core.discover_backend", return_value=_prof(tier="S", ctx=8192)), \
                  mock.patch("apprentice.core.chat_completion", return_value=fake_s):
                 r_sb = run_review(repo=str(self.repo), files=["buggy.py"], focus="gpu")
-                self.assertEqual((r_sb["status"], r_sb["tier"], len(r_sb["gpu_review"]["findings"])), ("ok", "S", 2))
+                self.assertEqual((r_sb["status"], r_sb["tier"], len(r_sb["gpu_review"]["findings"])), ("ok", "S", 1))
+                self.assertEqual(r_sb["gpu_review"]["dropped_severity"], 1)
             with mock.patch("apprentice.core.discover_backend", return_value=_prof(tier="M", ctx=49152)), \
                  mock.patch("apprentice.core.chat_completion", return_value=fake_s):
                 r_me = run_review(repo=str(self.repo), files=["buggy.py"], focus="gpu")

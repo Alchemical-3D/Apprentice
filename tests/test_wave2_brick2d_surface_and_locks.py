@@ -122,7 +122,7 @@ class TestWave2Brick2DSurfaceAndLocks(unittest.TestCase):
         hm = hook._build_routing_hint(pm, wave="2")
         hd = hook._build_routing_hint(p_deg, wave="2")
         self.assertIn("Wave 2 Tier S", hs)
-        self.assertIn("Prefilter-First <=2 targeted", hs)
+        self.assertIn("Prefilter-First <=3 targeted", hs)
         self.assertIn("<=80L/8KB", hs)
         self.assertIn("Wave 2 Tier M", hm)
         self.assertIn("focus='gpu'", hm)

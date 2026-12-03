@@ -26,7 +26,9 @@ Apprentice enforces a clean split between offline deterministic verification and
 benchmarks/
 ├── BASELINE_SEAL.json       # Cryptographic SHA-256 manifest locking scripts + fixtures
 ├── README.md                # This operator guide
-├── benchmark_suite.py       # Main CLI runner (`run`, `compare`, `verify-seal`, `seal`)
+├── benchmark_suite.py       # Main SHA-256 sealed Tier M/L runner (`run`, `compare`, `verify-seal`, `seal`)
+├── tier_m_benchmark.py      # Tier M continuity entrypoint (delegates to sealed `benchmark_suite.py`)
+├── tier_s_benchmark.py      # Dedicated Tier S (`8 GB` / 1-slot) 12-vector suite (reuses frozen `fixtures/` read-only)
 ├── compare_runs.py          # Flat % relative performance analyzer, regression gate & SVG/PNG chart renderer
 ├── fixtures/
 │   ├── code/                # Frozen snapshots of 6 Apprentice r1.0.0 (Wave 3B) Python modules (zero drift)

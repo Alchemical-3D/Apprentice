@@ -53,7 +53,7 @@ When `--kv-unified` is enabled, Apprentice enforces **at least `12,288` context 
 
 | Detected VRAM | Apprentice Tier | Target Model Size & Quant | `--ctx-size` | `--parallel` & KV | `--ubatch-size` (`-b 2048`) | KV Cache (`-ctk`/`-ctv`) |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`8 GiB`** | **`Tier S`** | `4B–8B` (`Q4_K_M` / `Q4_K_XL`, `~3.0–5.5 GiB`) | `8192`–`12288` | `--parallel 1 --kv-unified` | `512` | `f16` *(or `q8_0` if tight; verify in Track 2)* |
+| **`8 GiB`** *(Official `Tier S` Floor; `< 8 GiB` / `6 GiB` cards are user-discretion)* | **`Tier S`** | `4B–8B` (`gemma-4-E4B-it-Q4_K_M` `4.7 GB` verified; `~3.3–3.4 GiB` VRAM delta) | **`16384`** *(sweet spot; `24K–32K` dilutes `4B` recall)* | `--parallel 1` | **`1024`** *(under `FA=on`)* | **`f16`** *(SWA models like Gemma 4; `q8_0` if tight/non-SWA)* |
 | **`12 GiB`** | **`Tier M` (Compact)** | `8B–14B` (`Q4_K_M` / `IQ4_XS`, `~6.0–8.5 GiB`) | `24576`–`32768` | `--parallel 2 --kv-unified` | `512` | `f16` *(test `q8_0` only if VRAM-starved)* |
 | **`16 GiB`** | **`Tier M` (Sweet Spot)** | `14B–26B` MoE/dense (`IQ3_S` / `Q4_K_M`, `~9.5–12.5 GiB`) | `32768`–`49152` | `--parallel 2 --kv-unified` | `512` *(or `1024` if `>= 4 GiB` free)* | `f16` *(test `q8_0` only if VRAM-starved)* |
 | **`24 GiB`** | **`Tier M` / `Tier L`** | `24B–32B` (`UD-Q4_K_XL` / `Q4_K_M`, `~14.0–17.5 GiB`) | `49152` | `--parallel 2 --kv-unified` | **`1024`** *(under `FA=on`, `+0.25 GiB` VRAM)* | **`f16`** |

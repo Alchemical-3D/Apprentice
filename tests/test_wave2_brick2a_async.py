@@ -166,14 +166,14 @@ class TestWave2Brick2AAsync(unittest.TestCase):
                     r_exp = run_read(task="validate_loopback_url", mode="answer", files=["engine.py"], repo=str(self.repo), async_job=True)
                     self.assertEqual(r_exp["status"], "handoff_to_cloud")
 
-            # 3) Tier S >1-chunk async read rejects pre-GPU (never submits a doomed background job!)
+            # 3) Tier S >2-chunk async read rejects pre-GPU (never submits a doomed background job!)
             huge = self.repo / "huge_s.py"
             huge.write_text("".join(f"def fn_{i:04d}(x): return x + {i}\n" for i in range(2400)), encoding="utf-8")
             ps = _prof(tier="S", ctx=8192, max_slots=1)
             with mock.patch("apprentice.core.discover_backend", return_value=ps), \
                  mock.patch("apprentice.core.chat_completion") as m_chat:
                 r_big = run_read(task="find all", mode="answer", files=["huge_s.py"], repo=str(self.repo), async_job=True)
-                self.assertEqual((r_big["status"], r_big["tier"], r_big["max_chunks"]), ("handoff_to_cloud", "S", 1))
+                self.assertEqual((r_big["status"], r_big["tier"], r_big["max_chunks"]), ("handoff_to_cloud", "S", 2))
                 self.assertEqual(mgr.list_jobs(), [])
                 m_chat.assert_not_called()
 

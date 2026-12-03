@@ -1403,10 +1403,10 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
         self.assertEqual([k["start_line"] for k in kept], [11, 22])
         self.assertEqual(dropped_h, 1)
 
-        # 3) Two-Level Schema Confidence Outlet: Tier M/L keep ["warn","error"] in LLM schema while dropping "warn" before wire!
+        # 3) Two-Level Schema Confidence Outlet: Tier S/M/L keep ["warn","error"] in LLM schema while dropping "warn" before wire!
         self.assertTrue(get_tier_profile("M").review_error_only)
         self.assertTrue(get_tier_profile("L").review_error_only)
-        self.assertFalse(get_tier_profile("S").review_error_only)
+        self.assertTrue(get_tier_profile("S").review_error_only)
         self.assertIn("<=25 words", build_review_1file_system("M"))
         self.assertIn("<=25 words", build_review_1file_system("L"))
         self.assertNotIn("<=25 words", build_review_1file_system("S"))
@@ -2065,11 +2065,11 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
         plan_w2 = build_execution_plan(p_w2, prompt="Summarize", context_items=[(fa, None)], repo_root=self.root, multi_slot=False, max_output_tokens=1536)
         self.assertEqual(_effective_repack_cap(p_w2, plan_w2, max(1024, plan_w2.single_shot_input_budget - 200)), 18000)
 
-        # V3c: Tier S 12K preserves 6K recall ceiling AND honors safe_chunk_tokens via legacy chunk_token_cap=0 fallback; Tier L 65K 3-slot honors Law-2 14K cap
+        # V3c: Tier S honors 18K repack ceiling (clamped to live input budget on 12K) AND honors safe_chunk_tokens via legacy chunk_token_cap=0 fallback; Tier L 65K 3-slot honors Law-2 14K cap
         p_s = _prof(tier="S", ctx=12288, max_slots=1)
         p_s.pp_tok_s, p_s.tg_tok_s = 1000.0, 55.0
-        plan_s = build_execution_plan(p_s, prompt="Summarize", context_items=[(fb, None)], repo_root=self.root, multi_slot=False, max_output_tokens=1024)
-        self.assertEqual(_effective_repack_cap(p_s, plan_s, 9000), 6000)
+        plan_s = build_execution_plan(p_s, prompt="Summarize", context_items=[(fb, None)], repo_root=self.root, multi_slot=False, max_output_tokens=1536)
+        self.assertEqual(_effective_repack_cap(p_s, plan_s, 12000), plan_s.chunk_token_cap)
         p_s.safe_chunk_tokens = 3200
         stub_zero = ExecutionPlan(True, None, False, "S", 1024, 9000, 4000, [], 10000, chunk_token_cap=0)
         self.assertEqual(_effective_repack_cap(p_s, stub_zero, 8500), 3200)

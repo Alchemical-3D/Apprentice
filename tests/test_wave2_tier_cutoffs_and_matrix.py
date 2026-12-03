@@ -360,7 +360,7 @@ class TestWave2TierCutoffsAndMatrix(unittest.TestCase):
             clear_read_cache()
             with mock.patch("apprentice.core.discover_backend", return_value=ps_fast), \
                  mock.patch("apprentice.core.chat_completion") as m_chat:
-                r_ov_t = run_read(task="Explain alpha_entry, filler_fn_0900, and omega_exit", mode="auto", files=["big_mod.py"], repo=str(repo))
+                r_ov_t = run_read(task="Explain alpha_entry, filler_fn_0450, filler_fn_0900, and omega_exit", mode="auto", files=["big_mod.py"], repo=str(repo))
                 self.assertEqual((r_ov_t["status"], r_ov_t["mode"], r_ov_t["fallback_from"], r_ov_t["route_reason"]), ("ok", "extract", "answer", "fallback_tier_s_chunk_cap"))
                 r_ov_u = run_read(task="Summarize the overall architecture", mode="auto", files=["big_mod.py"], repo=str(repo))
                 self.assertEqual((r_ov_u["status"], r_ov_u["mode"], r_ov_u["fallback_from"], r_ov_u["route_reason"]), ("ok", "outline", "answer", "fallback_tier_s_chunk_cap"))

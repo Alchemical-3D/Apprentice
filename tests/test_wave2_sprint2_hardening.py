@@ -234,23 +234,23 @@ class TestWave2Sprint2Hardening(unittest.TestCase):
         from apprentice.capabilities import TIER_PROFILES, build_arch_c_system, build_review_1file_system
         from apprentice.tiers import get_tier_strategy
 
-        # 1) Asymmetric Win #1: Tier S keeps CoT summary scratchpad; Tier M & L omit dead summary!
-        self.assertTrue(TIER_PROFILES["S"].schema_include_summary)
+        # 1) All GPU tiers (S/M/L) omit dead prose summary so output tokens go to verified items[]
+        self.assertFalse(TIER_PROFILES["S"].schema_include_summary)
         self.assertFalse(TIER_PROFILES["M"].schema_include_summary)
         self.assertFalse(TIER_PROFILES["L"].schema_include_summary)
         self.assertIn("no summary", build_arch_c_system("M"))
-        self.assertNotIn("no summary", build_arch_c_system("S"))
+        self.assertIn("no summary", build_arch_c_system("S"))
         self.assertIn("no summary", build_review_1file_system("M"))
-        self.assertNotIn("no summary", build_review_1file_system("S"))
+        self.assertIn("no summary", build_review_1file_system("S"))
 
         sc_s = get_tier_strategy("S").build_arch_c_schema(["a.py"])["json_schema"]["schema"]
         sc_m = get_tier_strategy("M").build_arch_c_schema(["a.py"])["json_schema"]["schema"]
-        self.assertEqual(sc_s["required"], ["summary", "items"])
+        self.assertEqual(sc_s["required"], ["items"])
         self.assertEqual(sc_m["required"], ["items"])
         self.assertEqual(sc_m["properties"]["items"]["maxItems"], 8)
         rv_s = get_tier_strategy("S").build_review_1file_schema()["json_schema"]["schema"]
         rv_m = get_tier_strategy("M").build_review_1file_schema()["json_schema"]["schema"]
-        self.assertEqual(rv_s["required"], ["summary", "items"])
+        self.assertEqual(rv_s["required"], ["items"])
         self.assertEqual(rv_m["required"], ["items"])
 
         # 2) Win #5B: Trailing comma before ')' in multi-line Python signature verifies cleanly!
