@@ -143,7 +143,10 @@ Only test `q8_0` KV if the user needs extra VRAM for longer context or a 2nd par
 - After locking winning flags into the user's service, run final verification:
   ```bash
   python3 -B -m apprentice calibrate
-  python3 -B benchmarks/benchmark_suite.py run --quick
+  # Tier M/L (or 0-GPU) quick sanity benchmark (delegates to sealed benchmark_suite.py):
+  python3 -B benchmarks/tier_m_benchmark.py run --quick
+  # Tier S (8 GiB / 1-slot) dedicated 12-vector quick benchmark:
+  python3 -B benchmarks/tier_s_benchmark.py --quick
   ```
   *(On `Tier M`/`L` `2`-slot workstations, optionally offer the full `N=3` 26-vector suite to confirm flat VRAM and zero slot-switch stalls under mixed multi-slot load.)*
 

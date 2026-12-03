@@ -15,8 +15,9 @@ Apprentice enforces a clean split between offline deterministic verification and
 
 | Suite | Directory | Requires Live GPU? | Purpose & Policy |
 | --- | --- | --- | --- |
-| **Offline Unit, Security & Rollback Tests** | `tests/` | No (`0` GPU) | Runs `python3 -B -m unittest discover -s tests` (`232` tests). Verifies safety firewalls, cross-hardware/OS/backend portability, AST stdlib purity, `AGENTS.md`/`SKILL.md` byte caps, Wave `0`/`1`/`2` rollback locks, cache isolation, and deterministic extractors. Updated alongside production code changes. |
-| **Immutable Baseline Benchmark** | `benchmarks/` | Optional (any loopback backend, or `--tier 0-GPU`) | Runs up to `26` end-to-end vectors (`N=3` cold-cache trials on Tier M/L `2`-slot rigs; auto-adapts on `Tier S`, `1`-slot backends, `--quick`, or `--tier 0-GPU`) against **frozen, zero-drift fixtures** across NVIDIA, Apple Silicon, AMD, Intel, and CPU-only hosts. **Sealed & immutable.** |
+| **Offline Unit, Security & Rollback Tests** | `tests/` | No (`0` GPU) | Runs `python3 -B -m unittest discover -s tests` (`257` tests). Verifies safety firewalls, cross-hardware/OS/backend portability, AST stdlib purity, `AGENTS.md`/`SKILL.md` byte caps, Wave `0`/`1`/`2` rollback locks, cache isolation, and deterministic extractors. Updated alongside production code changes. |
+| **Immutable Tier M/L Baseline Benchmark** | `benchmarks/benchmark_suite.py` (`tier_m_benchmark.py`) | Optional (any loopback backend, or `--tier 0-GPU`) | Runs up to `26` end-to-end vectors (`N=3` cold-cache trials on Tier M/L `2`-slot rigs; auto-adapts on `1`-slot backends, `--quick`, or `--tier 0-GPU`) against **frozen, zero-drift fixtures** across NVIDIA, Apple Silicon, AMD, Intel, and CPU-only hosts. **Sealed & immutable.** |
+| **Dedicated Tier S (`8 GB`) Benchmark** | `benchmarks/tier_s_benchmark.py` | Yes (`Tier S` `1`-slot loopback backend) | Runs `12` Tier-S-scoped vectors (`5` single-file conceptual reads vs. `0-GPU`, `6` single-file scoped code-diff reviews `<= 80L / 8 KB` incl. prompt injection, `1`-slot async overlap) plus a `<= 6.5 GiB` `8 GB` VRAM ceiling gate. Reuses frozen `benchmarks/fixtures/` read-only without touching `BASELINE_SEAL.json`. |
 
 ---
 
@@ -89,6 +90,8 @@ Run all commands from the `Apprentice` repository root.
 
 ```bash
 python3 -B benchmarks/benchmark_suite.py verify-seal
+# Continuity alias (identical behavior, delegates to sealed benchmark_suite.py):
+python3 -B benchmarks/tier_m_benchmark.py verify-seal
 ```
 
 Expected output: `[BASELINE SEAL OK] manifest_sha256=<64-hex-digest>` (exit `0`).
@@ -154,6 +157,25 @@ Output artifacts created in `--out-dir`:
 - `chart1_speed_wallclock_reasoning.{svg,png}` — Silicon throughput vs end-to-end latency & reasoning/token budget breakdown.
 - `chart2_efficiency_accuracy_comparison.{svg,png}` — Accuracy/truth, MCP wire savings, weighted draft tokens, and 2-slot scaling.
 - `chart3_flat_relative_performance_scorecard.{svg,png}` — Diverging flat `%` relative performance scorecard across all `21` core metrics + 5 category rollups + verdict gate.
+
+### D. Mode 3 — Dedicated `Tier S` (`8 GB` / `1`-Slot) Benchmark Suite
+
+Evaluate `Tier S` (`4B–8B` models, `1` slot, `16,384` ctx sweet spot) on the exact workloads `Tier S` owns without touching `BASELINE_SEAL.json`:
+
+```bash
+# Fast 1-trial Tier S diagnostic:
+python3 -B benchmarks/tier_s_benchmark.py --quick
+
+# Full N=3 cold-trial Tier S run with exact idle-VRAM delta check (<= 6.5 GiB 8 GB gate):
+python3 -B benchmarks/tier_s_benchmark.py --trials 3 --idle-vram-gib 1.20 \
+  --out benchmarks/results/tier_s_run.json
+```
+
+Useful flags for `tier_s_benchmark.py`:
+- `--trials <N>`: Cold trials per vector (default: `3`).
+- `--quick`: Fast 1-trial diagnostic run.
+- `--idle-vram-gib <GiB>`: Pre-load idle GPU VRAM in GiB for exact warm delta calculation against the `6.5 GiB` `8 GB`-card ceiling.
+- `--out <path>`: Optional JSON receipt output path (`schema_version: APPRENTICE_TIER_S_BENCH_V1`).
 
 ---
 

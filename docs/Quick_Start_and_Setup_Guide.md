@@ -80,8 +80,11 @@ python3 -B -m apprentice status
 # Optional: run the full offline unit, cross-hardware, safety & rollback test suite
 python3 -B -m unittest discover -s tests -v
 
-# Optional: fast cross-hardware sanity benchmark (works on 0-GPU, Tier S, M, L, or 1-slot servers)
-python3 -B benchmarks/benchmark_suite.py run --quick
+# Optional: fast cross-hardware sanity benchmark (0-GPU / Tier M / L; delegates to sealed benchmark_suite.py)
+python3 -B benchmarks/tier_m_benchmark.py run --quick
+
+# Optional: dedicated 12-vector Tier S (8 GB / 1-slot) quick benchmark
+python3 -B benchmarks/tier_s_benchmark.py --quick
 ```
 
 *(On Windows, swap `python3` for `python` or `py -3` if needed.)*
