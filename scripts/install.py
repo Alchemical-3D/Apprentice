@@ -265,7 +265,8 @@ def build_bundle(
             plugin_dir / "claude_hooks.json.template", repo_posix=repo_posix, py_bin=py_bin, hook_cmd=hook_cmd
         )
     elif kind == "cursor":
-        header = "---\ndescription: Apprentice r1.0.1 local sidecar gate\nalwaysApply: true\n---\n\n"
+        ver = str(plugin_meta.get("version") or "1.0.1")
+        header = f"---\ndescription: Apprentice r{ver} local sidecar gate\nalwaysApply: true\n---\n\n"
         files["rules/apprentice.mdc"] = (header + agents_bytes.decode("utf-8")).encode("utf-8")
 
     manifest = {
@@ -431,6 +432,15 @@ def _resolve_client_python(recorded: str | None, override: str | None) -> str:
     return sys.executable
 
 
+def _read_repo_version(repo_root: Path = REPO_ROOT) -> str:
+    try:
+        meta = json.loads((repo_root / "plugin" / "plugin.json").read_text(encoding="utf-8"))
+        val = str(meta.get("version") or "").strip()
+        return val or "1.0.1"
+    except (OSError, json.JSONDecodeError, AttributeError):
+        return "1.0.1"
+
+
 def inspect_installs(
     *,
     repo_root: Path = REPO_ROOT,
@@ -440,8 +450,7 @@ def inspect_installs(
     cwd: Path | None = None,
 ) -> dict[str, Any]:
     """Read-only inventory of repo provenance and all Apprentice-owned client installs on this machine."""
-    plugin_meta = json.loads((repo_root / "plugin" / "plugin.json").read_text(encoding="utf-8"))
-    repo_version = str(plugin_meta.get("version") or "1.0.1")
+    repo_version = _read_repo_version(repo_root)
     git_info = _probe_repo_git(repo_root)
     installed: list[dict[str, Any]] = []
 
@@ -537,7 +546,7 @@ def sync_installed_bundles(
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="install.py",
-        description="Apprentice r1.0.1 Safe Cross-Platform Installer (Linux / macOS / Windows)",
+        description=f"Apprentice r{_read_repo_version()} Safe Cross-Platform Installer (Linux / macOS / Windows)",
     )
     p.add_argument("--client", choices=VALID_CLIENTS, default="antigravity", help="Target AI client.")
     p.add_argument("--target", dest="target_opt", default="", help="Optional custom target directory.")
@@ -601,21 +610,22 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     clients = ["antigravity", "claude", "cursor"] if args.client == "all" else [args.client]
+    ver = _read_repo_version()
 
     try:
         for c in clients:
             dst = Path(custom_target) if custom_target else _default_target(c)
             if args.uninstall:
                 res = uninstall_bundle(dst, dry_run=args.dry_run)
-                print(f"[OK] {res['status']} Apprentice r1.0.1 ({c}): {res['target']}")
+                print(f"[OK] {res['status']} Apprentice r{ver} ({c}): {res['target']}")
             else:
                 res = install_bundle(c, dst, python_bin=py_bin, target_os=args.target_os, dry_run=args.dry_run)
                 if res["status"] == "in_sync":
-                    print(f"[OK] Apprentice r1.0.1 ({c}) already in sync: {res['target']}")
+                    print(f"[OK] Apprentice r{ver} ({c}) already in sync: {res['target']}")
                 elif res["status"] == "dry_run":
-                    print(f"[DRY-RUN] Would install Apprentice r1.0.1 ({c}) to: {res['target']} ({len(res['files'])} files)")
+                    print(f"[DRY-RUN] Would install Apprentice r{ver} ({c}) to: {res['target']} ({len(res['files'])} files)")
                 else:
-                    print(f"[OK] Installed Apprentice r1.0.1 ({c}) to: {res['target']}")
+                    print(f"[OK] Installed Apprentice r{ver} ({c}) to: {res['target']}")
     except InstallSafetyError as exc:
         sys.stderr.write(f"[ERROR] {exc}\n")
         return 1

@@ -300,6 +300,27 @@ class TestInstallerSafetyAndPortability(unittest.TestCase):
             self.assertEqual(inst.main(["--inspect", "--sync-installed"]), 2)
             self.assertEqual(inst.main(["--sync-installed", str(root / "custom")]), 2)
 
+    def test_single_source_version_from_plugin_json(self) -> None:
+        import shutil
+        import apprentice
+
+        pj_ver = json.loads((REPO_ROOT / "plugin" / "plugin.json").read_text(encoding="utf-8"))["version"]
+        self.assertEqual(apprentice.__version__, pj_ver)
+        self.assertEqual(inst._read_repo_version(REPO_ROOT), pj_ver)
+
+        with tempfile.TemporaryDirectory() as td:
+            fake_repo = Path(td).resolve() / "Apprentice-custom"
+            shutil.copytree(REPO_ROOT / "plugin", fake_repo / "plugin")
+            pj_path = fake_repo / "plugin" / "plugin.json"
+            pj = json.loads(pj_path.read_text(encoding="utf-8"))
+            pj["version"] = "9.8.7"
+            pj_path.write_text(json.dumps(pj, indent=2) + "\n", encoding="utf-8")
+
+            self.assertEqual(inst._read_repo_version(fake_repo), "9.8.7")
+            bundle = inst.build_bundle("cursor", repo_root=fake_repo, python_bin="/usr/bin/python3", target_os="posix")
+            self.assertIn("Apprentice r9.8.7", bundle["rules/apprentice.mdc"].decode("utf-8"))
+            self.assertEqual(json.loads(bundle[inst.MANIFEST_NAME].decode("utf-8"))["version"], "9.8.7")
+
 
 if __name__ == "__main__":
     unittest.main()
