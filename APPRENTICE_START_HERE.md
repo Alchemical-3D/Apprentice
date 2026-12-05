@@ -85,12 +85,12 @@ Confirm which editor harness(es) to wire up and display the exact safe destinati
 
 1. **Always preview first** (makes `0` disk changes and validates all target-directory safety guards):
    - **Linux / macOS**: `bash install.sh --client <client> --dry-run`
-   - **Windows PowerShell**: `.\install.ps1 -Client <client> -DryRun`
+   - **Windows (Recommended — works under default PowerShell `Restricted` policy)**: `py -3 -B scripts/install.py --client <client> --dry-run` *(or `powershell -ExecutionPolicy Bypass -File .\install.ps1 -Client <client> -DryRun`)*
    - **Direct Python (any OS)**: `python3 -B scripts/install.py --client <client> --dry-run`
 2. Show the user the exact destination path and file list from `--dry-run`.
 3. **Execute the live install** once confirmed:
    - **Linux / macOS**: `bash install.sh --client <client>`
-   - **Windows PowerShell**: `.\install.ps1 -Client <client>`
+   - **Windows (Recommended)**: `py -3 -B scripts/install.py --client <client>` *(or `powershell -ExecutionPolicy Bypass -File .\install.ps1 -Client <client>`)*
    - **Direct Python (any OS)**: `python3 -B scripts/install.py --client <client>`
 
 *(All three paths run the same pure-Python `scripts/install.py` engine: blocks `/`, drive roots, `$HOME`, `$PWD`, repo roots, symlinks, and non-empty foreign directories; writes BOM-free UTF-8 JSON with safely quoted paths; preserves directory inodes on upgrades; and records `.apprentice-manifest.json`.)*
@@ -143,7 +143,7 @@ If Phase 1 found a live local backend (**Direct Pinned `llama-server :8080`** re
 - **Future Updates (`APPRENTICE_UPDATE.md`)**: When upgrading Apprentice later, open a fresh chat and ask your AI to follow [`APPRENTICE_UPDATE.md`](APPRENTICE_UPDATE.md) (4-wave, compaction-safe upgrade with `--inspect`, `--sync-installed`, and rollback anchors; release deltas in [`CHANGELOG.md`](CHANGELOG.md)).
 - **Safe Manifest-Tracked Uninstall**: Removes **only** Apprentice-installed files without touching foreign files:
   - **Linux / macOS**: `bash install.sh --client <client> --uninstall`
-  - **Windows PowerShell**: `.\install.ps1 -Client <client> -Uninstall`
+  - **Windows (Recommended)**: `py -3 -B scripts/install.py --client <client> --uninstall` *(or `powershell -ExecutionPolicy Bypass -File .\install.ps1 -Client <client> -Uninstall`)*
   - **Direct Python (any OS)**: `python3 -B scripts/install.py --client <client> --uninstall`
 
 Once setup is verified, tell the user to **open a fresh chat** in their AI editor so the newly installed MCP server, hooks, and rules load cleanly—and summarize their exact active mode, hardware tier, and next steps.

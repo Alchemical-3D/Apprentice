@@ -11,6 +11,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from tests._test_compat import make_dir_link, unlink_dir_link
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -41,9 +43,9 @@ class TestInstallerSafetyAndPortability(unittest.TestCase):
             valuable = foreign / "precious.txt"
             valuable.write_text("DO NOT DELETE\n", encoding="utf-8")
 
-            # Symlink target pointing at foreign directory
+            # Symlink/junction target pointing at foreign directory
             sym_target = root / "sym_plugin"
-            os.symlink(foreign, sym_target)
+            has_sym = make_dir_link(foreign, sym_target, add_cleanup=self.addCleanup)
 
             dangerous = [
                 Path("/"),
@@ -57,7 +59,7 @@ class TestInstallerSafetyAndPortability(unittest.TestCase):
                 fake_home / ".claude",
                 fake_home / ".cursor",
                 foreign,
-                sym_target,
+                *([sym_target] if has_sym else []),
             ]
             for bad in dangerous:
                 with self.subTest(target=str(bad)):
@@ -191,7 +193,9 @@ class TestInstallerSafetyAndPortability(unittest.TestCase):
             self.assertIsNotNone(mir)
             self.assertFalse((mroot / ".git").exists())
             self.assertFalse((mroot / ".env").exists())
-            self.assertTrue((mroot / "app.py").is_symlink())
+            self.assertTrue((mroot / "app.py").is_file())
+            if os.name == "posix":
+                self.assertTrue((mroot / "app.py").is_symlink())
 
             with self.assertRaises(SafetyFirewallError):
                 validate_draft_inputs(
@@ -290,9 +294,15 @@ class TestInstallerSafetyAndPortability(unittest.TestCase):
                 mcp = json.loads((dst / "mcp_config.json").read_text(encoding="utf-8"))
                 self.assertEqual(mcp["mcpServers"]["sidecar"]["env"]["PYTHONPATH"], repo_v2.resolve().as_posix())
 
-            # Inspect from v2 now shows both in_sync=True, and validators.json is untouched
+            # Inspect from v2 now shows both in_sync=True, bundle_digest present, sync_diff empty, and validators.json is untouched
             info_after = inst.inspect_installs(repo_root=repo_v2, home=fake_home, cwd=fake_cwd)
             self.assertTrue(all(c["in_sync"] for c in info_after["installed_clients"]))
+            self.assertTrue(all(c["sync_diff"] == [] and c["installed_bundle_digest"] == c["repo_bundle_digest"] for c in info_after["installed_clients"]))
+
+            # Microsoft Store Python alias stub MUST be rejected fail-closed
+            stub_py = str(root / "AppData" / "Local" / "Microsoft" / "WindowsApps" / "python3.exe")
+            with self.assertRaises(inst.InstallSafetyError):
+                inst.build_bundle("antigravity", repo_root=repo_v2, python_bin=stub_py, target_os="windows")
             self.assertEqual(validators_p.read_bytes(), val_before)
 
             # CLI rejects conflicting flags

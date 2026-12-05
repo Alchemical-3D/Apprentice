@@ -8,6 +8,7 @@ and manifest-tracked --uninstall.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shlex
@@ -15,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -235,6 +237,11 @@ def build_bundle(
     """Render all plugin bundle files in memory as BOM-free UTF-8 bytes."""
     eff_os = target_os or ("windows" if os.name == "nt" else "posix")
     py_bin = (python_bin or sys.executable).strip()
+    if _is_windows_store_python_stub(py_bin):
+        raise InstallSafetyError(
+            f"[PYTHON_STUB_REJECTED] Refusing Microsoft Store Python alias stub: {py_bin}. "
+            "Use `py -3` or pass `--python <real python.exe>`."
+        )
     if eff_os == "windows":
         py_bin = py_bin.replace("\\", "/")
     repo_posix = repo_root.resolve(strict=False).as_posix()
@@ -269,6 +276,7 @@ def build_bundle(
         header = f"---\ndescription: Apprentice r{ver} local sidecar gate\nalwaysApply: true\n---\n\n"
         files["rules/apprentice.mdc"] = (header + agents_bytes.decode("utf-8")).encode("utf-8")
 
+    digest = _compute_bundle_digest(files)
     manifest = {
         "installer": "apprentice",
         "version": str(plugin_meta.get("version") or "1.0.1"),
@@ -276,10 +284,44 @@ def build_bundle(
         "repo_root": repo_posix,
         "python_bin": py_bin,
         "git_sha": git_info["git_sha"],
+        "bundle_digest": digest,
         "files": sorted([*files.keys(), MANIFEST_NAME]),
     }
     files[MANIFEST_NAME] = (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
     return files
+
+
+def _compute_bundle_digest(files: dict[str, bytes]) -> str:
+    """Compute a deterministic 12-hex SHA-256 digest over rendered bundle files (excluding manifest)."""
+    h = hashlib.sha256()
+    for rel in sorted(k for k in files if k != MANIFEST_NAME):
+        h.update(rel.encode("utf-8"))
+        h.update(b"\0")
+        h.update(files[rel])
+        h.update(b"\0")
+    return h.hexdigest()[:12]
+
+
+def _is_windows_store_python_stub(py_path: str) -> bool:
+    norm = (py_path or "").strip().replace("\\", "/").lower()
+    return "/microsoft/windowsapps/python" in norm
+
+
+def _replace_file_with_retry(src: str, dst: Path, *, max_attempts: int = 12) -> None:
+    """Atomically replace dst; on Windows WinError 5/32 sharing contention, retry with backoff."""
+    if os.name != "nt":
+        os.replace(src, dst)
+        return
+    delay = 0.002
+    for attempt in range(max_attempts):
+        try:
+            os.replace(src, dst)
+            return
+        except OSError as exc:
+            if getattr(exc, "winerror", None) not in {5, 32} or attempt == max_attempts - 1:
+                raise
+            time.sleep(min(0.04, delay))
+            delay *= 1.6
 
 
 def _bundle_matches_disk(target: Path, bundle: dict[str, bytes]) -> bool:
@@ -344,7 +386,7 @@ def install_bundle(
             with tempfile.NamedTemporaryFile(dir=out_p.parent, prefix=f".{out_p.name}.", suffix=".tmp", delete=False) as tf:
                 tmp_name = tf.name
                 tf.write(content)
-            os.replace(tmp_name, out_p)
+            _replace_file_with_retry(tmp_name, out_p)
             tmp_name = None
         finally:
             if tmp_name is not None:
@@ -422,12 +464,18 @@ def uninstall_bundle(
 
 
 def _resolve_client_python(recorded: str | None, override: str | None) -> str:
-    """Choose explicit --python override, else valid recorded python_bin, else current interpreter."""
+    """Choose explicit --python override, else valid non-stub recorded python_bin, else current interpreter."""
     if override and override.strip():
-        return override.strip()
+        cand = override.strip()
+        if _is_windows_store_python_stub(cand):
+            raise InstallSafetyError(
+                f"[PYTHON_STUB_REJECTED] Refusing Microsoft Store Python alias stub: {cand}. "
+                "Use `py -3` or pass `--python <real python.exe>`."
+            )
+        return cand
     if recorded and recorded.strip():
         rec = recorded.strip()
-        if Path(rec).is_file():
+        if not _is_windows_store_python_stub(rec) and Path(rec).is_file():
             return rec
     return sys.executable
 
@@ -478,6 +526,18 @@ def inspect_installs(
         rec_py = str(mdata.get("python_bin") or "").strip() or None
         eff_py = _resolve_client_python(rec_py, python_bin)
         expected = build_bundle(c, repo_root=repo_root, python_bin=eff_py, target_os=target_os)
+        exp_manifest = json.loads(expected[MANIFEST_NAME].decode("utf-8"))
+        in_sync = _bundle_matches_disk(dst, expected)
+        sync_diff: list[str] = []
+        if not in_sync:
+            if mdata.get("repo_root") != exp_manifest["repo_root"]:
+                sync_diff.append("repo_root")
+            if rec_py != exp_manifest["python_bin"]:
+                sync_diff.append("python_bin")
+            if mdata.get("bundle_digest") != exp_manifest["bundle_digest"]:
+                sync_diff.append("bundle_files")
+            if not sync_diff:
+                sync_diff.append("disk_drift")
         installed.append(
             {
                 "client": c,
@@ -486,7 +546,10 @@ def inspect_installs(
                 "installed_repo_root": mdata.get("repo_root"),
                 "installed_python_bin": rec_py,
                 "installed_git_sha": mdata.get("git_sha"),
-                "in_sync": _bundle_matches_disk(dst, expected),
+                "installed_bundle_digest": mdata.get("bundle_digest"),
+                "repo_bundle_digest": exp_manifest["bundle_digest"],
+                "in_sync": in_sync,
+                "sync_diff": sync_diff,
             }
         )
 

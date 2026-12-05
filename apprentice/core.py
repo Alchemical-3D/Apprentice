@@ -1396,7 +1396,8 @@ def run_review(
             include_diff_preview=(not is_focused_run or (explicit_files and include_git_diff)),
             scope_diff_to_targets=explicit_files,
         )
-        tests_res = run_test_distiller(repo_root, focus=f_clean) if (f_low == "tests" or f_low.startswith("tests:")) else None
+        test_timeout_s = min(300.0, max(120.0, SYNC_TURN_BUDGET_S * 3.0)) if async_job else SYNC_TURN_BUDGET_S
+        tests_res = run_test_distiller(repo_root, focus=f_clean, timeout_s=test_timeout_s) if (f_low == "tests" or f_low.startswith("tests:")) else None
         val_res = run_user_validators(repo_root, target_paths, focus=f_clean) if (f_low == "validators" or f_low.startswith("validators:")) else None
         all_passed = bool(cpu_checks.get("ok")) and (tests_res is None or bool(tests_res.get("ok"))) and (val_res is None or bool(val_res.get("ok")))
         elapsed_s = round(time.perf_counter() - t0, 4)

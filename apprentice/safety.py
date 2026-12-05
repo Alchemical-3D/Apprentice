@@ -12,7 +12,7 @@ Enforces:
 """
 from __future__ import annotations
 
-import json, math, os, re, stat, tempfile, urllib.parse
+import json, math, os, re, shlex, stat, subprocess, tempfile, urllib.parse
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -500,3 +500,30 @@ def safe_subprocess_cwd(preferred: Path | None = None) -> str:
             except OSError:
                 continue
     return tempfile.gettempdir()
+
+
+def _unquote_nonposix_token(tok: str) -> str:
+    """Strip matching outer quotes retained by shlex.split(..., posix=False) on Windows."""
+    if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in {'"', "'"}:
+        return tok[1:-1]
+    if "=" in tok:
+        k, v = tok.split("=", 1)
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in {'"', "'"}:
+            return f"{k}={v[1:-1]}"
+    return tok
+
+
+def split_cmd_tokens(cmd: str, *, split_fn: Any = None) -> list[str]:
+    """Split a command string cross-OS, unquoting Windows non-POSIX tokens safely."""
+    use_posix = os.name != "nt"
+    splitter = split_fn or shlex.split
+    tokens = splitter(cmd, posix=use_posix)
+    return tokens if use_posix else [_unquote_nonposix_token(t) for t in tokens]
+
+
+def subprocess_isolation_kwargs() -> dict[str, Any]:
+    """Return cross-OS subprocess kwargs that sever inherited MCP STDIO stdin handles."""
+    kw: dict[str, Any] = {"stdin": subprocess.DEVNULL, "close_fds": True}
+    if os.name == "nt" and hasattr(subprocess, "CREATE_NO_WINDOW"):
+        kw["creationflags"] = subprocess.CREATE_NO_WINDOW
+    return kw

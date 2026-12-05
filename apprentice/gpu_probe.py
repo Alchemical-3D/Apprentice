@@ -101,10 +101,10 @@ def probe_macos_gpus(*, run_fn: Any, arch: str) -> list[dict[str, Any]]:
     """Query Apple Silicon / macOS Metal GPUs via pure-stdlib sysctl + system_profiler."""
     gpus, mem_bytes, displays = [], 0, []
     with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
-        p = run_fn(["sysctl", "-n", "hw.memsize"], capture_output=True, text=True, timeout=3, check=False)
+        p = run_fn(["sysctl", "-n", "hw.memsize"], stdin=subprocess.DEVNULL, close_fds=True, capture_output=True, text=True, timeout=3, check=False)
         mem_bytes = int(p.stdout.strip()) if p.returncode == 0 else 0
     with contextlib.suppress(OSError, ValueError, json.JSONDecodeError, subprocess.SubprocessError):
-        p = run_fn(["system_profiler", "SPDisplaysDataType", "-json"], capture_output=True, text=True, timeout=5, check=False)
+        p = run_fn(["system_profiler", "SPDisplaysDataType", "-json"], stdin=subprocess.DEVNULL, close_fds=True, capture_output=True, text=True, timeout=5, check=False)
         if p.returncode == 0 and p.stdout.strip():
             displays = [d for d in (json.loads(p.stdout).get("SPDisplaysDataType") or []) if isinstance(d, dict)]
     for idx, d in enumerate(displays):

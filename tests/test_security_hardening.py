@@ -1,11 +1,19 @@
 """Pass 4 regression tests: Security, Input Validation & Boundary Hardening."""
 from __future__ import annotations
 
+import ast
+import errno
 import io
 import json
+import os
+import shlex
+import subprocess
 import sys
 import tempfile
+import threading
+import types
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -276,13 +284,162 @@ class TestSecurityHardening(unittest.TestCase):
             with self.assertRaises(safety.SafetyFirewallError):
                 safety.resolve_staging_dir(repo / "sub_stage", repo_root=repo)
 
-            # Non-POSIX Windows USERNAME sanitization never yields "." or ".."
-            with mock.patch.object(safety.os, "getuid", create=True):
-                delattr(safety.os, "getuid")
-                with mock.patch.dict(safety.os.environ, {"USERNAME": ".."}, clear=True):
-                    self.assertEqual(safety.current_user_tag(), "user")
-                with mock.patch.dict(safety.os.environ, {"USERNAME": "Jane Doe!"}, clear=True):
-                    self.assertEqual(safety.current_user_tag(), "JaneDoe")
+            # Non-POSIX Windows USERNAME sanitization never yields "." or ".." (works on Windows where os.getuid is absent)
+            with mock.patch.object(safety, "os", types.SimpleNamespace(environ={"USERNAME": ".."})):
+                self.assertEqual(safety.current_user_tag(), "user")
+            with mock.patch.object(safety, "os", types.SimpleNamespace(environ={"USERNAME": "Jane Doe!"})):
+                self.assertEqual(safety.current_user_tag(), "JaneDoe")
+
+    def test_windows_remediation_groups_1_to_4_regressions(self) -> None:
+        from apprentice import backends, core, grounding, safety, validators
+
+        # Group 1: Windows shlex(posix=False) unquoting across smoke_cmd & lifecycle commands
+        def _win_split(cmd: str, *, split_fn: Any = None) -> list[str]:
+            fn = split_fn or shlex.split
+            return [safety._unquote_nonposix_token(t) for t in fn(cmd, posix=False)]
+
+        with tempfile.TemporaryDirectory() as td:
+            staged = Path(td) / "mod_smoke.py"
+            staged.write_text("print('ok')\n", encoding="utf-8")
+            with mock.patch.object(grounding, "split_cmd_tokens", side_effect=_win_split), \
+                 mock.patch.object(backends, "split_cmd_tokens", side_effect=_win_split):
+                cmd, err = _build_allowlisted_smoke_cmd(staged, r'"C:\Program Files\Python312\python.exe" -B "{file}"')
+                self.assertIsNone(err, err)
+                assert cmd is not None
+                self.assertEqual(cmd[1:], ["-B", str(staged)])
+                bad_cmd, bad_err = _build_allowlisted_smoke_cmd(staged, r'"C:\Program Files\Python312\python.exe" "-c" "import os"')
+                self.assertIsNone(bad_cmd)
+                self.assertIn("[SMOKE_REJECTED]", bad_err or "")
+                with mock.patch.dict(os.environ, {
+                    "APPRENTICE_CMD_UNLOAD": '"C:\\Program Files\\Python312\\python.exe" -B -c "print(\'unloaded\')"',
+                    "APPRENTICE_CMD_LOAD": r'"C:\Program Files\llama\llama-cli.exe" --model "{profile}"',
+                }):
+                    ua, ue = backends.validate_lifecycle_request("unload", user_confirmed=True)
+                    self.assertIsNone(ue)
+                    self.assertEqual(ua, [r"C:\Program Files\Python312\python.exe", "-B", "-c", "print('unloaded')"])
+                    la, le = backends.validate_lifecycle_request("load", profile_name="tier-s.1", user_confirmed=True)
+                    self.assertIsNone(le)
+                    self.assertEqual(la, [r"C:\Program Files\llama\llama-cli.exe", "--model", "tier-s.1"])
+
+        # Group 2: AST guardrail enforcing stdin=DEVNULL / subprocess_isolation_kwargs on every production subprocess call
+        repo_root = Path(__file__).resolve().parent.parent
+        unguarded: list[str] = []
+        for pyf in sorted((repo_root / "apprentice").rglob("*.py")):
+            tree = ast.parse(pyf.read_text(encoding="utf-8"), filename=str(pyf))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                is_sub_run = (
+                    isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "run"
+                    and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id == "subprocess"
+                )
+                is_gpu_run_fn = pyf.name == "gpu_probe.py" and isinstance(node.func, ast.Name) and node.func.id == "run_fn"
+                if is_sub_run or is_gpu_run_fn:
+                    has_stdin = any(kw.arg == "stdin" for kw in node.keywords)
+                    has_iso = any(
+                        kw.arg is None
+                        and isinstance(kw.value, ast.Call)
+                        and isinstance(kw.value.func, ast.Name)
+                        and kw.value.func.id == "subprocess_isolation_kwargs"
+                        for kw in node.keywords
+                    )
+                    if not (has_stdin or has_iso):
+                        unguarded.append(f"{pyf.name}:{node.lineno}")
+        self.assertEqual(unguarded, [], f"Unguarded subprocess calls missing stdin isolation: {unguarded}")
+
+        # Group 2: TimeoutExpired bytes decoding, secret redaction, and async_job hint
+        with tempfile.TemporaryDirectory() as td:
+            rdir = Path(td)
+            (rdir / "tests").mkdir()
+            (rdir / "tests" / "test_t.py").write_text("", encoding="utf-8")
+            fake_aws = "AK" + "IA" + "IOSFODNN7EXAMPLE"
+            to_exc = subprocess.TimeoutExpired(["python", fake_aws], 90.0, output=b"FAIL: test_slow\n" + fake_aws.encode())
+            with mock.patch("apprentice.validators.subprocess.run", side_effect=to_exc):
+                res_to = validators.run_test_distiller(rdir, focus="tests:tests/test_t.py", timeout_s=90.0)
+            self.assertFalse(res_to["ok"])
+            self.assertIn("async_job=True", res_to["receipt"])
+            joined = res_to["receipt"] + "\n".join(res_to["failures"])
+            self.assertNotIn(fake_aws, joined)
+            self.assertIn("[REDACTED:SECRET]", joined)
+
+        # Group 3: _populate_smoke_mirror Windows WinError 1314 junction+copy fallback, escape guard & byte cap
+        real_symlink = os.symlink
+        def _err1314(*_a: Any, **_kw: Any) -> None:
+            e = OSError(13, "Privilege not held")
+            e.winerror = 1314
+            raise e
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            outside = root / "outside.txt"
+            outside.write_text("SECRET", encoding="utf-8")
+            repo = root / "repo"
+            (repo / "scripts").mkdir(parents=True)
+            (repo / "scripts" / "data.json").write_text('{"ok": true}\n', encoding="utf-8")
+            (repo / "app.py").write_text("X = 1\n", encoding="utf-8")
+            (repo / "huge.bin").write_bytes(b"0" * (3 * 1024 * 1024))
+            try:
+                real_symlink(outside, repo / "escape.py")
+            except OSError:
+                pass
+            stg = root / "stage"
+            stg.mkdir()
+            tool = stg / "inv_tool.py"
+            tool.write_text(
+                "import json\nfrom pathlib import Path\n"
+                "REPO = Path(__file__).resolve().parent.parent\n"
+                "assert json.loads((REPO / 'scripts' / 'data.json').read_text())['ok'] is True\n",
+                encoding="utf-8",
+            )
+            mroot = root / "mroot"
+            mroot.mkdir()
+            juncs: list[Path] = []
+            with mock.patch.object(grounding.os, "symlink", side_effect=_err1314), \
+                 mock.patch.object(grounding, "_get_win_create_junction", return_value=lambda s, d: real_symlink(s, d, target_is_directory=True)):
+                mir = grounding._populate_smoke_mirror(repo, mroot, "tools/inv_tool.py", tool, cleanup_junctions=juncs)
+            try:
+                self.assertIsNotNone(mir)
+                self.assertTrue((mroot / "app.py").is_file())
+                self.assertFalse((mroot / "huge.bin").exists())
+                self.assertFalse((mroot / "escape.py").exists() or (mroot / "escape.py").is_symlink())
+            finally:
+                grounding._unlink_smoke_junctions(juncs)
+
+        # Group 4: atomic_write_json Windows WinError 5/32 retry + fast-fail non-contention
+        real_replace = Path.replace
+        fails: dict[str, int] = {}
+        f_lock = threading.Lock()
+        def _flaky_replace(self_p: Path, dst: Path) -> Path:
+            with f_lock:
+                n = fails.get(self_p.name, 0)
+                fails[self_p.name] = n + 1
+            if n < 2:
+                e = PermissionError(13, "Sharing violation")
+                e.winerror = 32 if n == 0 else 5
+                raise e
+            return real_replace(self_p, dst)
+
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            target = d / "race.json"
+            fake_os = mock.MagicMock(wraps=os)
+            fake_os.name = "nt"
+            with mock.patch.object(backends, "os", fake_os), mock.patch.object(Path, "replace", new=_flaky_replace):
+                with ThreadPoolExecutor(max_workers=4) as ex:
+                    ok_flags = list(ex.map(lambda i: backends.atomic_write_json(target, {"i": i}), range(12)))
+            self.assertTrue(all(ok_flags))
+            self.assertEqual(list(d.glob("*.tmp")), [])
+            calls_nc = {"n": 0}
+            def _disk_full(self_p: Path, dst: Path) -> Path:
+                calls_nc["n"] += 1
+                e = OSError(errno.ENOSPC, "No space left")
+                e.winerror = 112
+                raise e
+            with mock.patch.object(backends, "os", fake_os), mock.patch.object(Path, "replace", new=_disk_full):
+                self.assertFalse(backends.atomic_write_json(d / "nc.json", {"x": 1}))
+            self.assertEqual(calls_nc["n"], 1)
+            self.assertEqual(list(d.glob("*.tmp")), [])
 
 
 if __name__ == "__main__":

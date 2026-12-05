@@ -15,6 +15,8 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
+from tests._test_compat import try_file_symlink
+
 import apprentice.backends as bk
 import apprentice.extractors as ext_mod
 import apprentice.mcp_stdio as mcp_mod
@@ -510,7 +512,7 @@ class TestBackendsAndPlanner(unittest.TestCase):
             (repo / ".apprentice.json").write_text(json.dumps({"forbidden_segments": ["client_vault"]}), encoding="utf-8")
             (repo / "client_vault").mkdir()
             (repo / "client_vault" / "private.py").write_text("X = 1\n", encoding="utf-8")
-            os.symlink(outside, repo / "escape_link.py")
+            try_file_symlink(outside, repo / "escape_link.py")
             (repo / "safe.py").write_text("OK = 1\n", encoding="utf-8")
             chg_f = discover_changed_files(repo)
             self.assertIn("safe.py", {p.name for p in chg_f})

@@ -5,12 +5,21 @@ user-owned `~/.config/apprentice/validators.json` registry (`apprentice/validato
 """
 from __future__ import annotations
 
-import ast, json, math, os, re, shlex, subprocess, sys, tempfile, time
+import ast, json, math, os, re, shutil, subprocess, sys, tempfile, time
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
-from .safety import detect_text_encoding, env_int, inspect_path_security, is_path_within, safe_subprocess_cwd, strip_dot_slash
+from .safety import (
+    detect_text_encoding,
+    env_int,
+    inspect_path_security,
+    is_path_within,
+    safe_subprocess_cwd,
+    split_cmd_tokens,
+    strip_dot_slash,
+    subprocess_isolation_kwargs,
+)
 
 FENCED_BLOCK_RE = re.compile(r"```(?:[a-zA-Z0-9_+-]*)\r?\n(.*?)```", re.DOTALL)
 _JSON_ESCAPE_FIX_RE = re.compile(r'\\(["\\/bfnrt]|u[0-9a-fA-F]{4}|.)')
@@ -1010,7 +1019,7 @@ def _build_allowlisted_smoke_cmd(staged_path: Path, smoke_cmd: list[str] | str) 
     if staged_path.suffix.lower() != ".py":
         return None, "[SMOKE_REJECTED] Only Python (.py) staged artifacts may run smoke_cmd."
     try:
-        args = shlex.split(smoke_cmd, posix=(os.name != "nt")) if isinstance(smoke_cmd, str) else [str(a) for a in smoke_cmd]
+        args = split_cmd_tokens(smoke_cmd) if isinstance(smoke_cmd, str) else [str(a) for a in smoke_cmd]
     except ValueError as exc:
         return None, f"[SMOKE_REJECTED] Invalid smoke_cmd syntax: {exc}"
     if not args:
@@ -1099,17 +1108,54 @@ def _smoke_rlimits(timeout_s: float) -> Any:
     return _apply
 
 
-def _populate_smoke_mirror(repo_root: Path, mroot: Path, target_rel: str, staged_path: Path) -> Path | None:
-    """Build an ephemeral symlinked repo mirror placing staged_path at its real relative depth (never exposes .git/secrets)."""
-    raw = Path(target_rel)
+_SMOKE_MIRROR_MAX_FILE_BYTES = 2 * 1024 * 1024
+_SMOKE_MIRROR_MAX_TOTAL_BYTES = 16 * 1024 * 1024
+
+
+def _get_win_create_junction() -> Any:
+    """Return CPython's Windows _winapi.CreateJunction if available, else None."""
     try:
-        rel = raw.resolve(strict=False).relative_to(repo_root.resolve(strict=False)) if raw.is_absolute() else raw
+        import _winapi  # type: ignore[import-not-found]
+        return getattr(_winapi, "CreateJunction", None)
+    except ImportError:
+        return None
+
+
+def _unlink_smoke_junctions(junctions: list[Path]) -> None:
+    """Remove any created Windows directory junctions prior to TemporaryDirectory teardown."""
+    for j in reversed(junctions):
+        try:
+            os.rmdir(j)
+        except OSError:
+            try:
+                j.unlink()
+            except OSError:
+                pass
+    junctions.clear()
+
+
+def _populate_smoke_mirror(
+    repo_root: Path,
+    mroot: Path,
+    target_rel: str,
+    staged_path: Path,
+    *,
+    cleanup_junctions: list[Path] | None = None,
+) -> Path | None:
+    """Build an ephemeral repo mirror at staged_path's real relative depth (never exposes .git/secrets/escapes)."""
+    raw = Path(target_rel)
+    repo_res = repo_root.resolve(strict=False)
+    try:
+        rel = raw.resolve(strict=False).relative_to(repo_res) if raw.is_absolute() else raw
     except ValueError:
         return None
     if rel.is_absolute() or not rel.parts or ".." in rel.parts or any(p.lower() == ".git" for p in rel.parts) or rel.name != staged_path.name:
         return None
+    local_junctions: list[Path] = []
+    symlink_ok = True
+    copied_bytes = 0
     try:
-        cur_src, cur_dst = repo_root.resolve(strict=False), mroot
+        cur_src, cur_dst = repo_res, mroot
         for i, part in enumerate(rel.parts):
             if cur_src.is_dir():
                 for idx, ent in enumerate(cur_src.iterdir()):
@@ -1117,7 +1163,30 @@ def _populate_smoke_mirror(repo_root: Path, mroot: Path, target_rel: str, staged
                         break
                     if ent.name == part or ent.name.lower() == ".git" or inspect_path_security(ent) is not None:
                         continue
-                    os.symlink(ent, cur_dst / ent.name, target_is_directory=ent.is_dir())
+                    if not is_path_within(ent.resolve(strict=False), repo_res):
+                        continue
+                    dst_ent = cur_dst / ent.name
+                    if symlink_ok:
+                        try:
+                            os.symlink(ent, dst_ent, target_is_directory=ent.is_dir())
+                            continue
+                        except OSError as exc:
+                            if getattr(exc, "winerror", None) != 1314:
+                                raise
+                            symlink_ok = False
+                    if ent.is_dir():
+                        create_junction = _get_win_create_junction()
+                        if create_junction is None:
+                            raise OSError("Windows CreateJunction fallback unavailable")
+                        create_junction(str(ent), str(dst_ent))
+                        local_junctions.append(dst_ent)
+                        if cleanup_junctions is not None:
+                            cleanup_junctions.append(dst_ent)
+                    elif ent.is_file():
+                        sz = ent.stat().st_size
+                        if sz <= _SMOKE_MIRROR_MAX_FILE_BYTES and copied_bytes + sz <= _SMOKE_MIRROR_MAX_TOTAL_BYTES:
+                            shutil.copy2(ent, dst_ent)
+                            copied_bytes += sz
             if i < len(rel.parts) - 1:
                 cur_src, cur_dst = cur_src / part, cur_dst / part
                 cur_dst.mkdir(parents=True, exist_ok=True)
@@ -1125,6 +1194,9 @@ def _populate_smoke_mirror(repo_root: Path, mroot: Path, target_rel: str, staged
         dst.write_bytes(staged_path.read_bytes())
         return dst
     except OSError:
+        _unlink_smoke_junctions(local_junctions)
+        if cleanup_junctions is not None:
+            cleanup_junctions.clear()
         return None
 
 
@@ -1168,7 +1240,9 @@ def validate_staged_file(
             if target_rel and repo_root is not None and repo_root.is_dir():
                 try:
                     td = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=staged_path.parent, prefix=".smoke_")))
-                    if (mir := _populate_smoke_mirror(repo_root, td, target_rel, staged_path)) is not None:
+                    smoke_junctions: list[Path] = []
+                    stack.callback(_unlink_smoke_junctions, smoke_junctions)
+                    if (mir := _populate_smoke_mirror(repo_root, td, target_rel, staged_path, cleanup_junctions=smoke_junctions)) is not None:
                         exec_path, mirror_root = mir, td
                 except OSError:
                     pass
@@ -1184,7 +1258,19 @@ def validate_staged_file(
             run_cwd = exec_path.parent if (is_mod_cmd or base_root is None or not base_root.is_dir()) else base_root
             t0 = time.perf_counter()
             try:
-                proc = subprocess.run(cmd, cwd=safe_subprocess_cwd(run_cwd), env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout_s, check=False, preexec_fn=_smoke_rlimits(timeout_s))
+                proc = subprocess.run(
+                    cmd,
+                    cwd=safe_subprocess_cwd(run_cwd),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=timeout_s,
+                    check=False,
+                    preexec_fn=_smoke_rlimits(timeout_s),
+                    **subprocess_isolation_kwargs(),
+                )
                 result["smoke"] = {"ran": True, "ok": proc.returncode == 0, "returncode": proc.returncode, "elapsed_s": round(time.perf_counter() - t0, 3), "stdout": redact_secrets(proc.stdout.strip())[-1200:], "stderr": redact_secrets(proc.stderr.strip())[-1200:]}
             except (subprocess.TimeoutExpired, OSError) as exc:
                 is_to = isinstance(exc, subprocess.TimeoutExpired)

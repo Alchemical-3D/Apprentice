@@ -7,7 +7,18 @@ from typing import Any
 
 from .grounding import _smoke_rlimits, redact_secrets, run_deterministic_review_checks
 from .planner import capture_git_diff, discover_diff_manifest, format_diff_with_real_lines
-from .safety import SafetyFirewallError, inspect_path_security, is_path_within, load_forbidden_segments, load_user_validators_config, safe_subprocess_cwd
+from .safety import (
+    SafetyFirewallError,
+    _unquote_nonposix_token,
+    env_float,
+    inspect_path_security,
+    is_path_within,
+    load_forbidden_segments,
+    load_user_validators_config,
+    safe_subprocess_cwd,
+    split_cmd_tokens,
+    subprocess_isolation_kwargs,
+)
 
 _SAFE_TEST_FLAGS = frozenset({"-v", "--verbose", "-q", "--quiet", "-f", "--failfast", "-c", "--catch", "-b", "--buffer", "-x", "--exitfirst", "discover"})
 _SAFE_TEST_VAL_FLAGS = frozenset({"-k", "-s", "-p", "--pattern", "--start-directory", "--tb", "--maxfail"})
@@ -221,28 +232,15 @@ def compact_cpu_checks_diff(cpu_checks: dict[str, Any]) -> dict[str, Any]:
     return {**cpu_checks, "git_diff": compact_gd}
 
 
-def _unquote_nonposix_token(tok: str) -> str:
-    if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in {'"', "'"}:
-        return tok[1:-1]
-    if "=" in tok:
-        k, v = tok.split("=", 1)
-        if len(v) >= 2 and v[0] == v[-1] and v[0] in {'"', "'"}:
-            return f"{k}={v[1:-1]}"
-    return tok
-
-
 def _parse_test_focus(repo_root: Path, focus: str) -> tuple[str, list[str] | None, str | None]:
     rest = focus.split(":", 1)[1].strip() if ":" in focus else ""
     if not rest:
         args = ["discover", "-s", "tests"] if (repo_root / "tests").is_dir() else ["discover"]
         return "unittest", [sys.executable, "-B", "-m", "unittest", *args], None
-    use_posix = os.name != "nt"
     try:
-        tokens = shlex.split(rest, posix=use_posix)
+        tokens = split_cmd_tokens(rest, split_fn=shlex.split)
     except ValueError as exc:
         return "unittest", None, f"[TEST_REJECTED] Invalid test focus syntax: {exc}"
-    if not use_posix:
-        tokens = [_unquote_nonposix_token(t) for t in tokens]
     runner = tokens.pop(0).lower() if (tokens and tokens[0].lower() in {"unittest", "pytest"}) else "unittest"
     forbid, safe_args, expect_flag = load_forbidden_segments(repo_root), [], ""
 
@@ -320,20 +318,52 @@ def _distill_test_output(runner: str, rc: int, stdout: str, stderr: str, elapsed
     return f"FAIL ({runner}, rc={rc}, {elapsed_s:.2f}s): {len(failures)} diagnostic line(s)."[:250], tail.splitlines()
 
 
-def run_test_distiller(repo_root: Path, *, focus: str = "tests", timeout_s: float = 60.0) -> dict[str, Any]:
+def run_test_distiller(repo_root: Path, *, focus: str = "tests", timeout_s: float | None = None) -> dict[str, Any]:
     """Run allowlisted unittest/pytest and distill into <=250 B pass receipt or surgical fail tracebacks."""
     runner, argv, err = _parse_test_focus(repo_root, focus)
     if err or not argv:
         return {"ok": False, "runner": runner, "ran": False, "returncode": -1, "receipt": err or "[TEST_REJECTED]", "failures": []}
+    eff_to = env_float("APPRENTICE_SYNC_BUDGET_S", 90.0, minimum=15.0) if timeout_s is None else float(timeout_s)
     t0 = time.perf_counter()
     try:
-        proc = subprocess.run(argv, cwd=safe_subprocess_cwd(repo_root), env=_clean_env(repo_root), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout_s, check=False, preexec_fn=_smoke_rlimits(timeout_s))
+        proc = subprocess.run(
+            argv,
+            cwd=safe_subprocess_cwd(repo_root),
+            env=_clean_env(repo_root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=eff_to,
+            check=False,
+            preexec_fn=_smoke_rlimits(eff_to),
+            **subprocess_isolation_kwargs(),
+        )
         elapsed_s = round(time.perf_counter() - t0, 3)
         raw_b = len((proc.stdout + proc.stderr).encode("utf-8", errors="ignore"))
         receipt, failures = _distill_test_output(runner, proc.returncode, proc.stdout, proc.stderr, elapsed_s)
         return {"ok": proc.returncode == 0, "runner": runner, "ran": True, "returncode": proc.returncode, "elapsed_s": elapsed_s, "raw_output_bytes": raw_b, "receipt": receipt, **({"failures": failures} if failures else {})}
-    except (subprocess.TimeoutExpired, OSError) as exc:
-        return {"ok": False, "runner": runner, "ran": True, "returncode": -1, "elapsed_s": round(time.perf_counter() - t0, 3), "receipt": f"FAIL ({runner}): {str(exc)[:200]}", "failures": [str(exc)[:400]]}
+    except subprocess.TimeoutExpired as exc:
+        elapsed_s = round(time.perf_counter() - t0, 3)
+        raw_parts = [
+            b.decode("utf-8", errors="replace") if isinstance(b, bytes) else (b or "")
+            for b in (exc.stdout, exc.stderr)
+        ]
+        partial_txt = "\n".join(p for p in raw_parts if p)
+        _, partial_failures = _distill_test_output(runner, -1, partial_txt, "", elapsed_s) if partial_txt.strip() else ("", [])
+        hint = f"FAIL ({runner}): timed out after {eff_to:g}s; retry with targeted focus='tests:<file>' or async_job=True."
+        return {
+            "ok": False,
+            "runner": runner,
+            "ran": True,
+            "returncode": -1,
+            "elapsed_s": elapsed_s,
+            "receipt": hint[:250],
+            "failures": partial_failures[:20] + [redact_secrets(str(exc))[:300]],
+        }
+    except OSError as exc:
+        clean_err = redact_secrets(str(exc))
+        return {"ok": False, "runner": runner, "ran": True, "returncode": -1, "elapsed_s": round(time.perf_counter() - t0, 3), "receipt": f"FAIL ({runner}): {clean_err[:200]}", "failures": [clean_err[:400]]}
 
 
 def list_registered_validators(*, config_path: Path | None = None) -> tuple[list[str], str | None]:
@@ -391,7 +421,19 @@ def run_user_validators(
             continue
         argv, t0 = _expand_validator_argv(spec["cmd"], repo_root, matched), time.perf_counter()
         try:
-            proc = subprocess.run(argv, cwd=safe_subprocess_cwd(repo_root), env=_clean_env(repo_root), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=spec["timeout_s"], check=False, preexec_fn=_smoke_rlimits(spec["timeout_s"]))
+            proc = subprocess.run(
+                argv,
+                cwd=safe_subprocess_cwd(repo_root),
+                env=_clean_env(repo_root),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=spec["timeout_s"],
+                check=False,
+                preexec_fn=_smoke_rlimits(spec["timeout_s"]),
+                **subprocess_isolation_kwargs(),
+            )
             ms = round((time.perf_counter() - t0) * 1000.0, 2)
             comb = (proc.stdout + "\n" + proc.stderr).strip()
             raw_b = len(comb.encode("utf-8", errors="ignore"))
@@ -402,5 +444,5 @@ def run_user_validators(
                 results.append({"name": name, "ok": False, "returncode": proc.returncode, "elapsed_ms": ms, "raw_output_bytes": raw_b, "receipt": f"FAIL [{name}] (rc={proc.returncode}, {ms:.1f}ms)", "tail": redact_secrets(comb)[-1200:]})
         except (subprocess.TimeoutExpired, OSError) as exc:
             all_ok = False
-            results.append({"name": name, "ok": False, "returncode": -1, "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2), "receipt": f"FAIL [{name}]: {str(exc)[:200]}"})
+            results.append({"name": name, "ok": False, "returncode": -1, "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2), "receipt": f"FAIL [{name}]: {redact_secrets(str(exc))[:200]}"})
     return {"ok": all_ok, "configured": True, "results": results}

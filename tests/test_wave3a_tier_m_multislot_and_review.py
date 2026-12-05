@@ -1851,7 +1851,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
                             repo=str(REPO_ROOT), async_job=False, gpu_allowed=True,
                             tasks=[
                                 {"task": "locate discover_backend", "mode": "auto", "files": ["apprentice/backends.py"]},
-                                {"task": "Summarize overall flow.", "mode": "auto", "files": ["apprentice/safety.py"]},
+                                {"task": "Summarize overall flow.", "mode": "auto", "files": ["apprentice/mcp_stdio.py"]},
                             ],
                         )
             self.assertEqual((r_ser.get("status"), r_ser.get("mode"), r_ser.get("route_reason")), ("ok", "outline", "gpu_busy_zero_loss_fallback"))

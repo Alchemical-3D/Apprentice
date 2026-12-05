@@ -14,7 +14,15 @@ from .backends import ModelProfile, ctx_safety_margin, get_effective_slots, unif
 from .capabilities import TIER_PROFILES
 from .extractors import MAX_FILE_READ_BYTES, _GENERIC_SYM_RE, _INI_SEC_RE, _MD_HDR_RE, _MD_TABLE_SEP_RE, _SHELL_FN_RE, _rel_label
 from .grounding import redact_secrets
-from .safety import detect_text_encoding, inspect_path_security, is_binary_file, is_path_within, load_forbidden_segments, safe_subprocess_cwd
+from .safety import (
+    detect_text_encoding,
+    inspect_path_security,
+    is_binary_file,
+    is_path_within,
+    load_forbidden_segments,
+    safe_subprocess_cwd,
+    subprocess_isolation_kwargs,
+)
 
 __all__ = [
     "ContextChunk", "ExecutionPlan", "MAX_FILE_READ_BYTES",
@@ -156,7 +164,7 @@ def _git_porcelain_lines(repo_root: Path) -> list[str]:
     try:
         proc = subprocess.run(
             ["git", "--no-optional-locks", "-C", str(repo_root), "status", "--porcelain", "-uall"],
-            cwd=safe_subprocess_cwd(repo_root), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, check=False,
+            cwd=safe_subprocess_cwd(repo_root), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, check=False, **subprocess_isolation_kwargs(),
         )
     except (OSError, subprocess.SubprocessError):
         return []
@@ -206,7 +214,7 @@ def _run_git_diff_fallback(repo_root: Path, base_args: list[str], path_args: lis
         try:
             proc = subprocess.run(
                 ["git", "--no-optional-locks", "-C", str(repo_root), "diff", *base_args, *ref, *path_args],
-                cwd=safe_subprocess_cwd(repo_root), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, check=False,
+                cwd=safe_subprocess_cwd(repo_root), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, check=False, **subprocess_isolation_kwargs(),
             )
             if proc.returncode == 0 and (proc.stdout.strip() if require_nonblank else proc.stdout):
                 return proc.stdout

@@ -10,6 +10,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from tests._test_compat import make_dir_link, unlink_dir_link
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
@@ -48,7 +50,8 @@ def _make_drm_card(root: Path, name: str, vendor: str, device: str, driver: str,
     (dev / "device").write_text(device + "\n", encoding="utf-8")
     drv_target = root / "_drivers" / driver
     drv_target.mkdir(parents=True, exist_ok=True)
-    (dev / "driver").symlink_to(drv_target)
+    if not make_dir_link(drv_target, dev / "driver"):
+        raise unittest.SkipTest("Symlink/junction privilege unavailable")
     if amd_tot:
         (dev / "mem_info_vram_total").write_text(f"{amd_tot}\n", encoding="utf-8")
         (dev / "mem_info_vram_used").write_text(f"{amd_used}\n", encoding="utf-8")

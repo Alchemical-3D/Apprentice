@@ -7,6 +7,8 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+
+from tests._test_compat import try_file_symlink
 from unittest import mock
 
 from apprentice.core import run_review
@@ -166,11 +168,11 @@ class TestWave0Validators(unittest.TestCase):
 
         # 3) World-writable or symlinked user validators.json fails closed inside run_user_validators
         sym_v = cfg_dir / "sym.json"
-        os.symlink(vcfg, sym_v)
-        r_sym = run_user_validators(self.repo, [self.repo / "good.py"], config_path=sym_v)
-        self.assertFalse(r_sym["ok"])
-        self.assertIn("VALIDATOR_CONFIG_UNSAFE", r_sym["error"])
-        self.assertIn("symlink", r_sym["error"].lower())
+        if try_file_symlink(vcfg, sym_v):
+            r_sym = run_user_validators(self.repo, [self.repo / "good.py"], config_path=sym_v)
+            self.assertFalse(r_sym["ok"])
+            self.assertIn("VALIDATOR_CONFIG_UNSAFE", r_sym["error"])
+            self.assertIn("symlink", r_sym["error"].lower())
 
     def test_builtin_cpu_checks_code_first_triage_pure_doc_fallback_and_files_cap(self) -> None:
         # 1) Noisy PR: 35 modified .md docs + lockfile + 1 real Python bug -> code diff MUST stay visible & unblinded!

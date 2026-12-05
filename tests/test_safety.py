@@ -7,6 +7,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from tests._test_compat import make_dir_link, try_file_symlink, unlink_dir_link
+
 from apprentice.safety import (
     SafetyFirewallError,
     inspect_path_security,
@@ -80,12 +82,11 @@ class TestSafetyFirewalls(unittest.TestCase):
             repo.mkdir()
             outside.write_text("outside", encoding="utf-8")
             link = repo / "escape.txt"
-            os.symlink(outside, link)
-
             with self.assertRaises(SafetyFirewallError):
                 resolve_context_items([str(outside)], repo_root=repo)
-            with self.assertRaises(SafetyFirewallError):
-                resolve_context_items([str(link)], repo_root=repo)
+            if try_file_symlink(outside, link):
+                with self.assertRaises(SafetyFirewallError):
+                    resolve_context_items([str(link)], repo_root=repo)
 
     def test_parse_slice_and_staging_guards(self) -> None:
         p, sl = parse_context_spec("src/app.py#L10-L25")
@@ -131,12 +132,15 @@ class TestSafetyFirewalls(unittest.TestCase):
                 st_dir = resolve_staging_dir(None)
                 self.assertEqual(st_dir, (Path(td) / "staging").resolve())
                 link_stage = Path(td) / "link_stage"
-                os.symlink(st_dir, link_stage)
-                with self.assertRaises(SafetyFirewallError):
-                    resolve_staging_dir(link_stage)
-                # C-8: Symlinked parent directory under staging path must also be rejected
-                with self.assertRaises(SafetyFirewallError):
-                    resolve_staging_dir(link_stage / "nested")
+                if make_dir_link(st_dir, link_stage):
+                    try:
+                        with self.assertRaises(SafetyFirewallError):
+                            resolve_staging_dir(link_stage)
+                        # C-8: Symlinked/junctioned parent directory under staging path must also be rejected
+                        with self.assertRaises(SafetyFirewallError):
+                            resolve_staging_dir(link_stage / "nested")
+                    finally:
+                        unlink_dir_link(link_stage)
             finally:
                 if old_cache is None:
                     os.environ.pop("APPRENTICE_CACHE_DIR", None)
@@ -188,16 +192,19 @@ class TestSafetyFirewalls(unittest.TestCase):
             loaded = load_user_validators_config(config_path=vpath)
             self.assertIn("check_ok", loaded)
 
-            # Symlinked config & symlinked parent dir MUST be refused
+            # Symlinked config & symlinked/junctioned parent dir MUST be refused
             sym_cfg = cfg_dir / "sym_validators.json"
-            os.symlink(vpath, sym_cfg)
-            with self.assertRaises(SafetyFirewallError):
-                load_user_validators_config(config_path=sym_cfg)
+            if try_file_symlink(vpath, sym_cfg):
+                with self.assertRaises(SafetyFirewallError):
+                    load_user_validators_config(config_path=sym_cfg)
 
             sym_dir = root / "sym_dir"
-            os.symlink(cfg_dir, sym_dir)
-            with self.assertRaises(SafetyFirewallError):
-                load_user_validators_config(config_path=sym_dir / "validators.json")
+            if make_dir_link(cfg_dir, sym_dir):
+                try:
+                    with self.assertRaises(SafetyFirewallError):
+                        load_user_validators_config(config_path=sym_dir / "validators.json")
+                finally:
+                    unlink_dir_link(sym_dir)
 
             if os.name == "posix" and (not hasattr(os, "geteuid") or os.geteuid() != 0):
                 # Group-writable & world-writable config MUST be refused
@@ -245,13 +252,13 @@ class TestSafetyFirewalls(unittest.TestCase):
             sample = repo / "mod.py"
             sample.write_text("MAGIC_VAL = 123\ndef check_val():\n    return MAGIC_VAL\n", encoding="utf-8")
 
-            # 1) Simulate live install.sh unlinking the MCP process's cwd inode
+            # 1) Simulate live install.sh unlinking the MCP process's cwd inode (POSIX-only; Windows locks active CWD)
             dead_cwd = root / "dead_plugin_dir"
             dead_cwd.mkdir()
             try:
-                os.chdir(dead_cwd)
-                shutil.rmtree(dead_cwd)
                 if os.name == "posix":
+                    os.chdir(dead_cwd)
+                    shutil.rmtree(dead_cwd)
                     self.assertIsNone(safe_cwd())
                 self.assertEqual(load_apprentice_config(repo), {})
                 resolved = resolve_context_items(["mod.py"], repo_root=repo)

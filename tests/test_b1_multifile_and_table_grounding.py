@@ -16,6 +16,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from tests._test_compat import try_file_symlink
+
 from apprentice import core, grounding
 from apprentice.backends import ModelProfile
 
@@ -184,13 +186,13 @@ class TestB1MultiFileAndTableGrounding(unittest.TestCase):
             root = Path(td_repo)
             (root / "a").mkdir(); (root / "b").mkdir()
             (root / "a" / "notes.txt").write_text("INTERNAL = 1\n" + "pad\n" * 180, encoding="utf-8")
-            os.symlink(ext, root / "b" / "notes.txt")
-            with self.assertRaises(Exception) as ctx:
-                _run_mocked(
-                    root, ["a/notes.txt", "b/notes.txt"], "Find INTERNAL and EXTERNAL_CANARY",
-                    lambda up, rf: {"items": [{"file": "a/notes.txt", "start_line": 1, "end_line": 1, "quote": "INTERNAL = 1", "finding": "i"}]},
-                )
-            self.assertNotIn("EXTERNAL_CANARY", str(ctx.exception))
+            if try_file_symlink(ext, root / "b" / "notes.txt"):
+                with self.assertRaises(Exception) as ctx:
+                    _run_mocked(
+                        root, ["a/notes.txt", "b/notes.txt"], "Find INTERNAL and EXTERNAL_CANARY",
+                        lambda up, rf: {"items": [{"file": "a/notes.txt", "start_line": 1, "end_line": 1, "quote": "INTERNAL = 1", "finding": "i"}]},
+                    )
+                self.assertNotIn("EXTERNAL_CANARY", str(ctx.exception))
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

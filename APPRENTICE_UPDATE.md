@@ -41,7 +41,7 @@
      ```bash
      git fetch --tags --quiet && git tag -l "r*" --sort=-v:refname | head -n 5
      ```
-   - **Archive install (`install_method == "archive"`)**: Check the canonical repository's latest release (`https://github.com/Alchemical-3D/Apprentice/releases/latest`) and compare its `rX.Y.Z` tag against `repo_version`.
+   - **Archive install (`install_method == "archive"`)**: Check the canonical repository's latest release (`https://github.com/Alchemical-3D/Apprentice/releases/latest`) and compare its `rX.Y.Z` tag against `repo_version`. If upstream is private, offline, or unindexed, skip remote scraping and compare local `CHANGELOG.md` plus `scripts/install.py --inspect` (`sync_diff`, `bundle_digest`).
 4. Read `CHANGELOG.md` and summarize the release delta (key changes, `Plugin Re-Sync`, `GPU Recalibrate`, `Breaking Changes`, `Migration Notes`) and confirm that user-owned state (`validators.json`, `.apprentice.json`, env vars, local LLM backend) will not be touched.
 5. Print the **Wave 1 Exit Receipt** below (replacing every `<...>` placeholder with real observed values) and **STOP** to ask the user: *"Proceed to Wave 2?"* *(If the user only asked to check for updates, end cleanly here.)*
 
@@ -118,10 +118,11 @@ Next Step       : Wave 3 (Dry-Run Preview & Multi-Client Sync)
      ```bash
      python3 -B scripts/install.py --sync-installed --dry-run
      ```
-   - **Windows PowerShell**:
+   - **Windows (Recommended — works under default `Restricted` ExecutionPolicy)**:
      ```powershell
-     .\install.ps1 -SyncInstalled -DryRun
+     py -3 -B scripts/install.py --sync-installed --dry-run
      ```
+     *(PowerShell shim alternative: `powershell -ExecutionPolicy Bypass -File .\install.ps1 -SyncInstalled -DryRun`)*
    *(If `--sync-installed` reports `0` installed clients—for example, a custom target path—confirm the exact `--client` and `--target` with the user and preview with `--dry-run`.)*
 2. Show the user the exact destination directories and file counts from `--dry-run` and wait for explicit confirmation.
 3. Execute the live sync once confirmed:
@@ -129,10 +130,11 @@ Next Step       : Wave 3 (Dry-Run Preview & Multi-Client Sync)
      ```bash
      python3 -B scripts/install.py --sync-installed
      ```
-   - **Windows PowerShell**:
+   - **Windows (Recommended)**:
      ```powershell
-     .\install.ps1 -SyncInstalled
+     py -3 -B scripts/install.py --sync-installed
      ```
+     *(PowerShell shim alternative: `powershell -ExecutionPolicy Bypass -File .\install.ps1 -SyncInstalled`)*
 4. Apply **only** explicitly documented migration steps from the **new** `CHANGELOG.md` (if any).
 5. Print the **Wave 3 Exit Receipt** below.
 
@@ -210,6 +212,7 @@ Use this self-contained procedure if Wave 4 fails or if a regression appears lat
    python3 -B scripts/install.py --sync-installed
    python3 -B -m unittest tests/test_installer_safety.py tests/test_safety.py -v
    ```
+   *(On Windows, swap `python3` for `py -3`. Note: if rolling back to `r1.0.1`, which predates `--sync-installed`, run `scripts/install.py --client <antigravity|claude|cursor> --dry-run` and `--client <client>` instead.)*
 3. Tell the user to open a **fresh chat** so the rolled-back runtime loads cleanly.
 
 ### Rollback — `SHALL NOT`

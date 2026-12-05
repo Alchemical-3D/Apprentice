@@ -12,7 +12,7 @@ Passive VRAM Speed-Regime Guard stamps `vram_regime="degraded_offload"` and lock
 """
 from __future__ import annotations
 
-import calendar, contextlib, hashlib, json, math, os, platform, re, shlex, shutil, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request, uuid
+import calendar, contextlib, hashlib, json, math, os, platform, re, shutil, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request, uuid
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -30,7 +30,16 @@ from .backend_probes import check_vram_weight_headroom as _bp_check_vram_headroo
 from .capabilities import TIER_PROFILES
 from .gpu_probe import MIN_GPU_VRAM_BYTES as _MIN_GPU_VRAM_BYTES, MIN_GPU_VRAM_MIB as _MIN_GPU_VRAM_MIB, find_nvidia_smi as _gp_find_nvidia_smi, make_gpu_entry as _gp_make_gpu_entry, probe_macos_gpus as _gp_probe_macos_gpus, probe_windows_gpus as _gp_probe_windows_gpus, query_xe_vram_bytes as _gp_query_xe_vram_bytes
 from .grounding import redact_secrets
-from .safety import SafetyFirewallError, env_float, env_int, resolve_cache_base, safe_subprocess_cwd, validate_loopback_url
+from .safety import (
+    SafetyFirewallError,
+    env_float,
+    env_int,
+    resolve_cache_base,
+    safe_subprocess_cwd,
+    split_cmd_tokens,
+    subprocess_isolation_kwargs,
+    validate_loopback_url,
+)
 
 DEFAULT_ENDPOINTS: tuple[tuple[str, str], ...] = (
     ("llamacpp", "http://127.0.0.1:8080/v1"),
@@ -182,6 +191,30 @@ def _load_cached_profiles() -> dict[str, dict[str, Any]]:
         return {}
 
 
+_ATOMIC_WRITE_STRIPES = tuple(threading.Lock() for _ in range(16))
+_WIN_CONTENTION_ERRS = frozenset({5, 32})
+
+
+def _replace_with_win_retry(tmp: Path, path: Path, *, max_attempts: int = 12) -> None:
+    """Replace path atomically; on Windows WinError 5/32 sharing contention, retry with jittered backoff."""
+    if os.name != "nt":
+        tmp.replace(path)
+        return
+    stripe = _ATOMIC_WRITE_STRIPES[hash(os.path.normcase(os.path.abspath(path))) & 15]
+    with stripe:
+        delay = 0.002
+        for attempt in range(max_attempts):
+            try:
+                tmp.replace(path)
+                return
+            except OSError as exc:
+                if getattr(exc, "winerror", None) not in _WIN_CONTENTION_ERRS or attempt == max_attempts - 1:
+                    raise
+                jitter = ((threading.get_ident() + attempt) % 5) * 0.0005
+                time.sleep(min(0.04, delay) + jitter)
+                delay *= 1.6
+
+
 def atomic_write_json(path: Path, data: Any, *, indent: int | None = None) -> bool:
     """Atomically write JSON with PID+TID+nonce temp file, 0600 mode, and guaranteed temp cleanup."""
     tmp: Path | None = None
@@ -192,7 +225,7 @@ def atomic_write_json(path: Path, data: Any, *, indent: int | None = None) -> bo
         tmp.write_text(txt + "\n", encoding="utf-8")
         with contextlib.suppress(OSError):
             os.chmod(tmp, 0o600)
-        tmp.replace(path)
+        _replace_with_win_retry(tmp, path)
         return True
     except OSError:
         if tmp is not None:
@@ -357,7 +390,7 @@ def probe_local_gpus(drm_root: Path | None = None, *, include_nvidia: bool = Tru
     nv_smi, has_nv = (_find_nvidia_smi() if include_nvidia else None), False
     if nv_smi:
         with contextlib.suppress(OSError, subprocess.SubprocessError):
-            p = subprocess.run([nv_smi, "--query-gpu=index,memory.total,memory.used", "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=5, check=False)
+            p = subprocess.run([nv_smi, "--query-gpu=index,memory.total,memory.used", "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=5, check=False, **subprocess_isolation_kwargs())
             for line in (p.stdout.splitlines() if p.returncode == 0 else ()):
                 cols = [c.strip() for c in line.split(",")]
                 if len(cols) < 3 or (tot_mib := _parse_float_opt(cols[1])) is None or tot_mib < _MIN_GPU_VRAM_MIB:
@@ -1057,7 +1090,7 @@ def validate_lifecycle_request(action: str, *, profile_name: str = "", user_conf
     if not cmd_env:
         return None, {"status": "not_configured", "ok": False, "action": act, "env_var": env_key, "message": f"No lifecycle command configured for '{act}'. Set {env_key} or start/load in llama.cpp/LM Studio/Ollama."}
     try:
-        cmd_args = [tok.replace("{profile}", safe_prof) for tok in shlex.split(cmd_env, posix=(os.name != "nt"))]
+        cmd_args = [tok.replace("{profile}", safe_prof) for tok in split_cmd_tokens(cmd_env)]
     except ValueError as exc:
         return None, {"status": "error", "ok": False, "error": f"Invalid lifecycle command syntax for '{act}': {exc}"}
     return (cmd_args, None) if cmd_args else (None, {"status": "error", "ok": False, "error": f"Empty lifecycle command for '{act}'."})
@@ -1073,7 +1106,7 @@ def run_lifecycle_action(action: str, *, profile_name: str = "", user_confirmed:
     else:
         cmd_args = list(prevalidated_argv)
     try:
-        proc = subprocess.run(cmd_args, cwd=safe_subprocess_cwd(), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60, check=False)
+        proc = subprocess.run(cmd_args, cwd=safe_subprocess_cwd(), capture_output=True, text=True, timeout=60, check=False, **subprocess_isolation_kwargs())
     except (subprocess.TimeoutExpired, OSError) as exc:
         return {"status": "error", "ok": False, "action": act, "error": redact_secrets(f"Lifecycle command '{act}' failed: {exc}")}
     ok = proc.returncode == 0
