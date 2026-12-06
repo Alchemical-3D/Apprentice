@@ -375,7 +375,7 @@ def run_gpu_1file_critic(
     all_passed = bool(cpu_checks.get("ok")) and err_c == 0
     elapsed_s = round(time.perf_counter() - t0, 4)
     gpu_s = round(float(res.get("elapsed_s") or 0.0), 3)
-    raw_b = (target_path.stat().st_size if target_path.is_file() else 0) + diff_bytes
+    raw_b = max(0, int(diff_bytes))
     keep_prev = _should_keep_small_diff_preview(cpu_checks, findings=kept, dropped_sev=dropped_sev)
     out_cpu_checks = cpu_checks if (status != "ok" or keep_prev) else compact_cpu_checks_diff(cpu_checks)
     add_n, rem_n = _diff_line_counts(diff_lines)

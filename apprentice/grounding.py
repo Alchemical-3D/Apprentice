@@ -329,7 +329,8 @@ def verify_grounded_items(
         elif canonical_rel.lower().endswith(".md") and _quote_matches_in_order(red_quote, window_text, strip_md_bold=True)[0]:
             entry["verified"], entry["verify_note"] = True, "EXACT_MD_EMPHASIS_NORMALIZED"
         else:
-            lo, hi = max(1, s_ln - 3), min(total, e_ln + 3)
+            snap_pad = 12 if len(q_norm) >= 16 else 3
+            lo, hi = max(1, s_ln - snap_pad), min(total, e_ln + snap_pad)
             wide_text = _normalize_ws("\n".join(lines[lo - 1 : hi]))
             is_md = canonical_rel.lower().endswith(".md")
             if (
@@ -342,7 +343,7 @@ def verify_grounded_items(
                     anchor_frag = re.sub(r"[*_`]+", "", anchor_frag)
                 anchor_frag = anchor_frag[:24]
                 snapped_s, snapped_e = s_ln, e_ln
-                for idx in range(lo, hi + 1):
+                for idx in sorted(range(lo, hi + 1), key=lambda k: (abs(k - s_ln), k)):
                     cand_ln = _normalize_ws(lines[idx - 1]).replace("'", '"')
                     if is_md:
                         cand_ln = re.sub(r"[*_`]+", "", cand_ln)
@@ -1134,6 +1135,30 @@ def _unlink_smoke_junctions(junctions: list[Path]) -> None:
     junctions.clear()
 
 
+_BWRAP_OK_CACHE: bool | None = None
+
+
+def _bwrap_ro_available() -> bool:
+    """Probe Linux bwrap kernel RO-bind availability once (cached; safe under nested sandboxes)."""
+    global _BWRAP_OK_CACHE
+    if _BWRAP_OK_CACHE is not None:
+        return _BWRAP_OK_CACHE
+    bw = shutil.which("bwrap") if os.name == "posix" else None
+    try:
+        _BWRAP_OK_CACHE = bool(bw and subprocess.run([bw, "--ro-bind", "/", "/", "--", "/bin/true"], capture_output=True, timeout=3, check=False, **subprocess_isolation_kwargs()).returncode == 0)
+    except (OSError, subprocess.TimeoutExpired):
+        _BWRAP_OK_CACHE = False
+    return _BWRAP_OK_CACHE
+
+
+def _copy_ro_file(src: Path, dst: Path) -> None:
+    shutil.copy2(src, dst)
+    try:
+        os.chmod(dst, 0o444)
+    except OSError:
+        pass
+
+
 def _populate_smoke_mirror(
     repo_root: Path,
     mroot: Path,
@@ -1141,6 +1166,7 @@ def _populate_smoke_mirror(
     staged_path: Path,
     *,
     cleanup_junctions: list[Path] | None = None,
+    readonly_copy: bool = False,
 ) -> Path | None:
     """Build an ephemeral repo mirror at staged_path's real relative depth (never exposes .git/secrets/escapes)."""
     raw = Path(target_rel)
@@ -1166,6 +1192,26 @@ def _populate_smoke_mirror(
                     if not is_path_within(ent.resolve(strict=False), repo_res):
                         continue
                     dst_ent = cur_dst / ent.name
+                    if readonly_copy:
+                        if ent.is_file() and not ent.is_symlink():
+                            sz = ent.stat().st_size
+                            if sz <= _SMOKE_MIRROR_MAX_FILE_BYTES and copied_bytes + sz <= _SMOKE_MIRROR_MAX_TOTAL_BYTES:
+                                _copy_ro_file(ent, dst_ent); copied_bytes += sz
+                            continue
+                        if ent.is_dir() and not ent.is_symlink():
+                            def _copy_ro(sd: Path, dd: Path) -> None:
+                                nonlocal copied_bytes
+                                dd.mkdir(parents=True, exist_ok=True)
+                                for ci, ch in enumerate(sd.iterdir()):
+                                    if ci >= 512 or ch.is_symlink() or ch.name in {".git", "__pycache__", ".pytest_cache"} or inspect_path_security(ch) is not None or not is_path_within(ch.resolve(strict=False), repo_res):
+                                        continue
+                                    tc = dd / ch.name
+                                    if ch.is_dir():
+                                        _copy_ro(ch, tc)
+                                    elif ch.is_file() and (csz := ch.stat().st_size) <= _SMOKE_MIRROR_MAX_FILE_BYTES and copied_bytes + csz <= _SMOKE_MIRROR_MAX_TOTAL_BYTES:
+                                        _copy_ro_file(ch, tc); copied_bytes += csz
+                            _copy_ro(ent, dst_ent)
+                            continue
                     if symlink_ok:
                         try:
                             os.symlink(ent, dst_ent, target_is_directory=ent.is_dir())
@@ -1242,7 +1288,8 @@ def validate_staged_file(
                     td = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=staged_path.parent, prefix=".smoke_")))
                     smoke_junctions: list[Path] = []
                     stack.callback(_unlink_smoke_junctions, smoke_junctions)
-                    if (mir := _populate_smoke_mirror(repo_root, td, target_rel, staged_path, cleanup_junctions=smoke_junctions)) is not None:
+                    use_bwrap = _bwrap_ro_available()
+                    if (mir := _populate_smoke_mirror(repo_root, td, target_rel, staged_path, cleanup_junctions=smoke_junctions, readonly_copy=(not use_bwrap))) is not None:
                         exec_path, mirror_root = mir, td
                 except OSError:
                     pass
@@ -1258,20 +1305,17 @@ def validate_staged_file(
             run_cwd = exec_path.parent if (is_mod_cmd or base_root is None or not base_root.is_dir()) else base_root
             t0 = time.perf_counter()
             try:
-                proc = subprocess.run(
-                    cmd,
-                    cwd=safe_subprocess_cwd(run_cwd),
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=timeout_s,
-                    check=False,
-                    preexec_fn=_smoke_rlimits(timeout_s),
-                    **subprocess_isolation_kwargs(),
-                )
-                result["smoke"] = {"ran": True, "ok": proc.returncode == 0, "returncode": proc.returncode, "elapsed_s": round(time.perf_counter() - t0, 3), "stdout": redact_secrets(proc.stdout.strip())[-1200:], "stderr": redact_secrets(proc.stderr.strip())[-1200:]}
+                eff_cmd = list(cmd)
+                if _bwrap_ro_available() and base_root is not None and base_root.is_dir():
+                    sp_dir, rb_dir = str(staged_path.parent.resolve()), (str(repo_root.resolve()) if (repo_root is not None and repo_root.is_dir()) else None)
+                    bw = [shutil.which("bwrap") or "bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--bind", sp_dir, sp_dir, "--unshare-net"]
+                    eff_cmd = bw + (["--ro-bind", rb_dir, rb_dir] if (rb_dir and rb_dir != sp_dir) else []) + ["--", *cmd]
+                proc = subprocess.run(eff_cmd, cwd=safe_subprocess_cwd(run_cwd), env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout_s, check=False, preexec_fn=_smoke_rlimits(timeout_s), **subprocess_isolation_kwargs())
+                vacuous_zero = bool(("unittest" in cmd) and re.search(r"\bRan 0 tests\b", f"{proc.stdout}\n{proc.stderr}"))
+                err_txt = redact_secrets(proc.stderr.strip())[-1200:]
+                if vacuous_zero and "[VACUOUS_TEST]" not in err_txt:
+                    err_txt = (err_txt + "\n[VACUOUS_TEST] unittest ran 0 tests; define unittest.TestCase test_* methods.").strip()[-1200:]
+                result["smoke"] = {"ran": True, "ok": (proc.returncode == 0) and not vacuous_zero, "returncode": proc.returncode, "elapsed_s": round(time.perf_counter() - t0, 3), "stdout": redact_secrets(proc.stdout.strip())[-1200:], "stderr": err_txt}
             except (subprocess.TimeoutExpired, OSError) as exc:
                 is_to = isinstance(exc, subprocess.TimeoutExpired)
                 result["smoke"] = {"ran": True, "ok": False, "returncode": -1, "elapsed_s": timeout_s if is_to else round(time.perf_counter() - t0, 3), "stderr": f"Smoke command timed out after {timeout_s}s." if is_to else f"Smoke command failed: {redact_secrets(str(exc))}"}

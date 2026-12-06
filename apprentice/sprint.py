@@ -111,6 +111,7 @@ class SprintManager:
         self._gate_cond = threading.Condition()
         self._gate_owner: str | None = None
         self._active_slots = 0
+        self._peak_slots_in_wave = 0
         self._running_gpu_jobs = 0
         self._deep_active = False
         self._proc_lock_acquiring = False
@@ -196,6 +197,10 @@ class SprintManager:
     def _sync_gate_owner(self) -> None:
         self._gate_owner = "deep" if self._deep_active else ("standard" if self._active_slots > 0 else None)
 
+    def peak_active_slots(self) -> int:
+        with self._gate_cond:
+            return max(1, self._peak_slots_in_wave, self._active_slots)
+
     def active_slots(self) -> int:
         with self._gate_cond:
             return 1 if self._deep_active else self._active_slots
@@ -273,6 +278,7 @@ class SprintManager:
                             self._deep_active = True
                         else:
                             self._active_slots += req
+                            self._peak_slots_in_wave = max(self._peak_slots_in_wave, self._active_slots)
                         if need_proc_lock:
                             self._proc_lock_acquiring = True
                         self._sync_gate_owner()
@@ -310,6 +316,8 @@ class SprintManager:
                 self._deep_active = False
             else:
                 self._active_slots = max(0, self._active_slots - max(1, int(slots)))
+                if self._active_slots == 0:
+                    self._peak_slots_in_wave = 0
             self._sync_gate_owner()
             if self._active_slots == 0 and not self._deep_active and not self._proc_lock_acquiring:
                 release_proc = True

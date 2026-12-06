@@ -326,19 +326,22 @@ def run_test_distiller(repo_root: Path, *, focus: str = "tests", timeout_s: floa
     eff_to = env_float("APPRENTICE_SYNC_BUDGET_S", 90.0, minimum=15.0) if timeout_s is None else float(timeout_s)
     t0 = time.perf_counter()
     try:
-        proc = subprocess.run(
-            argv,
-            cwd=safe_subprocess_cwd(repo_root),
-            env=_clean_env(repo_root),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=eff_to,
-            check=False,
-            preexec_fn=_smoke_rlimits(eff_to),
-            **subprocess_isolation_kwargs(),
-        )
+        with tempfile.TemporaryDirectory(prefix="apprentice_test_cache_") as tmp_cache:
+            test_env = _clean_env(repo_root)
+            test_env["APPRENTICE_CACHE_DIR"] = tmp_cache
+            proc = subprocess.run(
+                argv,
+                cwd=safe_subprocess_cwd(repo_root),
+                env=test_env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=eff_to,
+                check=False,
+                preexec_fn=_smoke_rlimits(eff_to),
+                **subprocess_isolation_kwargs(),
+            )
         elapsed_s = round(time.perf_counter() - t0, 3)
         raw_b = len((proc.stdout + proc.stderr).encode("utf-8", errors="ignore"))
         receipt, failures = _distill_test_output(runner, proc.returncode, proc.stdout, proc.stderr, elapsed_s)

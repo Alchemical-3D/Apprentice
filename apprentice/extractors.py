@@ -587,7 +587,7 @@ def _walk_json_paths(obj: Any, prefix: str = "", depth: int = 0) -> list[tuple[s
 def _extract_json(
     raw: str, lines: list[str], rel: str, *, task: str, line_slice: tuple[int, int] | None, max_chars: int = 6500,
 ) -> dict[str, Any]:
-    """Deterministic JSON key-path & value extractor with exact line anchors."""
+    """Deterministic scoped JSON key-path & value extractor with parent-anchored line numbers and deduped subtrees."""
     try:
         obj = json.loads(raw)
     except json.JSONDecodeError as exc:
@@ -600,22 +600,31 @@ def _extract_json(
         if (m_k := re.match(r'^\s*"([^"]+)"\s*:', lines[idx - 1])):
             key_lines.setdefault(m_k.group(1).lower(), []).append(idx)
 
-    flat_paths = _walk_json_paths(obj)
-    items, blocks, used, truncated, matched = [], [], 0, False, set()
+    def _anchored_line(path_lbl: str, leaf_k: str) -> int:
+        parts = [p.lower() for p in re.split(r"\.|\[|\]", path_lbl) if p and not p.isdigit()]
+        floor_ln = sl
+        for seg in parts[:-1]:
+            cands = key_lines.get(seg) or []
+            nxt = next((ln for ln in cands if ln >= floor_ln), None)
+            if nxt is not None:
+                floor_ln = nxt
+        leaf_cands = key_lines.get(leaf_k.lower()) or []
+        return next((ln for ln in leaf_cands if ln >= floor_ln), leaf_cands[0] if leaf_cands else floor_ln)
 
-    def _add_match(path_lbl: str, leaf_k: str, node: Any) -> None:
-        nonlocal used, truncated
-        if path_lbl.lower() in matched:
-            return
-        matched.add(path_lbl.lower())
-        ln_no = (key_lines.get(leaf_k.lower()) or [1])[0]
-        val_s = redact_secrets(json.dumps(node, indent=2, ensure_ascii=False))
-        if len(val_s) > 2000:
-            val_s, truncated = val_s[:2000] + "\n... [truncated]", True
-        if used + len(val_s) <= max_chars or not blocks:
-            used += len(val_s)
-            blocks.append({"file": rel, "kind": "json_path", "name": path_lbl, "lines": f"L{ln_no}-L{ln_no}", "text": f"{ln_no}: {path_lbl} = {val_s}"})
-            items.append(redact_secrets(f"L{ln_no}: {path_lbl} = {json.dumps(node, ensure_ascii=False)[:140]}"))
+    flat_paths = _walk_json_paths(obj)
+    term_lows = [t.lower() for t in terms]
+    term_set = set(term_lows)
+    scope_prefixes = [
+        fp.lower() for fp, lf, vl in flat_paths
+        if isinstance(vl, dict) and (lf.lower() in term_set or fp.lower() in term_set)
+        and any(cp.lower().startswith(fp.lower() + ".") and cl.lower() in term_set for cp, cl, _ in flat_paths)
+    ]
+    leaf_scopes = [s for s in scope_prefixes if not any(o != s and o.startswith(s + ".") for o in scope_prefixes)]
+    raw_cands, seen_cands = [], set()
+
+    def _queue(path_lbl: str, leaf_k: str, node: Any) -> None:
+        if (pl := path_lbl.lower()) not in seen_cands:
+            seen_cands.add(pl); raw_cands.append((path_lbl, leaf_k, node))
 
     for tok in terms:
         node, ok = obj, True
@@ -627,16 +636,39 @@ def _extract_json(
             else:
                 ok = False; break
         if ok:
-            _add_match(tok, tok.split(".")[-1].split("[")[0], node)
+            _queue(tok, tok.split(".")[-1].split("[")[0], node)
             continue
         t_low = tok.lower()
-        for fpath, leaf, val in flat_paths:
-            if leaf.lower() == t_low or fpath.lower() == t_low:
-                _add_match(fpath, leaf, val)
+        hits_for_tok = [(fp, lf, vl) for fp, lf, vl in flat_paths if lf.lower() == t_low or fp.lower() == t_low]
+        if leaf_scopes and len(hits_for_tok) > 1:
+            scoped_hits = [h for h in hits_for_tok if any(h[0].lower() == sc or h[0].lower().startswith(sc + ".") for sc in leaf_scopes)]
+            if scoped_hits:
+                hits_for_tok = scoped_hits
+        for fp, lf, vl in hits_for_tok:
+            _queue(fp, lf, vl)
+
+    cand_paths_low = [c[0].lower() for c in raw_cands]
+    filtered_cands = [
+        c for c in raw_cands
+        if not (isinstance(c[2], dict) and any(op.startswith(c[0].lower() + ".") for op in cand_paths_low))
+    ]
+
+    items, blocks, used, truncated = [], [], 0, False
+    for path_lbl, leaf_k, node in filtered_cands:
+        ln_no = _anchored_line(path_lbl, leaf_k)
+        val_s = redact_secrets(json.dumps(node, separators=(",", ":"), ensure_ascii=False))
+        if len(val_s) > 1600:
+            val_s, truncated = val_s[:1600] + "... [truncated]", True
+        entry_len = len(val_s) + len(path_lbl) + 32
+        if used + entry_len <= max_chars or not blocks:
+            used += entry_len
+            blocks.append({"file": rel, "kind": "json_path", "name": path_lbl, "lines": f"L{ln_no}-L{ln_no}", "text": f"{ln_no}: {path_lbl} = {val_s}"})
+            items.append(redact_secrets(f"L{ln_no}: {path_lbl} = {val_s[:120]}"))
+        else:
+            truncated = True
 
     if not blocks and terms:
-        t_lows = [t.lower() for t in terms]
-        hits = [(idx, lines[idx - 1].strip()) for idx in range(sl, min(len(lines), el) + 1) if any(t in lines[idx - 1].lower() for t in t_lows)]
+        hits = [(idx, lines[idx - 1].strip()) for idx in range(sl, min(len(lines), el) + 1) if any(t in lines[idx - 1].lower() for t in term_lows)]
         if hits:
             sel = hits[:30]
             truncated = len(hits) > 30
@@ -669,8 +701,10 @@ def _extract_toml_ini_cfg(
     if cur["entries"] or cur["name"] != "(root)":
         sections.append(cur)
 
+    matched_secs = [s for s in sections if t_lows and any(t == s["name"].lower() or (len(t) >= 3 and t in s["name"].lower()) for t in t_lows)]
+    scan_secs = matched_secs if matched_secs else sections
     blocks, items, used, truncated = [], [], 0, False
-    for sec in sections:
+    for sec in scan_secs:
         sl_n = sec["name"].lower()
         sec_hit = (not t_lows) or any(t == sl_n or t in sl_n for t in t_lows)
         ents = [
@@ -709,9 +743,9 @@ def extract_from_file(
     elif suf == ".md":
         res = _extract_markdown(lines, rel, task=task, line_slice=line_slice, max_chars=max_chars or 7500)
     elif suf == ".json":
-        res = _extract_json(raw, lines, rel, task=task, line_slice=line_slice)
+        res = _extract_json(raw, lines, rel, task=task, line_slice=line_slice, max_chars=max_chars or 6500)
     elif suf in {".toml", ".ini", ".cfg", ".conf"}:
-        res = _extract_toml_ini_cfg(lines, rel, task=task, line_slice=line_slice)
+        res = _extract_toml_ini_cfg(lines, rel, task=task, line_slice=line_slice, max_chars=max_chars or 6500)
     else:
         sl, el = line_slice if line_slice is not None else (1, len(lines))
         terms = [t.lower() for t in _extract_query_terms(task, exclude_file=rel) if len(t) >= 2]

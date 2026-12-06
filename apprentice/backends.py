@@ -857,7 +857,7 @@ def _update_profile_ema_locked(
         else:
             profile.fast_streak = 0
 
-        if est_dec_s < elapsed_s * 0.60:
+        if est_dec_s < elapsed_s * 0.60 and completion_tokens < 600:
             cur_cap = profile.safe_chunk_tokens or default_cap
             if obs_prefill_s > 22.0:
                 implied = int(prompt_tokens * (15.0 / obs_prefill_s))
@@ -929,7 +929,7 @@ def _record_profile_timeout_locked(
 def chat_completion(
     profile: ModelProfile, *, system_prompt: str, user_prompt: str, max_tokens: int,
     deep: bool = False, temperature: float = 0.1, timeout_s: float = 120.0,
-    workers: int = 1, response_format: dict[str, Any] | None = None,
+    workers: int = 1, workers_fn: Any = None, response_format: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Execute one OpenAI-compatible chat completion and self-calibrate EMA speed."""
     if profile.state != "ONLINE_READY":
@@ -993,9 +993,10 @@ def chat_completion(
         obs_bpt = max(2.2, min(4.5, sent_bytes / p_tok))
         profile.bytes_per_token = round(0.75 * profile.bytes_per_token + 0.25 * obs_bpt, 2)
     if p_tok > 0 and c_tok > 0 and not ctx_trunc:
+        eff_workers = max(int(workers), int(workers_fn() if callable(workers_fn) else 1))
         update_profile_ema(
             profile, prompt_tokens=p_tok, completion_tokens=c_tok, elapsed_s=elapsed_s,
-            saw_thinking=saw_think, workers=workers, deep=deep, obs_pp_direct=obs_pp_direct, obs_tg_direct=obs_tg_direct,
+            saw_thinking=saw_think, workers=eff_workers, deep=deep, obs_pp_direct=obs_pp_direct, obs_tg_direct=obs_tg_direct,
         )
 
     return {

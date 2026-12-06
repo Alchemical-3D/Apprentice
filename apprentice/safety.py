@@ -158,7 +158,11 @@ def inspect_path_security(
     if suffix_low in FORBIDDEN_CAD_EXTENSIONS:
         return f"ZERO_ADHOC_CAD_PARSING blocks raw CAD/mesh file: {res.name}"
 
-    if name_low == ".env" or name_low.startswith(".env."):
+    if (
+        name_low == ".env"
+        or name_low.startswith(".env.")
+        or (suffix_low == ".env" and not name_low.endswith((".example.env", ".sample.env", ".template.env")))
+    ):
         return f"Credential file blocked: {res.name}"
 
     if name_low in SECRET_FILENAMES or suffix_low in SECRET_EXTENSIONS:

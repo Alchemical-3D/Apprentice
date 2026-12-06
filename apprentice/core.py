@@ -499,6 +499,15 @@ def _assemble_arch_c_response(
                     except OSError:
                         m_small = False
                     if not m_small:
+                        if (ol_cap := min(600, rem_cap)) >= 200:
+                            fb_ol = _execute_wave0_read(eff_mode="outline", task="", context_items=[(mp, None)], repo_root=repo_root, emit_telemetry=False, max_wire_chars=ol_cap)
+                            ol_items = fb_ol.get("items") or []
+                            if fb_ol.get("status") == "ok" and ol_items:
+                                ol_txt = redact_secrets("\n".join(str(x) for x in ol_items[:12])[:ol_cap])
+                                ob = len(ol_txt.encode("utf-8", errors="ignore"))
+                                if ol_txt.strip() and bs_used + ob <= bs_cap + 800:
+                                    hunks["blocks"].append({"file": m_rel, "lines": "outline", "labels": ["0-gpu-backstop:outline"], "truncated": len(ol_items) > 12, "text": ol_txt})
+                                    spliced_files.add(m_rel); bs_used += ob
                         continue
                     fb2 = _execute_wave0_read(
                         eff_mode="slice", task=task, context_items=[(mp, None)],
@@ -641,11 +650,13 @@ def _run_arch_c_chunks(
             "error": batch["last_err"], "reason": "Local GPU read failed; use Wave 0 mode='extract'|'outline' or read natively.",
         }
 
-    eff_hunk_budget = (
-        min(11_200, max_hunk_budget + 1_600 * (len(context_items) - 1))
-        if (len(context_items) > 1 and max_hunk_budget >= 4000)
-        else max_hunk_budget
-    )
+    if len(context_items) > 1 and max_hunk_budget >= 4000:
+        eff_hunk_budget = min(11_200, max_hunk_budget + 1_600 * (len(context_items) - 1))
+    elif len(context_items) == 1 and max_hunk_budget >= 4000 and plan.raw_input_bytes > 20_480:
+        extra_b = int(((plan.raw_input_bytes - 20_480) / 16_384.0) * 1_600)
+        eff_hunk_budget = min(9_600, max_hunk_budget + extra_b)
+    else:
+        eff_hunk_budget = max_hunk_budget
     return _assemble_arch_c_response(
         prof=prof, plan=plan, task=task, context_items=context_items, repo_root=repo_root, wave=wave,
         cache_key=cache_key, routed_from=routed_from, route_reason=route_reason, is_async=is_async,
@@ -1401,7 +1412,12 @@ def run_review(
         val_res = run_user_validators(repo_root, target_paths, focus=f_clean) if (f_low == "validators" or f_low.startswith("validators:")) else None
         all_passed = bool(cpu_checks.get("ok")) and (tests_res is None or bool(tests_res.get("ok"))) and (val_res is None or bool(val_res.get("ok")))
         elapsed_s = round(time.perf_counter() - t0, 4)
-        raw_b = sum((p.stat().st_size for p in target_paths if p.is_file()), 0) + int((tests_res or {}).get("raw_output_bytes") or 0) + sum(int(r.get("raw_output_bytes") or 0) for r in ((val_res or {}).get("results") or []))
+        if is_focused_run:
+            raw_b = int((tests_res or {}).get("raw_output_bytes") or 0) + sum(int(r.get("raw_output_bytes") or 0) for r in ((val_res or {}).get("results") or []))
+        else:
+            gd_secs = ((cpu_checks.get("git_diff") or {}).get("sections") or [])
+            diff_b = sum(int(s.get("bytes") or 0) for s in gd_secs)
+            raw_b = diff_b if diff_b > 0 else (sum((p.stat().st_size for p in target_paths if p.is_file()), 0) if explicit_files else 0)
         resp: dict[str, Any] = {
             "status": "ok", "wave": wave, "tier": "0-GPU", "all_passed": all_passed, "cpu_checks": cpu_checks,
             **({"tests": tests_res} if tests_res is not None else {}),
@@ -1431,8 +1447,9 @@ def run_review(
         cpu_override: dict[str, Any] | None = None, mode: str | None = None,
     ) -> dict[str, Any]:
         elapsed_s = round(time.perf_counter() - t0, 4)
-        raw_b = sum((p.stat().st_size for p in cpu_targets if p.is_file()), 0)
         eff_cpu = cpu_override if cpu_override is not None else cpu_checks
+        gd_secs_in = ((eff_cpu.get("git_diff") or {}).get("sections") or [])
+        raw_b = sum(int(s.get("bytes") or 0) for s in gd_secs_in)
         eff_mode = mode or ("gpu_skipped" if gpu_review.get("status") == "skipped" else ("gpu_multifile" if any(isinstance(v := gpu_review.get(k), (list, tuple, set)) and len(v) > 1 for k in ("files", "changed_files", "skipped_files")) else "gpu_1file"))
         resp: dict[str, Any] = {
             "status": status, "wave": wave, "tier": tier, "all_passed": bool(eff_cpu.get("ok")),

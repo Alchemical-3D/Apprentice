@@ -10,7 +10,9 @@ Enforces `Accuracy & Truth > Simplicity = Portability > Efficiency > Speed`:
 """
 from __future__ import annotations
 
+import ast
 import math
+import re
 import shutil
 import time
 import uuid
@@ -101,14 +103,14 @@ def _promote_brand_new_target(repo_root: Path | None, target_file: str, code_tex
 
 
 def _draft_quota_metrics(
-    *, draft_ok: bool, code_bytes: int, raw_context_bytes: int, prompt: str, resp_wire_obj: dict[str, Any],
+    *, draft_ok: bool, promoted: bool = True, code_bytes: int, raw_context_bytes: int, prompt: str, resp_wire_obj: dict[str, Any],
 ) -> dict[str, Any]:
-    """Honest post-slim draft quota accounting (0 savings claimed on failed drafts)."""
+    """Honest post-slim draft quota accounting (0 savings claimed on failed or unpromoted drafts)."""
     code_tok = math.ceil(code_bytes / 3.5) if code_bytes > 0 else 0
     ctx_tok = int(raw_context_bytes / 3.5) if raw_context_bytes > 0 else 0
     native_base = code_tok + ctx_tok
     wire_bytes = measure_slim_wire_bytes(resp_wire_obj)
-    if not draft_ok or native_base <= 0:
+    if not draft_ok or not promoted or native_base <= 0:
         return {
             "native_baseline_tokens": native_base, "wire_bytes": wire_bytes,
             "net_tokens_saved": 0, "weighted_tokens_saved": 0,
@@ -203,6 +205,43 @@ def prepare_draft_request(
     }, None
 
 
+def _is_external_repo_env_error(smoke_stderr: str, staged_name: str) -> bool:
+    """Return True if smoke traceback failed with ModuleNotFoundError/ImportError strictly outside staged_name."""
+    if not smoke_stderr or ("ModuleNotFoundError:" not in smoke_stderr and "ImportError:" not in smoke_stderr):
+        return False
+    frames = re.findall(r'File "([^"]+)", line \d+', smoke_stderr)
+    deepest = Path(frames[-1]).name if frames else ""
+    return bool(deepest and deepest != staged_name and deepest not in {"loader.py", "__init__.py", "importlib.py", "_bootstrap.py"})
+
+
+def _extract_failing_symbol_bodies(err_detail: str, code_text: str, ctx_text: str, max_chars: int = 2400) -> str:
+    """Extract exact verbatim def/class snippets from ctx_text for symbols referenced in failing test methods."""
+    if not (err_detail and code_text and ctx_text):
+        return ""
+    failing_tests = set(re.findall(r"(?:FAIL|ERROR):\s+(test_\w+)", err_detail))
+    try:
+        tree = ast.parse(code_text)
+    except SyntaxError:
+        return ""
+    called_syms = {
+        sub.func.id if isinstance(sub.func, ast.Name) else sub.func.attr
+        for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and (not failing_tests or node.name in failing_tests)
+        for sub in ast.walk(node) if isinstance(sub, ast.Call) and isinstance(sub.func, (ast.Name, ast.Attribute))
+    }
+    if not called_syms:
+        return ""
+    ctx_lines, out_chunks, used = ctx_text.splitlines(), [], 0
+    for idx, ln in enumerate(ctx_lines):
+        m = re.match(r"^(?:\d+:\s*)?(?:def|class)\s+(\w+)\b", ln.strip())
+        if not m or m.group(1) not in called_syms:
+            continue
+        called_syms.discard(m.group(1))
+        txt = "\n".join(ctx_lines[idx : min(len(ctx_lines), idx + 22)])
+        if used + len(txt) <= max_chars:
+            out_chunks.append(txt); used += len(txt)
+    return "\n\n".join(out_chunks)
+
+
 def execute_bounded_draft(
     *, prof: ModelProfile, prepared: dict[str, Any], wave: str, smoke_cmd: list[str] | str | None,
     apply_on_ok: bool, is_async: bool, turn_budget_s: float, chat_fn: Callable[..., dict[str, Any]],
@@ -250,6 +289,7 @@ def execute_bounded_draft(
                     prof, system_prompt=sys_prompt, user_prompt=u_prompt,
                     max_tokens=draft_max_out, deep=False, timeout_s=call_to,
                     workers=max(1, mgr.active_slots()),
+                    **({"workers_fn": mgr.peak_active_slots} if hasattr(mgr, "peak_active_slots") else {}),
                 )
             except Exception as exc:
                 st = "timeout" if (isinstance(exc, TimeoutError) or "timed out" in str(exc).lower() or "timeout" in str(exc).lower()) else "error"
@@ -291,7 +331,10 @@ def execute_bounded_draft(
     smoke_failed = bool(sm and sm.get("ran") and not sm.get("ok"))
 
     healed, heal_err = False, ""
-    need_heal = (was_trunc or not validation["syntax_ok"] or smoke_failed or bool(secret_lns)) and not smoke_rejected
+    ext_env_fail = bool(smoke_failed and _is_external_repo_env_error(str(sm.get("stderr") or ""), safe_name))
+    if ext_env_fail:
+        heal_err = "external_repo_import_error"
+    need_heal = (was_trunc or not validation["syntax_ok"] or (smoke_failed and not ext_env_fail) or bool(secret_lns)) and not smoke_rejected
     if need_heal and (turn_budget_s - (time.perf_counter() - t0)) > 12.0:
         err_parts = []
         if secret_lns:
@@ -312,10 +355,12 @@ def execute_bounded_draft(
             )
         else:
             prev_safe = "\n".join(redact_secrets(ln) for ln in code_text.splitlines()) if secret_lns else code_text
+            pinned_defs = _extract_failing_symbol_bodies(err_detail, code_text, ctx_text) if smoke_failed else ""
+            pin_ref = f"\nEXACT TARGET DEFINITIONS FOR FAILING TEST(S):\n{pinned_defs}\n" if pinned_defs else ""
             fix_prompt = (
                 f"Fix the failure in `{safe_name}` and return ONLY ONE complete fenced code block. "
-                f"Use only verified signatures/keys from REFERENCE CONTEXT and never emit real credential literals.\n"
-                f"ORIGINAL TASK: {prompt}\nERROR:\n{err_detail}{ctx_ref}PREVIOUS CODE:\n```\n{prev_safe}\n```"
+                f"Check EXACT TARGET DEFINITIONS carefully (input formats, return shapes, prefixes) and never emit real credential literals.\n"
+                f"ORIGINAL TASK: {prompt}\nERROR:\n{err_detail}{pin_ref}{ctx_ref}PREVIOUS CODE:\n```\n{prev_safe}\n```"
             )
         comp2, err2 = _call_gpu(fix_prompt)
         if comp2 is not None:
@@ -355,7 +400,7 @@ def execute_bounded_draft(
         **({"heal_error": heal_err} if heal_err else {}),
     }
     quota = _draft_quota_metrics(
-        draft_ok=draft_ok, code_bytes=code_bytes, raw_context_bytes=plan.raw_input_bytes,
+        draft_ok=draft_ok, promoted=bool(written_path), code_bytes=code_bytes, raw_context_bytes=plan.raw_input_bytes,
         prompt=prompt, resp_wire_obj=resp,
     )
     resp["metrics"] = {
