@@ -353,7 +353,7 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
         "code_edits": [], "precommit_seen": False, "committed": False, "apprentice_used": False, "review_used": False,
         "code_review_all": False, "code_review_files": [], "test_review_used": False, "draft_used": False,
         "session_ids": [], "owned_job_ids": [], "latest_host_model": None, "on_contract_seen": False,
-        "latest_ctx_tokens": 0, "serial_multi_reads": 0, "native_test_runs": 0,
+        "latest_ctx_tokens": 0, "serial_multi_reads": 0, "native_test_runs": 0, "local_research_subagents": 0,
     }
     if not transcript_path:
         return out
@@ -449,6 +449,12 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
                             out["scratch_drafts"] += 1
                         if _is_code_repo_path(fp):
                             out["code_edits"].append(fp)
+                    elif name in {"invoke_subagent", "Agent", "Task"}:
+                        st_type = _clean_arg(args.get("TypeName") or args.get("subagent_type")).lower()
+                        ws_mode = _clean_arg(args.get("Workspace")).lower()
+                        sprompt = _clean_arg(args.get("Prompt") or args.get("prompt"))
+                        if st_type in {"research", "explore"} and ws_mode != "branch" and not re.search(r"search_web|https?://|web\s+search|release\s+notes|blind\s+discover|unknown\s+repo", sprompt, re.I):
+                            out["local_research_subagents"] += 1
                     elif name in {"run_command", "Bash"}:
                         cmd = _clean_arg(args.get("CommandLine") or args.get("command"))
                         if re.search(r"\bgit\b.*\bcommit\b", cmd):
@@ -779,6 +785,7 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
     par_inv = 999 if prev.get("invocations_since_parallel_hint") is None else int(prev["invocations_since_parallel_hint"]) + 1
     can_parallel = state_ready and (not degraded) and is_wave_enabled("3A", wave=wave) and (prof is not None and int(prof.max_slots) >= 2)
     parallel_due = can_parallel and int(delta.get("serial_multi_reads") or 0) >= 1 and par_inv >= 10
+    research_sub_due = can_parallel and int(delta.get("local_research_subagents") or 0) >= 1 and par_inv >= 10
 
     out_msg: str | None = None
     if just_delivered_on:
@@ -829,6 +836,9 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
         new_adv = cand_adv
     elif parallel_due:
         out_msg = "[APPRENTICE PARALLEL HINT] 2+ separate `apprentice_read` calls in one turn serialize on the host MCP client — pack them into one `apprentice_read(tasks=[...])` call (or `async_job=True`) to use both GPU slots concurrently."
+        par_inv = 0
+    elif research_sub_due:
+        out_msg = "[APPRENTICE RESEARCH HINT] Local-codebase `research` subagent detected while 2-slot Tier M/L GPU is ONLINE_READY — for known local files, pack 2-4 sub-tasks into `apprentice_read(tasks=[...], async_job=True)` (keep cloud subagents for web search, blind discovery, or >8-file synthesis)."
         par_inv = 0
 
     _save_state(conv_id, _base(

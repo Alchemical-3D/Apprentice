@@ -581,6 +581,10 @@ def _walk_json_paths(obj: Any, prefix: str = "", depth: int = 0) -> list[tuple[s
         out.append((path, str(k), v))
         if isinstance(v, dict):
             out.extend(_walk_json_paths(v, path, depth + 1))
+        elif isinstance(v, list):
+            for i, el in enumerate(v[:64]):
+                if isinstance(el, dict):
+                    ep = f"{path}[{i}]"; out.append((ep, str(k), el)); out.extend(_walk_json_paths(el, ep, depth + 1))
     return out
 
 
@@ -640,6 +644,8 @@ def _extract_json(
             continue
         t_low = tok.lower()
         hits_for_tok = [(fp, lf, vl) for fp, lf, vl in flat_paths if lf.lower() == t_low or fp.lower() == t_low]
+        if not hits_for_tok:
+            hits_for_tok = [(fp, lf, vl) for fp, lf, vl in flat_paths if isinstance(vl, dict) and any(isinstance(sv, str) and sv.lower() == t_low for sv in vl.values())]
         if leaf_scopes and len(hits_for_tok) > 1:
             scoped_hits = [h for h in hits_for_tok if any(h[0].lower() == sc or h[0].lower().startswith(sc + ".") for sc in leaf_scopes)]
             if scoped_hits:

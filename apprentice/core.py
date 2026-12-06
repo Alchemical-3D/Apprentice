@@ -789,7 +789,7 @@ def _execute_wave1_arch_c_read(
                 diff_lines_all.extend(d_lns)
 
     bkey = f"ONLINE:{prof.tier}:{prof.model_id}:{prof.context_length}"
-    cache_key = _read_cache_key(wave, "answer", task, context_items, repo_root, include_git_diff=include_git_diff, diff_sha=diff_sha, backend_key=bkey)
+    cache_key = _read_cache_key(wave, ("answer" if max_hunk_budget == 4800 else f"answer:{max_hunk_budget}"), task, context_items, repo_root, include_git_diff=include_git_diff, diff_sha=diff_sha, backend_key=bkey)
     if (cached := _cache_get(cache_key)) is not None:
         _stamp_cache_hit(cached, routed_from=routed_from, route_reason=route_reason)
         if async_job:
@@ -927,7 +927,13 @@ def _run_read_tasks_fanout(
         sub_repo = str(raw_t.get("repo") or default_repo or "").strip() or None
         sub_diff = bool(raw_t.get("include_git_diff", False))
         sub_repo_root = _resolve_repo(sub_repo, sub_files)
-        sub_ctx = resolve_context_items(sub_files or [], repo_root=sub_repo_root, require_exists=True)
+        try:
+            sub_ctx = resolve_context_items(sub_files or [], repo_root=sub_repo_root, require_exists=True)
+        except SafetyFirewallError as exc:
+            if len(tasks) >= 2 and "[MISSING_FILE]" in str(exc):
+                prepared.append({"idx": idx, "eff_mode": "error", "error": str(exc)[:240], "context_items": []})
+                continue
+            raise
         if not sub_ctx:
             raise ValueError(f"Sub-task #{idx} requires at least one existing file in `files`.")
         eff_m, r_from, r_reason = sub_mode, None, f"explicit:{sub_mode}"
@@ -964,33 +970,30 @@ def _run_read_tasks_fanout(
                 "gpu_tasks": len(gpu_indices), "max_sync_slots": eff_slots,
                 "reason": f"Sync tasks=[...] accepts <={eff_slots} GPU sub-task(s) on Tier {prof.tier} (got {len(gpu_indices)}); split batch or pass async_job=True.",
             }
-        if not async_job and len(gpu_indices) >= 2:
-            tot_gpu_b = 0
-            for gi in gpu_indices:
-                for p_f, sl in prepared[gi]["context_items"]:
-                    if not p_f.is_file():
-                        continue
-                    f_sz = p_f.stat().st_size
-                    tot_gpu_b += f_sz if sl is None else min(f_sz, max(0, sl[1] - sl[0] + 1) * 80)
-            if tot_gpu_b > 80_000:
-                return {
-                    "status": "handoff_to_cloud", "capability": "read.tasks", "mode": "tasks", "wave": wave, "tier": prof.tier,
-                    "gpu_tasks": len(gpu_indices), "raw_input_bytes": tot_gpu_b,
-                    "reason": (
-                        f"Sync multi-task GPU batch ({tot_gpu_b:,} B > 80KB) risks sync timeout; "
-                        "for exhaustive/full-file audits use native read_file directly (do NOT split into separate apprentice_read calls), "
-                        "or pass async_job=True / narrow #L slices."
-                    ),
-                }
+        tot_gpu_b = sum(
+            (p_f.stat().st_size if sl is None else min(p_f.stat().st_size, max(0, sl[1] - sl[0] + 1) * 80))
+            for gi in gpu_indices for p_f, sl in prepared[gi]["context_items"] if p_f.is_file()
+        )
+        if not async_job and len(gpu_indices) >= 2 and tot_gpu_b > 80_000:
+            return {
+                "status": "handoff_to_cloud", "capability": "read.tasks", "mode": "tasks", "wave": wave, "tier": prof.tier,
+                "gpu_tasks": len(gpu_indices), "raw_input_bytes": tot_gpu_b,
+                "reason": (
+                    f"Sync multi-task GPU batch ({tot_gpu_b:,} B > 80KB) risks sync timeout; "
+                    "for exhaustive/full-file audits use native read_file directly (do NOT split into separate apprentice_read calls), "
+                    "or pass async_job=True / narrow #L slices."
+                ),
+            }
         batch_tier, batch_model = prof.tier, prof.model_id
     else:
         eff_slots, batch_tier, batch_model = 0, "0-GPU", "0-gpu-python"
 
     def _run_batch(run_t0: float, *, as_async: bool) -> dict[str, Any]:
-        results: list[dict[str, Any] | None] = [None] * len(prepared)
-        cpu_jobs = [p for p in prepared if p["eff_mode"] != "answer"]
+        results: list[dict[str, Any] | None] = [{"status": "error", "mode": "error", "wave": wave, "tier": "0-GPU", "error": p["error"]} if p["eff_mode"] == "error" else None for p in prepared]
+        cpu_jobs = [p for p in prepared if p["eff_mode"] not in {"answer", "error"}]
         gpu_jobs = [p for p in prepared if p["eff_mode"] == "answer"]
         per_wire = max(1800, 7000 // len(prepared)) if len(prepared) > 1 else None
+        gpu_wire = max(2400, 7000 // len(gpu_jobs)) if len(gpu_jobs) > 1 else (4800 if len(prepared) > 1 else None)
 
         def _exec_cpu(item: dict[str, Any]) -> dict[str, Any]:
             try:
@@ -1020,7 +1023,7 @@ def _run_read_tasks_fanout(
                     async_job=False, include_git_diff=item["include_git_diff"], pre_prof=prof,
                     max_gpu_slots=per_task_chunk_slots, slot_cap=eff_slots, workers_hint=gpu_workers,
                     multi_slot_hint=(len(gpu_jobs) > 1), emit_telemetry=False, is_async_context=as_async,
-                    max_hunk_budget=per_wire or 4800,
+                    max_hunk_budget=gpu_wire or 4800,
                 )
             except Exception as exc:
                 return {"status": "error", "mode": "answer", "wave": wave, "tier": batch_tier, "error": str(exc)[:240]}
@@ -1088,7 +1091,8 @@ def _run_read_tasks_fanout(
             done_cpu = _run_batch(t0, as_async=True)
             return {**mgr.register_instant_job("read[tasks]", done_cpu), "wave": wave, "mode": "tasks", "tier": batch_tier, "task_count": len(prepared)}
         sub = mgr.submit_gpu_managed("read[tasks]", lambda: _run_batch(time.perf_counter(), as_async=True), max_slots=eff_slots)
-        return {**sub, "wave": wave, "mode": "tasks", "tier": batch_tier, "task_count": len(prepared)}
+        stall_hint = {"raw_input_bytes": tot_gpu_b, "hint": f"Large unsliced GPU batch ({tot_gpu_b:,} B > 80KB) may exceed 60s collect(); prefer 0-GPU extract/outline + #L slices."} if tot_gpu_b > 80_000 else {}
+        return {**sub, "wave": wave, "mode": "tasks", "tier": batch_tier, "task_count": len(prepared), **stall_hint}
 
     return _run_batch(t0, as_async=False)
 

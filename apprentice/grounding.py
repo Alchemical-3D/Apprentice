@@ -1006,8 +1006,11 @@ def extract_fenced_code(raw_text: str) -> str:
     text = (raw_text or "").strip()
     m_open = re.search(r"(?m)^(`{3,})[a-zA-Z0-9_+-]*[ \t]*\r?\n", text)
     if m_open:
-        ticks, body = m_open.group(1), text[m_open.end():]
+        pre, ticks, body = text[:m_open.start()].strip(), m_open.group(1), text[m_open.end():]
         closes = list(re.finditer(rf"(?m)^[ \t]*{re.escape(ticks)}[ \t]*$", body))
+        post = body[closes[-1].end():].strip() if closes else ""
+        if (pre and re.search(r"(?m)^(?:#{1,6}\s|---\s*$|[-*]\s|\d+\.\s|\|\s)", pre)) or (post and re.search(r"(?m)^(?:#{1,6}\s|---\s*$|[-*]\s|\d+\.\s|\|\s)", post)):
+            return text + "\n"
         if closes:
             return body[:closes[-1].start()].strip() + "\n"
         return re.sub(rf"\r?\n?{re.escape(ticks)}\s*$", "", body).strip() + "\n"
