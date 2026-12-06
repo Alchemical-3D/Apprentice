@@ -2,14 +2,14 @@
 
 <img src="https://raw.githubusercontent.com/Alchemical-3D/Brand/main/assets/svg/Alchemical-3D-Badge-Gradient-PRIMARY-Alchemical-3D-Logo-Gradient-PRIMARY-Transparent-Background.svg" alt="Alchemical-3D Banner" width="55%" />
 
-# ⚙️ Apprentice (`Release r1.0.1`)
+# ⚙️ Apprentice (`Release r1.1.0`)
 
 *"Transmuting ideas into reality, layer by layer."*
 
 **Stop Burning Your Cloud AI Quota on File Reading & Grunt Work — A Modular Local Helper for Any Workstation That Scales With Your GPU**
 
 [![Status](https://img.shields.io/badge/Status-Public%20Beta-C90448.svg?labelColor=1E1E24)](#how-to-get-apprentice--join-the-community)
-[![Release](https://img.shields.io/badge/Release-r1.0.1-FF3985.svg?labelColor=1E1E24)](docs/Quick_Start_and_Setup_Guide.md)
+[![Release](https://img.shields.io/badge/Release-r1.1.0-FF3985.svg?labelColor=1E1E24)](docs/Quick_Start_and_Setup_Guide.md)
 [![Ecosystem](https://img.shields.io/badge/Ecosystem-Alchemical--3D-C90448.svg?labelColor=1E1E24)](https://github.com/Alchemical-3D)
 [![OS Support](https://img.shields.io/badge/OS-Windows%20%7C%20macOS%20%7C%20Linux-595959.svg?labelColor=1E1E24)](docs/Quick_Start_and_Setup_Guide.md)
 [![Dependencies](https://img.shields.io/badge/Dependencies-Pure%20Python%203.10%2B-595959.svg?labelColor=1E1E24)](docs/Quick_Start_and_Setup_Guide.md)
@@ -24,7 +24,7 @@
 > [!NOTE]
 > **Early Project Under Rapid Development**
 >
-> Apprentice (`Release r1.0.1`) is an early-stage project under rapid development. We appreciate all feedback, bug reports, hardware test runs, and suggestions to help steer it in the right direction, and we will do our best to keep up with the rapidly changing AI landscape as editors, models, and local backends evolve. Share ideas anytime via the [GitHub Issue Tracker](https://github.com/Alchemical-3D/Apprentice/issues) or the [Alchemical-3D Discord](https://discord.gg/aE49DW2xXe).
+> Apprentice (`Release r1.1.0`) is an early-stage project under rapid development. We appreciate all feedback, bug reports, hardware test runs, and suggestions to help steer it in the right direction, and we will do our best to keep up with the rapidly changing AI landscape as editors, models, and local backends evolve. Share ideas anytime via the [GitHub Issue Tracker](https://github.com/Alchemical-3D/Apprentice/issues) or the [Alchemical-3D Discord](https://discord.gg/aE49DW2xXe).
 
 ---
 
@@ -56,7 +56,7 @@ It comes from **grunt work**. Asking a cloud model to locate one function, inspe
 
 ## ⚡ Stock Cloud AI vs. With Apprentice
 
-| Everyday Situation | Stock Cloud AI | With Apprentice (`Release r1.0.1` Public Beta) |
+| Everyday Situation | Stock Cloud AI | With Apprentice (`Release r1.1.0` Public Beta) |
 | :--- | :--- | :--- |
 | **Opening Large Files** | Uploads the whole raw payload (`50,079 B`–`157,753 B`), crowding context and burning quota. | Shrinks reads by **`86.3%`–`99.4%`**, returning only disk-verified answer blocks. |
 | **Reviewing a Messy PR** | Ingests lockfiles, docs, and noisy diffs where real bugs easily hide in clutter. | Filters noise first, reviews real code locally, and returns **`1,207 B`–`1,235 B`** of proven bugs (**`100.0%`** recall, **`0.0%`** false alarms). |
@@ -143,7 +143,7 @@ Explore all five visual dashboards, paired live cloud sessions, `33.29`-minute s
 Free and open-source under **Apache License 2.0** ([`LICENSE.md`](LICENSE.md))—zero subscriptions, zero telemetry, and full personal and commercial rights.
 
 > [!NOTE]
-> **Public Beta (`Release r1.0.1`)**
+> **Public Beta (`Release r1.1.0`)**
 >
 > Core `0-GPU` tools, graduated `8 GB` `Tier S` (`4B–8B`, verified at `16K` ctx via the `12`-vector `tier_s_benchmark.py` suite for 1-file GPU reads, 1-file diff critic, and 1-slot async overlap), and `Tier M` local GPU features are verified (`257` offline unit tests + sealed `26`-vector Tier M GPU suite + endurance soaks). `Tier S` bounded drafting remains gated to `Tier M`/`L`, and `Tier L` Wave-4 deep features remain on our active roadmap and stay safely gated off until validated.
 

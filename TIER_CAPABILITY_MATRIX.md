@@ -1,4 +1,4 @@
-# Apprentice Release `r1.0.1` — Tier Capability & Gate Matrix (`0-GPU` / `S` / `M` / `L`)
+# Apprentice Release `r1.1.0` — Tier Capability & Gate Matrix (`0-GPU` / `S` / `M` / `L`)
 
 > **Governing Priority Law**: `1. Accuracy & Truth > 2. Efficiency > 3. Data Safety > 4. Simplicity = Portability`
 > **4 Core Goals**: `1. Reduce Quota Usage -> 2. Provide Accuracy Support -> 3. Help With Simple Tasks -> 4. Agile-Sprint Parallelism`

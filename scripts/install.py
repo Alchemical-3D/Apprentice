@@ -272,14 +272,14 @@ def build_bundle(
             plugin_dir / "claude_hooks.json.template", repo_posix=repo_posix, py_bin=py_bin, hook_cmd=hook_cmd
         )
     elif kind == "cursor":
-        ver = str(plugin_meta.get("version") or "1.0.1")
+        ver = str(plugin_meta.get("version") or "1.1.0")
         header = f"---\ndescription: Apprentice r{ver} local sidecar gate\nalwaysApply: true\n---\n\n"
         files["rules/apprentice.mdc"] = (header + agents_bytes.decode("utf-8")).encode("utf-8")
 
     digest = _compute_bundle_digest(files)
     manifest = {
         "installer": "apprentice",
-        "version": str(plugin_meta.get("version") or "1.0.1"),
+        "version": str(plugin_meta.get("version") or "1.1.0"),
         "client": kind,
         "repo_root": repo_posix,
         "python_bin": py_bin,
@@ -484,9 +484,9 @@ def _read_repo_version(repo_root: Path = REPO_ROOT) -> str:
     try:
         meta = json.loads((repo_root / "plugin" / "plugin.json").read_text(encoding="utf-8"))
         val = str(meta.get("version") or "").strip()
-        return val or "1.0.1"
+        return val or "1.1.0"
     except (OSError, json.JSONDecodeError, AttributeError):
-        return "1.0.1"
+        return "1.1.0"
 
 
 def inspect_installs(
