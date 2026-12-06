@@ -38,12 +38,25 @@ Your cloud assistant still plans architecture, weighs trade-offs, and applies fi
 ### Q1.4: Why is it called a "sidecar"?
 Because it rides alongside your existing AI editor without taking over the handlebars. It adds a tiny always-on instruction footprint (`<= 800 B`) and four clean tools, and if you ever pause or remove it, your projects keep working normally with zero lock-in.
 
+### Q1.5: How does Apprentice trim context without consuming cloud context first?
+Because **two completely separate context windows** are involved: your **cloud model's** (which uses your quota) and your **local machine's** (which uses `0` cloud quota). Your cloud assistant never ingests the raw files to figure out what to trim—your local machine does:
+
+1. **Cloud model sends a tiny request (`~50` tokens):** Instead of reading a `50 KB` source file or giant crash log directly, your cloud assistant sends a short local tool call (for example, asking Apprentice to find why a specific function is failing).
+2. **Your local machine reads the raw files from disk:** Apprentice loads those files locally in its own isolated workspace:
+   - In **`0-GPU` Mode** *(meaning **Zero GPU**—pure CPU Python, not `GPU-0`)*, deterministic scripts parse outlines, filter logs, or extract exact lines with no AI model at all.
+   - In **Local GPU Mode**, your local model ingests the raw files into **its own separate local context window**, finds the answer, and discards the rest.
+3. **Only the distilled answer crosses to the cloud (`~200`–`500` tokens):** Apprentice returns just the compact, disk-verified excerpt. The raw files never enter your cloud model's context window—and because cloud chats re-send prior context on every follow-up turn, avoiding that bloat saves quota on that turn *and* every turn after it.
+
+> [!NOTE]
+> **What about overhead and tiny files?**
+> You only pay a tiny fixed footprint (`<= 800 B` instruction rule + small tool calls), and local GPU processing costs **`0` cloud quota** (just local compute/power). For small files (`< 4 KB`) or files your assistant needs to edit in full, Apprentice is bypassed automatically so it never adds an extra step where it cannot save tokens.
+
 ---
 
 ## 2. Do I Need a Powerful GPU? (Workstations & Laptops)
 
 ### Q2.1: Can I use Apprentice on a CPU-only workstation—or a laptop on battery?
-**Yes—right out of the box.** Apprentice is built for any workstation (from CPU-only desktops and servers to GPU rigs and laptops). **`0-GPU` Mode** uses pure Python `3.10+` on your CPU with zero AI model downloads, zero VRAM, and negligible battery draw:
+**Yes—right out of the box.** Apprentice is built for any workstation (from CPU-only desktops and servers to GPU rigs and laptops). **`0-GPU` Mode** (*Zero GPU*—not `GPU-0`) uses pure Python `3.10+` on your CPU with zero AI model downloads, zero VRAM, and negligible battery draw:
 - Exact lookups run in `7.92`–`23.42 ms`, shrinking raw code and diff payloads (`50,079 B`–`83,331 B`) by **`96.0%`–`99.2%`** before they hit the cloud.
 - Automatic code outlines, crash-log cleanup, syntax/secret checks (`< 250 ms`), and short unit-test pass receipts (`<= 250 B`).
 - In paired live cloud tests on Fast Everyday cloud models, `0-GPU` alone cut weighted quota by **`-30.6%`** and finished **`8.9 s` faster** than stock cloud AI.

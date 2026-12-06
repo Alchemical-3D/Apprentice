@@ -41,6 +41,8 @@ It comes from **grunt work**. Asking a cloud model to locate one function, inspe
 3. **Optional Local GPU Offloading**: Run **`llama.cpp`** (`llama-server`, recommended pinned default), **LM Studio**, **Ollama**, or any local OpenAI-compatible server on a desktop workstation (or a laptop plugged into wall power) to shift fuzzy searches, second-opinion bug reviews (**`100.0%`** bug recall, **`0.0%`** false alarms), and routine `30`–`80` line file drafting onto your GPU.
 4. **Private & Local-Only**: Runs strictly on local loopback (`127.0.0.1`), makes zero external network calls, and blocks `.env*` secrets, private keys, and raw 3D CAD meshes automatically.
 
+*Wondering how Apprentice trims files without burning your cloud context first? See **[How It Works (FAQ Q1.5)](docs/FAQ.md#q15-how-does-apprentice-trim-context-without-consuming-cloud-context-first)**.*
+
 > [!TIP]
 > **Works Automatically Behind the Scenes — Zero GPU Needed to Start**
 >
