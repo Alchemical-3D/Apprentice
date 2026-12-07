@@ -1,0 +1,56 @@
+name: Publish apprentice-mcp to PyPI
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-and-build:
+    name: Verify & Build Distributions
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run offline verification gates
+        run: |
+          python3 -B benchmarks/benchmark_suite.py verify-seal
+          python3 -B scripts/check_metrics_drift.py
+          python3 -B -m unittest discover -s tests -p "test_*.py"
+
+      - name: Install build tooling
+        run: python3 -m pip install --upgrade build
+
+      - name: Build sdist and wheel
+        run: python3 -m build
+
+      - name: Upload distribution artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: apprentice-mcp-dist
+          path: dist/
+
+  publish-pypi:
+    name: Publish to PyPI (Trusted Publisher)
+    needs: verify-and-build
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - name: Download distribution artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: apprentice-mcp-dist
+          path: dist/
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1

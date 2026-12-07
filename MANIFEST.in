@@ -1,0 +1,3 @@
+include plugin/plugin.json
+include LICENSE.md
+include README.md
