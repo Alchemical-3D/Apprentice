@@ -21,12 +21,14 @@ Cut billed cloud quota by **up to `43.0%`** (**up to `57.2%`** uncached input, t
 
 ### ⚡ 30-Second Quick Install (`0-GPU` Ready Out of the Box)
 
+**Recommended — Let Your AI Install It For You:** Clone the repo, open it in your AI editor, and say *"Read [`APPRENTICE_START_HERE.md`](APPRENTICE_START_HERE.md) and set up Apprentice for my machine."* Your assistant inspects your OS, hardware, and editor setup, handles machine-specific quirks, previews every change with `--dry-run`, and wires everything up safely.
+
 ```bash
-# Full plugin + rules + hooks install (recommended):
+# Or install directly from your terminal (full plugin + rules + hooks):
 git clone https://github.com/Alchemical-3D/Apprentice.git && cd Apprentice
 bash install.sh --client antigravity   # or: claude | cursor | generic | all
-# Windows: .\install.ps1 -Client antigravity   •   AI-Guided: ask your assistant "Read APPRENTICE_START_HERE.md"
-# Or run the standalone MCP stdio server directly via PyPI: uvx apprentice-mcp
+# Windows PowerShell: .\install.ps1 -Client antigravity
+# Standalone MCP stdio server via PyPI: uvx apprentice-mcp
 ```
 
 *Preview safely first with `--dry-run` (`-DryRun` on Windows) or remove cleanly anytime with `--uninstall`. No GPU required to start—add `llama.cpp`, LM Studio, or Ollama whenever you're ready.*
