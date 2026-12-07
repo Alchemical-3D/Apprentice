@@ -7,6 +7,7 @@
 Cut billed cloud quota by **up to `43.0%`** (**up to `57.2%`** uncached input, task-dependent) and shrink raw file, diff, and PR payloads by **`86.3%`–`99.4%`** — pure Python `3.10+` stdlib, zero `pip` dependencies, zero telemetry.
 
 [![Release](https://img.shields.io/badge/Release-r1.1.0%20Public%20Beta-FF3985.svg?labelColor=1E1E24)](CHANGELOG.md)
+[![PyPI](https://img.shields.io/pypi/v/apprentice-mcp?color=FF3985&labelColor=1E1E24)](https://pypi.org/project/apprentice-mcp/)
 [![Dependencies](https://img.shields.io/badge/Pure%20Python%203.10%2B-0%20Deps-595959.svg?labelColor=1E1E24)](docs/Quick_Start_and_Setup_Guide.md)
 [![OS Support](https://img.shields.io/badge/OS-Windows%20%7C%20macOS%20%7C%20Linux-595959.svg?labelColor=1E1E24)](docs/Quick_Start_and_Setup_Guide.md)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-808080.svg?labelColor=1E1E24)](LICENSE.md)
@@ -21,9 +22,11 @@ Cut billed cloud quota by **up to `43.0%`** (**up to `57.2%`** uncached input, t
 ### ⚡ 30-Second Quick Install (`0-GPU` Ready Out of the Box)
 
 ```bash
+# Full plugin + rules + hooks install (recommended):
 git clone https://github.com/Alchemical-3D/Apprentice.git && cd Apprentice
 bash install.sh --client antigravity   # or: claude | cursor | generic | all
 # Windows: .\install.ps1 -Client antigravity   •   AI-Guided: ask your assistant "Read APPRENTICE_START_HERE.md"
+# Or run the standalone MCP stdio server directly via PyPI: uvx apprentice-mcp
 ```
 
 *Preview safely first with `--dry-run` (`-DryRun` on Windows) or remove cleanly anytime with `--uninstall`. No GPU required to start—add `llama.cpp`, LM Studio, or Ollama whenever you're ready.*

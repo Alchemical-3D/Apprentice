@@ -36,6 +36,18 @@ def main() -> int:
         for tok in stale:
             if tok in text:
                 hits.append(f"STALE {tok!r} in {path.relative_to(REPO)}")
+    # Verify version parity between plugin/plugin.json and server.json (if present)
+    plugin_json = REPO / "plugin" / "plugin.json"
+    server_json = REPO / "server.json"
+    if plugin_json.exists() and server_json.exists():
+        p_ver = str(json.loads(plugin_json.read_text(encoding="utf-8")).get("version") or "").strip()
+        s_data = json.loads(server_json.read_text(encoding="utf-8"))
+        if str(s_data.get("version") or "").strip() != p_ver:
+            hits.append(f"VERSION DRIFT: server.json version={s_data.get('version')!r} != plugin.json {p_ver!r}")
+        for idx, pkg in enumerate(s_data.get("packages") or []):
+            if str(pkg.get("version") or "").strip() != p_ver:
+                hits.append(f"VERSION DRIFT: server.json packages[{idx}].version={pkg.get('version')!r} != plugin.json {p_ver!r}")
+
     if hits:
         print("METRICS DRIFT DETECTED:")
         for h in hits:
