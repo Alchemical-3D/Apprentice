@@ -47,6 +47,9 @@ def main() -> int:
         s_ver = str(s_data.get("version") or "").strip()
         if not _ver_ok(s_ver):
             hits.append(f"VERSION DRIFT: server.json version={s_ver!r} != plugin.json {p_ver!r}")
+        s_desc = str(s_data.get("description") or "")
+        if len(s_desc) > 100:
+            hits.append(f"SCHEMA LIMIT: server.json description length={len(s_desc)} > 100")
         for idx, pkg in enumerate(s_data.get("packages") or []):
             pv = str(pkg.get("version") or "").strip()
             if not _ver_ok(pv):

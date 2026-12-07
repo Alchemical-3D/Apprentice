@@ -1,7 +1,7 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.alchemical-3d/apprentice",
-  "description": "0-GPU CPU sieve & <1 ms disk-grounded local GPU MCP sidecar that shrinks cloud AI file, diff, and PR payloads by 86%-99% (pure Python 3.10+ stdlib, 0 deps).",
+  "description": "0-GPU CPU sieve & <1 ms disk-grounded local GPU sidecar shrinking cloud AI payloads by 86%-99%",
   "repository": {
     "url": "https://github.com/Alchemical-3D/Apprentice",
     "source": "github"
