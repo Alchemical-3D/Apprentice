@@ -197,4 +197,4 @@ Need hands-on help tuning local-GPU sidecars, privacy boundaries, or hybrid AI w
 
 </div>
 
-<!-- mcp-name: io.github.alchemical-3d/apprentice -->
+<!-- mcp-name: io.github.Alchemical-3D/apprentice -->
