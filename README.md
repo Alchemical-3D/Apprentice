@@ -1,19 +1,16 @@
 <div align="center">
 
-<img src="https://raw.githubusercontent.com/Alchemical-3D/Brand/main/assets/svg/Alchemical-3D-Badge-Gradient-PRIMARY-Alchemical-3D-Logo-Gradient-PRIMARY-Transparent-Background.svg" alt="Alchemical-3D Banner" width="55%" />
+# ⚙️ Apprentice
 
-# ⚙️ Apprentice (`Release r1.1.0`)
+**A `0-GPU` CPU Sieve & `< 1 ms` Disk-Grounded Local GPU Sidecar for Cloud AI Harnesses**
 
-*"Transmuting ideas into reality, layer by layer."*
+Cut billed cloud quota by **up to `43.0%`** (**up to `57.2%`** uncached input, task-dependent) and shrink raw file, diff, and PR payloads by **`86.3%`–`99.4%`** — pure Python `3.10+` stdlib, zero `pip` dependencies, zero telemetry.
 
-**Stop Burning Your Cloud AI Quota on File Reading & Grunt Work — A Modular Local Helper for Any Workstation That Scales With Your GPU**
-
-[![Status](https://img.shields.io/badge/Status-Public%20Beta-C90448.svg?labelColor=1E1E24)](#how-to-get-apprentice--join-the-community)
-[![Release](https://img.shields.io/badge/Release-r1.1.0-FF3985.svg?labelColor=1E1E24)](docs/Quick_Start_and_Setup_Guide.md)
-[![Ecosystem](https://img.shields.io/badge/Ecosystem-Alchemical--3D-C90448.svg?labelColor=1E1E24)](https://github.com/Alchemical-3D)
+[![Release](https://img.shields.io/badge/Release-r1.1.0%20Public%20Beta-FF3985.svg?labelColor=1E1E24)](CHANGELOG.md)
+[![Dependencies](https://img.shields.io/badge/Pure%20Python%203.10%2B-0%20Deps-595959.svg?labelColor=1E1E24)](docs/Quick_Start_and_Setup_Guide.md)
 [![OS Support](https://img.shields.io/badge/OS-Windows%20%7C%20macOS%20%7C%20Linux-595959.svg?labelColor=1E1E24)](docs/Quick_Start_and_Setup_Guide.md)
-[![Dependencies](https://img.shields.io/badge/Dependencies-Pure%20Python%203.10%2B-595959.svg?labelColor=1E1E24)](docs/Quick_Start_and_Setup_Guide.md)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-808080.svg?labelColor=1E1E24)](LICENSE.md)
+[![Ecosystem](https://img.shields.io/badge/By-Alchemical--3D-C90448.svg?labelColor=1E1E24)](https://github.com/Alchemical-3D)
 
 [**🚀 Quick-Start & Setup**](docs/Quick_Start_and_Setup_Guide.md) &nbsp;•&nbsp; [**📊 Quota & Speed Charts**](docs/Benchmarks_and_Savings_Explained.md) &nbsp;•&nbsp; [**🧩 Modularity & Setup**](docs/Modularity_and_Customization_Guide.md) &nbsp;•&nbsp; [**❓ FAQ**](docs/FAQ.md) &nbsp;•&nbsp; [**🏗️ Technical Specs**](ARCHITECTURE.md)
 
@@ -21,10 +18,19 @@
 
 ---
 
-> [!NOTE]
-> **Early Project Under Rapid Development**
->
-> Apprentice (`Release r1.1.0`) is an early-stage project under rapid development. We appreciate all feedback, bug reports, hardware test runs, and suggestions to help steer it in the right direction, and we will do our best to keep up with the rapidly changing AI landscape as editors, models, and local backends evolve. Share ideas anytime via the [GitHub Issue Tracker](https://github.com/Alchemical-3D/Apprentice/issues) or the [Alchemical-3D Discord](https://discord.gg/aE49DW2xXe).
+### ⚡ 30-Second Quick Install (`0-GPU` Ready Out of the Box)
+
+```bash
+git clone https://github.com/Alchemical-3D/Apprentice.git && cd Apprentice
+bash install.sh --client antigravity   # or: claude | cursor | generic | all
+# Windows: .\install.ps1 -Client antigravity   •   AI-Guided: ask your assistant "Read APPRENTICE_START_HERE.md"
+```
+
+*Preview safely first with `--dry-run` (`-DryRun` on Windows) or remove cleanly anytime with `--uninstall`. No GPU required to start—add `llama.cpp`, LM Studio, or Ollama whenever you're ready.*
+
+<p align="center">
+  <img src="docs/images/apprentice_hero_card.svg" alt="Apprentice — Local 0-GPU CPU Sieve &amp; Disk-Grounded Local GPU Sidecar" width="100%" />
+</p>
 
 ---
 
@@ -37,7 +43,7 @@ It comes from **grunt work**. Asking a cloud model to locate one function, inspe
 **Apprentice** sits right beside your cloud assistant on your own machine and handles that heavy lifting locally first:
 
 1. **Shrinks What Crosses to the Cloud (`86.3%`–`99.4%` Smaller)**: Sends only the exact lines, outlines, or verified answers your assistant needs—and proves every single quote exists verbatim on disk in under `1 ms`.
-2. **Instant `0-GPU` Savings on Any Machine**: Pure Python `3.10+` CPU tools trim exact lookups, crash logs, syntax checks, and unit-test receipts in milliseconds—ideal for CPU-only workstations or laptops running on battery. In paired live cloud testing on fast models, `0-GPU` alone cut weighted quota by **`-30.6%`** while finishing **`8.9 s` faster** at `0` GPU calls.
+2. **Instant `0-GPU` Savings on Any Machine**: Pure Python `3.10+` CPU tools trim exact lookups, crash logs, syntax checks, and unit-test receipts in milliseconds—ideal for CPU-only workstations or laptops running on battery. In paired `r1.1.0` live cloud testing on fast models, `0-GPU` cut messy-diff prompt volume by **`-31.0%`** (**`-12.6%`** billed `WTok5x`) while finishing **`12.5%` faster** at `0` GPU calls.
 3. **Optional Local GPU Offloading**: Run **`llama.cpp`** (`llama-server`, recommended pinned default), **LM Studio**, **Ollama**, or any local OpenAI-compatible server on a desktop workstation (or a laptop plugged into wall power) to shift fuzzy searches, second-opinion bug reviews (**`100.0%`** bug recall, **`0.0%`** false alarms), and routine `30`–`80` line file drafting onto your GPU.
 4. **Private & Local-Only**: Runs strictly on local loopback (`127.0.0.1`), makes zero external network calls, and blocks `.env*` secrets, private keys, and raw 3D CAD meshes automatically.
 
@@ -87,8 +93,8 @@ Apprentice bends around *your* hardware instead of locking you into one vendor o
 For individuals on fixed monthly plans, Apprentice stretches your usage cap further before you hit rate limits. For **businesses and engineering teams paying per-token API pricing**, those same mechanics turn directly into lower monthly cloud bills across every seat:
 
 - **Slash Recurring Input Spend**: Under pay-per-token APIs, every raw file or diff pasted into a chat gets billed again on subsequent turns. Shrinking code reads by **`86.3%`–`99.4%`** and pull-request reviews by **`95.7%`** removes the bulk of repetitive input token volume before it ever leaves your workstation.
-- **Avoid Expensive Cloud Output Rates**: Frontier APIs typically charge roughly five times more for generated output tokens than input reads. Offloading routine `30`–`80` line unit tests, helpers, and fixtures locally saves **`+2,194` to `+2,621` weighted cloud tokens** per file (`9/9` first-pass) at zero marginal API cost.
-- **Measured End-to-End Bill Reduction**: Paired live cloud sessions recorded **`-22.1%` to `-31.4%`** lower total weighted token usage (`WTok5x`). Across a real `141`-turn engineering session, Apprentice saved **`+7,718,120` net tokens**—with **`94.8%`** of those calls handled instantaneously on pure CPU (`0-GPU`) without buying a single new GPU.
+- **Avoid Expensive Cloud Output Rates**: Frontier APIs typically charge roughly five times more for generated output tokens than input reads. Offloading routine `30`–`80` line unit tests, helpers, and fixtures locally saves **`+2,221` to `+2,732` weighted cloud tokens** per file (`100.0%` pass) at zero marginal API cost—cutting live single-task billed `WTok5x` by **`-43.0%`** (`-57.2%` uncached input, `N3`).
+- **Measured End-to-End Bill Reduction**: Paired `r1.1.0` live cloud sessions (`Live Cloud E2E v4`) recorded **`-31.6%` to `-43.0%`** lower billed weighted token usage (`WTok5x`, **`-47.6%` to `-57.2%`** uncached input) across multi-turn engineering (`N4`) and bounded drafting (`N3`) workflows. Across `498` live daily workstation calls, Apprentice kept **`+9,787,197` net tokens (`95.2%`)** out of cloud context at **`0.01 s`** median latency (`98.3%` anchored).
 - **Zero Per-Seat Fees & Existing Hardware**: Licensed under **Apache 2.0** with zero middleware subscriptions, Apprentice deploys across existing team workstations (and company laptops on battery or wall power) using pure Python `3.10+` stdlib with zero Admin rights.
 
 ---
@@ -145,7 +151,7 @@ Free and open-source under **Apache License 2.0** ([`LICENSE.md`](LICENSE.md))�
 > [!NOTE]
 > **Public Beta (`Release r1.1.0`)**
 >
-> Core `0-GPU` tools, graduated `8 GB` `Tier S` (`4B–8B`, verified at `16K` ctx via the `12`-vector `tier_s_benchmark.py` suite for 1-file GPU reads, 1-file diff critic, and 1-slot async overlap), and `Tier M` local GPU features are verified (`257` offline unit tests + sealed `26`-vector Tier M GPU suite + endurance soaks). `Tier S` bounded drafting remains gated to `Tier M`/`L`, and `Tier L` Wave-4 deep features remain on our active roadmap and stay safely gated off until validated.
+> Core `0-GPU` tools, graduated `8 GB` `Tier S` (`4B–8B`, verified at `16K` ctx via the `12`-vector `tier_s_benchmark.py` suite for 1-file GPU reads, 1-file diff critic, and 1-slot async overlap), and `Tier M` local GPU features are verified (`280` offline unit tests + sealed `26`-vector Tier M GPU suite + paired `r1.1.0` live cloud E2E v4 + endurance soaks). `Tier S` bounded drafting remains gated to `Tier M`/`L`, and `Tier L` Wave-4 deep features remain on our active roadmap and stay safely gated off until validated.
 
 - **🚀 Install & Setup**: Apprentice supports **AI-guided interactive setup** (recommended—your AI inspects your machine, explains hardware-specific options, and previews changes safely) as well as **direct terminal installers** across **Windows, macOS, and Linux** with `--dry-run` previews and manifest-tracked uninstall. See the **[🚀 Quick-Start & Setup Guide](docs/Quick_Start_and_Setup_Guide.md)** for complete installation steps.
 - **💬 Community & Setup Help**: Join the [**Alchemical-3D Discord**](https://discord.gg/aE49DW2xXe) to ask setup questions, share local GPU benchmark runs, or suggest workflows.
@@ -175,4 +181,13 @@ Need hands-on help tuning local-GPU sidecars, privacy boundaries, or hybrid AI w
 > [![Ko-Fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/alchemical3d)
 
 ***
+
+<div align="center">
+
+<img src="https://raw.githubusercontent.com/Alchemical-3D/Brand/main/assets/svg/Alchemical-3D-Badge-Gradient-PRIMARY-Alchemical-3D-Logo-Gradient-PRIMARY-Transparent-Background.svg" alt="Alchemical-3D Banner" width="38%" />
+
+*"Transmuting ideas into reality, layer by layer."*
+
 *Documentation prepared with AI editorial assistance • Engineered & maintained by [Alchemical-3D](https://github.com/Alchemical-3D).*
+
+</div>

@@ -42,7 +42,7 @@
 <rect x="909.0" y="128" width="422.5" height="92" rx="12" fill="#282830" stroke="#484856" stroke-width="1.2"/>
 <rect x="909.0" y="128" width="6" height="92" rx="3" fill="#F2C258"/>
 <text x="929.0" y="153" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" font-weight="700" fill="#B4B4C0" letter-spacing="0.6">LOCAL FILE DRAFTING</text>
-<text x="929.0" y="184" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="22" font-weight="800" fill="#F2C258">+2,194–2,621 WTok</text>
+<text x="929.0" y="184" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="22" font-weight="800" fill="#F2C258">+2,221–2,732 WTok</text>
 <text x="929.0" y="206" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#B4B4C0">Cloud output costs ~5x input • 9/9 1st-pass</text>
 <rect x="1349.5" y="128" width="422.5" height="92" rx="12" fill="#282830" stroke="#484856" stroke-width="1.2"/>
 <rect x="1349.5" y="128" width="6" height="92" rx="3" fill="#4DA3FF"/>
@@ -124,7 +124,7 @@
 <text x="1663" y="497" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11.5" font-weight="700" fill="#86C4A5">3/3 1st-Pass</text>
 <rect x="1182" y="514" width="538" height="22" rx="5" fill="#141417"/>
 <rect x="1182" y="514" width="503.6" height="22" rx="5" fill="url(#goldGrad)"/>
-<text x="1192" y="530" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12.5" font-weight="800" fill="#141417">+2,621 weighted cloud tokens saved</text>
+<text x="1192" y="530" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12.5" font-weight="800" fill="#141417">+2,652 weighted cloud tokens saved</text>
 <text x="1182" y="556" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" fill="#B4B4C0">47 lines drafted  •  11.3 s (B60) / 6.4 s (9070 XT)  •  Never overwrites existing files</text>
 <rect x="1166" y="584" width="570" height="98" rx="10" fill="#282830" stroke="#484856" stroke-width="1"/>
 <text x="1182" y="609" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF">Standalone CLI Tool + Self-Test</text>
@@ -132,7 +132,7 @@
 <text x="1663" y="609" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11.5" font-weight="700" fill="#86C4A5">3/3 1st-Pass</text>
 <rect x="1182" y="626" width="538" height="22" rx="5" fill="#141417"/>
 <rect x="1182" y="626" width="447.7" height="22" rx="5" fill="url(#goldGrad)"/>
-<text x="1192" y="642" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12.5" font-weight="800" fill="#141417">+2,330 weighted cloud tokens saved</text>
+<text x="1192" y="642" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12.5" font-weight="800" fill="#141417">+2,732 weighted cloud tokens saved</text>
 <text x="1182" y="668" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" fill="#B4B4C0">51 lines drafted  •  9.0 s (B60) / 5.4 s (9070 XT)  •  Never overwrites existing files</text>
 <rect x="1166" y="696" width="570" height="98" rx="10" fill="#282830" stroke="#484856" stroke-width="1"/>
 <text x="1182" y="721" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF">Structured JSON Config Fixture</text>
@@ -140,7 +140,7 @@
 <text x="1663" y="721" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11.5" font-weight="700" fill="#86C4A5">3/3 1st-Pass</text>
 <rect x="1182" y="738" width="538" height="22" rx="5" fill="#141417"/>
 <rect x="1182" y="738" width="421.6" height="22" rx="5" fill="url(#goldGrad)"/>
-<text x="1192" y="754" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12.5" font-weight="800" fill="#141417">+2,194 weighted cloud tokens saved</text>
+<text x="1192" y="754" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12.5" font-weight="800" fill="#141417">+2,221 weighted cloud tokens saved</text>
 <text x="1182" y="780" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" fill="#B4B4C0">51 lines drafted  •  11.1 s (B60) / 7.5 s (9070 XT)  •  Never overwrites existing files</text>
 <rect x="1166" y="812" width="570" height="52" rx="8" fill="#2D1622" stroke="#C90448" stroke-width="1.2"/>
 <text x="1182" y="834" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#FF3985">Built-In Safety Lock:</text>
@@ -149,7 +149,7 @@
 <rect x="28" y="938" width="6" height="88" rx="3" fill="#FF3985"/>
 <text x="48" y="964" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13" font-weight="800" fill="#FF3985" letter-spacing="0.6">PLAIN-ENGLISH TAKEAWAY</text>
 <text x="48" y="988" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" fill="#F5F5F7">1. Stop paying cloud prices to scroll: Apprentice shrinks 29 KB–720 KB files &amp; PRs by 86%–99.8% while proving every returned quote exists on disk.</text>
-<text x="48" y="1010" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" fill="#F5F5F7">2. Multiply savings on routine coding: Offloading bounded 30–80 line test &amp; utility files saves 2,194–2,621 weighted cloud tokens per file with a 100% pass rate.</text>
+<text x="48" y="1010" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" fill="#F5F5F7">2. Multiply savings on routine coding: Offloading bounded 30–80 line test &amp; utility files saves 2,221–2,732 weighted cloud tokens per file with a 100% pass rate.</text>
 <text x="32" y="1048" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11" fill="#8E8E9E">Source: Sealed 26-vector Apprentice benchmark suite (N=3 trials on Arc Pro B60 &amp; RX 9070 XT; see benchmarks/README.md)</text>
 <text x="1768" y="1048" text-anchor="end" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11" fill="#8E8E9E">Alchemical-3D • github.com/Alchemical-3D/Apprentice</text>
 </svg>

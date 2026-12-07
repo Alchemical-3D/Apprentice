@@ -9,3 +9,6 @@ __pycache__/
 .DS_Store
 benchmarks/results/*
 !benchmarks/results/.gitkeep
+build/
+dist/
+*.egg-info/

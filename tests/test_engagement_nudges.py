@@ -279,9 +279,8 @@ class TestEngagementNudges(unittest.TestCase):
         agents_p = Path(__file__).resolve().parents[1] / "plugin" / "rules" / "AGENTS.md"
         self.assertLessEqual(agents_p.stat().st_size, 800)
         agents_txt = agents_p.read_text(encoding="utf-8")
-        for req in ('sync post-edit `focus:"gpu"` `<=8f`', "no `slice` pagination", "`user_confirmed:true` overrides"):
+        for req in ('sync post-edit `focus:"gpu"` `<=8f`', "no `slice` pagination", "`user_confirmed:true` overrides", "apprentice_draft"):
             self.assertIn(req, agents_txt)
-        self.assertNotIn("apprentice_draft", agents_txt)
 
         # Tier M/L Wave 3A/3B routing hints expose focus='tests:<path>' | 'gpu' <=8f without advertising apprentice_draft
         hm = hook._build_routing_hint(_mk_prof("M", slots=2), wave="3B")

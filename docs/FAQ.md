@@ -59,7 +59,7 @@ Because **two completely separate context windows** are involved: your **cloud m
 **Yes—right out of the box.** Apprentice is built for any workstation (from CPU-only desktops and servers to GPU rigs and laptops). **`0-GPU` Mode** (*Zero GPU*—not `GPU-0`) uses pure Python `3.10+` on your CPU with zero AI model downloads, zero VRAM, and negligible battery draw:
 - Exact lookups run in `7.92`–`23.42 ms`, shrinking raw code and diff payloads (`50,079 B`–`83,331 B`) by **`96.0%`–`99.2%`** before they hit the cloud.
 - Automatic code outlines, crash-log cleanup, syntax/secret checks (`< 250 ms`), and short unit-test pass receipts (`<= 250 B`).
-- In paired live cloud tests on Fast Everyday cloud models, `0-GPU` alone cut weighted quota by **`-30.6%`** and finished **`8.9 s` faster** than stock cloud AI.
+- In paired `r1.1.0` live cloud tests on Fast Everyday cloud models, `0-GPU` alone cut messy-diff prompt volume by **`-31.0%`** (**`-12.6%`** billed `WTok5x`) and finished **`12.5%` faster** than stock cloud AI with `0` GPU calls.
 
 If you're working on a laptop with a local GPU or unified memory, you can stay in **`0-GPU` Mode while on battery power**, then switch local GPU offloading back on whenever you plug into wall power.
 
@@ -67,7 +67,7 @@ If you're working on a laptop with a local GPU or unified memory, you can stay i
 Running **`llama.cpp`** (`llama-server`), **LM Studio**, or **Ollama** on a desktop workstation (or a plugged-in laptop) lets Apprentice handle tasks plain keyword search cannot do:
 - **Fuzzy / Meaning-Based Reads**: Finds answers across `70,022 B`–`157,753 B` codebases even when your prompt uses different words (**`100.0%`** recall vs. `50.0%`–`66.7%` on CPU).
 - **Second-Opinion Bug Reviews**: Reviews real git diffs locally (**`100.0%`** bug recall, **`0.0%`** false alarms) while returning only `1,207 B`–`2,224 B` to the cloud.
-- **Routine Local Drafting**: Writes, syntax-checks, and smoke-tests brand-new `30`–`80` line unit tests and utilities locally (**`9/9`** first-pass), saving `2,194`–`2,621` weighted cloud tokens per file.
+- **Routine Local Drafting**: Writes, syntax-checks, and smoke-tests brand-new `30`–`80` line unit tests and utilities locally (`100.0%` pass), saving `+2,221`–`+2,732` weighted cloud tokens per file (`-43.0%` live billed `WTok5x` in `r1.1.0` `N3`).
 
 ### Q2.3: How much GPU memory (VRAM) do I need?
 Apprentice auto-detects your hardware across four clean tiers with zero manual lookup tables:
@@ -105,7 +105,7 @@ Not with Apprentice's three speed layers working together:
 Fast everyday cloud tiers (Claude Haiku/Sonnet, Gemini Flash, GPT Mini) are already cheap and snappy, so waiting several seconds on a local GPU often adds latency for minimal quota gain. Under default **`auto`** mode, Apprentice keeps instant **`0-GPU`** tools active on fast tiers and engages your local GPU automatically when you switch to **Deep / Frontier** cloud models where every saved token counts heavily.
 
 ### Q3.5: How does Apprentice lower business costs under pay-per-token API pricing?
-Under API billing, every developer pays directly per input and output token—and output tokens typically cost roughly five times more than input reads. Apprentice cuts both sides of that bill at once: shrinking file and PR reads by **`86.3%`–`99.4%`** before they hit the API, offloading routine `30`–`80` line starter code locally (`+2,194`–`+2,621` weighted tokens saved per file), and delivering **`-22.1%` to `-31.4%`** end-to-end weighted token reduction across paired cloud sessions—all under **Apache 2.0** with zero per-seat licensing fees.
+Under API billing, every developer pays directly per input and output token—and output tokens typically cost roughly five times more than input reads. Apprentice cuts both sides of that bill at once: shrinking file and PR reads by **`86.3%`–`99.4%`** before they hit the API, offloading routine `30`–`80` line starter code locally (`+2,221`–`+2,732` weighted tokens saved per file), and delivering **`-31.6%` to `-43.0%`** end-to-end billed weighted token reduction (`-47.6%` to `-57.2%` uncached input) across paired `r1.1.0` multi-turn and drafting cloud sessions—all under **Apache 2.0** with zero per-seat licensing fees.
 
 ---
 

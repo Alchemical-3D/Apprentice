@@ -1,0 +1,57 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "apprentice-mcp"
+dynamic = ["version"]
+description = "0-GPU CPU sieve & <1 ms disk-grounded local GPU MCP sidecar for cloud AI harnesses"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.10"
+dependencies = []
+authors = [
+  { name = "Alchemical-3D", email = "we@alchemical3d.net" },
+]
+keywords = [
+  "mcp",
+  "mcp-server",
+  "ai-agents",
+  "local-llm",
+  "llama-cpp",
+  "claude-code",
+  "cursor",
+  "antigravity",
+  "token-optimization",
+  "context-compression",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Software Development :: Quality Assurance",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+
+[project.urls]
+Homepage = "https://github.com/Alchemical-3D/Apprentice"
+Repository = "https://github.com/Alchemical-3D/Apprentice"
+Issues = "https://github.com/Alchemical-3D/Apprentice/issues"
+Changelog = "https://github.com/Alchemical-3D/Apprentice/blob/main/CHANGELOG.md"
+Documentation = "https://github.com/Alchemical-3D/Apprentice/blob/main/docs/Quick_Start_and_Setup_Guide.md"
+
+[project.scripts]
+apprentice = "apprentice.__main__:main"
+apprentice-mcp = "apprentice.mcp_stdio:serve_stdio"
+
+[tool.setuptools.dynamic]
+version = { attr = "apprentice.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["apprentice*"]

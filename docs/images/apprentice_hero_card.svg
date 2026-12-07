@@ -1,0 +1,164 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#141419"/>
+      <stop offset="55%" stop-color="#1B1B23"/>
+      <stop offset="100%" stop-color="#141720"/>
+    </linearGradient>
+    <radialGradient id="pinkGlow" cx="50%" cy="46%" r="42%">
+      <stop offset="0%" stop-color="#FF3985" stop-opacity="0.16"/>
+      <stop offset="60%" stop-color="#C90448" stop-opacity="0.04"/>
+      <stop offset="100%" stop-color="#141419" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="pinkBorder" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FF3985"/>
+      <stop offset="100%" stop-color="#C90448"/>
+    </linearGradient>
+    <linearGradient id="greenBorder" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#2ECC71"/>
+      <stop offset="100%" stop-color="#86C4A5"/>
+    </linearGradient>
+    <linearGradient id="arrowPink" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#E05A6D"/>
+      <stop offset="100%" stop-color="#FF3985"/>
+    </linearGradient>
+    <linearGradient id="arrowGreen" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#FF3985"/>
+      <stop offset="100%" stop-color="#2ECC71"/>
+    </linearGradient>
+    <filter id="cardShadow" x="-6%" y="-6%" width="112%" height="116%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#000000" flood-opacity="0.45"/>
+    </filter>
+  </defs>
+
+  <!-- Canvas Background -->
+  <rect x="0" y="0" width="1280" height="640" rx="20" fill="url(#bgGrad)"/>
+  <rect x="0" y="0" width="1280" height="640" rx="20" fill="url(#pinkGlow)"/>
+  <rect x="1.5" y="1.5" width="1277" height="637" rx="19" fill="none" stroke="#363644" stroke-width="2"/>
+
+  <!-- Top Header Bar -->
+  <rect x="32" y="26" width="6" height="66" rx="3" fill="url(#pinkBorder)"/>
+  <text x="52" y="61" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="34" font-weight="800" fill="#FFFFFF" letter-spacing="0.5">APPRENTICE</text>
+  <rect x="288" y="34" width="76" height="28" rx="14" fill="#2A1824" stroke="#FF3985" stroke-width="1.5"/>
+  <text x="326" y="53" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13.5" font-weight="700" fill="#FF3985">r1.1.0</text>
+  <text x="52" y="88" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="16" font-weight="500" fill="#C4C4D0">Stop burning cloud AI quota on raw files, noisy diffs, and boilerplate — filter &amp; verify locally first.</text>
+
+  <!-- Right Header Pill -->
+  <rect x="974" y="34" width="274" height="36" rx="18" fill="#1D1D26" stroke="#484856" stroke-width="1.5"/>
+  <circle cx="998" cy="52" r="5" fill="#2ECC71"/>
+  <text x="1012" y="57" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13" font-weight="700" fill="#E6E6EE">PURE PYTHON 3.10+ • 0 DEPS</text>
+
+  <!-- Divider -->
+  <line x1="32" y1="108" x2="1248" y2="108" stroke="#2D2D3A" stroke-width="1.2"/>
+
+  <!-- ================= CARD 1: WITHOUT APPRENTICE ================= -->
+  <g filter="url(#cardShadow)">
+    <rect x="32" y="130" width="352" height="414" rx="16" fill="#21212B" stroke="#5A333C" stroke-width="1.8"/>
+    <rect x="32" y="130" width="352" height="44" rx="16" fill="#2F1D24"/>
+    <rect x="32" y="158" width="352" height="16" fill="#2F1D24"/>
+    <circle cx="54" cy="152" r="5.5" fill="#E05A6D"/>
+    <text x="69" y="157" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14" font-weight="800" fill="#F4A3AE" letter-spacing="0.8">WITHOUT APPRENTICE</text>
+  </g>
+
+  <text x="54" y="204" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="18" font-weight="700" fill="#FFFFFF">Raw Clutter Floods Cloud</text>
+  <text x="54" y="226" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13" fill="#A0A0B0">Every turn re-sends earlier raw payloads:</text>
+
+  <!-- Stacked heavy clutter bars -->
+  <rect x="54" y="244" width="308" height="46" rx="8" fill="#2D2026" stroke="#6E3542" stroke-width="1.2"/>
+  <text x="68" y="264" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13.5" font-weight="800" fill="#F4A3AE">720 KB Messy PR Diffs</text>
+  <text x="68" y="281" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="11.5" fill="#B4A4AA">Lockfiles, docs &amp; noise hiding 2 real bugs</text>
+
+  <rect x="54" y="302" width="308" height="46" rx="8" fill="#2D2026" stroke="#6E3542" stroke-width="1.2"/>
+  <text x="68" y="322" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13.5" font-weight="800" fill="#F4A3AE">50–158 KB Whole Files</text>
+  <text x="68" y="339" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="11.5" fill="#B4A4AA">Full modules uploaded for 1 function lookup</text>
+
+  <rect x="54" y="360" width="308" height="46" rx="8" fill="#2D2026" stroke="#6E3542" stroke-width="1.2"/>
+  <text x="68" y="380" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13.5" font-weight="800" fill="#F4A3AE">Verbose Test &amp; Crash Logs</text>
+  <text x="68" y="397" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="11.5" fill="#B4A4AA">Hundreds of passing lines dumped in chat</text>
+
+  <rect x="54" y="418" width="308" height="46" rx="8" fill="#2D2026" stroke="#6E3542" stroke-width="1.2"/>
+  <text x="68" y="438" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13.5" font-weight="800" fill="#F4A3AE">5× Cost Boilerplate Output</text>
+  <text x="68" y="455" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="11.5" fill="#B4A4AA">Frontier cloud writing routine helper files</text>
+
+  <rect x="54" y="482" width="308" height="42" rx="10" fill="#18181F" stroke="#5A333C" stroke-width="1"/>
+  <text x="208" y="508" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13" font-weight="700" fill="#E05A6D">100% Stock Cloud Quota Burn</text>
+
+  <!-- Arrow 1 -> 2 -->
+  <rect x="392" y="334.5" width="44" height="5" rx="2.5" fill="#FF3985"/>
+  <polygon points="434,327 450,337 434,347" fill="#FF3985"/>
+
+  <!-- ================= CARD 2: APPRENTICE LOCAL SIDECAR ================= -->
+  <g filter="url(#cardShadow)">
+    <rect x="456" y="130" width="368" height="414" rx="16" fill="#22222E" stroke="url(#pinkBorder)" stroke-width="2.4"/>
+    <rect x="456" y="130" width="368" height="44" rx="16" fill="#321828"/>
+    <rect x="456" y="158" width="368" height="16" fill="#321828"/>
+    <circle cx="478" cy="152" r="5.5" fill="#FF3985"/>
+    <text x="493" y="157" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14" font-weight="800" fill="#FF79AE" letter-spacing="0.8">APPRENTICE LOCAL SIDECAR</text>
+  </g>
+
+  <text x="478" y="204" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="18" font-weight="700" fill="#FFFFFF">Handles Grunt Work Locally</text>
+  <text x="478" y="226" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13" fill="#B4B4C4">Strict 127.0.0.1 loopback • Zero external calls</text>
+
+  <!-- Layer 1: 0-GPU CPU Sieve -->
+  <rect x="478" y="244" width="324" height="92" rx="11" fill="#182230" stroke="#4DA3FF" stroke-width="1.6"/>
+  <rect x="478" y="244" width="6" height="92" rx="3" fill="#4DA3FF"/>
+  <text x="496" y="269" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14.5" font-weight="800" fill="#4DA3FF">1. Instant 0-GPU CPU Sieve</text>
+  <text x="788" y="269" text-anchor="end" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" font-weight="700" fill="#9BC8FF">8–23 ms</text>
+  <text x="496" y="292" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#E6E6EE">Works on any laptop or CPU rig (0 GB VRAM).</text>
+  <text x="496" y="313" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#B4C4D8">Exact lookups, outlines, logs, diffs &amp; test receipts.</text>
+
+  <!-- Layer 2: Optional Local GPU -->
+  <rect x="478" y="348" width="324" height="92" rx="11" fill="#2A1B27" stroke="#FF3985" stroke-width="1.6"/>
+  <rect x="478" y="348" width="6" height="92" rx="3" fill="#FF3985"/>
+  <text x="496" y="373" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14.5" font-weight="800" fill="#FF6EA8">2. Optional Local GPU Layer</text>
+  <text x="788" y="373" text-anchor="end" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" font-weight="700" fill="#FFB0CE">8–24+ GB</text>
+  <text x="496" y="396" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#E6E6EE">Auto-connects llama.cpp, LM Studio, or Ollama.</text>
+  <text x="496" y="417" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#D8B4C6">Fuzzy search, PR bug reviews &amp; 30–80L drafts.</text>
+
+  <!-- Grounding Gate Shield -->
+  <rect x="478" y="454" width="324" height="70" rx="11" fill="#172720" stroke="#2ECC71" stroke-width="1.6"/>
+  <text x="640" y="481" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13.5" font-weight="800" fill="#2ECC71">✓ &lt; 1 ms DISK GROUNDING GATE</text>
+  <text x="640" y="504" text-anchor="middle" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#CBEAD7">Every quote verified verbatim • .env &amp; keys blocked</text>
+
+  <!-- Arrow 2 -> 3 -->
+  <rect x="832" y="334.5" width="44" height="5" rx="2.5" fill="#2ECC71"/>
+  <polygon points="874,327 890,337 874,347" fill="#2ECC71"/>
+
+  <!-- ================= CARD 3: WHAT HITS THE CLOUD ================= -->
+  <g filter="url(#cardShadow)">
+    <rect x="896" y="130" width="352" height="414" rx="16" fill="#1E2424" stroke="url(#greenBorder)" stroke-width="2"/>
+    <rect x="896" y="130" width="352" height="44" rx="16" fill="#1A2E26"/>
+    <rect x="896" y="158" width="352" height="16" fill="#1A2E26"/>
+    <circle cx="918" cy="152" r="5.5" fill="#2ECC71"/>
+    <text x="933" y="157" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14" font-weight="800" fill="#86E3B0" letter-spacing="0.8">WHAT CROSSES TO CLOUD</text>
+  </g>
+
+  <text x="918" y="204" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="18" font-weight="700" fill="#FFFFFF">Tiny, Verified Micro-Payloads</text>
+  <text x="918" y="226" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13" fill="#A8C4B6">Measured in r1.1.0 sealed &amp; live cloud tests:</text>
+
+  <!-- Visual bar contrast -->
+  <rect x="918" y="244" width="308" height="58" rx="10" fill="#141919" stroke="#2D443B" stroke-width="1.2"/>
+  <text x="932" y="264" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#A0B4AA">720 KB PR Diff  →  1.2 KB Verified Bugs</text>
+  <rect x="932" y="274" width="280" height="14" rx="4" fill="#2B2328"/>
+  <rect x="932" y="274" width="10" height="14" rx="4" fill="#2ECC71"/>
+  <text x="950" y="285" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11" font-weight="800" fill="#2ECC71">99.8% smaller (2/2 bugs caught, 0 FP)</text>
+
+  <!-- 3 Big Hero KPI Cards -->
+  <rect x="918" y="314" width="308" height="62" rx="10" fill="#232B29" stroke="#4DA3FF" stroke-width="1.3"/>
+  <text x="934" y="344" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="24" font-weight="800" fill="#4DA3FF">86.3% – 99.4%</text>
+  <text x="934" y="364" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" font-weight="600" fill="#D4DCE4">Smaller file, diff &amp; PR payloads sent to cloud</text>
+
+  <rect x="918" y="388" width="308" height="62" rx="10" fill="#28261E" stroke="#F2C258" stroke-width="1.3"/>
+  <text x="934" y="418" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="22" font-weight="800" fill="#F2C258">Up to -43.0% Billed</text>
+  <text x="934" y="438" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="11.8" font-weight="600" fill="#E6DFC8">Up to -57.2% uncached input (task-dependent)</text>
+
+  <rect x="918" y="462" width="308" height="62" rx="10" fill="#1D2B24" stroke="#2ECC71" stroke-width="1.3"/>
+  <text x="934" y="492" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="22" font-weight="800" fill="#2ECC71">100% Recall · 0% FP</text>
+  <text x="934" y="512" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" font-weight="600" fill="#CBEAD7">280 unit tests • SHA-256 sealed benchmarks</text>
+
+  <!-- Bottom Ecosystem Footer Strip -->
+  <rect x="32" y="564" width="1216" height="52" rx="12" fill="#1A1A22" stroke="#30303E" stroke-width="1.2"/>
+  <text x="56" y="595" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13.5" font-weight="700" fill="#FFFFFF">Antigravity  •  Claude Code  •  Cursor  •  MCP</text>
+  <text x="680" y="595" text-anchor="middle" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" font-weight="600" fill="#B4B4C0">Windows  •  macOS  •  Linux</text>
+  <text x="1224" y="595" text-anchor="end" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13.5" font-weight="700" fill="#FF3985">Apache 2.0  •  Alchemical-3D</text>
+</svg>

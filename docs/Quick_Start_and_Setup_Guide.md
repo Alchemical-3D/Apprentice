@@ -14,7 +14,7 @@
 
 - **Python `3.10+`** (uses Python's built-in standard library only—**zero `pip install`**, **zero virtual environments**, and **zero Admin rights**).
 - **One supported client**: **Antigravity**, **Claude Code**, **Cursor**, or any **MCP** editor on **Windows, macOS, or Linux**.
-- **Optional (Local GPU only)**: A pinned **`llama-server`** (`llama.cpp`, recommended `r1.0.1` default) or your preferred local backend (`llama-swap`, `LM Studio`, `Ollama`, `vLLM`). You do **not** need this to start.
+- **Optional (Local GPU only)**: A pinned **`llama-server`** (`llama.cpp`, recommended `r1.1.0` default) or your preferred local backend (`llama-swap`, `LM Studio`, `Ollama`, `vLLM`). You do **not** need this to start.
 
 ---
 
@@ -104,7 +104,7 @@ Whenever you want fuzzy conceptual reads, second-opinion PR bug reviews, and loc
 
 | Local Server | Default Loopback URL | Status & Best For |
 | :--- | :--- | :--- |
-| **Pinned `llama-server` (`llama.cpp`)** | `http://127.0.0.1:8080` | **Recommended Default (`r1.0.1`)** — Zero auto-updaters, identical cross-OS flags, native `--kv-unified --parallel 2`, native `/props` build-ID tracking, optional Router Mode (`--models-preset`), 1-command rollback. |
+| **Pinned `llama-server` (`llama.cpp`)** | `http://127.0.0.1:8080` | **Recommended Default (`r1.1.0`)** — Zero auto-updaters, identical cross-OS flags, native `--kv-unified --parallel 2`, native `/props` build-ID tracking, optional Router Mode (`--models-preset`), 1-command rollback. |
 | **`llama-swap`** | `http://127.0.0.1:8080` | Optional user-chosen multi-model proxy over pinned `llama-server` binaries (Apprentice probes `/running` for zero-JIT discovery). |
 | **LM Studio** | `http://127.0.0.1:1234` | Optional user-chosen visual UI *(disable extension auto-updates to prevent silent runtime regressions)*. |
 | **Ollama** | `http://127.0.0.1:11434` | Optional user-chosen background service *(uses per-slot KV cache; typically `1` effective slot)*. |
@@ -112,7 +112,7 @@ Whenever you want fuzzy conceptual reads, second-opinion PR bug reviews, and loc
 
 ### Hardened Base Installation — Direct Pinned `llama-server` (`Linux / Windows / macOS`)
 
-To eliminate silent background runtime updates and GUI/display dependencies, Apprentice `r1.0.1` standardizes on official version-pinned **`ggml-org/llama.cpp`** releases installed in **versioned directories** with a `current` symlink/junction for instant rollback:
+To eliminate silent background runtime updates and GUI/display dependencies, Apprentice `r1.1.0` standardizes on official version-pinned **`ggml-org/llama.cpp`** releases installed in **versioned directories** with a `current` symlink/junction for instant rollback:
 
 1. **Download an Official Pinned Release** from [`ggml-org/llama.cpp/releases`](https://github.com/ggml-org/llama.cpp/releases) *(pick a specific `b<NNNN>` tag—never overwrite in place)*:
    - **Linux**: `llama-<tag>-bin-ubuntu-vulkan-x64.tar.gz` *(AMD / Intel / cross-vendor)* or `llama-<tag>-bin-ubuntu-cuda-12.8-x64.tar.gz` *(NVIDIA)* or `llama-<tag>-bin-ubuntu-rocm-10.0-x64.tar.gz`
@@ -217,7 +217,7 @@ No special syntax required—work with your AI assistant normally:
 | *"Where do we validate loopback URLs and block secret files?"* | Shrinks `50,079 B`–`70,022 B` code down to `1,730 B`–`3,805 B` of exact, disk-verified line slices. |
 | *"Review my uncommitted git changes for real bugs."* | Skips noisy docs/lockfiles, runs `< 250 ms` CPU checks + local GPU diff review (`0%` false-alarm clutter). |
 | *"Run unit tests and tell me what broke."* | Runs `unittest`/`pytest` locally and returns a `<= 250 B` PASS receipt or only failing tracebacks. |
-| *"Write a fresh unit test file (30–80 lines) for the parser helpers."* | *(Tier M/L)* Drafts, syntax-checks, and smoke-tests locally—saving `2,194`–`2,621` weighted cloud tokens with zero overwrites. |
+| *"Write a fresh unit test file (30–80 lines) for the parser helpers."* | *(Tier M/L)* Drafts, syntax-checks, and smoke-tests locally—saving `2,221`–`2,732` weighted cloud tokens with zero overwrites. |
 | *"Pause Apprentice GPU—I'm switching to battery power (or launching a game)."* | Switches cleanly to `0-GPU` Mode so GPU draw drops to zero while CPU tools keep protecting your cloud quota. |
 
 ### Optional CLI Commands

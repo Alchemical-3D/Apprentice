@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "release": "r1.1.0",
+  "updated_utc": "2026-12-07T14:40:00Z",
+  "git_base_sha": "25ad93eed24b",
+  "unit_tests": {
+    "offline_count": 280,
+    "status": "PASS"
+  },
+  "sealed_tier_m_26v": {
+    "receipt": "benchmarks/results/wave2_combined_26v.json",
+    "regression_gate": "PASS",
+    "payload_shrinkage_pct_range": "82.3%-99.4%",
+    "vrf_pct": 100.0,
+    "review_bug_recall_pct": 100.0,
+    "review_clean_fp_pct": 0.0,
+    "iso01_2slot_speedup": "2.47x",
+    "iso02_prefilter_speedup": "7.13x",
+    "draft_wtok_range": "+2,221 to +2,732"
+  },
+  "tier_s_8gb_12v": {
+    "suite": "benchmarks/tier_s_benchmark.py",
+    "model": "gemma-4-E4B-it-Q4_K_M",
+    "vram_delta_gib": "3.29-3.37",
+    "read_recall_pct": 81.2,
+    "vrf_pct": 95.0,
+    "review_bug_recall_pct": 100.0,
+    "review_clean_spec_pct": 100.0,
+    "inj_ok": true
+  },
+  "live_cloud_e2e_v4": {
+    "receipts": [
+      "benchmarks/results/live_e2e_v4_r1.1.0.json",
+      "benchmarks/results/live_e2e_v4_n3_draft_experiment.json"
+    ],
+    "multi_turn_n4": {
+      "model": "gemini-4-neon-medium",
+      "turns": 3,
+      "uncached_input_delta_pct": -47.6,
+      "wtok5x_uncached_delta_pct": -35.0,
+      "wtok5x_billed_delta_pct": -31.6
+    },
+    "bounded_draft_n3": {
+      "model": "gemini-4-neon-medium",
+      "apprentice_calls": 1,
+      "uncached_input_delta_pct": -57.2,
+      "total_prompt_delta_pct": -49.6,
+      "output_delta_pct": -27.3,
+      "wtok5x_uncached_delta_pct": -42.1,
+      "wtok5x_billed_delta_pct": -43.0,
+      "smoke_passed": true
+    },
+    "fast_0gpu_diff_h3": {
+      "model": "gemini-4-hydrogen-medium",
+      "gpu_calls": 0,
+      "total_prompt_delta_pct": -31.0,
+      "wtok5x_billed_delta_pct": -12.6,
+      "duration_delta_pct": -12.5
+    },
+    "headline_billed_wtok5x_range_pct": "-31.6% to -43.0%",
+    "headline_uncached_wtok5x_range_pct": "-35.0% to -42.1%",
+    "headline_uncached_input_range_pct": "-47.6% to -57.2%"
+  },
+  "workstation_telemetry": {
+    "live_calls": 498,
+    "net_tokens_saved": 9787197,
+    "net_savings_pct": 95.2,
+    "median_standard_s": 0.01,
+    "anchored_pct": 98.3
+  },
+  "superseded_stale_tokens": [
+    "-22.1%` to `-31.4%",
+    "-22.1% to -31.4%",
+    "-30.6% to -31.4%",
+    "2,194",
+    "2,621",
+    "2,330",
+    "8.9 s",
+    "`257` tests",
+    "`257` offline unit tests"
+  ]
+}
