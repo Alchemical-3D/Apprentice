@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "apprentice-mcp"
-dynamic = ["version"]
+version = "1.1.0.post1"
 description = "0-GPU CPU sieve & <1 ms disk-grounded local GPU MCP sidecar for cloud AI harnesses"
 readme = "README.md"
 license = "Apache-2.0"
@@ -48,9 +48,6 @@ Documentation = "https://github.com/Alchemical-3D/Apprentice/blob/main/docs/Quic
 [project.scripts]
 apprentice = "apprentice.__main__:main"
 apprentice-mcp = "apprentice.mcp_stdio:serve_stdio"
-
-[tool.setuptools.dynamic]
-version = { attr = "apprentice.__version__" }
 
 [tool.setuptools.packages.find]
 where = ["."]

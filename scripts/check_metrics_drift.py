@@ -42,11 +42,15 @@ def main() -> int:
     if plugin_json.exists() and server_json.exists():
         p_ver = str(json.loads(plugin_json.read_text(encoding="utf-8")).get("version") or "").strip()
         s_data = json.loads(server_json.read_text(encoding="utf-8"))
-        if str(s_data.get("version") or "").strip() != p_ver:
-            hits.append(f"VERSION DRIFT: server.json version={s_data.get('version')!r} != plugin.json {p_ver!r}")
+        def _ver_ok(v: str) -> bool:
+            return v == p_ver or v.startswith(f"{p_ver}.post")
+        s_ver = str(s_data.get("version") or "").strip()
+        if not _ver_ok(s_ver):
+            hits.append(f"VERSION DRIFT: server.json version={s_ver!r} != plugin.json {p_ver!r}")
         for idx, pkg in enumerate(s_data.get("packages") or []):
-            if str(pkg.get("version") or "").strip() != p_ver:
-                hits.append(f"VERSION DRIFT: server.json packages[{idx}].version={pkg.get('version')!r} != plugin.json {p_ver!r}")
+            pv = str(pkg.get("version") or "").strip()
+            if not _ver_ok(pv):
+                hits.append(f"VERSION DRIFT: server.json packages[{idx}].version={pv!r} != plugin.json {p_ver!r}")
 
     if hits:
         print("METRICS DRIFT DETECTED:")

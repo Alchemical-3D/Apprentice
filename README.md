@@ -196,3 +196,5 @@ Need hands-on help tuning local-GPU sidecars, privacy boundaries, or hybrid AI w
 *Documentation prepared with AI editorial assistance • Engineered & maintained by [Alchemical-3D](https://github.com/Alchemical-3D).*
 
 </div>
+
+<!-- mcp-name: io.github.alchemical-3d/apprentice -->
