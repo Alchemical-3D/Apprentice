@@ -112,12 +112,4 @@ Apprentice runs **100% standalone**, and pairs cleanly with **[🧬 Homunculus](
 | **[🧬 Homunculus](https://github.com/Alchemical-3D/Homunculus)** | **Memory & Engineering Rigor**: Manages project memory, session handoffs, brainstorm Quarantine, claim checks, and diagrams. |
 
 ***
-
-> ☕ **Support Open-Source Development on Ko-fi**
->
-> Apprentice is free and open-source with zero cost to entry. If its modularity helped fit your hardware and workflow, consider [leaving a tip on Ko-fi](https://ko-fi.com/alchemical3d)!
->
-> [![Ko-Fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/alchemical3d)
-
-***
 *Documentation prepared with AI editorial assistance • Engineered & maintained by [Alchemical-3D](https://github.com/Alchemical-3D).*

@@ -79,6 +79,9 @@ def main() -> int:
         if skill_md.exists() and f"# Apprentice r{p_ver}" not in skill_md.read_text(encoding="utf-8"):
             hits.append(f"VERSION DRIFT: SKILL.md header missing '# Apprentice r{p_ver}'")
 
+    if not (REPO / "LICENSE").exists():
+        hits.append("MISSING: canonical plain LICENSE file (required for GitHub Apache-2.0 detection)")
+
     if hits:
         print("METRICS DRIFT DETECTED:")
         for h in hits:

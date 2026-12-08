@@ -246,12 +246,4 @@ python3 -B -m apprentice review --repo .
 - Browse common questions and status messages in **[❓ FAQ](FAQ.md)**.
 
 ***
-
-> ☕ **Support Open-Source Development on Ko-fi**
->
-> Apprentice is free and open-source with zero cost to entry. If it saved you quota or time, consider [leaving a tip on Ko-fi](https://ko-fi.com/alchemical3d)!
->
-> [![Ko-Fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/alchemical3d)
-
-***
 *Documentation prepared with AI editorial assistance • Engineered & maintained by [Alchemical-3D](https://github.com/Alchemical-3D).*

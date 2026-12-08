@@ -149,7 +149,7 @@ Apprentice auto-discovers **`llama.cpp`** (`127.0.0.1:8080`, recommended pinned 
 **No—Apprentice is 100% standalone.** If you *do* use **[Homunculus](https://github.com/Alchemical-3D/Homunculus)**, though, they pair cleanly: Homunculus owns long-term project memory, session handoffs, and doc verification while Apprentice shrinks reads, reviews diffs locally, and protects your cloud quota.
 
 ### Q6.3: Can I use Apprentice for employer or commercial work?
-**Yes.** Licensed under **Apache License 2.0** ([`LICENSE.md`](../LICENSE.md))—free to use, customize, and deploy across personal, academic, employer, and commercial projects with zero recurring fees.
+**Yes.** Licensed under **Apache License 2.0** ([`LICENSE`](../LICENSE))—free to use, customize, and deploy across personal, academic, employer, and commercial projects with zero recurring fees.
 
 ---
 

@@ -123,12 +123,4 @@ Every figure referenced above maps directly to the measured runs below:
 Want to benchmark your own GPU and generate comparison charts? Follow **[🧪 Immutable Benchmark Suite](../benchmarks/README.md)**.
 
 ***
-
-> ☕ **Support Open-Source Development on Ko-fi**
->
-> Apprentice is free and open-source with zero cost to entry. If these tools helped your workflow, consider [leaving a tip on Ko-fi](https://ko-fi.com/alchemical3d)!
->
-> [![Ko-Fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/alchemical3d)
-
-***
 *Documentation prepared with AI editorial assistance • Engineered & maintained by [Alchemical-3D](https://github.com/Alchemical-3D).*
