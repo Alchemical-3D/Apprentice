@@ -134,7 +134,7 @@
   </g>
 
   <text x="918" y="204" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="18" font-weight="700" fill="#FFFFFF">Tiny, Verified Micro-Payloads</text>
-  <text x="918" y="226" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13" fill="#A8C4B6">Measured in r1.1.0 sealed &amp; live cloud tests:</text>
+  <text x="918" y="226" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13" fill="#A8C4B6">Measured in sealed &amp; live cloud tests:</text>
 
   <!-- Visual bar contrast -->
   <rect x="918" y="244" width="308" height="58" rx="10" fill="#141919" stroke="#2D443B" stroke-width="1.2"/>

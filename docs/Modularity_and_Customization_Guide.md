@@ -38,8 +38,8 @@ Apprentice never hardcodes a graphics-card brand table. It reads your loaded mod
 
 - **`0-GPU` (Any CPU)**: Pure Python `3.10+` extracts, outlines, log cleanup, syntax/secret checks, and short test receipts.
 - **`Tier S` (`~8 GB` VRAM, `1` slot)**: Compact `4B`–`8B` models for single-file reads and diff reviews (`<= 80` lines / `<= 8 KB`), falling back cleanly to `0-GPU` on oversized tasks.
-- **`Tier M` (`12`–`24 GB` VRAM, `<= 2` slots)**: Daily `12B`–`26B` workhorse unlocking 2-slot parallel reads, full PR reviews, and `30`–`80` line local file drafting.
-- **`Tier L` (`24`–`32+ GB` VRAM, `<= 3` slots)**: Powerhouse `30B+` models with up to 3 parallel slots today (Wave-4 deep features on our roadmap).
+- **`Tier M` (`12`–`24 GB` VRAM, `<= 2` parallel slots on `1` GPU)**: Daily `12B`–`26B` workhorse unlocking parallel 2-slot reads on a single GPU, full PR reviews, and `30`–`80` line local file drafting.
+- **`Tier L` (`32+ GB` VRAM, `<= 3` slots — Wave 4 Roadmap)**: Powerhouse `30B+` (`65K+` ctx) models with up to 3 parallel slots today; Wave-4 framework being built for asynchronous deep thinking (`deep=True`), repo-wide semantic mapping, and `80`–`130` line drafts.
 
 Need a manual override on a custom setup? Set `APPRENTICE_TIER` (`S`/`M`/`L`), `APPRENTICE_CTX`, or `APPRENTICE_SLOTS` (`1`–`4`). See exact cutoffs in [TIER_CAPABILITY_MATRIX.md](../TIER_CAPABILITY_MATRIX.md).
 

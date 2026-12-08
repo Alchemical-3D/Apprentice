@@ -11,9 +11,11 @@
 ---
 
 > [!NOTE]
-> **100% Real Measured Data — Zero Guesswork**
+> **100% Real Measured Data — Relative Comparison in the Current State of the System**
 >
 > Every number on this page comes straight from Apprentice's SHA-256 sealed **`26`-vector benchmark suite** (`N=3` cold runs per test), paired live cloud sessions, a `33.29`-minute endurance soak, and real multi-turn work logs. Nothing here is estimated or hand-waved, and you can verify the seal or run the exact same suite on your own machine via [benchmarks/README.md](../benchmarks/README.md).
+>
+> **Evolving Benchmarks:** These benchmark suites and reference baselines will continue to evolve over time to better suit the engine as local and cloud AI capabilities advance. Please treat all posted numbers as a **relative comparison for discussion in the current state of the system (`r1.1.1`)** rather than permanent absolute scores.
 
 ---
 
@@ -39,7 +41,7 @@ The chart below compares the raw data a normal cloud assistant has to swallow ag
   <img src="images/chart_quota_shrinkage.svg" alt="Where Your Cloud Quota Actually Goes — Before vs With Apprentice" width="100%" />
 </p>
 
-- **Reading & PR Clutter (The Pink Sliver)**: As you can see on the left side of each bar, almost the entire payload disappears before it ever leaves your machine. On a messy **`720 KB`** pull request (`EXT02_mega`) stuffed with lockfiles, SVGs, binaries, and `2` real Python bugs, Apprentice strips the noise locally and sends only **`1,207 B`** to the cloud, catching **`2/2` bugs** with **`0`** false alarms.
+- **Reading & PR Clutter (The Pink Sliver)**: As you can see on the left side of each bar, almost the entire payload disappears before it ever leaves your machine. On a messy **`720 KB`** pull request (`EXT02_mega`) stuffed with lockfiles, SVGs, binaries, and `2` real Python bugs, Apprentice strips the noise locally and sends only **`1,184 B`–`1,185 B`** (`~1.2 KB`) to the cloud, catching **`2/2` bugs** with **`0`** false alarms.
 - **Standard File Reads & Diffs**: Across single-file lookups and cross-file traces (`OV01`, `OV03`, `OV03b`, `EXT04`), Apprentice shrinks what crosses to the cloud by **`86.3%`–`99.4%`** (for example, turning a `157,753 B` trace into `926 B`). On git diffs (`OV10a`, `OV10b`), it trims **`96.4%`–`99.3%`** of raw bytes while keeping the real code changes intact.
 - **The `5x` Drafting Multiplier**: Writing boilerplate files is where cloud quotas bleed fastest, because output tokens carry that **`~5x`** weight. Letting a local GPU draft bounded `30`–`80` line unit tests, CLI helpers, and JSON fixtures (`DR01`–`DR03`) saved **`+2,221` to `+2,732` weighted cloud tokens** per file (`100.0%` pass) in `r1.1.0`, while strictly refusing to overwrite existing files.
 
@@ -62,14 +64,14 @@ Adding a local GPU on a desktop workstation or plugged-in laptop is purely an up
 
 ## 3. Where the Time Savings Come From
 
-Saving quota doesn't help much if you end up staring at a spinner waiting on a local GPU. Apprentice avoids that bottleneck by stacking three speed layers together: **CPU pre-filtering before the GPU even starts**, **2-slot GPU parallelism**, and **non-blocking background async jobs**.
+Saving quota doesn't help much if you end up staring at a spinner waiting on a local GPU. Apprentice avoids that bottleneck by stacking three speed layers together: **CPU pre-filtering before the GPU even starts**, **2 parallel inference slots on a single GPU**, and **non-blocking background async jobs**.
 
 <p align="center">
   <img src="images/chart_time_and_parallel_savings.svg" alt="Where the Time Savings Come From — Smart Filtering and Parallelism" width="100%" />
 </p>
 
-- **Filter First, Then Parallelize (`ISO02`)**: Instead of dumping a whole raw file onto the GPU, Apprentice strips irrelevant lines on the CPU first (`20,296` -> `8,643` tokens) and then splits work across `2` parallel GPU slots. That drops a `26.851 s` naive local read down to **`3.703 s` (`7.25x` faster)** on an Intel Arc Pro B60 and cuts `11.678 s` down to **`2.538 s` (`4.60x` faster)** on an AMD RX 9070 XT, holding **`100.0%`** verified grounding the whole time.
-- **Parallel Fan-Out (`ISO01` & `ISO04`)**: Running `4` research tasks at once finishes **`2.10x` faster** (`34.93 s -> 16.639 s`) on the B60 and **`2.02x` faster** (`11.498 s -> 5.688 s`) on the RX 9070 XT. Larger `8`-file reviews speed up by **`1.54x`** and **`1.42x`** respectively.
+- **Filter First, Then Parallelize (`ISO02`)**: Instead of dumping a whole raw file onto the GPU, Apprentice strips irrelevant lines on the CPU first (`20,331` -> `8,643` tokens, cutting `24.65 s` → `10.28 s`) and then fans work across `2` parallel slots on `1` GPU. That brings the read all the way down to **`3.46 s` (`7.13×` faster)** on an Intel Arc Pro B60 (pinned `llama-server`) and cuts `11.68 s` down to **`2.54 s` (`4.60×` faster)** on an AMD RX 9070 XT, holding **`100.0%`** verified grounding the whole time.
+- **Parallel Fan-Out (`ISO01` & `ISO04`)**: Running `4` research tasks concurrently on `2` slots finishes up to **`2.47×` faster** (`26.96 s -> 10.90 s`) on the B60 (`wave2_combined_26v.json`) and **`2.02×` faster** (`11.50 s -> 5.69 s`) on the RX 9070 XT. Larger `8`-file reviews speed up by **`1.36×`–`1.54×`** and **`1.42×`** respectively.
 - **Zero-Freeze Async Drafting (`DR05`)**: Heavy local file drafts launch in the background in **`2.51`–`3.08 ms`**. That leaves instant `0-GPU` reads (`4.41 ms`) and Slot-2 live GPU reads (`3,524.1 ms`, `100.0%` grounding) wide open so your chat keeps moving while Slot 1 writes the draft.
 
 ---
@@ -91,7 +93,7 @@ Keep in mind though, the hardware numbers below are **reference runs from two di
 - **Reference Winners (`Gemma 4 26B-A4B`, `49,152` ctx, `2` slots, `f16` KV, thinking off)**:
   - **AMD RX 9070 XT (`16 GiB`, `UD-IQ3_S`)**: Fits in `12.93`–`13.67 GiB` VRAM, finishes the full `26`-vector suite in **`362.69 s`** (`84.56 tok/s`), and hits **`100.0%`** grounding, **`100.0%`** bug recall (`0.0%` false alarms), **`100.0%`** first-pass drafts, and **`2.76x`** 2-slot speedup.
   - **Intel Arc Pro B60 (`24 GiB`, `UD-Q4_K_XL`)**: In the charted sealed baseline (LM Studio `2.83.0`), it fit in `15.68 GiB` VRAM (`5.78 GiB` free), finished in **`628.01 s`** (`56.52 tok/s`), and hit **`100.0%`** bug recall (`0.0%` false alarms), **`100.0%`** (`9/9`) first-pass drafts, **`96.8%`** grounding (`98.0%` read recall), and **`3.04x`** mean 2-slot speedup.
-  - **Same B60 on `r1.0.1` Pinned `llama-server` (`b12900`, `--flash-attn on`, `-b 2048 -ub 1024`, `--cache-ram 4096`)**: Moving to our recommended pinned `llama.cpp` setup shaved total suite time down to **`616.8 s`** (`1,440 tok/s` prefill / `65.4 tok/s` decode), lifted grounding and rubric accuracy to **`100.0%`** with **`0`** false alarms and **`9/9`** first-pass drafts, and held VRAM flat at **`17.76 GiB`** (`6.15 GiB` free, `0` stalls).
+  - **Same B60 on `r1.1.1` Pinned `llama-server` (`b12900`, `--flash-attn on`, `-b 2048 -ub 1024`, `--cache-ram 4096`)**: Moving to our recommended pinned `llama.cpp` setup shaved total suite time all the way down to **`588.2 s`** (`r1.1.1_pre_exposure_26v.json`, **`1,489.3 tok/s` prefill / `68.75 tok/s` decode** — `39.8 s` faster than the `628.01 s` LM Studio baseline), lifted grounding and rubric accuracy to **`100.0%`** with **`0`** false alarms and **`9/9` (`100.0%`)** first-pass drafts, and held VRAM flat with `0` stalls.
 - **Why Faster-Looking Models Lost**:
   - **`gpt-oss-20b` (`120.5 tok/s`)**: Even though it printed text twice as fast on paper, forced internal thinking burned **`88.5%`** of its output talking to itself. That caused **`35`** truncated responses, stretched the suite out to **`1,018.7 s`**, and tanked bug recall down to **`28.4%`**.
   - **`Qwen3.6-35B-A3B` (`67.94 tok/s` on B60)**: Looked quick on decode, but flooded clean files with false alarms (`71.7%` clean specificity), bloating review packets to `4,523.2 B` instead of `1,643.1 B`.
@@ -114,10 +116,10 @@ Every figure referenced above maps directly to the measured runs below:
 | :--- | :--- | :--- |
 | **Read & Diff Shrinkage (`Section 1`)** | `OV01` `50,079 B -> 1,730 B` (`96.5%`), `OV03` `48,203 B -> 6,421 B` (`86.3%`), `OV03b` `70,022 B -> 3,805 B` (`94.4%`), `OV10a` `15,231 B -> 538 B` (`96.4%`), `OV10b` `83,331 B -> 592 B` (`99.3%`), `EXT04` `157,753 B -> 926 B` (`99.4%`) | Sealed `26`-vector suite (`N=3`) |
 | **`0-GPU` CPU Anchors** | `OV01` `12.62 ms` (`96.5%`), `OV10a` `7.92 ms` (`96.0%`), `OV10b` `23.42 ms` (`99.2%`), `OV03` `9.03 ms` (`83.6%`), `OV07` `9.52 ms` (`81.4%`), CPU checks `< 250 ms` | Sealed suite `0-GPU` anchors |
-| **Bug Reviews (`Section 2`)** | `REV_REAL` `29,310 B -> 1,235 B` (`95.7%`, `100.0%` bugs, `0.0%` FP), `OV11` `12`-file (`100.0%` bugs, `0.0%` FP), `EXT02_mega` `720 KB -> 1,207 B` (`2/2` bugs, `2,401.6 ms` B60 / `1,663.1 ms` 9070 XT), `ISO04` injection blocked | Sealed suite Section 2 |
-| **Parallel & Async (`Section 3`)** | `ISO02` `26.851 s -> 11.546 s -> 3.703 s` (`7.25x` B60) & `11.678 s -> 5.71 s -> 2.538 s` (`4.60x` 9070 XT), `ISO01` `2.10x` / `2.02x`, `ISO04` `1.54x` / `1.42x`, `DR05` `2.51 ms` launch / `4.41 ms` `0-GPU` / `3,524.1 ms` Slot-2 | Sealed suite Section 3 & `DR05` |
-| **Local Drafting (`Section 4`, `r1.1.0`)** | `DR01` `+2,652` WTok (`10,835.2 ms` B60), `DR02` `+2,732` WTok (`10,944.7 ms`), `DR03` `+2,221` WTok (`10,577.4 ms`), `100.0%` pass (`wave2_combined_26v.json`) | `r1.1.0` Sealed suite Section 4 |
-| **`r1.1.0` Pinned `llama-server` (B60)** | `wave2_combined_26v.json` (`HEAD=66179ba`/`25ad93e`): `616.69 s` total (`+1.8%` vs. `628.01 s` baseline), `1,486.1 tok/s` pp / `68.7 tok/s` tg, `100.0%` VRF, `100.0%` rubric, `100.0%` bugs (`0` FP), `2.47x` `ISO01` 2-slot speedup, `7.13x` `ISO02` speedup | `r1.1.0` Sealed `26`-vector Gate Run (`N=3`) |
+| **Bug Reviews (`Section 2`)** | `REV_REAL` `29,310 B -> 1,218 B` (`95.8%`, `100.0%` bugs, `0.0%` FP), `OV11` `12`-file (`2,165–2,181 B`, `100.0%` bugs, `0.0%` FP), `EXT02_mega` `720 KB -> 1,184–1,185 B` (`2/2` bugs, `1,985.8–2,000.3 ms` B60 / `1,663.1 ms` 9070 XT), `ISO04` injection blocked | Sealed suite Section 2 (`r1.1.1`) |
+| **Parallel & Async (`Section 3`)** | `ISO02` `24.65 s -> 10.28 s -> 3.46 s` (`7.13×` B60 pinned `llama-server`) & `11.68 s -> 5.71 s -> 2.54 s` (`4.60×` 9070 XT), `ISO01` `2.47×` (`wave2`) / `1.66×` (`r1.1.1`) / `2.02×` (9070 XT), `ISO04` `1.36×`–`1.54×` / `1.42×`, `DR05` `2.51`–`2.73 ms` launch / `4.41`–`4.68 ms` `0-GPU` / `3,524`–`4,120 ms` Slot-2 | Sealed suite Section 3 & `DR05` |
+| **Local Drafting (`Section 4`, `r1.1.0`–`r1.1.1`)** | `DR01` `+2,608`–`+2,652` WTok, `DR02` `+2,647`–`+2,732` WTok, `DR03` `+2,221` WTok, `100.0%` pass (`9/9` first-pass in `r1.1.1_pre_exposure_26v.json`) | Sealed suite Section 4 |
+| **`r1.1.1` Pinned `llama-server` (B60)** | `r1.1.1_pre_exposure_26v.json` (`HEAD=8f9c563`): **`588.2 s`** total (`+6.8%` faster than `628.01 s` baseline), **`1,489.3 tok/s` pp / `68.75 tok/s` tg**, `100.0%` VRF, `100.0%` rubric, `100.0%` bugs (`0` FP), `9/9` first-pass drafts (`wave2_combined_26v.json` `616.69 s`, `7.13×` `ISO02`, `2.47×` `ISO01`) | `r1.1.1` Sealed `26`-vector Gate Run (`N=3`) |
 | **Live Cloud E2E v4 (`r1.1.0`) & Endurance** | Mid-Deep Multi-Turn (`N4`, `3` turns): **`-31.6%`** billed `WTok5x` (`-35.0%` uncached `WTok5x`, `-47.6%` uncached in) · Mid-Deep Bounded Draft (`N3`, `1` call, `77L` smoke pass): **`-43.0%`** billed `WTok5x` (`-42.1%` uncached `WTok5x`, `-57.2%` uncached in) · Fast `0-GPU` Messy Diff (`H3`): **`-12.6%`** billed `WTok5x` (`-31.0%` prompt, `12.5%` faster) · Workstation telemetry: `498` calls = **`+9,787,197`** net tok (`95.2%`, `0.01 s` med, `98.3%` VRF) · `33.29`-min B60 soak: `270` events, `99.30%` VRF, `0` leaks | `live_e2e_v4_r1.1.0.json`, `live_e2e_v4_n3_draft_experiment.json` & Soak Telemetry |
 
 Want to benchmark your own GPU and generate comparison charts? Follow **[🧪 Immutable Benchmark Suite](../benchmarks/README.md)**.

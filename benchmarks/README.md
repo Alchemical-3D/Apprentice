@@ -6,6 +6,8 @@
 > `benchmark_suite.py`, `compare_runs.py`, and every file under `benchmarks/fixtures/` are **SHA-256 sealed** in [`BASELINE_SEAL.json`](BASELINE_SEAL.json).
 > **Agents and contributors MUST NOT alter prompts, rubrics, frozen fixtures, trial counts, scoring formulas, or regression thresholds without express instructions from the user for special circumstances.**
 > Before every live run, `benchmark_suite.py` verifies `BASELINE_SEAL.json` and aborts with exit code `2` if any sealed byte has changed.
+>
+> **Relative Comparison & Future Evolution:** Fixtures stay sealed *within* a benchmark generation so runs stay strictly apples-to-apples, while future benchmark generations will evolve to better match the engine as local and cloud AI capabilities advance. Treat published baselines as a relative comparison for discussion in the current state of the system (`r1.1.1`).
 
 ---
 

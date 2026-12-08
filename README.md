@@ -70,7 +70,7 @@ It comes from **grunt work**. Asking a cloud model to locate one function, inspe
 | Everyday Situation | Stock Cloud AI | With Apprentice (`Release r1.1.1` Public Beta) |
 | :--- | :--- | :--- |
 | **Opening Large Files** | Uploads the whole raw payload (`50,079 B`–`157,753 B`), crowding context and burning quota. | Shrinks reads by **`86.3%`–`99.4%`**, returning only disk-verified answer blocks. |
-| **Reviewing a Messy PR** | Ingests lockfiles, docs, and noisy diffs where real bugs easily hide in clutter. | Filters noise first, reviews real code locally, and returns **`1,207 B`–`1,235 B`** of proven bugs (**`100.0%`** recall, **`0.0%`** false alarms). |
+| **Reviewing a Messy PR** | Ingests lockfiles, docs, and noisy diffs where real bugs easily hide in clutter. | Filters noise first, reviews real code locally, and returns **`1,184 B`–`1,218 B`** of proven bugs (**`100.0%`** recall, **`0.0%`** false alarms). |
 | **Running Tests & Crash Logs** | Dumps hundreds of passing lines or repetitive stack traces straight into chat. | Distills logs and tests locally into a `<= 250 B` pass receipt or only the failing tracebacks. |
 | **Writing Routine Starter Files** | Burns expensive cloud output (`~5x` input cost) writing boilerplate helpers and test fixtures. | Drafts brand-new `30`–`80` line files locally with syntax + smoke checks (**`9/9`** first-pass, never overwrites existing files). |
 | **CPU-Only Rigs & Laptops on Battery** | Forces full cloud prices or drains battery with sluggish local CPU inference. | **`0-GPU` Mode** runs in `7.92`–`23.42 ms` with negligible power draw, shrinking exact reads by **`96.0%`–`99.2%`**—then flips to local GPU when plugged in. |
@@ -110,7 +110,7 @@ For individuals on fixed monthly plans, Apprentice stretches your usage cap furt
   <img src="docs/images/diagram_how_apprentice_works.svg" alt="How Apprentice Works — Modular Local AI Sidecar Architecture" width="100%" />
 </p>
 
-- **Scales Across Hardware**: Start with **No GPU (`0-GPU`)**, grow into **Compact (`Tier S`, `~8 GB`)**, unlock multi-file reads, PR reviews, and local drafting on **Workhorse (`Tier M`, `12`–`24 GB`, `2` slots)**, or scale up to **Powerhouse (`Tier L`, `24`–`32+ GB`, up to `3` slots)**—same install.
+- **Scales Across Hardware**: Start with **No GPU (`0-GPU`)**, grow into **Compact (`Tier S`, `~8 GB`, `1` slot)**, unlock multi-file reads, PR reviews, and local drafting on **Workhorse (`Tier M`, `12`–`24 GB`, `2` parallel slots on `1` GPU)**, or scale up to **Powerhouse (`Tier L`, `32+ GB`, up to `3` slots — Wave 4 roadmap)**: our upcoming framework for asynchronous deep thinking (`deep=True`), repo-wide semantic mapping, and `80`–`130` line drafts—same install.
 - **Portable Across Editors & OS**: Native targets for **Antigravity**, **Claude Code**, **Cursor**, and **generic MCP** on **Windows, macOS, and Linux**, with multiple safe setup options in the [Quick-Start & Setup Guide](docs/Quick_Start_and_Setup_Guide.md).
 - **Switch GPU Behavior on the Fly**: Default **`auto`** mode adapts by cloud tier, **`ask`** waits for explicit approval, **`0gpu`** pauses the GPU mid-chat, and **`off`** disables hooks and GPU anytime.
 - **Bring Your Own Models & Checks**: Pin or block local models in `.apprentice.json`, register private check scripts in `~/.config/apprentice/validators.json` (owner-only chmod permission `0600`), or roll back feature waves cleanly.
@@ -124,7 +124,7 @@ For individuals on fixed monthly plans, Apprentice stretches your usage cap furt
 
 ## ⏱️ Where the Time Savings Show Up
 
-A fair worry with local AI helpers is whether waiting on a local GPU will actually slow your chat down. Apprentice avoids that trap by stripping irrelevant lines on CPU first (`20,296` down to `8,643` local tokens), then running two GPU slots in parallel—turning a **`26.851 s`** naive local read into **`3.703 s` (`7.25x` faster)** on an Intel Arc Pro B60 and **`11.678 s`** into **`2.538 s` (`4.60x` faster)** on an AMD RX 9070 XT in our two-vendor lab tests (and works identically across NVIDIA and Apple Silicon). Heavy drafts launch asynchronously in **`2.51`–`3.08 ms`** so your cloud AI keeps moving while the GPU finishes.
+A fair worry with local AI helpers is whether waiting on a local GPU will actually slow your chat down. Apprentice keeps your session snappy by stripping irrelevant lines on CPU first (`20,331` down to `8,643` local tokens) before your GPU even starts, running **two parallel inference slots on a single GPU**, and launching heavy drafts asynchronously in **`~3 ms`** (`2.51`–`3.08 ms`) so your cloud AI keeps moving while the GPU finishes. In our sealed `3`-arm ablation, that cut a **`24.65 s`** raw local read down to **`10.28 s`** after CPU pre-filtering and **`3.46 s` (`7.13×` faster)** with `2` parallel slots on an Intel Arc Pro B60 (and `11.68 s` → **`2.54 s`**, `4.60×` faster, on an AMD RX 9070 XT—working across NVIDIA, Apple Silicon, AMD, and Intel alike; treat published figures as a relative comparison in the current system state as suites evolve alongside the engine).
 
 <p align="center">
   <img src="docs/images/chart_time_and_parallel_savings.svg" alt="Where the Time Savings Come From — Smart Filtering and Parallelism" width="100%" />

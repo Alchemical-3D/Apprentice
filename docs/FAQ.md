@@ -66,7 +66,7 @@ If you're working on a laptop with a local GPU or unified memory, you can stay i
 ### Q2.2: What does adding a local GPU unlock?
 Running **`llama.cpp`** (`llama-server`), **LM Studio**, or **Ollama** on a desktop workstation (or a plugged-in laptop) lets Apprentice handle tasks plain keyword search cannot do:
 - **Fuzzy / Meaning-Based Reads**: Finds answers across `70,022 B`–`157,753 B` codebases even when your prompt uses different words (**`100.0%`** recall vs. `50.0%`–`66.7%` on CPU).
-- **Second-Opinion Bug Reviews**: Reviews real git diffs locally (**`100.0%`** bug recall, **`0.0%`** false alarms) while returning only `1,207 B`–`2,224 B` to the cloud.
+- **Second-Opinion Bug Reviews**: Reviews real git diffs locally (**`100.0%`** bug recall, **`0.0%`** false alarms) while returning only `1,184 B`–`2,181 B` to the cloud.
 - **Routine Local Drafting**: Writes, syntax-checks, and smoke-tests brand-new `30`–`80` line unit tests and utilities locally (`100.0%` pass), saving `+2,221`–`+2,732` weighted cloud tokens per file (`-43.0%` live billed `WTok5x` in `r1.1.0` `N3`).
 
 ### Q2.3: How much GPU memory (VRAM) do I need?
@@ -76,8 +76,8 @@ Apprentice auto-detects your hardware across four clean tiers with zero manual l
 | :--- | :--- | :--- | :--- |
 | **CPU Workstation / Laptop on Battery** | **`0-GPU`** | None needed | Instant CPU extracts, outlines, log cleanup, syntax/secret checks & test receipts. |
 | **Compact GPU (`~8 GB`)** | **`Tier S`** | `4B`–`8B` (`1` slot) | `0-GPU` + single-file GPU reads & single-file bug checks (auto-falls back to `0-GPU` if oversized). |
-| **Workhorse GPU (`12`–`24 GB`)** | **`Tier M`** | `12B`–`26B` (`2` slots) | Multi-file GPU reads, parallel 2-slot tasks, full PR bug reviews & `30`–`80` line local drafting. |
-| **Powerhouse GPU (`24`–`32+ GB`)** | **`Tier L`** | `30B+` (up to `3` slots) | Higher parallel throughput today; planned Wave-4 deep features on roadmap. |
+| **Workhorse GPU (`12`–`24 GB`)** | **`Tier M`** | `12B`–`26B` (`2` slots on `1` GPU) | Multi-file GPU reads, parallel 2-slot tasks (on a single GPU), full PR bug reviews & `30`–`80` line local drafting. |
+| **Powerhouse GPU (`32+ GB`)** | **`Tier L`** | `30B+` (up to `3` slots) | Higher parallel throughput today; Wave-4 framework being built for asynchronous deep thinking (`deep=True`), repo-wide semantic mapping, and `80`–`130` line drafts. |
 
 ### Q2.4: What happens if I close my local server (`llama.cpp` / LM Studio / Ollama) to play a game, or run low on VRAM?
 **Nothing breaks.** Apprentice immediately notices if your local server stops—or if a loaded model spills out of VRAM onto slower system RAM (`degraded_offload`)—and drops cleanly back to instant **`0-GPU` Mode** without crashing your chat or wasting a turn. Load your model again later and Apprentice picks right back up automatically.
@@ -87,7 +87,7 @@ Apprentice auto-detects your hardware across four clean tiers with zero manual l
 ## 3. Quota Savings, API Costs, Speed & Preventing Local Mistakes
 
 ### Q3.1: Why does shrinking file reads save so much AI quota?
-Cloud plans count every token inside your conversation *again on every follow-up turn*. Sending a raw `83,331 B` diff or `720 KB` noisy PR floods your context immediately, whereas filtering it to `592 B`–`1,207 B` of verified lines keeps your chat lean and stretches your usage limit noticeably further. See the full charts in **[📊 Benchmarks & Savings Explained](Benchmarks_and_Savings_Explained.md)**.
+Cloud plans count every token inside your conversation *again on every follow-up turn*. Sending a raw `83,331 B` diff or `720 KB` noisy PR floods your context immediately, whereas filtering it to `592 B`–`1,184 B` of verified lines keeps your chat lean and stretches your usage limit noticeably further. See the full charts in **[📊 Benchmarks & Savings Explained](Benchmarks_and_Savings_Explained.md)**.
 
 ### Q3.2: What stops a smaller local model from hallucinating or making things up?
 **Apprentice never takes the local model's word for it.** That is the core safety rule of the system:
@@ -97,8 +97,8 @@ Cloud plans count every token inside your conversation *again on every follow-up
 
 ### Q3.3: Won't waiting on a local GPU slow my chat down?
 Not with Apprentice's three speed layers working together:
-1. **CPU Pre-Filter First**: Trims irrelevant sections (`20,296` -> `8,643` tokens) on CPU before your GPU starts.
-2. **2-Slot Parallelism**: Turns a `26.851 s` naive local read into **`3.703 s` (`7.25x` faster)** on an Intel Arc Pro B60, and `11.678 s` into **`2.538 s` (`4.60x` faster)** on an AMD RX 9070 XT.
+1. **CPU Pre-Filter First**: Trims irrelevant sections (`20,331` -> `8,643` tokens) on CPU before your GPU starts (`24.65 s` → `10.28 s`).
+2. **2 Parallel Slots on 1 GPU**: Fans chunks out concurrently on a single GPU to cut that read all the way down to **`3.46 s` (`7.13×` faster)** on an Intel Arc Pro B60, and `11.68 s` into **`2.54 s` (`4.60×` faster)** on an AMD RX 9070 XT.
 3. **Background Async Jobs**: Heavy drafts launch in **`2.51`–`3.08 ms`** in the background so your cloud assistant keeps planning while the local GPU finishes.
 
 ### Q3.4: Why does Apprentice pause the GPU on fast everyday cloud models?
