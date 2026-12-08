@@ -73,11 +73,11 @@ Explain how each policy behaves on their machine and ask which they prefer:
 
 ### Slice D — AI Client & Safe Destination Directory
 Confirm which editor harness(es) to wire up and display the exact safe destination path:
-- `antigravity` $\rightarrow$ `~/.gemini/config/plugins/apprentice` *(Windows: `%USERPROFILE%\.gemini\config\plugins\apprentice`)*
-- `claude` $\rightarrow$ `~/.claude/apprentice` *(Windows: `%USERPROFILE%\.claude\apprentice`)*
-- `cursor` $\rightarrow$ `~/.cursor/apprentice` *(Windows: `%USERPROFILE%\.cursor\apprentice`)*
-- `generic` $\rightarrow$ `<workspace>/.apprentice-plugin`
-- `all` $\rightarrow$ Installs `antigravity`, `claude`, and `cursor` to their default dedicated folders.
+- `antigravity` → `~/.gemini/config/plugins/apprentice` *(Windows: `%USERPROFILE%\.gemini\config\plugins\apprentice`)*
+- `claude` → `~/.claude/apprentice` *(Windows: `%USERPROFILE%\.claude\apprentice`)*
+- `cursor` → `~/.cursor/apprentice` *(Windows: `%USERPROFILE%\.cursor\apprentice`)*
+- `generic` → `<workspace>/.apprentice-plugin`
+- `all` → Installs `antigravity`, `claude`, and `cursor` to their default dedicated folders.
 
 ---
 

@@ -1,4 +1,4 @@
-"""CLI entrypoint for Apprentice r1.0.1 (`python3 -m apprentice <command>`)."""
+"""CLI entrypoint for Apprentice (`python3 -m apprentice <command>`)."""
 from __future__ import annotations
 
 import argparse

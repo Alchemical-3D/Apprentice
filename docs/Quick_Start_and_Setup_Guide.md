@@ -41,7 +41,7 @@ Your AI follows [`APPRENTICE_START_HERE.md`](../APPRENTICE_START_HERE.md) to det
 
 ---
 
-**Method 2 — Direct Terminal Install *(Linux / macOS `install.sh`)*:**
+**Method 2A — Direct Terminal Install *(Linux / macOS `install.sh`)*:**
 ```bash
 # Preview first, then install for Antigravity (default target: ~/.gemini/config/plugins/apprentice)
 bash install.sh --dry-run
@@ -54,7 +54,7 @@ bash install.sh --client generic
 bash install.sh --client all
 ```
 
-**Method 2 — Direct Terminal Install *(Windows PowerShell `install.ps1`)*:**
+**Method 2B — Direct Terminal Install *(Windows PowerShell `install.ps1`)*:**
 ```powershell
 .\install.ps1 -Client antigravity -DryRun
 .\install.ps1 -Client antigravity
@@ -68,6 +68,12 @@ python3 -B scripts/install.py --client antigravity --dry-run
 python3 -B scripts/install.py --client antigravity
 # Add --uninstall anytime to remove only Apprentice-owned files tracked in .apprentice-manifest.json
 ```
+
+**Method 4 — Standalone MCP Stdio Server via PyPI *(Any MCP Client, No Clone Required)*:**
+```bash
+uvx apprentice-mcp
+```
+*(Runs the pure-stdlib MCP server directly from PyPI `apprentice-mcp`; for full IDE plugin rules and lifecycle hooks, use Methods 1–3 above.)*
 
 *(All install methods run the same pure-Python `scripts/install.py` engine: blocks dangerous targets such as `/`, drive roots, `$HOME`, `$PWD`, symlinks/Windows NTFS junctions, and non-empty foreign directories; writes BOM-free UTF-8 JSON with safely quoted paths; preserves directory inodes on upgrades; and tracks installed files in `.apprentice-manifest.json`.)*
 

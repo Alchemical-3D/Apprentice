@@ -1,4 +1,4 @@
-"""0-GPU deterministic extraction engines for Apprentice r1.0.1 (pure Python 3.10+ stdlib)."""
+"""0-GPU deterministic extraction engines for Apprentice (pure Python 3.10+ stdlib)."""
 from __future__ import annotations
 
 import ast, json, re

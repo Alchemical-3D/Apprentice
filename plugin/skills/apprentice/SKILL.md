@@ -13,7 +13,7 @@ Priority: `Truth > Simplicity = Portability > Efficiency > Speed` (Data Safety l
 - **Gate (`0-GPU` On + Mid-Deep Auto GPU)**: `0-GPU` active Turn 1 on all models (0 probes). GPU defaults AUTO (`APPRENTICE_GPU_GATE=auto|ask|off`): ON Turn 1 for Mid-Deep; auto-cutoff to 0-GPU on fast models (`user_confirmed=True` overrides; `0gpu` pauses; `off` stops).
 - **`apprentice_read(task, mode, files, repo, include_git_diff=False, tasks, async_job=False)`**:
   - `auto` *(default)*: `<=4KB/#L`->`slice`, `.log`->`sieve`, empty->`outline`, `>=4KB`/diff->GPU `answer` if ON (0-GPU fallback if OFF/offline/degraded/Tier S overflow).
-  - `answer` *(GPU)*: verbatim spans (`>=4KB`; Tier S 1-file `<=2` targeted/`<=1` untargeted ch; M/L multi-file & `include_git_diff`).
+  - `answer` *(GPU)*: verbatim spans (`>=4KB`; Tier S 1-file `<=3` targeted/`<=2` untargeted ch; M/L multi-file & `include_git_diff`).
   - `tasks=[...]` *(M `<=2` / L `<=3` slots)*: parallel fan-out (`0-GPU` & GPU-OFF `auto` = 0 probes).
   - `extract` *(0-GPU)*: 1-call OR-matched symbols/tables/BOM/JSON/TOML/markers; `outline` (AST/heading map; never pair w/ `extract`); `sieve` (logs `>=4KB`); `slice` (`#L`).
   - Pass `repo=<abs>`; known `<4KB` native (no `ls`/`stat`—call `auto`); never re-read blocks.

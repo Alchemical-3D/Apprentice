@@ -1,4 +1,4 @@
-"""100% Pure-Stdlib JSON-RPC 2.0 MCP Stdio Server for Apprentice r1.0.1.
+"""100% Pure-Stdlib JSON-RPC 2.0 MCP Stdio Server for Apprentice.
 
 Zero third-party packages (`pip install mcp` NOT required) and zero external venvs.
 Supports both newline-delimited JSON-RPC (MCP 2024-11-05 / 2025-03-26) and

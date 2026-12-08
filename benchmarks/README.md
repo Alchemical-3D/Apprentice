@@ -26,6 +26,7 @@ Apprentice enforces a clean split between offline deterministic verification and
 ```text
 benchmarks/
 ├── BASELINE_SEAL.json       # Cryptographic SHA-256 manifest locking scripts + fixtures
+├── PUBLISHED_METRICS.json   # Single-source manifest of published metrics & superseded tokens (checked by check_metrics_drift.py)
 ├── README.md                # This operator guide
 ├── benchmark_suite.py       # Main SHA-256 sealed Tier M/L runner (`run`, `compare`, `verify-seal`, `seal`)
 ├── tier_m_benchmark.py      # Tier M continuity entrypoint (delegates to sealed `benchmark_suite.py`)

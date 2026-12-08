@@ -1,4 +1,4 @@
-"""Fail-closed safety firewalls for Apprentice r1.0.1.
+"""Fail-closed safety firewalls for Apprentice.
 
 Enforces:
   1. Loopback-only inference endpoints (127.0.0.1 / localhost / ::1).

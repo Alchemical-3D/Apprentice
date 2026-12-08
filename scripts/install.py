@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Apprentice r1.0.1 Safe Cross-Platform Installer (Linux / macOS / Windows).
+"""Apprentice Safe Cross-Platform Installer (Linux / macOS / Windows).
 
 Pure Python 3.10+ stdlib — 0 pip installs, 0 venvs, BOM-free UTF-8 JSON,
 safe path quoting, dangerous-target firewall, inode-preserving in-place sync,
