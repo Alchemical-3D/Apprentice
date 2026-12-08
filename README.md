@@ -2,7 +2,7 @@
 
 # ⚙️ Apprentice
 
-**A `0-GPU` CPU Sieve & `< 1 ms` Disk-Grounded Local GPU Sidecar for Cloud AI Harnesses**
+**Stretch Your Cloud AI Quota — Local File Filtering, Verified Code Reviews & Boilerplate Drafting (Instant on CPU, Scales With a Local GPU)**
 
 Cut billed cloud quota by **up to `43.0%`** (**up to `57.2%`** uncached input, task-dependent) and shrink raw file, diff, and PR payloads by **`86.3%`–`99.4%`** — pure Python `3.10+` stdlib, zero `pip` dependencies, zero telemetry.
 
@@ -34,7 +34,7 @@ bash install.sh --client antigravity   # or: claude | cursor | generic | all
 *Preview safely first with `--dry-run` (`-DryRun` on Windows) or remove cleanly anytime with `--uninstall`. No GPU required to start—add `llama.cpp`, LM Studio, or Ollama whenever you're ready.*
 
 <p align="center">
-  <img src="docs/images/apprentice_hero_card.svg" alt="Apprentice — Local 0-GPU CPU Sieve &amp; Disk-Grounded Local GPU Sidecar" width="100%" />
+  <img src="docs/images/apprentice_hero_card.svg" alt="Apprentice — Stretch Your Cloud AI Quota: Local File Filtering, Verified Code Reviews &amp; Boilerplate Drafting (Instant on CPU, Scales With a Local GPU)" width="100%" />
 </p>
 
 ---

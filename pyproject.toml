@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "apprentice-mcp"
 version = "1.1.1"
-description = "0-GPU CPU sieve & <1 ms disk-grounded local GPU MCP sidecar for cloud AI harnesses"
+description = "Stretch Your Cloud AI Quota — Local File Filtering, Verified Code Reviews & Boilerplate Drafting (Instant on CPU, Scales With a Local GPU)"
 readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.10"
