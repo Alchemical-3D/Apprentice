@@ -4,6 +4,25 @@ All notable releases of **Apprentice** are documented here with a structured **U
 
 ---
 
+## `r1.1.1` — `2026-12-07`
+
+| Upgrade Impact | Value |
+| :--- | :--- |
+| **Plugin Re-Sync Required** | **Yes** (`python3 -B scripts/install.py --sync-installed` updates `plugin/rules/AGENTS.md` and `.apprentice-manifest.json`) |
+| **GPU Recalibration Required** | **No** |
+| **Breaking Changes** | **None** |
+| **Migration Notes** | None — existing `validators.json`, `.apprentice.json`, env configs, and `llama-server` setups remain untouched. |
+
+### Improved & Hardened
+- **Self-Owned Telemetry Footer & Coexistence Routing Salience (`plugin/rules/AGENTS.md`, `799/800 B`)**:
+  - Added self-owned chat telemetry reporting (`**Ledger:** Append - **Apprentice:** <hook Conv+Net> (or 1L)`) so Apprentice reports live session savings cleanly both standalone and alongside any companion plugin without cross-plugin coupling.
+  - Restored high-salience routing cues (`Targeted Q&A/logs/diffs/tests first`, ``no dup `rg`/`git diff`/`unittest`/`read_file` ``, and `auto-reads ctx` for `apprentice_draft`) verified via paired Day2Day re-testing (`-15.3%` billed / `-18.5%` uncached `WTok5x` across `H1`/`H3`/`N2`/`N3`, `-40.0%` billed on `N2`, restored `apprentice_review` adoption on fast models, `0` cross-plugin leakage in standalone isolation).
+- **Packaging Parity & Regression Verification**:
+  - Unified `plugin/plugin.json`, `apprentice/__init__.py`, `pyproject.toml`, and `server.json` on `1.1.1`.
+  - Re-verified `280/280` offline unit tests, `verify-seal` (`BASELINE_SEAL.json` untouched), sealed `26`-vector Tier M `[GATE: PASS]` (`100.0%` VRF/rubric/bugs/drafts, `0` drift across `8` longitudinal runs), and `0/348` portability violations.
+
+---
+
 ## `r1.1.0` — `2026-12-06`
 
 | Upgrade Impact | Value |

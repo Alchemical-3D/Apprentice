@@ -6,7 +6,7 @@
 
 Cut billed cloud quota by **up to `43.0%`** (**up to `57.2%`** uncached input, task-dependent) and shrink raw file, diff, and PR payloads by **`86.3%`–`99.4%`** — pure Python `3.10+` stdlib, zero `pip` dependencies, zero telemetry.
 
-[![Release](https://img.shields.io/badge/Release-r1.1.0%20Public%20Beta-FF3985.svg?labelColor=1E1E24)](CHANGELOG.md)
+[![Release](https://img.shields.io/badge/Release-r1.1.1%20Public%20Beta-FF3985.svg?labelColor=1E1E24)](CHANGELOG.md)
 [![PyPI](https://img.shields.io/pypi/v/apprentice-mcp?color=FF3985&labelColor=1E1E24)](https://pypi.org/project/apprentice-mcp/)
 [![Dependencies](https://img.shields.io/badge/Pure%20Python%203.10%2B-0%20Deps-595959.svg?labelColor=1E1E24)](docs/Quick_Start_and_Setup_Guide.md)
 [![OS Support](https://img.shields.io/badge/OS-Windows%20%7C%20macOS%20%7C%20Linux-595959.svg?labelColor=1E1E24)](docs/Quick_Start_and_Setup_Guide.md)
@@ -67,7 +67,7 @@ It comes from **grunt work**. Asking a cloud model to locate one function, inspe
 
 ## ⚡ Stock Cloud AI vs. With Apprentice
 
-| Everyday Situation | Stock Cloud AI | With Apprentice (`Release r1.1.0` Public Beta) |
+| Everyday Situation | Stock Cloud AI | With Apprentice (`Release r1.1.1` Public Beta) |
 | :--- | :--- | :--- |
 | **Opening Large Files** | Uploads the whole raw payload (`50,079 B`–`157,753 B`), crowding context and burning quota. | Shrinks reads by **`86.3%`–`99.4%`**, returning only disk-verified answer blocks. |
 | **Reviewing a Messy PR** | Ingests lockfiles, docs, and noisy diffs where real bugs easily hide in clutter. | Filters noise first, reviews real code locally, and returns **`1,207 B`–`1,235 B`** of proven bugs (**`100.0%`** recall, **`0.0%`** false alarms). |
@@ -154,7 +154,7 @@ Explore all five visual dashboards, paired live cloud sessions, `33.29`-minute s
 Free and open-source under **Apache License 2.0** ([`LICENSE.md`](LICENSE.md))—zero subscriptions, zero telemetry, and full personal and commercial rights.
 
 > [!NOTE]
-> **Public Beta (`Release r1.1.0`)**
+> **Public Beta (`Release r1.1.1`)**
 >
 > Core `0-GPU` tools, graduated `8 GB` `Tier S` (`4B–8B`, verified at `16K` ctx via the `12`-vector `tier_s_benchmark.py` suite for 1-file GPU reads, 1-file diff critic, and 1-slot async overlap), and `Tier M` local GPU features are verified (`280` offline unit tests + sealed `26`-vector Tier M GPU suite + paired `r1.1.0` live cloud E2E v4 + endurance soaks). `Tier S` bounded drafting remains gated to `Tier M`/`L`, and `Tier L` Wave-4 deep features remain on our active roadmap and stay safely gated off until validated.
 

@@ -40,7 +40,7 @@
   <rect x="32" y="26" width="6" height="66" rx="3" fill="url(#pinkBorder)"/>
   <text x="52" y="61" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="34" font-weight="800" fill="#FFFFFF" letter-spacing="0.5">APPRENTICE</text>
   <rect x="288" y="34" width="76" height="28" rx="14" fill="#2A1824" stroke="#FF3985" stroke-width="1.5"/>
-  <text x="326" y="53" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13.5" font-weight="700" fill="#FF3985">r1.1.0</text>
+  <text x="326" y="53" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13.5" font-weight="700" fill="#FF3985">r1.1.1</text>
   <text x="52" y="88" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="16" font-weight="500" fill="#C4C4D0">Stop burning cloud AI quota on raw files, noisy diffs, and boilerplate — filter &amp; verify locally first.</text>
 
   <!-- Right Header Pill -->

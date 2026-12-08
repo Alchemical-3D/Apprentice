@@ -6,7 +6,7 @@ description: >-
   critic, bounded drafts & async pool for Mid-Deep (`Neon`/`Carbon`/`Argon`/`Opus`/`Fable`).
 ---
 
-# Apprentice r1.1.0 (Wave 0–3B)
+# Apprentice r1.1.1 (Wave 0–3B)
 
 Priority: `Truth > Simplicity = Portability > Efficiency > Speed` (Data Safety locked).
 
