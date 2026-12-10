@@ -8,6 +8,7 @@ Cut billed cloud quota by **up to `43.0%`** (**up to `57.2%`** uncached input, t
 
 [![Release](https://img.shields.io/badge/Release-r1.1.1%20Public%20Beta-FF3985.svg?labelColor=1E1E24)](CHANGELOG.md)
 [![PyPI](https://img.shields.io/pypi/v/apprentice-mcp?color=FF3985&labelColor=1E1E24)](https://pypi.org/project/apprentice-mcp/)
+[![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/alchemical-3d/apprentice)
 [![Dependencies](https://img.shields.io/badge/Pure%20Python%203.10%2B-0%20Deps-595959.svg?labelColor=1E1E24)](docs/Quick_Start_and_Setup_Guide.md)
 [![OS Support](https://img.shields.io/badge/OS-Windows%20%7C%20macOS%20%7C%20Linux-595959.svg?labelColor=1E1E24)](docs/Quick_Start_and_Setup_Guide.md)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-808080.svg?labelColor=1E1E24)](LICENSE)
