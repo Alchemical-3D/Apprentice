@@ -34,6 +34,11 @@ bash install.sh --client antigravity   # or: claude | cursor | generic | all
 
 *Preview safely first with `--dry-run` (`-DryRun` on Windows) or remove cleanly anytime with `--uninstall`. No GPU required to start—add `llama.cpp`, LM Studio, or Ollama whenever you're ready.*
 
+> [!TIP]
+> **Not sure which install method, GPU tier (`0-GPU` / `S` / `M` / `L`), or local server fits your machine?**
+>
+> Jump to the **[🚀 Quick-Start & Setup Guide](docs/Quick_Start_and_Setup_Guide.md)**—it keeps the short TL;DR install steps at the top and walks through every AI-guided setup question, GPU/VRAM tier, and option underneath.
+
 <p align="center">
   <img src="docs/images/apprentice_hero_card.svg" alt="Apprentice — Stretch Your Cloud AI Quota: Local File Filtering, Verified Code Reviews &amp; Boilerplate Drafting (Instant on CPU, Scales With a Local GPU)" width="100%" />
 </p>
@@ -139,7 +144,7 @@ Explore all five visual dashboards, paired live cloud sessions, `33.29`-minute s
 
 | Guide | What's Inside |
 | :--- | :--- |
-| **[1. Quick-Start & Setup Guide](docs/Quick_Start_and_Setup_Guide.md)** | Centralized installation & setup across Windows/macOS/Linux (AI-guided via [`APPRENTICE_START_HERE.md`](APPRENTICE_START_HERE.md) or direct terminal scripts with `--dry-run` & clean uninstall), optional local server setup, and first-session examples. |
+| **[1. Quick-Start & Setup Guide](docs/Quick_Start_and_Setup_Guide.md)** | TL;DR install steps across Windows/macOS/Linux (AI-guided via [`APPRENTICE_START_HERE.md`](APPRENTICE_START_HERE.md), terminal scripts, or `uvx`) plus a full walkthrough of every setup question, GPU/VRAM tier (`0-GPU`/`S`/`M`/`L`), local server, and first-session examples. |
 | **[2. Benchmarks & Savings Explained](docs/Benchmarks_and_Savings_Explained.md)** | Visual benchmark charts, real session & soak proofs, local model pitfalls, and verified data provenance. |
 | **[3. Modularity & Customization Guide](docs/Modularity_and_Customization_Guide.md)** | GPU gate policies (`auto`/`ask`/`off`), `.apprentice.json` rules, model allowlists, private custom validators, and safe rollback. |
 | **[4. FAQ](docs/FAQ.md)** | Direct answers on workstations & laptops, API cost savings, verification checks, privacy, and status messages. |
