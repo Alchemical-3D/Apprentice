@@ -88,9 +88,9 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_wave3a_dynamic_surface_inline_contract_and_wave3b_4_locks(self) -> None:
-        # 1) Live default cutover is Wave 3B; Wave 3A rollback stays verifiable via APPRENTICE_WAVE_OVERRIDE=3A
-        self.assertEqual(capabilities.ENABLED_WAVE, "3B")
-        self.assertEqual(capabilities.get_active_wave(), "3B")
+        # 1) Live default cutover is Wave 4; Wave 3A rollback stays verifiable via APPRENTICE_WAVE_OVERRIDE=3A
+        self.assertEqual(capabilities.ENABLED_WAVE, "4")
+        self.assertEqual(capabilities.get_active_wave(), "4")
 
         # 2) Wave 3A MCP tools/list exposes strictly 3 tools / 17 params (omits apprentice_draft, deep, mode='map')
         w3a_defs = mcp_stdio.get_tool_definitions("3A", "M")

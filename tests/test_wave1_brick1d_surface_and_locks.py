@@ -264,17 +264,17 @@ class TestWave1Brick1DSurfaceAndLocks(unittest.TestCase):
             self.assertIn("Wave 1 Tier M (1-file sync", msg3)
 
     def test_skill_md_wave0_2_accuracy_ceilings_and_wave2_pinned(self) -> None:
-        self.assertEqual(capabilities.ENABLED_WAVE, "3B")
-        self.assertEqual(capabilities.get_active_wave(), "3B")
+        self.assertEqual(capabilities.ENABLED_WAVE, "4")
+        self.assertEqual(capabilities.get_active_wave(), "4")
         agents_p = REPO_ROOT / "plugin" / "rules" / "AGENTS.md"
         skill_p = REPO_ROOT / "plugin" / "skills" / "apprentice" / "SKILL.md"
         self.assertLessEqual(agents_p.stat().st_size, 800)
         self.assertLessEqual(skill_p.stat().st_size, 2300)
         txt = skill_p.read_text(encoding="utf-8")
-        for req in ("Wave 0–3B", "`auto`", "`answer`", "`extract`", "`calibrate`", "`collect`", "async_job", "<4KB", "Tier S", "1-file", "S<=80L/8KB", "apprentice_draft", "tasks="):
+        for req in ("Wave 0–4", "`auto`", "`answer`", "`extract`", "`calibrate`", "`collect`", "async_job", "<4KB", "Tier S", "1-file", "S<=80L/8KB", "apprentice_draft", "tasks=", "deep=True"):
             self.assertIn(req, txt, f"SKILL.md missing {req!r}")
-        for forbidden in ("deep=true", 'mode="map"', "draft.large"):
-            self.assertNotIn(forbidden, txt.lower(), f"SKILL.md leaked Wave 4 term {forbidden!r}")
+        for forbidden in ('mode="map"', "mode='map'"):
+            self.assertNotIn(forbidden, txt.lower(), f"SKILL.md leaked deferred map mode {forbidden!r}")
 
     def test_ll16_chunk_prefilter_and_empty_chunk_summary_isolation(self) -> None:
         from types import SimpleNamespace

@@ -8,7 +8,7 @@ from . import __version__
 from .tiers import TIER_PROFILES, get_tier_profile, get_tier_strategy, normalize_tier
 
 # Code-pinned active wave — bump ONLY after Wave N passes R1 + R2 + R3 gates.
-ENABLED_WAVE: int | str = "3B"
+ENABLED_WAVE: int | str = "4"
 
 WAVE_RANK: dict[str, int] = {"0": 0, "1": 1, "2": 2, "3A": 3, "3B": 4, "4": 5}
 _WAVE_ALIASES: dict[str, str] = {"0": "0", "1": "1", "2": "2", "3": "3A", "3a": "3A", "3b": "3B", "4": "4"}

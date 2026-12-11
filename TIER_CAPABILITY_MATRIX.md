@@ -49,11 +49,11 @@ Every capability is gated fail-closed in two steps: **Wave Gate (`cur_wave >= mi
 | `read.tasks` | `3A` | `apprentice_read(tasks=[...])` | BLOCK | BLOCK | PASS (`<=2` slots) | PASS (`<=3` slots) | BLOCK | Multi-slot parallel fan-out; requires `>= 2` slots (`Tier M`/`L` only) |
 | `read.multi_file_gpu` | `3A` | `apprentice_read(files=[2+], mode="auto"\|"answer")` | BLOCK | BLOCK (`auto->extract`) | PASS | PASS | BLOCK | Semantic multi-file GPU reads (`Tier S` `auto` degrades to `0-GPU extract` in `2.5 ms`) |
 | `read.git_diff` | `3A` | `apprentice_read(include_git_diff=True)` | BLOCK | BLOCK | PASS | PASS | BLOCK | Combined file + git diff GPU reads (`Tier M`/`L` only) |
-| `review.gpu` | `3A` | `apprentice_review(focus="gpu")` *(2+ file diff)* | BLOCK | BLOCK | PASS | PASS | BLOCK | Multi-file diff critique (`Tier M`/`L` only) |
-| `draft.bounded` | `3B` | `apprentice_draft` *(file-grounded `30–80L`)* | BLOCK | BLOCK *(future W3B R2 lane)* | PASS (`30–60L` sweet spot; `60–80L` async) | PASS (`<=80L`) | BLOCK | Strictly file-grounded tests/fixtures/templates/tools (`ast.parse + smoke_cmd` validation; active in Wave `3B`) |
-| `read.map` | `4` | `apprentice_read(mode="map")` | BLOCK | BLOCK | BLOCK | PASS | BLOCK | Full semantic repo mapping (`Tier L` only; must prove ROI over `0-GPU outline`) |
-| `draft.large` | `4` | `apprentice_draft` *(`80–130L`)* | BLOCK | BLOCK | BLOCK | PASS | BLOCK | Large bounded drafts (`Tier L` only; empirical `Tier M` pass rate at `100–130L` is `0%`) |
-| `deep` | `4` | `deep=True` (`read` / `review`) | BLOCK | BLOCK | BLOCK | PASS | BLOCK | Exclusive reasoning mode (`Tier L` only; cloud Mid-Deep host handles deep reasoning on `Tier S`/`M`) |
+| `review.gpu` | `3A` | `apprentice_review(focus="gpu")` *(2+ file diff)* | BLOCK | BLOCK | PASS (`<=8f`) | PASS (`<=12f` W4) | BLOCK | Multi-file diff critique (`Tier M <= 8` files, `Tier L <= 12` files in Wave `4`) |
+| `draft.bounded` | `3B` | `apprentice_draft` *(file-grounded `30–80L`)* | BLOCK | BLOCK *(future W3B R2 lane)* | PASS (`30–60L` sweet spot; `60–80L` async) | PASS (`<=80L`) | BLOCK | Strictly file-grounded tests/fixtures/templates/tools (`ast.parse + smoke_cmd` validation; active in Wave `3B+`) |
+| `read.map` | `4` | `apprentice_read(mode="map")` | BLOCK | BLOCK | BLOCK | DEFERRED | BLOCK | Permanently deferred for Wave `4` (`0-GPU outline` + `extract` + `auto` cover structural lookups faster without full-file LLM latency); omitted from MCP enum and fails closed with `0` probes |
+| `draft.large` | `4` | `apprentice_draft` *(`<=130L`)* | BLOCK | BLOCK | BLOCK | PASS (`<=130L`) | BLOCK | Large brand-new drafts (`Tier L` Wave `4` only; `draft_max_out=4096`, `async_job=True` for `>100L`; anti-overwrite & deterministic smoke oracle enforced) |
+| `deep` | `4` | `deep=True` (`read` / `review`) | BLOCK | BLOCK | BLOCK | PASS (async-only) | BLOCK | Hard async-only exclusive reasoning (`Tier L` Wave `4` only; sync rejects w/ `status="async_required"` & `0` probes; `deep_max_input_tokens=28,000`, deep review `<= 4` files; cloud Mid-Deep host handles deep reasoning on `Tier S`/`M`) |
 
 ---
 

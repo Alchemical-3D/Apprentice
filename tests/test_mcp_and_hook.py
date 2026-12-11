@@ -852,12 +852,15 @@ class TestMcpAndHook(unittest.TestCase):
         import apprentice.capabilities as cap_mod
         import apprentice.hook as hook_mod
 
-        # Contract size ceiling <= 1,180 B & MCP schema lock (4 tools / 24 params)
+        # Contract size ceiling <= 1,180 B & MCP schema lock (4 tools / 24 W3B params / 26 W4 hard ceiling)
         c3b_bytes = len(json.dumps(cap_mod.build_inline_contract("3B", "M"), separators=(",", ":")))
         self.assertLessEqual(c3b_bytes, 1180, f"contract={c3b_bytes}B")
+        defs_3b = get_tool_definitions("3B", "M")
+        self.assertEqual(len(defs_3b), 4)
+        self.assertEqual(sum(len((d.get("inputSchema") or {}).get("properties") or {}) for d in defs_3b), 24)
         defs = get_tool_definitions()
         self.assertEqual(len(defs), 4)
-        self.assertEqual(sum(len((d.get("inputSchema") or {}).get("properties") or {}) for d in defs), 24)
+        self.assertEqual(sum(len((d.get("inputSchema") or {}).get("properties") or {}) for d in defs), 26)
 
         # _is_substantial_draft excludes /.gemini/, /brain/, and >95L; accepts 70L test files
         self.assertFalse(_is_substantial_draft("/workspace/.gemini/antigravity-cli/brain/x/scratch/a.py", {"Content": "x=1\n" * 70}))

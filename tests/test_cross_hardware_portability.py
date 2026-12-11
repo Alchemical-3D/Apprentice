@@ -508,7 +508,8 @@ class TestCrossHardwarePortability(unittest.TestCase):
     def test_10_benchmark_suite_0gpu_mode_and_quick_offline_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             out_json = Path(td) / "zero_gpu_receipt.json"
-            with mock.patch("apprentice.backends.probe_local_gpus", return_value=[]):
+            with mock.patch.dict(os.environ, {}, clear=False), \
+                 mock.patch("apprentice.backends.probe_local_gpus", return_value=[]):
                 rc = benchmark_suite.main(["run", "--tier", "0-GPU", "--no-compare", "--out", str(out_json)])
             self.assertEqual(rc, 0)
             rep = json.loads(out_json.read_text(encoding="utf-8"))
@@ -528,7 +529,8 @@ class TestCrossHardwarePortability(unittest.TestCase):
                 model_id="none", context_length=8192, tier="S", is_thinking_model=False,
                 pp_tok_s=1000.0, tg_tok_s=50.0, max_slots=1, allow_deep=False,
             )
-            with mock.patch("apprentice.backends.discover_backend", return_value=off_prof), \
+            with mock.patch.dict(os.environ, {}, clear=False), \
+                 mock.patch("apprentice.backends.discover_backend", return_value=off_prof), \
                  mock.patch("apprentice.backends.probe_local_gpus", return_value=[]):
                 rc_q = benchmark_suite.main(["run", "--quick", "--no-compare", "--out", str(out_quick)])
             self.assertEqual(rc_q, 0)
@@ -550,7 +552,8 @@ class TestCrossHardwarePortability(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             out_s = Path(td) / "tier_s.json"
-            with mock.patch("apprentice.backends.discover_backend", return_value=tier_s_prof), \
+            with mock.patch.dict(os.environ, {}, clear=False), \
+                 mock.patch("apprentice.backends.discover_backend", return_value=tier_s_prof), \
                  mock.patch("apprentice.backends.calibrate_profile", return_value={"ok": True, "decode_elapsed_s": 0.2, "prefill_elapsed_s": 0.2, "prefill_prompt_tokens": 1000}), \
                  mock.patch("apprentice.backends.probe_local_gpus", return_value=[]), \
                  mock.patch("apprentice.backends.http_json", side_effect=RuntimeError("HTTP 404")), \

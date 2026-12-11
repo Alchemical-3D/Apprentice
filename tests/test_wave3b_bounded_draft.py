@@ -339,18 +339,28 @@ class Wave3BBoundedDraftTests(unittest.TestCase):
             json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
             json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
         ]) + "\n"
+        # 1) Live default Wave 4 exposes 4 tools / 26 params (<=26 hard ceiling), deep on read+review, no deferred mode='map'
         proc = subprocess.run([sys.executable, "-B", "-m", "apprentice", "mcp"], input=reqs, capture_output=True, text=True, env=env_live, timeout=10, check=False)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         replies = [json.loads(ln) for ln in proc.stdout.strip().splitlines() if ln.strip()]
-        self.assertIn("Wave 3B", replies[0]["result"]["instructions"])
+        self.assertIn("Wave 4", replies[0]["result"]["instructions"])
         tools = replies[1]["result"]["tools"]
         self.assertEqual([t["name"] for t in tools], ["apprentice_read", "apprentice_draft", "apprentice_review", "apprentice_runtime"])
-        self.assertEqual(sum(len(t["inputSchema"]["properties"]) for t in tools), 24)
+        self.assertEqual(sum(len(t["inputSchema"]["properties"]) for t in tools), 26)
+        by_name = {t["name"]: t["inputSchema"]["properties"] for t in tools}
+        self.assertIn("deep", by_name["apprentice_read"])
+        self.assertIn("deep", by_name["apprentice_review"])
+        self.assertNotIn("map", by_name["apprentice_read"]["mode"]["enum"])
 
-        # Live default ENABLED_WAVE="3B" (NO override) still blocks Wave 4 (map, deep) with 0 backend probes!
-        with mock.patch.dict(os.environ, {}, clear=False), mock.patch("apprentice.core.discover_backend") as md:
-            os.environ.pop("APPRENTICE_WAVE_OVERRIDE", None)
-            self.assertEqual(caps.ENABLED_WAVE, "3B")
+        # 2) Wave 3B rollback (APPRENTICE_WAVE_OVERRIDE="3B") preserves 24 params & blocks Wave 4 with 0 backend probes!
+        env_w3b = {**env_live, "APPRENTICE_WAVE_OVERRIDE": "3B"}
+        proc_3b = subprocess.run([sys.executable, "-B", "-m", "apprentice", "mcp"], input=reqs, capture_output=True, text=True, env=env_w3b, timeout=10, check=False)
+        self.assertEqual(proc_3b.returncode, 0, proc_3b.stderr)
+        replies_3b = [json.loads(ln) for ln in proc_3b.stdout.strip().splitlines() if ln.strip()]
+        self.assertIn("Wave 3B", replies_3b[0]["result"]["instructions"])
+        self.assertEqual(sum(len(t["inputSchema"]["properties"]) for t in replies_3b[1]["result"]["tools"]), 24)
+        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3B"}, clear=False), mock.patch("apprentice.core.discover_backend") as md:
+            self.assertEqual(caps.ENABLED_WAVE, "4")
             self.assertEqual(caps.get_active_wave(), "3B")
             for res in (
                 core.run_read(task="map", mode="map", files=["calc.py"], repo=str(self.repo)),

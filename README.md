@@ -116,7 +116,7 @@ For individuals on fixed monthly plans, Apprentice stretches your usage cap furt
   <img src="docs/images/diagram_how_apprentice_works.svg" alt="How Apprentice Works — Modular Local AI Sidecar Architecture" width="100%" />
 </p>
 
-- **Scales Across Hardware**: Start with **No GPU (`0-GPU`)**, grow into **Compact (`Tier S`, `~8 GB`, `1` slot)**, unlock multi-file reads, PR reviews, and local drafting on **Workhorse (`Tier M`, `12`–`24 GB`, `2` parallel slots on `1` GPU)**, or scale up to **Powerhouse (`Tier L`, `32+ GB`, up to `3` slots — Wave 4 roadmap)**: our upcoming framework for asynchronous deep thinking (`deep=True`), repo-wide semantic mapping, and `80`–`130` line drafts—same install.
+- **Scales Across Hardware**: Start with **No GPU (`0-GPU`)**, grow into **Compact (`Tier S`, `~8 GB`, `1` slot)**, unlock multi-file reads, PR reviews, and local drafting on **Workhorse (`Tier M`, `12`–`24 GB`, `2` parallel slots on `1` GPU)**, or scale up to **Powerhouse (`Tier L`, `24+ GB`, `2`–`3` slots — Wave 4 active)**: asynchronous exclusive deep thinking (`deep=True` on reads & reviews), wide `<= 12`-file diff reviews, and `<= 130`-line brand-new drafts—same install.
 - **Portable Across Editors & OS**: Native targets for **Antigravity**, **Claude Code**, **Cursor**, and **generic MCP** on **Windows, macOS, and Linux**, with multiple safe setup options in the [Quick-Start & Setup Guide](docs/Quick_Start_and_Setup_Guide.md).
 - **Switch GPU Behavior on the Fly**: Default **`auto`** mode adapts by cloud tier, **`ask`** waits for explicit approval, **`0gpu`** pauses the GPU mid-chat, and **`off`** disables hooks and GPU anytime.
 - **Bring Your Own Models & Checks**: Pin or block local models in `.apprentice.json`, register private check scripts in `~/.config/apprentice/validators.json` (owner-only chmod permission `0600`), or roll back feature waves cleanly.
@@ -150,7 +150,7 @@ Explore all five visual dashboards, paired live cloud sessions, `33.29`-minute s
 | **[4. FAQ](docs/FAQ.md)** | Direct answers on workstations & laptops, API cost savings, verification checks, privacy, and status messages. |
 | **[5. Architecture & Ceilings *(Tech Spec)*](ARCHITECTURE.md)** | Module layout, security boundaries, and hard prompt-size caps (`<= 800 B` rules, `<= 26` params). |
 | **[6. Tier Capability Matrix *(Tech Spec)*](TIER_CAPABILITY_MATRIX.md)** | Code-tested tier cutoffs (`0-GPU`/`S`/`M`/`L`/`degraded_offload`) and the `23`-capability gate matrix. |
-| **[7. Immutable Benchmark Suite *(Tech Spec)*](benchmarks/README.md)** | Run the SHA-256 sealed `26`-vector Tier M suite (`benchmark_suite.py` / `tier_m_benchmark.py`), the dedicated `12`-vector `8 GB` Tier S suite (`tier_s_benchmark.py`), or compare two models head-to-head. |
+| **[7. Immutable Benchmark Suite *(Tech Spec)*](benchmarks/README.md)** | Run the SHA-256 sealed `26`-vector Tier M suite (`benchmark_suite.py` / `tier_m_benchmark.py`), the `12`-vector `8 GB` Tier S suite (`tier_s_benchmark.py`), the `10`-gate Tier L suite (`tier_l_benchmark.py`), or compare two models head-to-head. |
 | **[8. AI-Guided Update Guide (`APPRENTICE_UPDATE.md`)](APPRENTICE_UPDATE.md)** | 4-wave, compaction-safe AI-guided upgrade workflow (`--inspect`, `--sync-installed`, rollback anchors, and [`CHANGELOG.md`](CHANGELOG.md)). |
 
 ---
@@ -162,7 +162,7 @@ Free and open-source under **Apache License 2.0** ([`LICENSE`](LICENSE))—zero 
 > [!NOTE]
 > **Public Beta (`Release r1.1.1`)**
 >
-> Core `0-GPU` tools, graduated `8 GB` `Tier S` (`4B–8B`, verified at `16K` ctx via the `12`-vector `tier_s_benchmark.py` suite for 1-file GPU reads, 1-file diff critic, and 1-slot async overlap), and `Tier M` local GPU features are verified (`280` offline unit tests + sealed `26`-vector Tier M GPU suite + paired `r1.1.0` live cloud E2E v4 + endurance soaks). `Tier S` bounded drafting remains gated to `Tier M`/`L`, and `Tier L` Wave-4 deep features remain on our active roadmap and stay safely gated off until validated.
+> Core `0-GPU` tools, graduated `8 GB` `Tier S` (`4B–8B`, verified at `16K` ctx via the `12`-vector `tier_s_benchmark.py` suite for 1-file GPU reads, 1-file diff critic, and 1-slot async overlap), `Tier M` workhorse features, and `Tier L` Wave 4 capabilities (async-only `deep=True` reads & reviews, wide `<= 12`-file GPU diff reviews, and `<= 130`-line brand-new drafts, verified via `298` offline unit tests + `10`-gate `tier_l_benchmark.py` + sealed `26`-vector `N=3` regression gate + live `D1–D6` cold-agent cloud quota benchmarks) are live. `Tier S` bounded drafting remains gated to `Tier M`/`L`, and `read.map` is deferred in favor of deterministic `outline` + `extract`.
 
 - **🚀 Install & Setup**: Apprentice supports **AI-guided interactive setup** (recommended—your AI inspects your machine, explains hardware-specific options, and previews changes safely) as well as **direct terminal installers** across **Windows, macOS, and Linux** with `--dry-run` previews and manifest-tracked uninstall. See the **[🚀 Quick-Start & Setup Guide](docs/Quick_Start_and_Setup_Guide.md)** for complete installation steps.
 - **💬 Community & Setup Help**: Join the [**Alchemical-3D Discord**](https://discord.gg/aE49DW2xXe) to ask setup questions, share local GPU benchmark runs, or suggest workflows.

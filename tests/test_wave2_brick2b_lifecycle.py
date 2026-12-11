@@ -55,7 +55,7 @@ class TestWave2Brick2BLifecycle(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_wave0_and_wave1_rollback_block_lifecycle_direct_rpc_and_cli_with_zero_probes(self) -> None:
-        self.assertEqual(capabilities.ENABLED_WAVE, "3B")
+        self.assertEqual(capabilities.ENABLED_WAVE, "4")
         os.environ["APPRENTICE_CMD_START"] = f"{sys.executable} -c 'print(1)'"
         for wave_env in ({"APPRENTICE_WAVE_OVERRIDE": "0"}, {"APPRENTICE_WAVE_OVERRIDE": "1"}):
             with mock.patch.dict(os.environ, wave_env), \
