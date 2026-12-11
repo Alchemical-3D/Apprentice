@@ -670,8 +670,11 @@ class TestBackendsAndPlanner(unittest.TestCase):
 
             seen.clear()
             chat_completion(prof, system_prompt="sys", user_prompt="hi", max_tokens=256, deep=True, response_format=rf)
-            self.assertNotIn("response_format", seen[0])
+            # Wave 4: deep=True keeps strict response_format ON first, falling back cleanly on HTTP 400 while preserving high reasoning.
+            self.assertIn("response_format", seen[0])
             self.assertEqual(seen[0].get("reasoning_effort"), "high")
+            self.assertNotIn("response_format", seen[1])
+            self.assertEqual(seen[1].get("reasoning_effort"), "high")
 
     def test_v1_capability_discovery_cache_merge_and_reasoning_tags(self) -> None:
         v1_payload = {

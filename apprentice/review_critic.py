@@ -285,20 +285,20 @@ def run_gpu_1file_critic(
     wave: str, is_async: bool, t0: float, sync_budget_s: float = 65.0, error_only: bool = False,
     chat_fn: Any = None, mgr: Any = None, gate_wait_s: float = 15.0,
     max_slots: int = 1, workers: int = 1, emit_telemetry: bool = True,
-    skipped_files: list[dict[str, Any]] | None = None,
+    skipped_files: list[dict[str, Any]] | None = None, deep: bool = False,
 ) -> dict[str, Any]:
     """Execute 1-file diff-only GPU critic (per-call GPU slot), verify quotes (<1 ms) + +-3L hunk proximity."""
     diff_payload = "\n".join(diff_lines)
-    timeout_s = 60.0 if is_async else min(45.0, sync_budget_s)
+    timeout_s = (180.0 if deep else 60.0) if is_async else min(45.0, sync_budget_s)
     user_p = f"Review the following single-file git diff for `{target_rel}`:\n\n{diff_payload}"
     strat = get_tier_strategy(prof.tier)
     spec = strat.spec
     eff_error_only = bool(error_only or spec.review_error_only)
     sys_p = strat.build_review_1file_system()
-    max_out = spec.review_max_out or REVIEW_CRITIC_MAX_OUTPUT_TOKENS
+    max_out = (spec.deep_review_max_out or 4096) if deep else (spec.review_max_out or REVIEW_CRITIC_MAX_OUTPUT_TOKENS)
     _chat = chat_fn if chat_fn is not None else chat_completion
     if mgr is not None:
-        slot_cm = mgr.gpu_slot(priority=(1 if is_async else 0), is_deep=False, timeout_s=(300.0 if is_async else gate_wait_s), max_slots=max(1, int(max_slots)))
+        slot_cm = mgr.gpu_slot(priority=(1 if is_async else 0), is_deep=bool(deep), timeout_s=(300.0 if is_async else gate_wait_s), max_slots=(1 if deep else max(1, int(max_slots))))
     else:
         slot_cm = nullcontext((True, None))
     with slot_cm as (acquired, owner):
@@ -315,7 +315,7 @@ def run_gpu_1file_critic(
             # Keep ["warn", "error"] in schema as a low-confidence outlet so weak hunches do not force-upgrade into "error".
             res = _chat(
                 prof, system_prompt=sys_p, user_prompt=user_p, max_tokens=max_out,
-                deep=False, temperature=0.1, timeout_s=timeout_s, workers=max(1, int(workers)),
+                deep=bool(deep), temperature=0.1, timeout_s=timeout_s, workers=(1 if deep else max(1, int(workers))),
                 response_format=strat.build_review_1file_schema(error_only=False),
             )
         except RuntimeError as exc:
@@ -328,7 +328,7 @@ def run_gpu_1file_critic(
             if emit_telemetry:
                 record_telemetry_event({
                     "tool": "review", "mode": "gpu_1file", "status": st, "wave": wave, "tier": prof.tier,
-                    "model_id": prof.model_id, "deep": False, "elapsed_s": round(time.perf_counter() - t0, 4),
+                    "model_id": prof.model_id, "deep": bool(deep), "elapsed_s": round(time.perf_counter() - t0, 4),
                     "gpu_elapsed_s": dt, **({"async_job": True} if is_async else {}),
                 })
             return {
@@ -401,12 +401,12 @@ def run_gpu_1file_critic(
         "elapsed_s": elapsed_s, "gpu_elapsed_s": gpu_s, "raw_input_bytes": raw_b,
         **({"files_skipped": len(skipped_files), "skipped_changed_lines": sk_chg_lns} if skipped_files else {}),
         "prompt_tokens": int(res.get("prompt_tokens") or 0), "completion_tokens": int(res.get("completion_tokens") or 0),
-        **({"async_job": True} if is_async else {}), **quota,
+        **({"deep": True} if deep else {}), **({"async_job": True} if is_async else {}), **quota,
     }
     if emit_telemetry:
         record_telemetry_event({
             "tool": "review", "mode": "gpu_1file", "status": status, "wave": wave, "tier": prof.tier,
-            "model_id": prof.model_id, "deep": False, "elapsed_s": elapsed_s, "gpu_elapsed_s": gpu_s,
+            "model_id": prof.model_id, "deep": bool(deep), "elapsed_s": elapsed_s, "gpu_elapsed_s": gpu_s,
             "verified_count": ver_c, "flagged_count": flag_c, "findings_count": len(kept),
             "dropped_out_of_hunk": dropped_hunk, **({"async_job": True} if is_async else {}),
             "net_tokens_saved": int(quota.get("net_tokens_saved") or 0),
@@ -420,10 +420,10 @@ def run_gpu_multifile_critic(
     *, prof: Any, repo_root: Path, risky_items: list[tuple[str, Path, list[str], int, set[int]]],
     skipped_files: list[dict[str, Any]], cpu_checks: dict[str, Any], alerts: list[str],
     wave: str, is_async: bool, t0: float, eff_slots: int = 2, sync_budget_s: float = 65.0,
-    error_only: bool = False, chat_fn: Any = None, mgr: Any = None, gate_wait_s: float = 15.0,
+    error_only: bool = False, chat_fn: Any = None, mgr: Any = None, gate_wait_s: float = 15.0, deep: bool = False,
 ) -> dict[str, Any]:
-    """Wave 3A Tier M/L multi-file diff critic: fans out verified 1-file critics in parallel across `eff_slots`."""
-    slots = max(1, min(int(eff_slots), len(risky_items)))
+    """Wave 3A/4 Tier M/L multi-file diff critic: fans out verified 1-file critics across `eff_slots` (serial exclusive when deep)."""
+    slots = 1 if deep else max(1, min(int(eff_slots), len(risky_items)))
     gpu_t0 = time.perf_counter()
 
     def _run_one(item: tuple[str, Path, list[str], int, set[int]]) -> dict[str, Any]:
@@ -444,7 +444,7 @@ def run_gpu_multifile_critic(
             cpu_checks=cpu_checks, alerts=alerts, wave=wave, is_async=is_async,
             t0=batch_t0, sync_budget_s=rem_b, error_only=error_only,
             chat_fn=chat_fn, mgr=mgr, gate_wait_s=eff_gw,
-            max_slots=slots, workers=slots, emit_telemetry=False,
+            max_slots=slots, workers=slots, emit_telemetry=False, deep=deep,
         )
 
     if slots > 1:
@@ -536,11 +536,11 @@ def run_gpu_multifile_critic(
         "files_reviewed": len(risky_items), "files_skipped": len(skipped_files),
         **({"skipped_changed_lines": sk_chg_lns} if skipped_files else {}),
         "raw_input_bytes": raw_b, "prompt_tokens": prompt_tok, "completion_tokens": comp_tok,
-        **({"async_job": True} if is_async else {}), **quota,
+        **({"deep": True} if deep else {}), **({"async_job": True} if is_async else {}), **quota,
     }
     record_telemetry_event({
         "tool": "review", "mode": "gpu_multifile", "status": agg_status, "wave": wave, "tier": prof.tier,
-        "model_id": prof.model_id, "deep": False, "elapsed_s": elapsed_s, "gpu_elapsed_s": min(wall_gpu_s, elapsed_s),
+        "model_id": prof.model_id, "deep": bool(deep), "elapsed_s": elapsed_s, "gpu_elapsed_s": min(wall_gpu_s, elapsed_s),
         "verified_count": ver_c, "flagged_count": flag_c, "findings_count": len(findings),
         "dropped_out_of_hunk": dropped_hunk, **({"async_job": True} if is_async else {}),
         "net_tokens_saved": int(quota.get("net_tokens_saved") or 0),

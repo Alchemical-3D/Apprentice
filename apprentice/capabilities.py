@@ -122,8 +122,7 @@ def active_read_modes(wave: int | str | None = None, tier: str | None = "0-GPU")
     modes = ["outline", "extract", "sieve", "slice"]
     if is_wave_enabled("1", wave=cur):
         modes = ["auto", "answer", *modes]
-    if is_wave_enabled("4", wave=cur) and (tier is None or normalize_tier(tier) == "L"):
-        modes.append("map")
+    # read.map intentionally deferred (GPU-L Charter Option 3) pending post-Wave-4 D1-D6 evaluation.
     return modes
 
 
@@ -156,8 +155,7 @@ def active_tool_definitions(wave: int | str | None = None, tier: str | None = No
     else:
         rd_mode_desc = (
             "auto (default; <=4KB/#L->slice, .log->sieve, empty->outline, >=4KB/diff->GPU w/ 0-GPU fallback), "
-            "answer (GPU), extract, outline, sieve, slice"
-            + (", map." if has_w4_l else ".")
+            "answer (GPU), extract, outline, sieve, slice."
         )
     rd_files_desc = (
         "1 path for auto/answer (GPU), or 1+ paths for 0-GPU extract/outline/sieve/slice (`path#Lstart-Lend` supported)."
@@ -197,7 +195,7 @@ def active_tool_definitions(wave: int | str | None = None, tier: str | None = No
             },
         }
     if has_w4_l:
-        rd_props["deep"] = {"type": "boolean", "default": False}
+        rd_props["deep"] = {"type": "boolean", "default": False, "description": "Tier L exclusive high-reasoning mode (requires async_job=True)."}
 
     rd_desc = (
         "0-GPU deterministic extractor (AST outline, exact symbol/table/BOM/JSON/TOML/marker extract, log sieve, #L slice)."
@@ -261,7 +259,7 @@ def active_tool_definitions(wave: int | str | None = None, tier: str | None = No
             ),
         }
     if has_w4_l:
-        rv_props["deep"] = {"type": "boolean", "default": False}
+        rv_props["deep"] = {"type": "boolean", "default": False, "description": "Tier L exclusive high-reasoning diff critic (requires async_job=True)."}
     tools.append({
         "name": "apprentice_review",
         "description": (
@@ -324,6 +322,11 @@ def server_instructions(wave: int | str | None = None) -> str:
         return (
             f"Apprentice {ver} Wave 3B (0-GPU Python ALWAYS ON Turn 1 for all models; local GPU defaults AUTO—ON Turn 1 on Mid-Deep hosts, 0-GPU on fast hosts for Tier M/L 2-slot reads/reviews, include_git_diff, async pool & bounded 30-80L apprentice_draft)."
         )
+    if cur == "4":
+        return (
+            f"Apprentice {ver} Wave 4 (0-GPU Python ALWAYS ON Turn 1 for all models; local GPU defaults AUTO on Mid-Deep hosts for "
+            "Tier M/L multi-slot reads/reviews/drafts + Tier L exclusive async deep=True reasoning, wide <=12f review & <=130L brand-new drafts)."
+        )
     return f"Apprentice {ver} Wave {cur} (0-GPU ALWAYS ON Turn 1; local GPU defaults AUTO on Mid-Deep hosts, override via apprentice_runtime)."
 
 
@@ -357,12 +360,18 @@ def build_inline_contract(
     spec = get_tier_profile(norm)
     has_gpu = (spec.max_slots > 0) and not degraded
     can_draft = check_allowed("draft.bounded", tier=norm, wave=cur, vram_regime=vram_regime)[0]
+    has_w4_l = is_wave_enabled("4", wave=cur) and has_gpu and spec.allow_deep
     eff_modes = [m for m in active_read_modes(cur, "0-GPU" if degraded else norm) if not (degraded and m in {"answer", "map"})]
     if has_w2:
-        rd_args = "(task,mode,files,repo,include_git_diff,tasks,async_job)" if (has_w3a and has_gpu and spec.max_slots >= 2) else "(task,mode,files,repo,async_job)"
+        if has_w4_l:
+            rd_args = "(task,mode,files,repo,include_git_diff,tasks,async_job,deep)"
+        elif has_w3a and has_gpu and spec.max_slots >= 2:
+            rd_args = "(task,mode,files,repo,include_git_diff,tasks,async_job)"
+        else:
+            rd_args = "(task,mode,files,repo,async_job)"
         rd_sig = f"mode={'|'.join(eff_modes)}; default=auto; args={rd_args}"
         rv_focus = "''|'gpu'|'tests:<a.py b.py>'|'validators:<a,b>'" if has_gpu else "''|'tests:<a.py b.py>'|'validators:<a,b>'"
-        rv_sig = f"args=(repo,files,include_git_diff,focus={rv_focus},async_job)"
+        rv_sig = f"args=(repo,files,include_git_diff,focus={rv_focus},async_job{',deep' if has_w4_l else ''})"
         tier_rule = (
             f"Wave {cur} (degraded offload — 0-GPU): GPU paused; use mode='extract'|'outline'|'sieve'|'auto' & review CPU/tests; run runtime(action='calibrate') after freeing VRAM."
             if degraded else get_tier_strategy(norm).build_contract_rule(wave=cur)
@@ -402,7 +411,8 @@ def build_inline_contract(
         )
     tools_map: dict[str, str] = {"apprentice_read": rd_sig}
     if can_draft:
-        tools_map["apprentice_draft"] = "args=(target_file,prompt,context_files,repo,smoke_cmd,async_job,apply_on_ok); reads context_files internally; bounded <=80L brand-new files"
+        draft_lim = "<=130L" if (is_wave_enabled("4", wave=cur) and has_gpu and spec.allow_deep) else "<=80L"
+        tools_map["apprentice_draft"] = f"args=(target_file,prompt,context_files,repo,smoke_cmd,async_job,apply_on_ok); reads context_files internally; bounded {draft_lim} brand-new files"
     tools_map["apprentice_review"] = rv_sig
     tools_map["apprentice_runtime"] = f"action={'|'.join(active_runtime_actions(cur))}"
     contract: dict[str, Any] = {

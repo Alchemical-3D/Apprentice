@@ -240,10 +240,10 @@ class TestMcpAndHook(unittest.TestCase):
             srv.close()
 
     def test_mcp_compact_wire_framing_and_malformed_header_recovery(self) -> None:
-        # 1) Full Wave 4 schema exposes expected read modes & typed arrays
+        # 1) Full Wave 4 schema exposes expected read modes (map deferred per GPU-L Charter Option 3) & typed arrays
         w4_defs = get_tool_definitions("4", "L")
         rd_props = w4_defs[0]["inputSchema"]["properties"]
-        self.assertEqual(rd_props["mode"]["enum"], ["auto", "answer", "outline", "extract", "sieve", "slice", "map"])
+        self.assertEqual(rd_props["mode"]["enum"], ["auto", "answer", "outline", "extract", "sieve", "slice"])
         self.assertIn("mode", rd_props["tasks"]["items"]["properties"])
         self.assertEqual(w4_defs[1]["inputSchema"]["properties"]["smoke_cmd"]["items"]["type"], "string")
 

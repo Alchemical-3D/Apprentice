@@ -577,9 +577,9 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
         self.assertIn("include_git_diff", tasks_item_props)
         self.assertNotIn("1-file", w3a_defs["apprentice_review"]["description"])
         self.assertNotIn("Wave-2", w3a_defs["apprentice_review"]["inputSchema"]["properties"]["files"]["description"])
-        # Wave 4 default get_tool_definitions("4") (tier=None) advertises map & deep without probing GPU!
+        # Wave 4 default get_tool_definitions("4") (tier=None) advertises deep (map deferred per GPU-L Charter Option 3) without probing GPU!
         w4_defs = {d["name"]: d for d in mcp_stdio.get_tool_definitions("4")}
-        self.assertIn("map", w4_defs["apprentice_read"]["inputSchema"]["properties"]["mode"]["enum"])
+        self.assertNotIn("map", w4_defs["apprentice_read"]["inputSchema"]["properties"]["mode"]["enum"])
         self.assertIn("deep", w4_defs["apprentice_read"]["inputSchema"]["properties"])
         self.assertIn("deep", w4_defs["apprentice_review"]["inputSchema"]["properties"])
         # Hook Second-Eyes message explicitly instructs focus='gpu'

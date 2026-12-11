@@ -943,7 +943,7 @@ def chat_completion(
     }
     if profile.is_thinking_model and profile.reasoning_off_value:
         body["reasoning_effort"] = "high" if deep else profile.reasoning_off_value
-    if response_format is not None and not deep:
+    if response_format is not None:
         body["response_format"] = response_format
 
     t0 = time.perf_counter()
@@ -957,7 +957,7 @@ def chat_completion(
             if "HTTP 400" not in err_s:
                 raise
             err_low = err_s.lower()
-            if "response_format" in body and ("response_format" in err_low or "schema" in err_low or "reasoning_effort" not in body):
+            if "response_format" in body and ("response_format" in err_low or "schema" in err_low or "grammar" in err_low or ("reasoning_effort" not in err_low and ("reasoning_effort" not in body or deep))):
                 body.pop("response_format", None)
             elif "reasoning_effort" in body:
                 if body.get("reasoning_effort") == "none" and "invalid" in err_low and "low" in err_low:

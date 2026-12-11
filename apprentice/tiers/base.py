@@ -37,6 +37,10 @@ class TierProfileSpec:
     bpt_mid_max: float = 3.14
     tasks_sync_max_bytes: int = 80_000
     tasks_wire_budget: int = 7_000
+    deep_read_max_out: int = 0
+    deep_review_max_out: int = 0
+    deep_max_input_tokens: int = 0
+    review_max_gpu_files: int = 8
 
 
 _ARCH_C_HEADER_WITH_SUMMARY = "You are a precision span locator. Return JSON matching the schema ONLY.\nRules:"
