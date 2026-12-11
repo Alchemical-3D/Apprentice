@@ -1,4 +1,4 @@
-"""Wave-gated core orchestration for Apprentice (Waves 0-3B: 0-GPU, Arch-C read, diff critic, bounded draft & runtime)."""
+"""Wave-gated core orchestration for Apprentice (Waves 0-4: 0-GPU, Arch-C read, diff critic, bounded draft, Tier L deep & runtime)."""
 from __future__ import annotations
 
 import hashlib, json, os, threading, time
@@ -20,7 +20,7 @@ from .read_pipeline import (
     _micro_prefilter_and_repack,
     build_bounded_outline_anchors,
 )
-from .review_critic import MAX_DIFF_CAPTURE_BYTES, MAX_REVIEW_GPU_FILES, REVIEW_CRITIC_MAX_OUTPUT_TOKENS, _ground_diff_removed_fallbacks, _pack_skipped_files, build_verbatim_diff_blocks, check_tier_diff_ceiling, run_gpu_1file_critic, run_gpu_multifile_critic
+from .review_critic import MAX_DIFF_CAPTURE_BYTES, MAX_REVIEW_GPU_FILES, _ground_diff_removed_fallbacks, _pack_skipped_files, build_verbatim_diff_blocks, check_tier_diff_ceiling, review_max_out_tokens, run_gpu_1file_critic, run_gpu_multifile_critic
 from .safety import SafetyFirewallError, detect_text_encoding, env_float, has_untrusted_repo_validators, inspect_path_security, resolve_context_items, strip_context_slice
 from .sprint import format_conversation_ledger, format_ledger_status_line, get_session_control, get_sprint_manager, is_session_gpu_allowed, record_telemetry_event, resolve_gpu_gate, set_session_control, summarize_goal_metrics
 from .validators import classify_diff_risk, classify_path_diff_skip, compact_cpu_checks_diff, list_registered_validators, run_builtin_cpu_checks, run_test_distiller, run_user_validators, triage_diff_manifest
@@ -287,6 +287,10 @@ def _effective_deep_input_cap(prof: Any, spec: Any) -> int:
     return min(base, max(4096, int(prof.context_length * 0.50)))
 
 
+def _read_max_out(spec: Any, deep: bool = False) -> int:
+    return int((spec.deep_read_max_out or 6144) if deep else (spec.arch_c_max_out or ARCH_C_MAX_OUTPUT_TOKENS))
+
+
 def _exec_arch_c_chunk_batch(
     *, prof: Any, strat: Any, active_chunks: list[Any], task: str,
     context_items: list[tuple[Path, tuple[int, int] | None]], wave: str, route_reason: str,
@@ -296,7 +300,7 @@ def _exec_arch_c_chunk_batch(
 ) -> dict[str, Any]:
     """Execute planned Arch-C chunks (parallel or serial) with per-chunk GPU slot permits."""
     sys_prompt = strat.build_arch_c_system()
-    max_out_tok = (strat.spec.deep_read_max_out or 6144) if deep else (strat.spec.arch_c_max_out or ARCH_C_MAX_OUTPUT_TOKENS)
+    max_out_tok = _read_max_out(strat.spec, deep)
     turn_deadline = time.monotonic() + turn_budget_s
     per_chunk_cap = ASYNC_JOB_BUDGET_S if (is_async and deep) else (75.0 if is_async else 55.0)
 
@@ -819,7 +823,7 @@ def _execute_wave1_arch_c_read(
     # P-1 + D-2c + Wave 3A/4: Plan from declarative TIER_PROFILES, micro-prefilter + repack BEFORE tier caps!
     raw_cap = spec.max_raw_chunks or 32
     eff_slots = 1 if deep else (max(1, min(max_gpu_slots, spec.max_slots or 1)) if (is_wave_enabled("3A", wave=wave) and max_gpu_slots is not None) else (tier_effective_slots(prof, spec.max_slots) if is_wave_enabled("3A", wave=wave) else 1))
-    plan_max_out = (spec.deep_read_max_out or 6144) if deep else (spec.arch_c_max_out or ARCH_C_MAX_OUTPUT_TOKENS)
+    plan_max_out = _read_max_out(spec, deep)
     plan = build_execution_plan(
         prof, prompt=task, context_items=context_items, repo_root=repo_root,
         include_git_diff=include_git_diff, precomputed_diff=(diff_txt if include_git_diff else None),
@@ -1137,7 +1141,7 @@ def run_read(
     files: list[str] | None = None, repo: str | None = None, include_git_diff: bool = False,
     deep: bool = False, async_job: bool = False, api_url: str | None = None, gpu_allowed: bool | None = None,
 ) -> dict[str, Any]:
-    """Wave-gated file reader: W0 0-GPU; W1 1-file Arch-C; W2 1-slot async; W3A 2-slot tasks, multi-file & git diff."""
+    """Wave-gated file reader: W0 0-GPU; W1 1-file Arch-C; W2 1-slot async; W3A 2-slot tasks/multi-file/git-diff; W4 Tier L exclusive deep."""
     wave = get_active_wave()
     for flag, op in ((deep, "deep"), (tasks is not None, "read.tasks"), (include_git_diff, "read.git_diff")):
         if flag and not is_wave_enabled(str(CAPABILITY_MATRIX[op]["min_wave"]), wave=wave):
@@ -1345,7 +1349,7 @@ def _dispatch_gpu_review_1file(
             gpu_review={"status": "handoff_to_cloud", "file": target_rel, "reason": msg, "findings": []},
             extra={"reason": msg, "diff_bytes": risky_diff_b, "changed_lines": chg_cnt, "tier_diff_cap": eff_cap_b},
         )
-    rev_max_out = (spec.deep_review_max_out or 4096) if deep else (spec.review_max_out or REVIEW_CRITIC_MAX_OUTPUT_TOKENS)
+    rev_max_out = review_max_out_tokens(spec, deep)
     plan = build_execution_plan(
         prof, prompt=f"Review 1-file diff for {target_rel}", context_items=[], repo_root=repo_root,
         include_git_diff=True, precomputed_diff="\n".join(sec_lines), deep=bool(deep), single_shot=True,
@@ -1410,7 +1414,7 @@ def _dispatch_gpu_review_multifile(
             extra={"capability": "deep", "reason": msg, "risky_files": len(risky_items), "max_files": 4},
         )
     eff_slots = 1 if deep else tier_effective_slots(prof, spec.max_slots)
-    rev_max_out = (spec.deep_review_max_out or 4096) if deep else (spec.review_max_out or REVIEW_CRITIC_MAX_OUTPUT_TOKENS)
+    rev_max_out = review_max_out_tokens(spec, deep)
     deep_in_cap = _effective_deep_input_cap(prof, spec) if deep else 0
     for rel, _fpath, sec_lines, _sb, _chg, _cnt in risky_items:
         p_one = build_execution_plan(
@@ -1620,7 +1624,7 @@ def run_review(
     req_cap = "review.gpu" if len(risky_items) > 1 else "review.gpu_1file"
     risky_scope = {"file": risky_items[0][0]} if len(risky_items) == 1 else {"files": [r[0] for r in risky_items]}
     if not eff_gpu_ok:
-        ho = _gpu_gate_handoff(req_cap, wave=wave)
+        ho = _gpu_gate_handoff("deep" if deep else req_cap, wave=wave)
         return _inline_return(
             "handoff_to_cloud", tier="0-GPU",
             gpu_review={"status": "handoff_to_cloud", **risky_scope, "reason": ho["reason"], "findings": []},
@@ -1629,25 +1633,16 @@ def run_review(
 
     prof = discover_backend(api_url=api_url)
     eff_tier = prof.tier if prof.state == "ONLINE_READY" else "0-GPU"
-    if deep:
-        ok_dp, rej_dp = check_allowed("deep", tier=eff_tier, wave=wave, vram_regime=prof.vram_regime)
-        if not ok_dp:
-            rej_dd = dict(rej_dp or {"status": "handoff_to_cloud", "capability": "deep"})
-            st_dp = str(rej_dd.pop("status", "handoff_to_cloud"))
+    for cap_chk in (("deep", req_cap) if deep else (req_cap,)):
+        ok_cap, rej_cap = check_allowed(cap_chk, tier=eff_tier, wave=wave, vram_regime=prof.vram_regime)
+        if not ok_cap:
+            rej_d = dict(rej_cap or {"status": "handoff_to_cloud", "capability": cap_chk})
+            st_out = str(rej_d.pop("status", "handoff_to_cloud"))
             return _inline_return(
-                st_dp, tier=eff_tier,
-                gpu_review={"status": st_dp, **risky_scope, "reason": rej_dd.get("reason", ""), "findings": []},
-                extra={**rej_dd, "backend_state": prof.state, "vram_regime": prof.vram_regime},
+                st_out, tier=eff_tier,
+                gpu_review={"status": st_out, **risky_scope, "reason": rej_d.get("reason", ""), "findings": []},
+                extra={**rej_d, "backend_state": prof.state, "vram_regime": prof.vram_regime},
             )
-    ok_cap, rej_cap = check_allowed(req_cap, tier=eff_tier, wave=wave, vram_regime=prof.vram_regime)
-    if not ok_cap:
-        rej_d = dict(rej_cap or {"status": "handoff_to_cloud", "capability": req_cap})
-        st_out = str(rej_d.pop("status", "handoff_to_cloud"))
-        return _inline_return(
-            st_out, tier=eff_tier,
-            gpu_review={"status": st_out, **risky_scope, "reason": rej_d.get("reason", ""), "findings": []},
-            extra={**rej_d, "backend_state": prof.state, "vram_regime": prof.vram_regime},
-        )
 
     spec = get_tier_profile(prof.tier)
     risky_diff_b = sum(r[3] for r in risky_items)

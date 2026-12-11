@@ -22,6 +22,19 @@ def _make_profile(tier: str, *, ctx: int = 65536, slots: int = 2, bpt: float = 3
 
 
 class TestTrackATierLFoundation(unittest.TestCase):
+    def setUp(self) -> None:
+        self._cache_td = tempfile.TemporaryDirectory()
+        self._old_cache = os.environ.get("APPRENTICE_CACHE_DIR")
+        os.environ["APPRENTICE_CACHE_DIR"] = self._cache_td.name
+        core.clear_read_cache()
+
+    def tearDown(self) -> None:
+        if self._old_cache is None:
+            os.environ.pop("APPRENTICE_CACHE_DIR", None)
+        else:
+            os.environ["APPRENTICE_CACHE_DIR"] = self._old_cache
+        self._cache_td.cleanup()
+
     def test_a1_qwen4_thinking_hint_and_tier_m_parity(self) -> None:
         self.assertIsNotNone(backends.THINKING_HINT_RE.search("qwen4-35b-a3b-ud-iq4-xs"))
         self.assertIsNotNone(backends.THINKING_HINT_RE.search("qwen3-coder-30b-a3b"))
@@ -72,37 +85,28 @@ class TestTrackATierLFoundation(unittest.TestCase):
             },
         }
         gpu_unknown_free = [{"card": "win0", "driver": "wddm", "vendor": "0x8086", "device": "b60", "total_gib": 23.91, "used_gib": None, "free_gib": None}]
-        with tempfile.TemporaryDirectory() as td:
-            old_env = os.environ.get("APPRENTICE_CACHE_DIR")
-            os.environ["APPRENTICE_CACHE_DIR"] = td
-            try:
-                with mock.patch("apprentice.backends._probe_single_endpoint", return_value=probe_res), \
-                     mock.patch("apprentice.backends.probe_local_gpus", return_value=gpu_unknown_free), \
-                     mock.patch("apprentice.backends._detect_hw_fingerprint", return_value="test-hw"):
-                    # Day-1 unknown free_gib triggers warning + degraded_offload
-                    p0 = backends.discover_backend(api_url="http://127.0.0.1:8080/v1", backend="llamacpp")
-                    self.assertEqual(p0.vram_regime, "degraded_offload")
-                    self.assertIsNotNone(p0.vram_warning)
-                    self.assertTrue(p0.is_thinking_model)
+        with mock.patch("apprentice.backends._probe_single_endpoint", return_value=probe_res), \
+             mock.patch("apprentice.backends.probe_local_gpus", return_value=gpu_unknown_free), \
+             mock.patch("apprentice.backends._detect_hw_fingerprint", return_value="test-hw"):
+            # Day-1 unknown free_gib triggers warning + degraded_offload
+            p0 = backends.discover_backend(api_url="http://127.0.0.1:8080/v1", backend="llamacpp")
+            self.assertEqual(p0.vram_regime, "degraded_offload")
+            self.assertIsNotNone(p0.vram_warning)
+            self.assertTrue(p0.is_thinking_model)
 
-                    # Once calibrated as fast full_vram, subsequent discovery must NOT re-stamp stale warning
-                    p0.samples = 2
-                    p0.pp_tok_s = 1230.0
-                    p0.tg_tok_s = 101.5
-                    p0.vram_regime = "full_vram"
-                    p0.effective_slots = 2
-                    p0.vram_warning = None
-                    backends._persist_profile(p0)
+            # Once calibrated as fast full_vram, subsequent discovery must NOT re-stamp stale warning
+            p0.samples = 2
+            p0.pp_tok_s = 1230.0
+            p0.tg_tok_s = 101.5
+            p0.vram_regime = "full_vram"
+            p0.effective_slots = 2
+            p0.vram_warning = None
+            backends._persist_profile(p0)
 
-                    p1 = backends.discover_backend(api_url="http://127.0.0.1:8080/v1", backend="llamacpp")
-                    self.assertEqual(p1.vram_regime, "full_vram")
-                    self.assertEqual(p1.effective_slots, 2)
-                    self.assertIsNone(p1.vram_warning)
-            finally:
-                if old_env is None:
-                    os.environ.pop("APPRENTICE_CACHE_DIR", None)
-                else:
-                    os.environ["APPRENTICE_CACHE_DIR"] = old_env
+            p1 = backends.discover_backend(api_url="http://127.0.0.1:8080/v1", backend="llamacpp")
+            self.assertEqual(p1.vram_regime, "full_vram")
+            self.assertEqual(p1.effective_slots, 2)
+            self.assertIsNone(p1.vram_warning)
 
     def test_a3_per_tier_stable_fit_bpt_isolation(self) -> None:
         # Tier M & Tier S remain bit-for-bit identical at bpt=2.60 -> 2.30 and bpt=3.50 -> 3.00

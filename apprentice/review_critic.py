@@ -279,6 +279,10 @@ def build_verbatim_diff_blocks(
     return out
 
 
+def review_max_out_tokens(spec: Any, deep: bool = False) -> int:
+    return int((spec.deep_review_max_out or 4096) if deep else (spec.review_max_out or REVIEW_CRITIC_MAX_OUTPUT_TOKENS))
+
+
 def run_gpu_1file_critic(
     *, prof: Any, repo_root: Path, target_path: Path, target_rel: str, diff_lines: list[str],
     diff_bytes: int, changed_lines: set[int], cpu_checks: dict[str, Any], alerts: list[str],
@@ -295,7 +299,7 @@ def run_gpu_1file_critic(
     spec = strat.spec
     eff_error_only = bool(error_only or spec.review_error_only)
     sys_p = strat.build_review_1file_system()
-    max_out = (spec.deep_review_max_out or 4096) if deep else (spec.review_max_out or REVIEW_CRITIC_MAX_OUTPUT_TOKENS)
+    max_out = review_max_out_tokens(spec, deep)
     _chat = chat_fn if chat_fn is not None else chat_completion
     if mgr is not None:
         slot_cm = mgr.gpu_slot(priority=(1 if is_async else 0), is_deep=bool(deep), timeout_s=(300.0 if is_async else gate_wait_s), max_slots=(1 if deep else max(1, int(max_slots))))

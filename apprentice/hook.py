@@ -771,8 +771,10 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
     cooldown_inv = NUDGE_BASE_COOLDOWN * (2 ** min(ignored_nudges, 2))
     nudged_count = 0 if not code_files else min(int(prev.get("second_eyes_nudged_count") or 0), len(code_files))
     new_unreviewed = max(0, len(code_files) - nudged_count)
-    can_se = is_wave_enabled("3A", wave=wave) and not degraded and prof is not None and get_tier_profile(prof.tier).allow_second_eyes_nudge
-    se_force = can_se and ((bool(delta["precommit_seen"]) and len(code_files) >= 1) or (len(code_files) > SECOND_EYES_MAX_BATCH_FILES and new_unreviewed >= 1))
+    se_spec = get_tier_profile(prof.tier) if prof is not None else None
+    se_max_files = int(se_spec.review_max_gpu_files or SECOND_EYES_MAX_BATCH_FILES) if (is_wave_enabled("4", wave=wave) and se_spec is not None) else SECOND_EYES_MAX_BATCH_FILES
+    can_se = is_wave_enabled("3A", wave=wave) and not degraded and se_spec is not None and se_spec.allow_second_eyes_nudge
+    se_force = can_se and ((bool(delta["precommit_seen"]) and len(code_files) >= 1) or (len(code_files) > se_max_files and new_unreviewed >= 1))
     second_eyes_due = can_se and ((len(code_files) >= 2 and new_unreviewed >= 2) or se_force)
     second_eyes_urgent = se_force or (second_eyes_due and ((dialect != "agy") or not delta["code_edits"]) and new_unreviewed >= SECOND_EYES_IMMEDIATE_FILES)
     draft_due = False  # Disabled: empirical A/B proved 30-80L draft delegation adds cloud round-trips (+47-72% WTok5x).
@@ -812,7 +814,7 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
             out_msg = f"{f'APPRENTICE={ledger_line}\n' if drift_due else ''}[APPRENTICE READY] Uncollected sprint job(s) finished: {done_txt}. Call `apprentice_runtime(action='collect')` to retrieve."
         elif nudge_due and not drift_due:
             if second_eyes_due:
-                split_sfx = f" (split into <={SECOND_EYES_MAX_BATCH_FILES}-file batches via `files=[...]`)" if len(code_files) > SECOND_EYES_MAX_BATCH_FILES else ""
+                split_sfx = f" (split into <={se_max_files}-file batches via `files=[...]`)" if len(code_files) > se_max_files else ""
                 out_msg = f"[APPRENTICE SECOND-EYES] {len(code_files)} modified code file(s) with 0 reviews. Launch `apprentice_review(repo=..., focus='gpu', async_job=True)` while finishing tests/edits{split_sfx}."
                 nudged_count = len(code_files)
                 if not second_eyes_urgent:

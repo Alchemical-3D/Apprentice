@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from apprentice import backends, core, draft_engine, mcp_stdio
+from apprentice import backends, core, draft_engine, hook, mcp_stdio
 from apprentice.capabilities import active_read_modes, build_inline_contract, build_tier_routing_hint
 from apprentice.tiers import get_tier_profile, get_tier_strategy
 
@@ -52,6 +52,19 @@ def _make_n_modified_repo(root: Path, count: int) -> list[str]:
 
 
 class TestWave4TierLCapabilities(unittest.TestCase):
+    def setUp(self) -> None:
+        self._cache_td = tempfile.TemporaryDirectory()
+        self._old_cache = os.environ.get("APPRENTICE_CACHE_DIR")
+        os.environ["APPRENTICE_CACHE_DIR"] = self._cache_td.name
+        core.clear_read_cache()
+
+    def tearDown(self) -> None:
+        if self._old_cache is None:
+            os.environ.pop("APPRENTICE_CACHE_DIR", None)
+        else:
+            os.environ["APPRENTICE_CACHE_DIR"] = self._old_cache
+        self._cache_td.cleanup()
+
     def test_01_draft_large_spec_and_anti_overwrite_race_stress(self) -> None:
         # Tier L raised to 4096; Tier M/S/0-GPU untouched
         self.assertEqual(get_tier_profile("L").draft_max_out, 4096)
@@ -187,6 +200,52 @@ class TestWave4TierLCapabilities(unittest.TestCase):
 
         res = tier_l_benchmark.run_offline_check()
         self.assertTrue(res["passed"], f"tier_l_benchmark offline check failed: {res}")
+
+    def test_06_hook_second_eyes_batch_cap_wave4_tier_l_vs_tier_m(self) -> None:
+        """Wave 4 Tier L raises hook Second-Eyes split threshold to <=12f while Tier M & Wave 3B stay <=8f."""
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            big = tmp / "big.py"
+            big.write_text("# x\n" * 1200, encoding="utf-8")
+
+            def _extract_msg(res: dict | None) -> str:
+                if not isinstance(res, dict):
+                    return ""
+                steps = res.get("injectSteps") or []
+                if steps:
+                    return str(steps[0]["systemMessage"]["systemMessage"])
+                return str(res.get("systemMessage") or "")
+
+            def _run_case(wave: str, tier: str, n_edits: int) -> str:
+                cid = f"c_se_{wave}_{tier}_{n_edits}"
+                tr = tmp / f"{cid}.jsonl"
+                tr.write_text(json.dumps({"step_index": 0, "type": "USER_INPUT"}) + "\n", encoding="utf-8")
+                prof = _make_profile(tier, ctx=(65536 if tier == "L" else 32768), slots=2)
+                with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": wave, "APPRENTICE_GPU_GATE": "auto"}), \
+                     mock.patch.object(hook, "discover_backend", return_value=prof), \
+                     mock.patch.object(hook, "read_live_active_jobs", return_value=[]):
+                    hook.evaluate_hook_event({"hookEventName": "SessionStart", "conversationId": cid}, now_override=1000.0)
+                    hook.evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": cid, "model": "gemini-4-neon-high", "transcriptPath": str(tr), "initialNumSteps": 1}, now_override=1001.0)
+                    # Burn cooldown so mid-edit nudge only fires when se_force triggers (>se_max_files)
+                    with tr.open("a", encoding="utf-8") as fh:
+                        fh.write(json.dumps({"step_index": 2, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high", "tool_calls": [{"name": "read_file", "args": {"Path": str(big)}} for _ in range(3)]}) + "\n")
+                    self.assertIn("[APPRENTICE NUDGE]", _extract_msg(hook.evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": cid, "model": "gemini-4-neon-high", "transcriptPath": str(tr), "initialNumSteps": 3}, now_override=1002.0)))
+                    with tr.open("a", encoding="utf-8") as fh:
+                        fh.write(json.dumps({"step_index": 4, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high", "tool_calls": [{"name": "edit_file", "args": {"Path": f"/repo/f{i}.py"}} for i in range(1, n_edits + 1)]}) + "\n")
+                    out = hook.evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": cid, "model": "gemini-4-neon-high", "transcriptPath": str(tr), "initialNumSteps": 5}, now_override=1005.0)
+                return _extract_msg(out)
+
+            # Wave 4 Tier L: 9 files stays quiescent (<=12f); 13 files fires with <=12-file split guidance
+            self.assertEqual(_run_case("4", "L", 9), "")
+            m_l13 = _run_case("4", "L", 13)
+            self.assertIn("[APPRENTICE SECOND-EYES] 13 modified code file(s)", m_l13)
+            self.assertIn("<=12-file batches", m_l13)
+
+            # Wave 4 Tier M & Wave 3B Tier L stay locked at <=8-file batches
+            m_m9 = _run_case("4", "M", 9)
+            self.assertIn("<=8-file batches", m_m9)
+            m_l3b9 = _run_case("3B", "L", 9)
+            self.assertIn("<=8-file batches", m_l3b9)
 
 
 if __name__ == "__main__":

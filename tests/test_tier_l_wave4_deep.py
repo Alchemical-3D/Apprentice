@@ -11,8 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from apprentice import backends, core, review_critic
-from apprentice.capabilities import check_allowed
+from apprentice import backends, core
 from apprentice.sprint import SprintManager
 from apprentice.tiers import get_tier_profile
 
@@ -52,7 +51,17 @@ def _init_git_repo(root: Path, files: dict[str, str]) -> Path:
 
 class TestWave4DeepMode(unittest.TestCase):
     def setUp(self) -> None:
+        self._cache_td = tempfile.TemporaryDirectory()
+        self._old_cache = os.environ.get("APPRENTICE_CACHE_DIR")
+        os.environ["APPRENTICE_CACHE_DIR"] = self._cache_td.name
         core.clear_read_cache()
+
+    def tearDown(self) -> None:
+        if self._old_cache is None:
+            os.environ.pop("APPRENTICE_CACHE_DIR", None)
+        else:
+            os.environ["APPRENTICE_CACHE_DIR"] = self._old_cache
+        self._cache_td.cleanup()
 
     def test_01_wave_and_sync_fail_closed_gates(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -97,6 +106,13 @@ class TestWave4DeepMode(unittest.TestCase):
                     self.assertEqual(r_rd.get("capability"), "deep")
                     self.assertEqual(r_rv["status"], "handoff_to_cloud", f"review failed for {tier}/{vram}: {r_rv}")
                     self.assertEqual(r_rv.get("capability"), "deep")
+
+                # gpu_allowed=False (0gpu / fast host) must also report capability='deep' on both read and review
+                with mock.patch.object(core, "discover_backend", side_effect=AssertionError("should not probe when gpu_allowed=False")):
+                    r_rd_off = core.run_read(task="trace f", mode="auto", files=["mod.py"], repo=str(repo), deep=True, async_job=True, gpu_allowed=False)
+                    r_rv_off = core.run_review(repo=str(repo), files=["mod.py"], focus="gpu", deep=True, async_job=True, gpu_allowed=False)
+                self.assertEqual((r_rd_off["status"], r_rd_off.get("capability")), ("handoff_to_cloud", "deep"))
+                self.assertEqual((r_rv_off["status"], r_rv_off.get("capability")), ("handoff_to_cloud", "deep"))
 
     def test_03_deep_read_and_review_end_to_end_and_cache_isolation(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -206,61 +222,59 @@ class TestWave4DeepMode(unittest.TestCase):
         self.assertTrue(res["saw_thinking"])
 
     def test_06_sprint_manager_deep_exclusive_drain_stress(self) -> None:
-        """Stress test: 20 rounds of concurrent standard (2-slot) + deep exclusive slot contention."""
-        with tempfile.TemporaryDirectory() as td:
-            with mock.patch.dict(os.environ, {"APPRENTICE_CACHE_DIR": td}):
-                mgr = SprintManager()
-            violations: list[str] = []
-            state_lock = threading.Lock()
-            running_std = 0
-            running_deep = 0
+        """Stress test: 12 rounds of concurrent standard (2-slot) + deep exclusive slot contention."""
+        mgr = SprintManager()
+        violations: list[str] = []
+        state_lock = threading.Lock()
+        running_std = 0
+        running_deep = 0
 
-            def std_worker(round_idx: int) -> None:
-                nonlocal running_std
-                with mgr.gpu_slot(priority=0, is_deep=False, timeout_s=5.0, max_slots=2) as (acq, _):
-                    if not acq:
-                        violations.append(f"std failed acquire r{round_idx}")
-                        return
-                    with state_lock:
-                        running_std += 1
-                        if running_deep > 0:
-                            violations.append(f"MUTEX BROKEN: std ran during deep r{round_idx}")
-                        if running_std > 2:
-                            violations.append(f"SLOT CAP BROKEN: std={running_std} r{round_idx}")
-                    time.sleep(0.015)
-                    with state_lock:
-                        running_std -= 1
+        def std_worker(round_idx: int) -> None:
+            nonlocal running_std
+            with mgr.gpu_slot(priority=0, is_deep=False, timeout_s=5.0, max_slots=2) as (acq, _):
+                if not acq:
+                    violations.append(f"std failed acquire r{round_idx}")
+                    return
+                with state_lock:
+                    running_std += 1
+                    if running_deep > 0:
+                        violations.append(f"MUTEX BROKEN: std ran during deep r{round_idx}")
+                    if running_std > 2:
+                        violations.append(f"SLOT CAP BROKEN: std={running_std} r{round_idx}")
+                time.sleep(0.015)
+                with state_lock:
+                    running_std -= 1
 
-            def deep_worker(round_idx: int) -> None:
-                nonlocal running_deep
-                with mgr.gpu_slot(priority=1, is_deep=True, timeout_s=5.0, max_slots=1) as (acq, _):
-                    if not acq:
-                        violations.append(f"deep failed acquire r{round_idx}")
-                        return
-                    with state_lock:
-                        running_deep += 1
-                        if running_std > 0 or running_deep > 1:
-                            violations.append(f"MUTEX BROKEN: deep={running_deep}, std={running_std} r{round_idx}")
-                    time.sleep(0.02)
-                    with state_lock:
-                        running_deep -= 1
+        def deep_worker(round_idx: int) -> None:
+            nonlocal running_deep
+            with mgr.gpu_slot(priority=1, is_deep=True, timeout_s=5.0, max_slots=1) as (acq, _):
+                if not acq:
+                    violations.append(f"deep failed acquire r{round_idx}")
+                    return
+                with state_lock:
+                    running_deep += 1
+                    if running_std > 0 or running_deep > 1:
+                        violations.append(f"MUTEX BROKEN: deep={running_deep}, std={running_std} r{round_idx}")
+                time.sleep(0.02)
+                with state_lock:
+                    running_deep -= 1
 
-            for r in range(12):
-                threads = [
-                    threading.Thread(target=std_worker, args=(r,)),
-                    threading.Thread(target=std_worker, args=(r,)),
-                    threading.Thread(target=deep_worker, args=(r,)),
-                    threading.Thread(target=std_worker, args=(r,)),
-                ]
-                for t in threads:
-                    t.start()
-                for t in threads:
-                    t.join(timeout=10.0)
-                    self.assertFalse(t.is_alive(), f"Deadlock in round {r}")
+        for r in range(12):
+            threads = [
+                threading.Thread(target=std_worker, args=(r,)),
+                threading.Thread(target=std_worker, args=(r,)),
+                threading.Thread(target=deep_worker, args=(r,)),
+                threading.Thread(target=std_worker, args=(r,)),
+            ]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=10.0)
+                self.assertFalse(t.is_alive(), f"Deadlock in round {r}")
 
-            self.assertEqual(violations, [])
-            self.assertEqual(mgr.active_slots(), 0)
-            self.assertFalse(mgr._deep_active)
+        self.assertEqual(violations, [])
+        self.assertEqual(mgr.active_slots(), 0)
+        self.assertFalse(mgr._deep_active)
 
 
 if __name__ == "__main__":

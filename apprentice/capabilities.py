@@ -352,9 +352,8 @@ def build_inline_contract(
 ) -> dict[str, Any]:
     """Return compact, tier-specialized Cloud-Host contract (Plane 1) driven from active TierStrategy."""
     cur, norm = (get_active_wave() if wave is None else normalize_wave(wave)), normalize_tier(tier)
-    has_w1, has_w2, has_w3a, has_w3b = (
-        is_wave_enabled("1", wave=cur), is_wave_enabled("2", wave=cur),
-        is_wave_enabled("3A", wave=cur), is_wave_enabled("3B", wave=cur),
+    has_w1, has_w2, has_w3a = (
+        is_wave_enabled("1", wave=cur), is_wave_enabled("2", wave=cur), is_wave_enabled("3A", wave=cur),
     )
     degraded = (vram_regime == "degraded_offload") and has_w1 and (norm != "0-GPU")
     spec = get_tier_profile(norm)
@@ -411,7 +410,7 @@ def build_inline_contract(
         )
     tools_map: dict[str, str] = {"apprentice_read": rd_sig}
     if can_draft:
-        draft_lim = "<=130L" if (is_wave_enabled("4", wave=cur) and has_gpu and spec.allow_deep) else "<=80L"
+        draft_lim = "<=130L" if has_w4_l else "<=80L"
         tools_map["apprentice_draft"] = f"args=(target_file,prompt,context_files,repo,smoke_cmd,async_job,apply_on_ok); reads context_files internally; bounded {draft_lim} brand-new files"
     tools_map["apprentice_review"] = rv_sig
     tools_map["apprentice_runtime"] = f"action={'|'.join(active_runtime_actions(cur))}"
