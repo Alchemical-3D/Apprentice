@@ -331,6 +331,43 @@ class TestInstallerSafetyAndPortability(unittest.TestCase):
             self.assertIn("Apprentice r9.8.7", bundle["rules/apprentice.mdc"].decode("utf-8"))
             self.assertEqual(json.loads(bundle[inst.MANIFEST_NAME].decode("utf-8"))["version"], "9.8.7")
 
+    def test_probe_repo_git_reports_exact_git_tag(self) -> None:
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            # Archive dir without .git reports archive + git_tag=None
+            arch_dir = root / "archive_copy"
+            arch_dir.mkdir()
+            arch_info = inst._probe_repo_git(arch_dir)
+            self.assertEqual(arch_info["install_method"], "archive")
+            self.assertIsNone(arch_info["git_tag"])
+
+            # Git repo checked out to exact tag reports git_tag cleanly even in detached HEAD
+            repo = root / "tagged_repo"
+            repo.mkdir()
+            env = {
+                **os.environ,
+                "GIT_AUTHOR_NAME": "Test",
+                "GIT_AUTHOR_EMAIL": "test@example.com",
+                "GIT_COMMITTER_NAME": "Test",
+                "GIT_COMMITTER_EMAIL": "test@example.com",
+            }
+            subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True, env=env)
+            (repo / "README.md").write_text("hello\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "add", "README.md"], check=True, env=env)
+            subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True, env=env)
+            untagged = inst._probe_repo_git(repo)
+            self.assertEqual(untagged["install_method"], "git")
+            self.assertIsNone(untagged["git_tag"])
+
+            subprocess.run(["git", "-C", str(repo), "tag", "r9.9.9"], check=True, env=env)
+            subprocess.run(["git", "-C", str(repo), "checkout", "-q", "r9.9.9"], check=True, env=env)
+            tagged = inst._probe_repo_git(repo)
+            self.assertEqual(tagged["install_method"], "git")
+            self.assertEqual(tagged["git_branch"], "HEAD")
+            self.assertEqual(tagged["git_tag"], "r9.9.9")
+
 
 if __name__ == "__main__":
     unittest.main()

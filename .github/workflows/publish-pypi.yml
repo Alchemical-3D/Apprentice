@@ -81,3 +81,37 @@ jobs:
         run: |
           ./mcp-publisher login github-oidc
           ./mcp-publisher publish
+
+  release-assets:
+    name: Attach Reproducible Source Archives & SHA256SUMS.txt
+    if: github.event_name == 'release'
+    needs: verify-and-build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout exact release tag
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Build deterministic release archives and SHA256SUMS.txt
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          mkdir -p release-dist
+          git archive --format=tar.gz --prefix="Apprentice-${TAG}/" -o "release-dist/apprentice-${TAG}.tar.gz" "${TAG}"
+          git archive --format=zip --prefix="Apprentice-${TAG}/" -o "release-dist/apprentice-${TAG}.zip" "${TAG}"
+          (cd release-dist && sha256sum "apprentice-${TAG}.tar.gz" "apprentice-${TAG}.zip" > SHA256SUMS.txt)
+          cat release-dist/SHA256SUMS.txt
+
+      - name: Upload assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          gh release upload "${TAG}" \
+            "release-dist/apprentice-${TAG}.tar.gz" \
+            "release-dist/apprentice-${TAG}.zip" \
+            "release-dist/SHA256SUMS.txt" \
+            --clobber

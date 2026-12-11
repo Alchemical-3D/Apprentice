@@ -75,7 +75,7 @@ Upstream `llama-server` defaults to `--cache-ram 8192` (`8 GiB`), while `--cache
   - **Linux Intel / AMD (Vulkan)**: Check `/usr/share/vulkan/icd.d/` and export `VK_DRIVER_FILES=/usr/share/vulkan/icd.d/<vendor>_icd.json` (e.g., `intel_icd.json` or `radeon_icd.json`) + `--device Vulkan0` so PCIe reorders across reboots can never spill weights onto a display GPU.
   - **Windows (CUDA / Vulkan)**: Run native Windows (avoid WSL2/Docker Vulkan passthrough). Pin CUDA with `CUDA_VISIBLE_DEVICES`, or run `llama-server.exe --list-devices` and pass `--device Vulkan<N>`.
   - **macOS (Apple Silicon Metal)**: Native Metal acceleration automatically; remind laptop users they can pause GPU (`action="0gpu"`) when unplugged.
-- **Optional Multi-Model Serving Without a Proxy (`Router Mode`)**: Pass `--models-preset /path/to/models.ini`; Apprentice `r1.1.1` probes `status.value == "loaded"` and `/props?model=<id>&autoload=false` without triggering accidental JIT model swaps.
+- **Optional Multi-Model Serving Without a Proxy (`Router Mode`)**: Pass `--models-preset /path/to/models.ini`; Apprentice `r1.2.0` probes `status.value == "loaded"` and `/props?model=<id>&autoload=false` without triggering accidental JIT model swaps.
 
 ### Step 1C — Startup-Log Audit & Live Calibration Gate (`~10 s`)
 

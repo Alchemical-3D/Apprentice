@@ -35,7 +35,7 @@
    ```bash
    python3 -B scripts/install.py --inspect
    ```
-2. Record from the JSON output: `repo_version`, `install_method` (`git` vs. `archive`), `git_sha`, `worktree_dirty`, `dirty_files`, and all `installed_clients` (`antigravity`, `claude`, `cursor`, `generic`).
+2. Record from the JSON output: `repo_version`, `install_method` (`git` vs. `archive`), `git_sha`, `git_tag` (exact `rX.Y.Z` tag if on a release checkout), `worktree_dirty`, `dirty_files`, and all `installed_clients` (`antigravity`, `claude`, `cursor`, `generic`).
 3. Check upstream for newer releases (**required before printing the receipt**):
    - **Git install (`install_method == "git"`)**: Run this read-only tag check (or check `origin/main` only if the user explicitly asked for bleeding-edge `main`):
      ```bash

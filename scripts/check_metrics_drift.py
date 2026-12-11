@@ -78,6 +78,14 @@ def main() -> int:
         skill_md = REPO / "plugin" / "skills" / "apprentice" / "SKILL.md"
         if skill_md.exists() and f"# Apprentice r{p_ver}" not in skill_md.read_text(encoding="utf-8"):
             hits.append(f"VERSION DRIFT: SKILL.md header missing '# Apprentice r{p_ver}'")
+        release_tag = f"r{p_ver}"
+        pinned_clone_flag = f"--branch {release_tag}"
+        for clone_doc in (REPO / "README.md", REPO / "docs" / "Quick_Start_and_Setup_Guide.md"):
+            if clone_doc.exists() and pinned_clone_flag not in clone_doc.read_text(encoding="utf-8"):
+                hits.append(f"MISSING pinned release clone {pinned_clone_flag!r} in {clone_doc.relative_to(REPO)}")
+        start_here = REPO / "APPRENTICE_START_HERE.md"
+        if start_here.exists() and "Phase 0" not in start_here.read_text(encoding="utf-8"):
+            hits.append("MISSING 'Phase 0' release-acquisition guard in APPRENTICE_START_HERE.md")
 
     if not (REPO / "LICENSE").exists():
         hits.append("MISSING: canonical plain LICENSE file (required for GitHub Apache-2.0 detection)")

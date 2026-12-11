@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-_FALLBACK_VERSION = "1.1.1"
+_FALLBACK_VERSION = "1.2.0"
 
 
 def _load_version() -> str:

@@ -24,7 +24,7 @@
 
 - **Python `3.10+`** (uses Python's built-in standard library only—**zero `pip install`**, **zero virtual environments**, and **zero Admin rights**).
 - **One supported client**: **Antigravity**, **Claude Code**, **Cursor**, or any **MCP** editor on **Windows, macOS, or Linux**.
-- **Optional (Local GPU only)**: A local LLM server such as pinned **`llama-server`** (`llama.cpp`, recommended `r1.1.1` default), **`llama-swap`**, **LM Studio**, **Ollama**, or **vLLM**. You do **not** need a GPU or local server to start.
+- **Optional (Local GPU only)**: A local LLM server such as pinned **`llama-server`** (`llama.cpp`, recommended `r1.2.0` default), **`llama-swap`**, **LM Studio**, **Ollama**, or **vLLM**. You do **not** need a GPU or local server to start.
 
 ### Pick One Way to Install
 
@@ -36,26 +36,32 @@ Apprentice offers a few ways to install because everyone works a little differen
 | **Option 2: Direct Terminal Script** | Users who prefer running commands themselves. | Exact same full plugin via `install.sh`, `install.ps1`, or `scripts/install.py` (`--dry-run` and `--uninstall` built in). |
 | **Option 3: Standalone PyPI (`uvx`)** | Quick no-clone trial in any MCP client. | Standalone MCP stdio server only (no IDE plugin rules or lifecycle hooks). |
 
-#### Option 1 — AI-Guided Setup *(Recommended)*
+#### Option 1 — AI-Guided Setup *(Recommended — Official Release)*
 
-1. Clone the repository:
+1. Clone the latest official release tag *(or download the verified archive from **[GitHub Releases](https://github.com/Alchemical-3D/Apprentice/releases/latest)**)*:
    ```bash
-   git clone https://github.com/Alchemical-3D/Apprentice.git
+   git clone --branch r1.2.0 https://github.com/Alchemical-3D/Apprentice.git
    cd Apprentice
    ```
 2. Open your AI editor inside the `Apprentice` folder and say:
    ```text
    Read APPRENTICE_START_HERE.md and set up Apprentice for my machine.
    ```
-3. Your AI inspects your OS, CPU, GPU/VRAM, and editor, walks you through four quick choices (all explained in [Part 2](#part-2--every-ai-guided-setup-question-explained) below), previews changes with `--dry-run`, and installs cleanly once you confirm.
+3. Your AI confirms you are on an official tagged release (`Phase 0`), inspects your OS, CPU, GPU/VRAM, and editor, walks you through four quick choices (all explained in [Part 2](#part-2--every-ai-guided-setup-question-explained) below), previews changes with `--dry-run`, and installs cleanly once you confirm.
 
-#### Option 2 — Direct Terminal Install *(Manual)*
+> [!NOTE]
+> **No `git` Installed — Or Pointing Your AI at GitHub Directly?**
+>
+> - **Release Archive (No `git`)**: Download `apprentice-r1.2.0.tar.gz` (or `.zip`) and `SHA256SUMS.txt` from **[GitHub Releases](https://github.com/Alchemical-3D/Apprentice/releases/latest)**, verify the checksum, extract the folder, and run Option 1 or Option 2 from inside it.
+> - **Bleeding-Edge `main` *(Contributors & Testers Only)***: Omit `--branch r1.2.0` only if you intentionally want unreleased development commits from `main`. Even if you hand an AI agent the GitHub URL of `APPRENTICE_START_HERE.md`, Phase 0 directs it to acquire the latest official release locally first rather than installing off web pages or `main`.
+
+#### Option 2 — Direct Terminal Install *(Manual — Official Release)*
 
 Every command below runs the same pure-Python `scripts/install.py` engine, previews safely with `--dry-run` (`-DryRun` on Windows), and tracks installed files in `.apprentice-manifest.json` so `--uninstall` removes only Apprentice-owned files.
 
 ```bash
-# Clone first
-git clone https://github.com/Alchemical-3D/Apprentice.git
+# Clone the latest official release tag (or extract the GitHub Release archive)
+git clone --branch r1.2.0 https://github.com/Alchemical-3D/Apprentice.git
 cd Apprentice
 
 # Linux / macOS (replace antigravity with: claude | cursor | generic | all)
@@ -112,7 +118,7 @@ Apprentice auto-discovers GPUs across **NVIDIA**, **Apple Silicon (Metal)**, **A
 
 | Local Server | Default Loopback URL | Role & Best Fit |
 | :--- | :--- | :--- |
-| **Pinned `llama-server` (`llama.cpp`)** | `http://127.0.0.1:8080` | **Recommended Default (`r1.1.1`)** — Zero auto-updaters, identical cross-OS flags, native `--kv-unified --parallel 2`, native `/props` build-ID tracking, optional Router Mode (`--models-preset`), 1-command rollback. |
+| **Pinned `llama-server` (`llama.cpp`)** | `http://127.0.0.1:8080` | **Recommended Default (`r1.2.0`)** — Zero auto-updaters, identical cross-OS flags, native `--kv-unified --parallel 2`, native `/props` build-ID tracking, optional Router Mode (`--models-preset`), 1-command rollback. |
 | **`llama-swap`** | `http://127.0.0.1:8080` | Optional multi-model proxy over pinned `llama-server` binaries (Apprentice probes `/running` for zero-JIT discovery). |
 | **LM Studio** | `http://127.0.0.1:1234` | Optional visual UI *(disable extension auto-updates to prevent silent runtime regressions)*. |
 | **Ollama** | `http://127.0.0.1:11434` | Optional background service *(uses per-slot KV cache, so typically `1` effective slot)*. |
@@ -121,7 +127,7 @@ Apprentice auto-discovers GPUs across **NVIDIA**, **Apple Silicon (Metal)**, **A
 <details>
 <summary><strong>Expand: Hardened Base Installation — Direct Pinned <code>llama-server</code> (Linux / Windows / macOS) + Background Service Templates</strong></summary>
 
-To eliminate silent background runtime updates and GUI/display dependencies, Apprentice `r1.1.1` standardizes on official version-pinned **`ggml-org/llama.cpp`** releases installed in **versioned directories** with a `current` symlink/junction for instant rollback:
+To eliminate silent background runtime updates and GUI/display dependencies, Apprentice `r1.2.0` standardizes on official version-pinned **`ggml-org/llama.cpp`** releases installed in **versioned directories** with a `current` symlink/junction for instant rollback:
 
 1. **Download an Official Pinned Release** from [`ggml-org/llama.cpp/releases`](https://github.com/ggml-org/llama.cpp/releases) *(pick a specific `b<NNNN>` tag—never overwrite in place)*:
    - **Linux**: `llama-<tag>-bin-ubuntu-vulkan-x64.tar.gz` *(AMD / Intel / cross-vendor)* or `llama-<tag>-bin-ubuntu-cuda-12.8-x64.tar.gz` *(NVIDIA)* or `llama-<tag>-bin-ubuntu-rocm-10.0-x64.tar.gz`

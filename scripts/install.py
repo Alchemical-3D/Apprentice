@@ -197,6 +197,7 @@ def _probe_repo_git(repo_root: Path) -> dict[str, Any]:
             "install_method": "archive",
             "git_sha": None,
             "git_branch": None,
+            "git_tag": None,
             "worktree_dirty": None,
             "dirty_files": [],
         }
@@ -216,12 +217,14 @@ def _probe_repo_git(repo_root: Path) -> dict[str, Any]:
 
     rc_sha, out_sha = _git("rev-parse", "--short=12", "HEAD")
     rc_br, out_br = _git("rev-parse", "--abbrev-ref", "HEAD")
+    rc_tag, out_tag = _git("describe", "--tags", "--exact-match", "HEAD")
     rc_st, out_st = _git("status", "--porcelain")
     dirty_files = [ln.strip() for ln in out_st.splitlines() if ln.strip()] if rc_st == 0 else []
     return {
         "install_method": "git",
         "git_sha": out_sha.strip() if rc_sha == 0 and out_sha.strip() else None,
         "git_branch": out_br.strip() if rc_br == 0 and out_br.strip() else None,
+        "git_tag": out_tag.strip() if rc_tag == 0 and out_tag.strip() else None,
         "worktree_dirty": bool(dirty_files) if rc_st == 0 else None,
         "dirty_files": dirty_files,
     }
@@ -484,9 +487,9 @@ def _read_repo_version(repo_root: Path = REPO_ROOT) -> str:
     try:
         meta = json.loads((repo_root / "plugin" / "plugin.json").read_text(encoding="utf-8"))
         val = str(meta.get("version") or "").strip()
-        return val or "1.1.1"
+        return val or "1.2.0"
     except (OSError, json.JSONDecodeError, AttributeError):
-        return "1.1.1"
+        return "1.2.0"
 
 
 def inspect_installs(
@@ -559,6 +562,7 @@ def inspect_installs(
         "install_method": git_info["install_method"],
         "git_sha": git_info["git_sha"],
         "git_branch": git_info["git_branch"],
+        "git_tag": git_info["git_tag"],
         "worktree_dirty": git_info["worktree_dirty"],
         "dirty_files": git_info["dirty_files"],
         "installed_clients": installed,

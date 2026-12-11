@@ -4,6 +4,35 @@ All notable releases of **Apprentice** are documented here with a structured **U
 
 ---
 
+## `r1.2.0` — `2026-12-11` *(Public Beta — Wave 4 Tier L Graduation, Tier M Raw-JSON Hardening & Release-First Onboarding)*
+
+| Upgrade Impact | Value |
+| :--- | :--- |
+| **Plugin Re-Sync Required** | **Yes** (`python3 -B scripts/install.py --sync-installed` activates Wave 4 `SKILL.md` (`2,295 B <= 2,300 B`), `r1.2.0` metadata, and `.apprentice-manifest.json`) |
+| **GPU Recalibration Required** | **Optional** (recommended on `24–32+ GiB` Tier L rigs to record `max_slots` and `tier == "L"`) |
+| **Breaking Changes** | **None** (`0-GPU`, `Tier S`, and `Tier M` remain protected with zero regressions; `APPRENTICE_WAVE_OVERRIDE=0|1|2|3A|3B` provides instant rollback) |
+| **Migration Notes** | None — existing `validators.json`, `.apprentice.json`, env configs, and local LLM backends remain untouched. |
+
+### Added
+- **Wave 4 Tier L Capabilities (`ENABLED_WAVE = "4"`, `apprentice/tiers/tier_l.py`, `apprentice/capabilities.py`, `benchmarks/tier_l_benchmark.py`)**:
+  - **Split-Mode `deep=True` (Async-Only)**: Exclusive high-reasoning `apprentice_read` (`<= 28,000` input tokens, `max_tokens=6144`) and `apprentice_review` (`<= 4` files, `max_tokens=4096`) with `180 s` async timeout, strict JSON schema + HTTP 400 fallback, and hard sync fail-closed (`status="async_required"`, `0` probes) while staying within the permanent `4`-tool / `26`-param `INV:8` ceiling.
+  - **Wide Tier L Diff Critic & Larger Brand-New Drafts**: Expanded `Tier L` to `<= 12`-file / `<= 320 KB` GPU diff reviews (`review_max_gpu_files=12`), `<= 130`-line brand-new file drafting (`draft_max_out=4096`, async `> 100L`), `<= 160 KB` sync `tasks=` batches (`9,600 B` wire budget), and dedicated `10`-gate `benchmarks/tier_l_benchmark.py` (`10/10` PASS). `read.map` stays cleanly deferred (`status="wave_disabled"`, `0` probes).
+- **Release-First Onboarding & Web-Link Guard (`APPRENTICE_START_HERE.md`, `README.md`, `docs/Quick_Start_and_Setup_Guide.md`)**:
+  - Added **Phase 0 — Official Release Acquisition & Web-Link Guard** to `APPRENTICE_START_HERE.md` so AI agents pointed at GitHub URLs never install directly off web pages or bleeding-edge `main` by default—instead resolving the latest published `rX.Y.Z` tag, acquiring it locally (tagged `git clone --branch r<ver>` or SHA-256 verified release archive), and performing a Two-Stage Handoff into the release checkout's own `APPRENTICE_START_HERE.md`.
+  - Pinned fresh-install commands in `README.md` and `docs/Quick_Start_and_Setup_Guide.md` to `--branch r1.2.0` alongside GitHub Releases archive instructions and an explicit opt-in note for bleeding-edge `main`; reworked `Quick_Start_and_Setup_Guide.md` with a TL;DR top half and full AI-setup explainers underneath.
+- **Installer Tag Provenance, Drift Gate & Reproducible Release Assets (`scripts/install.py`, `scripts/check_metrics_drift.py`, `.github/workflows/publish-pypi.yml`)**:
+  - Added `git_tag` (`git describe --tags --exact-match HEAD`) to `_probe_repo_git()` and `scripts/install.py --inspect` so tagged detached-HEAD checkouts explicitly report their exact release tag.
+  - Extended `scripts/check_metrics_drift.py` to enforce pinned `--branch r<ver>` tag parity in `README.md` & `Quick_Start_and_Setup_Guide.md` and the `Phase 0` guard in `APPRENTICE_START_HERE.md`.
+  - Added a `release-assets` CI job in `.github/workflows/publish-pypi.yml` that builds deterministic `git archive` `.tar.gz`/`.zip` bundles plus `SHA256SUMS.txt` and attaches them to every published GitHub Release.
+
+### Improved & Hardened
+- **Track A Foundation & Cross-Tier Backport (`apprentice/tiers/tier_m.py`, `apprentice/backends.py`, `apprentice/planner.py`)**:
+  - Added `qwen[34]` thinking-hint detection, CPU-PLE & active multi-GPU VRAM headroom guard, and declarative `bpt_low_max`/`bpt_mid_max` and `tasks` caps.
+  - Backported Tier L's raw-JSON Arch-C prompt directive (`Output raw JSON starting directly with {`) to `Tier M` (`LL-040`), fixing markdown-fenced output on `no_response_format` backends with zero overhead under strict JSON schema (verified via live `N=3` sealed `26`-vector Tier M `[GATE: PASS]` on Gemma-4-26B).
+  - Verified `299/299` offline unit tests, `[BASELINE SEAL OK]`, `10/10` `tier_l_benchmark.py`, sealed `26`-vector `N=3` `[GATE: PASS]` on both Tier L (`Qwen4-35B-A3B`) and Tier M (`Gemma-4-26B`), live `D1–D6` cold-agent quota benchmarks (`6/6` PASS), and `0` portability/boundary violations.
+
+---
+
 ## `r1.1.1` — `2026-12-07`
 
 | Upgrade Impact | Value |

@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
-  "release": "r1.1.1",
-  "updated_utc": "2026-12-07T14:40:00Z",
-  "git_base_sha": "25ad93eed24b",
+  "release": "r1.2.0",
+  "updated_utc": "2026-12-11T23:45:00Z",
+  "git_base_sha": "b986251",
   "unit_tests": {
-    "offline_count": 280,
+    "offline_count": 299,
     "status": "PASS"
   },
   "sealed_tier_m_26v": {
@@ -77,6 +77,9 @@
     "2,330",
     "8.9 s",
     "`257` tests",
-    "`257` offline unit tests"
+    "`257` offline unit tests",
+    "`280` tests",
+    "`280` offline unit tests",
+    "280 unit tests"
   ]
 }
