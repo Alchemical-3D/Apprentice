@@ -33,6 +33,10 @@ class TierProfileSpec:
     allow_second_eyes_nudge: bool = False
     draft_max_out: int = 0
     draft_prompt_delta: str = ""
+    bpt_low_max: float = 2.40
+    bpt_mid_max: float = 3.14
+    tasks_sync_max_bytes: int = 80_000
+    tasks_wire_budget: int = 7_000
 
 
 _ARCH_C_HEADER_WITH_SUMMARY = "You are a precision span locator. Return JSON matching the schema ONLY.\nRules:"

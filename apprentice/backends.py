@@ -62,7 +62,7 @@ DEGRADED_VRAM_PCT_FLOOR = 85.0
 PARAM_SIZE_RE = re.compile(r"(?:^|[-_/:@])(e)?(\d+(?:\.\d+)?)b(?=$|[-_/:@.]|[-_]a\d)", re.IGNORECASE)
 ACTIVE_PARAM_RE = re.compile(r"(?:^|[-_/:@])a(\d+(?:\.\d+)?)b(?=$|[-_/:@.])", re.IGNORECASE)
 THINKING_HINT_RE = re.compile(
-    r"(?:qwen3|gemma-?4|glm-?4\.[567]|nemotron-?3|gpt-?oss|deepseek-r1|inkling|\bqwq\b|\br1\b|thinking|reasoner)",
+    r"(?:qwen[34]|gemma-?4|glm-?4\.[567]|nemotron-?3|gpt-?oss|deepseek-r1|inkling|\bqwq\b|\br1\b|thinking|reasoner)",
     re.IGNORECASE,
 )
 _THINK_BLOCK_RE = re.compile(
@@ -691,8 +691,9 @@ def discover_backend(
                 prof.pp_tok_s, prof.tg_tok_s = float(seeds["pp_tok_s"]), float(seeds["tg_tok_s"])
         _reconcile_effective_slots(prof)
         evaluate_vram_regime(prof, all_cached=all_cached)
-    if sel_meta.get("model_size_bytes"):
-        if w_warn := _bp_check_vram_headroom(sel_meta, select_active_gpu(probe_local_gpus(include_nvidia=True))):
+    if sel_meta.get("model_size_bytes") and not (prof.samples >= DEGRADED_MIN_SAMPLES and prof.vram_regime == "full_vram"):
+        local_gpus = probe_local_gpus(include_nvidia=True)
+        if w_warn := _bp_check_vram_headroom(sel_meta, select_active_gpu(local_gpus), all_gpus=local_gpus):
             sel_meta["partial_vram_offload"] = True
             prof.vram_warning = w_warn
     if prof.samples < DEGRADED_MIN_SAMPLES and bool(sel_meta.get("partial_vram_offload")):

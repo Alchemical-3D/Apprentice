@@ -105,15 +105,33 @@ def extract_direct_timings(raw: dict[str, Any], prompt_tokens: int) -> tuple[flo
     return obs_pp, obs_tg
 
 
-def check_vram_weight_headroom(sel_meta: dict[str, Any], active_gpu: dict[str, Any] | None) -> str | None:
-    """Flag Day-1 partial-VRAM spillover when model weight bytes alone exceed 96% of active GPU VRAM."""
+def check_vram_weight_headroom(
+    sel_meta: dict[str, Any], active_gpu: dict[str, Any] | None, *, all_gpus: list[dict[str, Any]] | None = None,
+) -> str | None:
+    """Flag Day-1 partial-VRAM spillover when weights exceed 96% of VRAM unless live telemetry proves headroom."""
     size_b = sel_meta.get("model_size_bytes")
     if not (isinstance(size_b, (int, float)) and size_b > 0 and isinstance(active_gpu, dict)):
         return None
     vg = active_gpu.get("total_gib")
     vram_gib = float(vg) if (isinstance(vg, (int, float)) and vg > 0) else 0.0
     model_gib = float(size_b) / (1024.0 ** 3)
-    return f"Model weights ({model_gib:.1f} GiB) exceed 96% of active GPU VRAM ({vram_gib:.1f} GiB) — partial RAM offload likely; use a smaller quant or lower context." if (vram_gib > 0.0 and model_gib > vram_gib * 0.96) else None
+    if not (vram_gib > 0.0 and model_gib > vram_gib * 0.96):
+        return None
+    used_g, free_g = active_gpu.get("used_gib"), active_gpu.get("free_gib")
+    if (
+        isinstance(used_g, (int, float)) and isinstance(free_g, (int, float))
+        and float(used_g) >= max(3.0, model_gib * 0.50) and float(free_g) >= 1.0
+    ):
+        return None
+    if all_gpus:
+        loaded_gpus = [
+            g for g in all_gpus
+            if isinstance(g, dict) and isinstance(g.get("used_gib"), (int, float)) and float(g["used_gib"]) >= 3.0
+            and isinstance(g.get("total_gib"), (int, float)) and float(g["total_gib"]) > 0.0
+        ]
+        if len(loaded_gpus) >= 2 and sum(float(g["total_gib"]) for g in loaded_gpus) * 0.96 >= model_gib:
+            return None
+    return f"Model weights ({model_gib:.1f} GiB) exceed 96% of active GPU VRAM ({vram_gib:.1f} GiB) — partial RAM offload likely; use a smaller quant or lower context."
 
 
 def detect_perf_regression(profile: Any, all_cached: dict[str, dict[str, Any]], *, min_samples: int = 2) -> str | None:

@@ -345,9 +345,10 @@ def _utf8_line_bytes(lines: list[str]) -> int:
 def stable_fit_bpt(profile: ModelProfile) -> float:
     """Coarse-bucketed conservative B/tok ratio so minor EMA jitter never shifts chunk cuts or busts KV prefix caches."""
     raw = float(getattr(profile, "bytes_per_token", 3.1) or 3.1) * 0.90
-    if raw < 2.40:
+    spec = TIER_PROFILES.get(str(getattr(profile, "tier", "M") or "M"), TIER_PROFILES["M"])
+    if raw < float(spec.bpt_low_max):
         return 2.30
-    if raw < 3.14:
+    if raw < float(spec.bpt_mid_max):
         return 2.60
     return 3.00
 

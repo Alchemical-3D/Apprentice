@@ -974,12 +974,14 @@ def _run_read_tasks_fanout(
             (p_f.stat().st_size if sl is None else min(p_f.stat().st_size, max(0, sl[1] - sl[0] + 1) * 80))
             for gi in gpu_indices for p_f, sl in prepared[gi]["context_items"] if p_f.is_file()
         )
-        if not async_job and len(gpu_indices) >= 2 and tot_gpu_b > 80_000:
+        tasks_sync_cap = int(spec.tasks_sync_max_bytes or 80_000)
+        tasks_wire_cap = int(spec.tasks_wire_budget or 7_000)
+        if not async_job and len(gpu_indices) >= 2 and tot_gpu_b > tasks_sync_cap:
             return {
                 "status": "handoff_to_cloud", "capability": "read.tasks", "mode": "tasks", "wave": wave, "tier": prof.tier,
                 "gpu_tasks": len(gpu_indices), "raw_input_bytes": tot_gpu_b,
                 "reason": (
-                    f"Sync multi-task GPU batch ({tot_gpu_b:,} B > 80KB) risks sync timeout; "
+                    f"Sync multi-task GPU batch ({tot_gpu_b:,} B > {tasks_sync_cap // 1000}KB) risks sync timeout; "
                     "for exhaustive/full-file audits use native read_file directly (do NOT split into separate apprentice_read calls), "
                     "or pass async_job=True / narrow #L slices."
                 ),
@@ -987,13 +989,14 @@ def _run_read_tasks_fanout(
         batch_tier, batch_model = prof.tier, prof.model_id
     else:
         eff_slots, batch_tier, batch_model = 0, "0-GPU", "0-gpu-python"
+        tasks_sync_cap, tasks_wire_cap = 80_000, 7_000
 
     def _run_batch(run_t0: float, *, as_async: bool) -> dict[str, Any]:
         results: list[dict[str, Any] | None] = [{"status": "error", "mode": "error", "wave": wave, "tier": "0-GPU", "error": p["error"]} if p["eff_mode"] == "error" else None for p in prepared]
         cpu_jobs = [p for p in prepared if p["eff_mode"] not in {"answer", "error"}]
         gpu_jobs = [p for p in prepared if p["eff_mode"] == "answer"]
-        per_wire = max(1800, 7000 // len(prepared)) if len(prepared) > 1 else None
-        gpu_wire = max(2400, 7000 // len(gpu_jobs)) if len(gpu_jobs) > 1 else (4800 if len(prepared) > 1 else None)
+        per_wire = max(1800, tasks_wire_cap // len(prepared)) if len(prepared) > 1 else None
+        gpu_wire = max(2400, tasks_wire_cap // len(gpu_jobs)) if len(gpu_jobs) > 1 else (4800 if len(prepared) > 1 else None)
 
         def _exec_cpu(item: dict[str, Any]) -> dict[str, Any]:
             try:
@@ -1091,7 +1094,7 @@ def _run_read_tasks_fanout(
             done_cpu = _run_batch(t0, as_async=True)
             return {**mgr.register_instant_job("read[tasks]", done_cpu), "wave": wave, "mode": "tasks", "tier": batch_tier, "task_count": len(prepared)}
         sub = mgr.submit_gpu_managed("read[tasks]", lambda: _run_batch(time.perf_counter(), as_async=True), max_slots=eff_slots)
-        stall_hint = {"raw_input_bytes": tot_gpu_b, "hint": f"Large unsliced GPU batch ({tot_gpu_b:,} B > 80KB) may exceed 60s collect(); prefer 0-GPU extract/outline + #L slices."} if tot_gpu_b > 80_000 else {}
+        stall_hint = {"raw_input_bytes": tot_gpu_b, "hint": f"Large unsliced GPU batch ({tot_gpu_b:,} B > {tasks_sync_cap // 1000}KB) may exceed 60s collect(); prefer 0-GPU extract/outline + #L slices."} if tot_gpu_b > tasks_sync_cap else {}
         return {**sub, "wave": wave, "mode": "tasks", "tier": batch_tier, "task_count": len(prepared), **stall_hint}
 
     return _run_batch(t0, as_async=False)
