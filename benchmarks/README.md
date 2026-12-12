@@ -7,7 +7,7 @@
 > **Agents and contributors MUST NOT alter prompts, rubrics, frozen fixtures, trial counts, scoring formulas, or regression thresholds without express instructions from the user for special circumstances.**
 > Before every live run, `benchmark_suite.py` verifies `BASELINE_SEAL.json` and aborts with exit code `2` if any sealed byte has changed.
 >
-> **Relative Comparison & Future Evolution:** Fixtures stay sealed *within* a benchmark generation so runs stay strictly apples-to-apples, while future benchmark generations will evolve to better match the engine as local and cloud AI capabilities advance. Treat published baselines as a relative comparison for discussion in the current state of the system (`r1.1.1`).
+> **Relative Comparison & Future Evolution:** Fixtures stay sealed *within* a benchmark generation so runs stay strictly apples-to-apples, while future benchmark generations will evolve to better match the engine as local and cloud AI capabilities advance. Treat published baselines as a relative comparison for discussion in the current state of the system (`r1.2.0`).
 
 ---
 
@@ -20,6 +20,7 @@ Apprentice enforces a clean split between offline deterministic verification and
 | **Offline Unit, Security & Rollback Tests** | `tests/` | No (`0` GPU) | Runs `python3 -B -m unittest discover -s tests` (`299` tests). Verifies safety firewalls, cross-hardware/OS/backend portability, AST stdlib purity, `AGENTS.md`/`SKILL.md` byte caps, Wave `0`/`1`/`2`/`3A`/`3B` rollback locks, cache isolation, and deterministic extractors. Updated alongside production code changes. |
 | **Immutable Tier M/L Baseline Benchmark** | `benchmarks/benchmark_suite.py` (`tier_m_benchmark.py`) | Optional (any loopback backend, or `--tier 0-GPU`) | Runs up to `26` end-to-end vectors (`N=3` cold-cache trials on Tier M/L `2`-slot rigs; auto-adapts on `1`-slot backends, `--quick`, or `--tier 0-GPU`) against **frozen, zero-drift fixtures** across NVIDIA, Apple Silicon, AMD, Intel, and CPU-only hosts. **Sealed & immutable.** |
 | **Dedicated Tier S (`8 GB`) Benchmark** | `benchmarks/tier_s_benchmark.py` | Yes (`Tier S` `1`-slot loopback backend) | Runs `12` Tier-S-scoped vectors (`5` single-file conceptual reads vs. `0-GPU`, `6` single-file scoped code-diff reviews `<= 80L / 8 KB` incl. prompt injection, `1`-slot async overlap) plus a `<= 6.5 GiB` `8 GB` VRAM ceiling gate. Reuses frozen `benchmarks/fixtures/` read-only without touching `BASELINE_SEAL.json`. |
+| **Dedicated Tier L (`24–32+ GB` / Wave `4`) Benchmark** | `benchmarks/tier_l_benchmark.py` | Optional (`--offline-check` 0-GPU, or live `Tier L` loopback backend) | Runs `10` Wave-4 Tier L gates: cold Tier L discovery & VRAM headroom, async-only `deep=True` read/review + sync fail-closed + `28K` input ceiling, `<= 130L` brand-new draft + smoke & anti-overwrite, wide `12`-file GPU diff critic, `<= 160 KB` sync `tasks=`, and `2`-to-`3`-slot autoscaling (`BASELINE_SEAL.json` untouched). |
 
 ---
 
@@ -33,6 +34,7 @@ benchmarks/
 ├── benchmark_suite.py       # Main SHA-256 sealed Tier M/L runner (`run`, `compare`, `verify-seal`, `seal`)
 ├── tier_m_benchmark.py      # Tier M continuity entrypoint (delegates to sealed `benchmark_suite.py`)
 ├── tier_s_benchmark.py      # Dedicated Tier S (`8 GB` / 1-slot) 12-vector suite (reuses frozen `fixtures/` read-only)
+├── tier_l_benchmark.py      # Dedicated Tier L (`24–32+ GB` / Wave 4) 10-gate suite (does not touch BASELINE_SEAL.json)
 ├── compare_runs.py          # Flat % relative performance analyzer, regression gate & SVG/PNG chart renderer
 ├── fixtures/
 │   ├── code/                # Frozen snapshots of 6 Apprentice r1.0.0 (Wave 3B) Python modules (zero drift)
@@ -179,6 +181,18 @@ Useful flags for `tier_s_benchmark.py`:
 - `--quick`: Fast 1-trial diagnostic run.
 - `--idle-vram-gib <GiB>`: Pre-load idle GPU VRAM in GiB for exact warm delta calculation against the `6.5 GiB` `8 GB`-card ceiling.
 - `--out <path>`: Optional JSON receipt output path (`schema_version: APPRENTICE_TIER_S_BENCH_V1`).
+
+### E. Mode 4 — Dedicated `Tier L` (`24–32+ GB` / Wave `4`) Benchmark Suite
+
+Evaluate Wave `4` `Tier L` capabilities (`>= 30B @ >= 49K` ctx or `>= 27B` dense `@ >= 65K`, e.g., `Qwen4-35B-A3B` on `24–32+ GiB`) without touching `BASELINE_SEAL.json`:
+
+```bash
+# Deterministic 0-GPU Wave 4 Tier L structural sanity check:
+python3 -B benchmarks/tier_l_benchmark.py --offline-check
+
+# Live 10-gate Tier L Wave 4 suite (optional --api-url & --output receipt):
+python3 -B benchmarks/tier_l_benchmark.py --output benchmarks/results/tier_l_run.json
+```
 
 ---
 

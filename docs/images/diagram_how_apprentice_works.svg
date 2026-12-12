@@ -90,9 +90,9 @@
     <text x="579.4" y="421.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14" font-weight="bold" fill="#FFFFFF">Optional Local GPU Helper</text>
     <rect x="971.4" y="406.0" width="133.2" height="20" rx="10" fill="#141417" stroke="#FF3985" stroke-width="1"/>
     <text x="1038.0" y="420.0" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10.5" font-weight="bold" fill="#FFFFFF">AUTO / ASK / OFF</text>
-    <text x="579.4" y="455.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Connects to LM Studio, Ollama, or llama.cpp locally</text>
+    <text x="579.4" y="455.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Connects to llama.cpp, LM Studio, or Ollama locally</text>
     <text x="579.4" y="476.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Deep conceptual reading &amp; 2nd-opinion bug reviews</text>
-    <text x="579.4" y="497.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Drafts routine 30–80 line files &amp; smoke-tests locally</text>
+    <text x="579.4" y="497.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Drafts routine 30–130 line files &amp; smoke-tests locally</text>
     <rect x="1130.6" y="399.0" width="501.4" height="141.0" rx="8" fill="#2B2414" stroke="#FFB800" stroke-width="1.8" filter="url(#card-shadow)"/>
     <rect x="1130.6" y="399.0" width="501.4" height="34" rx="8" fill="#FFB800"/>
     <rect x="1130.6" y="425.0" width="501.4" height="8" fill="#FFB800"/>
@@ -135,9 +135,9 @@
     <text x="1271.4" y="672.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14" font-weight="bold" fill="#141417">Powerhouse GPU (Tier L)</text>
     <rect x="1503.2" y="657.0" width="118.8" height="20" rx="10" fill="#141417" stroke="#2ECC71" stroke-width="1"/>
     <text x="1562.6" y="671.0" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10.5" font-weight="bold" fill="#FFFFFF">24–32+ GB VRAM</text>
-    <text x="1271.4" y="706.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• 30B+ models (up to 3 slots)</text>
-    <text x="1271.4" y="727.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Higher parallel throughput</text>
-    <text x="1271.4" y="748.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Wave 4 deep features on roadmap</text>
+    <text x="1271.4" y="706.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• 30B+ models (2–3 parallel slots)</text>
+    <text x="1271.4" y="727.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Async deep=True &amp; ≤12-file PR critic</text>
+    <text x="1271.4" y="748.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• ≤130-line local drafts (Wave 4 live)</text>
   </g>
   <g id="layer-connectors">
     <polyline points="840.0,301.0 840.0,354.0" fill="none" stroke="#FF3985" stroke-width="2.4" marker-end="url(#arrow-primary)"/>

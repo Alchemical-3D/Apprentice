@@ -67,7 +67,8 @@ If you're working on a laptop with a local GPU or unified memory, you can stay i
 Running **`llama.cpp`** (`llama-server`), **LM Studio**, or **Ollama** on a desktop workstation (or a plugged-in laptop) lets Apprentice handle tasks plain keyword search cannot do:
 - **Fuzzy / Meaning-Based Reads**: Finds answers across `70,022 B`–`157,753 B` codebases even when your prompt uses different words (**`100.0%`** recall vs. `50.0%`–`66.7%` on CPU).
 - **Second-Opinion Bug Reviews**: Reviews real git diffs locally (**`100.0%`** bug recall, **`0.0%`** false alarms) while returning only `1,184 B`–`2,181 B` to the cloud.
-- **Routine Local Drafting**: Writes, syntax-checks, and smoke-tests brand-new `30`–`80` line unit tests and utilities locally (`100.0%` pass), saving `+2,221`–`+2,732` weighted cloud tokens per file (`-43.0%` live billed `WTok5x` in `r1.1.0` `N3`).
+- **Routine Local Drafting**: Writes, syntax-checks, and smoke-tests brand-new `30`–`80` line (`Tier M`) or up to `130`-line (`Tier L`) unit tests and utilities locally (`100.0%` pass), saving `+2,221`–`+2,732` weighted cloud tokens per file (`-43.0%` live billed `WTok5x` in `r1.1.0` `N3`).
+- **Async Deep Reasoning (`Tier L`, Wave `4`)**: Exclusive high-reasoning `deep=True` reads (`<= 28,000` input tokens) and deep reviews (`<= 4` files), plus wide `<= 12`-file (`<= 320 KB`) PR diff reviews.
 
 ### Q2.3: How much GPU memory (VRAM) do I need?
 Apprentice auto-detects your hardware across four clean tiers with zero manual lookup tables:
@@ -77,7 +78,7 @@ Apprentice auto-detects your hardware across four clean tiers with zero manual l
 | **CPU Workstation / Laptop on Battery** | **`0-GPU`** | None needed | Instant CPU extracts, outlines, log cleanup, syntax/secret checks & test receipts. |
 | **Compact GPU (`~8 GB`)** | **`Tier S`** | `4B`–`8B` (`1` slot) | `0-GPU` + single-file GPU reads & single-file bug checks (auto-falls back to `0-GPU` if oversized). |
 | **Workhorse GPU (`12`–`24 GB`)** | **`Tier M`** | `12B`–`26B` (`2` slots on `1` GPU) | Multi-file GPU reads, parallel 2-slot tasks (on a single GPU), full PR bug reviews & `30`–`80` line local drafting. |
-| **Powerhouse GPU (`32+ GB`)** | **`Tier L`** | `30B+` (up to `3` slots) | Higher parallel throughput today; Wave-4 framework being built for asynchronous deep thinking (`deep=True`), repo-wide semantic mapping, and `80`–`130` line drafts. |
+| **Powerhouse GPU (`24`–`32+ GB`)** | **`Tier L`** | `30B+` (`2`–`3` slots) | Wave `4` live: async-only exclusive `deep=True` reads & reviews, wide `<= 12`-file (`<= 320 KB`) PR reviews, `<= 130`-line brand-new drafts, and `<= 160 KB` sync `tasks=`. |
 
 ### Q2.4: What happens if I close my local server (`llama.cpp` / LM Studio / Ollama) to play a game, or run low on VRAM?
 **Nothing breaks.** Apprentice immediately notices if your local server stops—or if a loaded model spills out of VRAM onto slower system RAM (`degraded_offload`)—and drops cleanly back to instant **`0-GPU` Mode** without crashing your chat or wasting a turn. Load your model again later and Apprentice picks right back up automatically.
@@ -105,7 +106,7 @@ Not with Apprentice's three speed layers working together:
 Fast everyday cloud tiers (Claude Haiku/Sonnet, Gemini Flash, GPT Mini) are already cheap and snappy, so waiting several seconds on a local GPU often adds latency for minimal quota gain. Under default **`auto`** mode, Apprentice keeps instant **`0-GPU`** tools active on fast tiers and engages your local GPU automatically when you switch to **Deep / Frontier** cloud models where every saved token counts heavily.
 
 ### Q3.5: How does Apprentice lower business costs under pay-per-token API pricing?
-Under API billing, every developer pays directly per input and output token—and output tokens typically cost roughly five times more than input reads. Apprentice cuts both sides of that bill at once: shrinking file and PR reads by **`86.3%`–`99.4%`** before they hit the API, offloading routine `30`–`80` line starter code locally (`+2,221`–`+2,732` weighted tokens saved per file), and delivering **`-31.6%` to `-43.0%`** end-to-end billed weighted token reduction (`-47.6%` to `-57.2%` uncached input) across paired `r1.1.0` multi-turn and drafting cloud sessions—all under **Apache 2.0** with zero per-seat licensing fees.
+Under API billing, every developer pays directly per input and output token—and output tokens typically cost roughly five times more than input reads. Apprentice cuts both sides of that bill at once: shrinking file and PR reads by **`86.3%`–`99.4%`** before they hit the API, offloading routine `30`–`80` line (`Tier M`) or up to `130`-line (`Tier L`) starter code locally (`+2,221`–`+2,732` weighted tokens saved per file), and delivering **`-31.6%` to `-43.0%`** end-to-end billed weighted token reduction (`-47.6%` to `-57.2%` uncached input) across paired `r1.1.0` multi-turn and drafting cloud sessions (plus **`-14.9%` to `-15.5%`** `WTok5x` / **`-36.4%`** uncached input across `r1.2.0` `D1–D6` cold-agent Tier L tests)—all under **Apache 2.0** with zero per-seat licensing fees.
 
 ---
 
@@ -162,7 +163,8 @@ Apprentice auto-discovers **`llama.cpp`** (`127.0.0.1:8080`, recommended pinned 
 | **`degraded_offload`** | Your local model spilled onto slower system RAM (`< 85%` in VRAM, `< 25.0 tok/s` decode, or `< 400.0 tok/s` prefill). | GPU calls paused so chat won't stall. Pick a smaller quantization/context so it fits `100%` in VRAM and run `calibrate` (or adjust optional `APPRENTICE_DEGRADED_TG_FLOOR` / `_PP_FLOOR` overrides if an older 100%-VRAM card sits below default floors). |
 | **`handoff_to_cloud`** | A task was larger than your local GPU tier can handle accurately (e.g., giant diff on an `8 GB` `Tier S` card). | Normal—Apprentice stepped aside on purpose so your cloud AI handles it cleanly instead of returning a truncated guess. |
 | **`[APPRENTICE READY]`** | A background `async_job` just finished on your local GPU. | Your assistant picks up the finished result automatically on the next turn. |
-| **`wave_disabled`** | A future roadmap feature (Wave-4 `Tier L` `deep` or `mode="map"`) was requested while still gated off in Public Beta. | Stay on active Wave `3B` tools (`auto`, `extract`, `outline`, `sieve`, `slice`, `review`, `draft`). |
+| **`async_required`** | Wave-4 `Tier L` `deep=True` was invoked synchronously without `async_job=True`. | Re-run with `async_job=True` and retrieve the finished result via `apprentice_runtime(action="collect")` (`0` probes wasted). |
+| **`wave_disabled`** | The deferred `mode="map"` was requested, or a capability above your pinned `APPRENTICE_WAVE_OVERRIDE` rollback level was called. | Use deterministic `outline` + `extract` / `auto` instead of `map`, or unset `APPRENTICE_WAVE_OVERRIDE` to use active Wave `4` tools. |
 | **`python3: command not found` (Windows)** | Windows often names Python `python` or `py -3` instead of `python3`. | Use `python` or `py -3` on Windows—see the [Quick-Start & Setup Guide](Quick_Start_and_Setup_Guide.md) for Windows setup details. |
 
 ---

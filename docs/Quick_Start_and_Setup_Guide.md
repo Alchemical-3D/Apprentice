@@ -107,7 +107,7 @@ Open a **fresh chat** in your AI editor and work normally. Instant **`0-GPU` Mod
 
 ### Optional: Add a Local GPU Later (Workstations & Plugged-In Laptops)
 
-You do **not** need to touch this section on Day 1. Come back here whenever you have a desktop GPU (or a plugged-in laptop GPU) and want Apprentice to handle fuzzy conceptual reads, second-opinion PR bug reviews, and local `30`–`80` line starter file drafting.
+You do **not** need to touch this section on Day 1. Come back here whenever you have a desktop GPU (or a plugged-in laptop GPU) and want Apprentice to handle fuzzy conceptual reads, second-opinion PR bug reviews, local `30`–`80` line (`Tier M`) or up to `130`-line (`Tier L`) starter file drafting, and async `deep=True` reasoning (`Tier L`).
 
 > [!TIP]
 > **Need Help Picking Your Hardware Tier or Server First?**
@@ -242,7 +242,7 @@ Apprentice doesn't lock you to any graphics-card brand—it works on **NVIDIA**,
 | **`0-GPU`** *(Always On Turn 1)* | **Any CPU (`0` VRAM)** — CPU-only desktops, servers, integrated graphics, or laptops running on battery | None needed (pure Python `3.10+`) | Exact symbol/table lookups (`extract`), AST file maps (`outline`), crash-log deduplication (`sieve`), `< 250 ms` syntax & secret checks, and `<= 250 B` unit-test pass receipts. |
 | **`Tier S`** *(Compact, `1` slot)* | **`8 GiB` VRAM** *(official floor—`< 8 GiB` cards are user-discretion)*<br>• **NVIDIA:** RTX 3060 Ti, RTX 3070, RTX 4060 (`8 GiB`)<br>• **AMD:** RX 6600, RX 7600 (`8 GiB`)<br>• **Intel:** Arc A750 (`8 GiB`)<br>• **Apple Silicon:** `16 GB` unified-memory Mac *(stays under `70%–75%` ceiling)* | `4B–8B` Q4 (`gemma-4-E4B-it-Q4_K_M`, `Qwen3-4B`, `Qwen3-8B`, `Llama-3.1-8B`) at **`16,384` ctx** sweet spot (`1` slot) | Everything in `0-GPU`, plus single-file fuzzy/meaning-based GPU reads, tight single-file bug reviews (`<= 80` lines / `<= 8 KB`), and 1-slot background overlap. Oversized jobs fall back to `0-GPU` automatically. |
 | **`Tier M`** *(Workhorse, `<= 2` slots)* | **`12–24 GiB` VRAM** *(Recommended GPU Sweet Spot)*<br>• **NVIDIA:** RTX 3060 `12 GiB`, RTX 4070 / 5070 (`12 GiB`), RTX 4060 Ti `16 GiB` / 4080 / 5070 Ti / 5080 (`16 GiB`), RTX 3090 / 4090 (`24 GiB`)<br>• **AMD:** RX 6700 XT (`12 GiB`), RX 7800 XT / RX 9070 XT (`16 GiB`, lab-tested), RX 7900 XTX (`24 GiB`)<br>• **Intel:** Arc B580 (`12 GiB`), Arc Pro B60 (`24 GiB`, lab-tested)<br>• **Apple Silicon:** `24–32 GB` unified-memory Mac | `12B–26B` (`gemma-4-12B`, `gpt-oss-20B`, `gemma-4-26B-A4B`) at **`24,576`–`49,152` ctx** (`2` parallel slots on `1` GPU) | Everything in `Tier S`, plus **2-slot parallel** multi-file reads, multi-file PR diff bug reviews (`<= 160 KB`, `0.0%` false alarms), and bounded `30`–`80` line local starter file drafting with syntax + smoke tests. |
-| **`Tier L`** *(Powerhouse, `<= 3` slots)* | **`24–32+ GiB` VRAM**<br>• **NVIDIA:** RTX 5090 (`32 GiB`), high-VRAM workstation GPUs, or `24 GiB` cards (RTX 3090 / 4090) running `30B` MoE models<br>• **AMD / Intel:** `24 GiB` cards (RX 7900 XTX, Arc Pro B60) running `30B` MoE models, or `32+ GiB` workstation cards<br>• **Apple Silicon:** `64+ GB` unified-memory Mac Studio / MacBook Pro | `>= 30B` at `>= 49,152` ctx (`Qwen3-Coder-30B-A3B`, `Nemotron-3-Nano-30B-A3B`, `GLM-4.7-Flash`, `Qwen3.6-35B-A3B`) or `>= 27B` dense at `>= 65,536` ctx (`Qwen3-32B`) | Same active Wave `3B` tools as `Tier M` with wider **`3`-slot** headroom and a `320 KB` diff ceiling today. Wave `4` deep features (`deep=True`, repo mapping, `80`–`130` line drafts) stay gated off until validated. |
+| **`Tier L`** *(Powerhouse, `<= 3` slots)* | **`24–32+ GiB` VRAM**<br>• **NVIDIA:** RTX 5090 (`32 GiB`), high-VRAM workstation GPUs, or `24 GiB` cards (RTX 3090 / 4090) running `30B–35B` MoE models<br>• **AMD / Intel:** `24 GiB` cards (RX 7900 XTX, Arc Pro B60) running `30B–35B` MoE models, or `32+ GiB` workstation cards<br>• **Apple Silicon:** `64+ GB` unified-memory Mac Studio / MacBook Pro | `>= 30B` at `>= 49,152` ctx (`Qwen4-35B-A3B`, `Qwen3-Coder-30B-A3B`, `Nemotron-3-Nano-30B-A3B`, `GLM-4.7-Flash`) or `>= 27B` dense at `>= 65,536` ctx (`Qwen3-32B`) | Everything in `Tier M`, plus **Wave `4` live** capabilities: async-only exclusive `deep=True` reasoning (`read` `<= 28K` in / `review` `<= 4` files), wide `<= 12`-file / `<= 320 KB` PR diff reviews, `<= 130`-line brand-new drafts (`> 100L` async), `<= 160 KB` sync `tasks=`, and `2`–`3` parallel slots (`2` canonical on `24 GiB`, `3` on `32–48 GiB` / dual-GPU). *(Note: `read.map` is deferred in favor of instant `0-GPU outline` + `extract`.)* |
 
 *(Example cards above are representative VRAM classes—any NVIDIA, AMD, Intel, or Apple Silicon GPU with matching VRAM works identically because Apprentice classifies tiers from live model size, context window, and calibrated speed rather than a hardcoded card list.)*
 
@@ -251,7 +251,7 @@ Apprentice doesn't lock you to any graphics-card brand—it works on **NVIDIA**,
 - **Have no dedicated GPU, or work mostly on laptop battery?** Pick **`0-GPU`**. You still get `96.0%`–`99.2%` shrinkage on exact file lookups and cleaner test/diff output (`-31.0%` messy-diff prompt volume in `r1.1.0` testing) with zero downloads and negligible power draw.
 - **Have an `8 GiB` graphics card?** Pick **`Tier S`**. Use a compact `4B–8B` model (`gemma-4-E4B-it-Q4_K_M` at `16,384` context is verified) so everything fits comfortably in VRAM without bogging down your system.
 - **Have a `12 GiB`, `16 GiB`, or `24 GiB` graphics card?** Pick **`Tier M`**—this is the recommended local-GPU sweet spot because it unlocks **two parallel slots on one GPU**, multi-file PR reviews, and `30`–`80` line local starter drafts. Keep at least `1.5–3.5 GiB` of free VRAM headroom (`2.5–3.5 GiB` if that same card drives your desktop monitors).
-- **Have a `32+ GiB` workstation GPU (or high-memory Apple Silicon Mac)?** Pick **`Tier L`** if you want `3`-slot concurrency and larger `30B+` models, or run a fast `Tier M` model if you prioritize snappy latency. On **Apple Silicon**, keep model weights plus KV cache within **`70%–75%` of total unified memory** so macOS stays responsive.
+- **Have a `24–32+ GiB` workstation GPU (or `64+ GB` Apple Silicon Mac)?** Pick **`Tier L`** to run `30B–35B+` models (`2` slots on `24 GiB` single GPU, `3` slots on `32–48 GiB` / dual-GPU) and unlock Wave `4` async `deep=True` reasoning, wide `<= 12`-file diff reviews, and `<= 130`-line drafts—or run a fast `Tier M` model if you prioritize snappy latency. On **Apple Silicon**, keep model weights plus KV cache within **`70%–75%` of total unified memory** so macOS stays responsive.
 
 > [!NOTE]
 > **What Is `degraded_offload` (and Why Does Apprentice Care)?**
@@ -327,7 +327,7 @@ No special commands required—chat with your AI assistant normally while Appren
 | *"Where do we validate loopback URLs and block secret files?"* | Shrinks `50,079 B`–`70,022 B` code down to `1,730 B`–`3,805 B` of exact, disk-verified line slices. |
 | *"Review my uncommitted git changes for real bugs."* | Skips noisy docs/lockfiles, runs `< 250 ms` CPU checks + local GPU diff review (`0.0%` false-alarm clutter). |
 | *"Run unit tests and tell me what broke."* | Runs `unittest`/`pytest` locally and returns a `<= 250 B` PASS receipt or only failing tracebacks. |
-| *"Write a fresh unit test file (30–80 lines) for the parser helpers."* | *(Tier M/L)* Drafts, syntax-checks, and smoke-tests locally—saving `+2,221` to `+2,732` weighted cloud tokens with zero overwrites. |
+| *"Write a fresh unit test file (30–80 lines on Tier M; up to 130 lines on Tier L) for the parser helpers."* | *(Tier M/L)* Drafts, syntax-checks, and smoke-tests locally—saving `+2,221` to `+2,732` weighted cloud tokens with zero overwrites. |
 | *"Pause Apprentice GPU—I'm switching to battery power (or launching a game)."* | Switches cleanly to `0-GPU` Mode so GPU draw drops to zero while CPU tools keep protecting your cloud quota. |
 
 ### Optional CLI Commands & Quick Benchmarks
@@ -339,9 +339,10 @@ python3 -B -m apprentice read --mode auto --task "Summarize tool schemas" --file
 python3 -B -m apprentice read --mode extract --task "check_allowed MIN_READ_FLOOR_BYTES" --file apprentice/capabilities.py
 python3 -B -m apprentice review --repo .
 
-# Optional quick cross-hardware benchmarks (0-GPU / Tier M / L and dedicated 12-vector Tier S)
+# Optional quick cross-hardware benchmarks (0-GPU / Tier M / L, 12-vector Tier S, and 10-gate Wave 4 Tier L)
 python3 -B benchmarks/tier_m_benchmark.py run --quick
 python3 -B benchmarks/tier_s_benchmark.py --quick
+python3 -B benchmarks/tier_l_benchmark.py --offline-check
 ```
 
 ### Updating & Clean Uninstall

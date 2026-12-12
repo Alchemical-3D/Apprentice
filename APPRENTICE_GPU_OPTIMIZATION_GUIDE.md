@@ -96,7 +96,7 @@ python3 -B -m apprentice calibrate
 - `vram_regime == "full_vram"` and `vram_warning == null`
 - `runtime_sig` contains both `hw=<hash>` and `eng=<build-tag>`
 - `observed_thinking == false` (no `<think>` / `<|thought|>` leakage burning output tokens)
-- `effective_slots == max_slots` (`2` on Tier M, `1` on Tier S)
+- `effective_slots == max_slots` (`1` on Tier S, `2` on Tier M, `2`–`3` on Tier L)
 
 ### Step 1D — Hand Off to the User (Offer Track 2 Later)
 Once Quick Optimization passes, report the user's live `pp_tok_s`, `tg_tok_s`, `context_length`, and `effective_slots`, and explicitly tell them:
@@ -147,6 +147,8 @@ Only test `q8_0` KV if the user needs extra VRAM for longer context or a 2nd par
   python3 -B benchmarks/tier_m_benchmark.py run --quick
   # Tier S (8 GiB / 1-slot) dedicated 12-vector quick benchmark:
   python3 -B benchmarks/tier_s_benchmark.py --quick
+  # Tier L (24–32+ GiB / Wave 4) dedicated 10-gate benchmark:
+  python3 -B benchmarks/tier_l_benchmark.py
   ```
   *(On `Tier M`/`L` `2`-slot workstations, optionally offer the full `N=3` 26-vector suite to confirm flat VRAM and zero slot-switch stalls under mixed multi-slot load.)*
 
@@ -171,6 +173,6 @@ Only test `q8_0` KV if the user needs extra VRAM for longer context or a 2nd par
 Only apply these if the user explicitly declined Direct Pinned `llama-server` in `APPRENTICE_START_HERE.md` Phase 2 Slice B:
 
 - **`llama-swap` (`:8080`)**: Point each model preset's `cmd` at your pinned `current/llama-server` binary with `--kv-unified --parallel 2 --cache-ram <tier> --flash-attn on --jinja`. Apprentice automatically probes `/running` so dormant presets never JIT-load.
-- **`LM Studio` (`:1234`)**: Disable automatic extension-pack updates (`autoUpdateExtensionPacks: false`) to prevent silent runtime regressions, set **Parallel Requests = `2`** (Tier M), enable **Flash Attention** and **Offload KV Cache to GPU**, and set reasoning/thinking to **Off**.
+- **`LM Studio` (`:1234`)**: Disable automatic extension-pack updates (`autoUpdateExtensionPacks: false`) to prevent silent runtime regressions, set **Parallel Requests = `2`** (Tier M / `24 GiB` Tier L, or `3` on `32–48 GiB` Tier L), enable **Flash Attention** and **Offload KV Cache to GPU**, and set reasoning/thinking to **Off**.
 - **`Ollama` (`:11434`)**: Set `OLLAMA_FLASH_ATTENTION=1` and `OLLAMA_KV_CACHE_TYPE=f16` (or `q8_0` if tight and verified fast), and set explicit `num_ctx`. Note Ollama uses per-slot KV (`kv_is_unified: False`), so Apprentice typically runs `1` effective slot on Ollama.
 - **`vLLM` / `SGLang` (`APPRENTICE_API_URL`)**: Set `--max-model-len` explicitly to match VRAM headroom and bind `--host 127.0.0.1`. Apprentice reads `max_model_len` automatically from `/v1/models`.

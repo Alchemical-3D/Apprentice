@@ -37,7 +37,7 @@
 <rect x="911.0" y="128" width="861.0" height="104" rx="12" fill="#282830" stroke="#FF3985" stroke-width="1.8"/>
 <rect x="911.0" y="128" width="8" height="104" rx="4" fill="#FF3985"/>
 <text x="935.0" y="158" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="17" font-weight="800" fill="#FF3985">+ OPTIONAL LOCAL GPU — WORKSTATIONS &amp; PLUGGED-IN LAPTOPS</text>
-<text x="935.0" y="184" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" fill="#F5F5F7">Connect LM Studio, Ollama, or llama.cpp locally. Unlocks meaning-based reads, bug hunting &amp; drafting.</text>
+<text x="935.0" y="184" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" fill="#F5F5F7">Connect llama.cpp (default), LM Studio, or Ollama locally. Unlocks semantic reads, bug hunting &amp; drafting.</text>
 <text x="935.0" y="210" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13" font-weight="700" fill="#F2C258">Benchmark Proof: 100% bug recall (0% false alarms) • 100% fuzzy recall • 9/9 local drafts</text>
 <rect x="28.0" y="254.0" width="856.0" height="620.0" rx="14" fill="#282830" stroke="#484856" stroke-width="1.2"/>
 <circle cx="52.0" cy="281.0" r="6" fill="#4DA3FF"/>
@@ -117,7 +117,7 @@
 <rect x="954" y="662" width="595" height="22" rx="5" fill="#23232D"/>
 <rect x="954" y="662" width="595.0" height="22" rx="5" fill="url(#pinkGrad)"/>
 <text x="1563" y="678" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12.5" font-weight="800" fill="#FF3985">100% bugs · 0% FP</text>
-<text x="954" y="722" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#FFFFFF">Routine File Drafting (30–80 Lines)</text>
+<text x="954" y="722" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#FFFFFF">Routine File Drafting (30–80L Tier M · ≤130L Tier L)</text>
 <text x="954" y="740" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" fill="#8E8E9E">Writes + smoke-tests locally to save 5× output quota</text>
 <rect x="954" y="750" width="595" height="20" rx="5" fill="#23232D"/>
 <rect x="954" y="750" width="6.0" height="20" rx="5" fill="#808080"/>
@@ -129,7 +129,7 @@
 <rect x="28" y="898" width="6" height="88" rx="3" fill="#FF3985"/>
 <text x="48" y="924" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13" font-weight="800" fill="#FF3985" letter-spacing="0.6">MODULARITY TAKEAWAY</text>
 <text x="48" y="948" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" fill="#F5F5F7">1. Zero hardware barrier: Install Apprentice on any workstation today — 0-GPU Mode pays for itself on Turn 1 (and keeps laptops light on battery).</text>
-<text x="48" y="970" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" fill="#F5F5F7">2. Smooth GPU scaling: Engage LM Studio, Ollama, or llama.cpp on desktop GPUs or plugged-in laptops — and pause back to 0-GPU anytime.</text>
+<text x="48" y="970" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" fill="#F5F5F7">2. Smooth GPU scaling: Engage llama.cpp, LM Studio, or Ollama on desktop GPUs or plugged-in laptops — and pause back to 0-GPU anytime.</text>
 <text x="32" y="1008" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11" fill="#8E8E9E">Source: Sealed 26-vector suite 0-GPU vs Tier-M anchors &amp; paired live cloud E2E runs (see docs/Benchmarks_and_Savings_Explained.md)</text>
 <text x="1768" y="1008" text-anchor="end" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11" fill="#8E8E9E">Alchemical-3D • github.com/Alchemical-3D/Apprentice</text>
 </svg>

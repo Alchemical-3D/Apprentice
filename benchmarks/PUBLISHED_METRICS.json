@@ -28,6 +28,17 @@
     "review_clean_spec_pct": 100.0,
     "inj_ok": true
   },
+  "tier_l_wave4_10g": {
+    "suite": "benchmarks/tier_l_benchmark.py",
+    "model": "qwen4-35b-a3b-ud-iq4-xs",
+    "gates_passed": "10/10",
+    "sealed_26v_n3_gate": "PASS",
+    "sealed_26v_elapsed_s": 445.92,
+    "live_d1_d6_passed": "6/6",
+    "live_d1_d6_wtok5x_delta_pct_range": "-14.9% to -15.5%",
+    "live_d1_d6_wtok3x_delta_pct_range": "-18.9% to -20.2%",
+    "live_d1_d6_uncached_input_delta_pct": -36.4
+  },
   "live_cloud_e2e_v4": {
     "receipts": [
       "benchmarks/results/live_e2e_v4_r1.1.0.json",
@@ -80,6 +91,19 @@
     "`257` offline unit tests",
     "`280` tests",
     "`280` offline unit tests",
-    "280 unit tests"
+    "280 unit tests",
+    "`298` tests",
+    "`298` offline unit tests",
+    "298 unit tests",
+    "189/189",
+    "~22%–31%",
+    "~22%-31%",
+    "7.25×",
+    "7.25x",
+    "Wave 4 deep features on roadmap",
+    "Wave-4 framework being built",
+    "stay gated off until validated",
+    "Stay on active Wave `3B` tools",
+    "state of the system (`r1.1.1`)"
   ]
 }

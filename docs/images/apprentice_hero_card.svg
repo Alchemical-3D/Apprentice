@@ -113,7 +113,7 @@
   <text x="496" y="373" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14.5" font-weight="800" fill="#FF6EA8">2. Optional Local GPU Layer</text>
   <text x="788" y="373" text-anchor="end" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" font-weight="700" fill="#FFB0CE">8–24+ GB</text>
   <text x="496" y="396" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#E6E6EE">Auto-connects llama.cpp, LM Studio, or Ollama.</text>
-  <text x="496" y="417" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#D8B4C6">Fuzzy search, PR bug reviews &amp; 30–80L drafts.</text>
+  <text x="496" y="417" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#D8B4C6">Fuzzy search, PR reviews, ≤130L drafts &amp; deep=True.</text>
 
   <!-- Grounding Gate Shield -->
   <rect x="478" y="454" width="324" height="70" rx="11" fill="#172720" stroke="#2ECC71" stroke-width="1.6"/>

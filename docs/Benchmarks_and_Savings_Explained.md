@@ -13,9 +13,9 @@
 > [!NOTE]
 > **100% Real Measured Data — Relative Comparison in the Current State of the System**
 >
-> Every number on this page comes straight from Apprentice's SHA-256 sealed **`26`-vector benchmark suite** (`N=3` cold runs per test), paired live cloud sessions, a `33.29`-minute endurance soak, and real multi-turn work logs. Nothing here is estimated or hand-waved, and you can verify the seal or run the exact same suite on your own machine via [benchmarks/README.md](../benchmarks/README.md).
+> Every number on this page comes straight from Apprentice's SHA-256 sealed **`26`-vector benchmark suite** (`N=3` cold runs per test), the dedicated `12`-vector `Tier S` and `10`-gate Wave `4` `Tier L` suites, paired live cloud sessions (`r1.1.0` E2E v4 & `r1.2.0` `D1–D6`), a `33.29`-minute endurance soak, and real multi-turn work logs. Nothing here is estimated or hand-waved, and you can verify the seal or run the exact same suite on your own machine via [benchmarks/README.md](../benchmarks/README.md).
 >
-> **Evolving Benchmarks:** These benchmark suites and reference baselines will continue to evolve over time to better suit the engine as local and cloud AI capabilities advance. Please treat all posted numbers as a **relative comparison for discussion in the current state of the system (`r1.1.1`)** rather than permanent absolute scores.
+> **Evolving Benchmarks:** These benchmark suites and reference baselines will continue to evolve over time to better suit the engine as local and cloud AI capabilities advance. Please treat all posted numbers as a **relative comparison for discussion in the current state of the system (`r1.2.0`)** rather than permanent absolute scores.
 
 ---
 
@@ -35,7 +35,7 @@ If you don't live inside AI tooling every day, a few terms below show up repeate
 
 Most people assume their cloud AI quota disappears because they ask too many questions. In reality, it's mostly the raw files, crash logs, and giant git diffs sitting inside your chat history, since every follow-up turn re-sends that earlier context back to the cloud.
 
-The chart below compares the raw data a normal cloud assistant has to swallow against the tiny, disk-verified packets Apprentice sends across instead, along with the **`~5x` output-token bonus** you get when drafting routine `30`–`80` line starter files locally:
+The chart below compares the raw data a normal cloud assistant has to swallow against the tiny, disk-verified packets Apprentice sends across instead, along with the **`~5x` output-token bonus** you get when drafting routine `30`–`80` line (`Tier M`) or up to `130`-line (`Tier L`) starter files locally:
 
 <p align="center">
   <img src="images/chart_quota_shrinkage.svg" alt="Where Your Cloud Quota Actually Goes — Before vs With Apprentice" width="100%" />
@@ -58,7 +58,7 @@ Adding a local GPU on a desktop workstation or plugged-in laptop is purely an up
 </p>
 
 - **Any Workstation or Laptop on Battery (`0-GPU`)**: Exact symbol lookups (`50,079 B`) and git diffs (`15,231 B`–`83,331 B`) wrap up in **`7.92`–`23.42 ms`** (faster than a screen refresh), trimming **`81.4%`–`99.2%`** of raw bytes before they ever touch your cloud AI.
-- **Desktop GPUs & Plugged-In Laptops (`Tier M`)**: When a question doesn't share exact keywords with the source file (`OV03b`, `70,022 B`) or spans distant files (`EXT04`, `157,753 B`), plain CPU matching tops out at `50.0%`–`66.7%` recall. Switching on local semantic reading lifts recall straight to **`100.0%`**, while also unlocking **`100.0%`** bug-catching diff reviews (`0.0%` false alarms) and **`9/9`** first-pass local drafts.
+- **Desktop GPUs & Plugged-In Laptops (`Tier S` / `Tier M` / `Tier L`)**: When a question doesn't share exact keywords with the source file (`OV03b`, `70,022 B`) or spans distant files (`EXT04`, `157,753 B`), plain CPU matching tops out at `50.0%`–`66.7%` recall. Switching on local semantic reading lifts recall straight to **`100.0%`**, while unlocking **`100.0%`** bug-catching diff reviews (`0.0%` false alarms) and **`9/9`** first-pass local drafts (`Tier S` `8 GB` handles 1-file reads/reviews; `Tier M` adds 2-slot parallel reads, `<= 8`-file reviews & `30–80L` drafts; Wave `4` `Tier L` adds async `deep=True`, `<= 12`-file reviews & `<= 130L` drafts).
 
 ---
 
@@ -90,7 +90,10 @@ When you shop for local models, it's tempting to just sort by highest tokens-per
 
 Keep in mind though, the hardware numbers below are **reference runs from two different GPU vendors** in our lab. Apprentice itself doesn't care what GPU or OS you run, as it works across **NVIDIA (CUDA), Apple Silicon (Metal/MLX), AMD (Vulkan/ROCm), Intel Arc, and pure-CPU `0-GPU`** on **Windows, macOS, and Linux** via **`llama.cpp`**, **LM Studio**, **Ollama**, or any OpenAI-compatible loopback server (`python3 -B benchmarks/benchmark_suite.py run --quick` measures your own rig directly):
 
-- **Reference Winners (`Gemma 4 26B-A4B`, `49,152` ctx, `2` slots, `f16` KV, thinking off)**:
+- **Reference Winner — `Tier L` (`r1.2.0` Wave `4`, `Qwen4-35B-A3B` `UD-IQ4_XS`, `65,536` ctx, `2` unified slots on `24 GiB` Arc Pro B60 via pinned `llama-server`)**:
+  - Passes **`10/10`** Wave-4 `Tier L` gates (`benchmarks/tier_l_benchmark.py`: async-only `deep=True` read/review, `<= 130`-line brand-new drafts, wide `12`-file diff critic, `<= 160 KB` sync `tasks=`, and `2`-to-`3`-slot autoscaling).
+  - Completes the identical SHA-256 sealed `26`-vector `N=3` regression suite in **`445.92 s`** (`[GATE: PASS]`, **`100.0%`** grounding/bugs/drafts, `0.0%` false alarms) and saves **`-14.9%` to `-15.5%`** billed `WTok5x` (**`-18.9%` to `-20.2%`** `WTok3x`, **`-36.4%`** uncached input) across `6/6` live `D1–D6` cold-agent cloud benchmarks.
+- **Reference Winners — `Tier M` (`Gemma 4 26B-A4B`, `49,152` ctx, `2` slots, `f16` KV, thinking off)**:
   - **AMD RX 9070 XT (`16 GiB`, `UD-IQ3_S`)**: Fits in `12.93`–`13.67 GiB` VRAM, finishes the full `26`-vector suite in **`362.69 s`** (`84.56 tok/s`), and hits **`100.0%`** grounding, **`100.0%`** bug recall (`0.0%` false alarms), **`100.0%`** first-pass drafts, and **`2.76x`** 2-slot speedup.
   - **Intel Arc Pro B60 (`24 GiB`, `UD-Q4_K_XL`)**: In the charted sealed baseline (LM Studio `2.83.0`), it fit in `15.68 GiB` VRAM (`5.78 GiB` free), finished in **`628.01 s`** (`56.52 tok/s`), and hit **`100.0%`** bug recall (`0.0%` false alarms), **`100.0%`** (`9/9`) first-pass drafts, **`96.8%`** grounding (`98.0%` read recall), and **`3.04x`** mean 2-slot speedup.
   - **Same B60 on `r1.1.1` Pinned `llama-server` (`b12900`, `--flash-attn on`, `-b 2048 -ub 1024`, `--cache-ram 4096`)**: Moving to our recommended pinned `llama.cpp` setup shaved total suite time all the way down to **`588.2 s`** (`r1.1.1_pre_exposure_26v.json`, **`1,489.3 tok/s` prefill / `68.75 tok/s` decode** — `39.8 s` faster than the `628.01 s` LM Studio baseline), lifted grounding and rubric accuracy to **`100.0%`** with **`0`** false alarms and **`9/9` (`100.0%`)** first-pass drafts, and held VRAM flat with `0` stalls.
@@ -103,7 +106,7 @@ Keep in mind though, the hardware numbers below are **reference runs from two di
 If your team pays per-token API rates instead of flat seat subscriptions, shrinking what crosses the wire shows up directly on the monthly invoice:
 
 - **Compounding Input Relief**: Multi-turn chats re-bill earlier context on every reply, so cutting file reads by **`86.3%`–`99.4%`** and PR reviews by **`95.7%`** stops old context from snowballing across every developer's day.
-- **Output Cost Avoidance**: Since output tokens cost roughly five times more than input tokens, shifting routine `30`–`80` line scaffolding locally (`+2,221`–`+2,732` weighted tokens saved per file; **`-43.0%`** live billed `WTok5x` in `r1.1.0` `N3`) avoids paying top-tier cloud rates for boilerplate.
+- **Output Cost Avoidance**: Since output tokens cost roughly five times more than input tokens, shifting routine `30`–`80` line (`Tier M`) or up to `130`-line (`Tier L`) scaffolding locally (`+2,221`–`+2,732` weighted tokens saved per file; **`-43.0%`** live billed `WTok5x` in `r1.1.0` `N3`) avoids paying top-tier cloud rates for boilerplate.
 - **Zero-Hardware Day-1 ROI**: Across `498` live daily workstation calls, Apprentice kept **`+9,787,197` net tokens (`95.2%`)** out of cloud context at **`0.01 s`** median latency (`98.3%` anchored), building on our earlier `141`-turn log (`94.8%` pure CPU `0-GPU`). Teams can roll it out across existing laptops immediately under **Apache 2.0** (zero per-seat fees) and add local GPU offloading later wherever workloads justify it.
 
 ---
@@ -120,6 +123,8 @@ Every figure referenced above maps directly to the measured runs below:
 | **Parallel & Async (`Section 3`)** | `ISO02` `24.65 s -> 10.28 s -> 3.46 s` (`7.13×` B60 pinned `llama-server`) & `11.68 s -> 5.71 s -> 2.54 s` (`4.60×` 9070 XT), `ISO01` `2.47×` (`wave2`) / `1.66×` (`r1.1.1`) / `2.02×` (9070 XT), `ISO04` `1.36×`–`1.54×` / `1.42×`, `DR05` `2.51`–`2.73 ms` launch / `4.41`–`4.68 ms` `0-GPU` / `3,524`–`4,120 ms` Slot-2 | Sealed suite Section 3 & `DR05` |
 | **Local Drafting (`Section 4`, `r1.1.0`–`r1.1.1`)** | `DR01` `+2,608`–`+2,652` WTok, `DR02` `+2,647`–`+2,732` WTok, `DR03` `+2,221` WTok, `100.0%` pass (`9/9` first-pass in `r1.1.1_pre_exposure_26v.json`) | Sealed suite Section 4 |
 | **`r1.1.1` Pinned `llama-server` (B60)** | `r1.1.1_pre_exposure_26v.json` (`HEAD=8f9c563`): **`588.2 s`** total (`+6.8%` faster than `628.01 s` baseline), **`1,489.3 tok/s` pp / `68.75 tok/s` tg**, `100.0%` VRF, `100.0%` rubric, `100.0%` bugs (`0` FP), `9/9` first-pass drafts (`wave2_combined_26v.json` `616.69 s`, `7.13×` `ISO02`, `2.47×` `ISO01`) | `r1.1.1` Sealed `26`-vector Gate Run (`N=3`) |
+| **`r1.2.0` Tier L Wave `4` (`Qwen4-35B-A3B`, B60)** | `10/10` Wave-4 gates (`tier_l_benchmark.py`), sealed `26`-vector `N=3` **`445.92 s`** (`[GATE: PASS]`), and `6/6` live `D1–D6` cold-agent cloud quota benchmarks (**`-14.9%` to `-15.5%`** `WTok5x`, **`-18.9%` to `-20.2%`** `WTok3x`, **`-36.4%`** uncached input vs. OFF) | `benchmarks/tier_l_benchmark.py`, Sealed `26`-vector `N=3` & `D1–D6` Cold-Agent Runs |
+| **`Tier S` `8 GB` (`gemma-4-E4B-it-Q4_K_M`, `1` slot)** | `12`-vector suite @ `16,384` ctx: `+3.29–3.37 GiB` VRAM delta (`<= 6.5 GiB` `8 GB` gate PASS), `81.2%` read recall, `95.0%` VRF, `100.0%` 1-file bug recall, `100.0%` clean specificity, prompt-injection blocked | `benchmarks/tier_s_benchmark.py` (`N=3`) |
 | **Live Cloud E2E v4 (`r1.1.0`) & Endurance** | Mid-Deep Multi-Turn (`N4`, `3` turns): **`-31.6%`** billed `WTok5x` (`-35.0%` uncached `WTok5x`, `-47.6%` uncached in) · Mid-Deep Bounded Draft (`N3`, `1` call, `77L` smoke pass): **`-43.0%`** billed `WTok5x` (`-42.1%` uncached `WTok5x`, `-57.2%` uncached in) · Fast `0-GPU` Messy Diff (`H3`): **`-12.6%`** billed `WTok5x` (`-31.0%` prompt, `12.5%` faster) · Workstation telemetry: `498` calls = **`+9,787,197`** net tok (`95.2%`, `0.01 s` med, `98.3%` VRF) · `33.29`-min B60 soak: `270` events, `99.30%` VRF, `0` leaks | `live_e2e_v4_r1.1.0.json`, `live_e2e_v4_n3_draft_experiment.json` & Soak Telemetry |
 
 Want to benchmark your own GPU and generate comparison charts? Follow **[🧪 Immutable Benchmark Suite](../benchmarks/README.md)**.

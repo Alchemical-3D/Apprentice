@@ -97,7 +97,7 @@ Trigger anytime via `apprentice_review(focus="validators:doc_links")`.
 
 ## 6. Dial 5 — Instant Wave Rollback & Server Lifecycle Hooks
 
-- **Feature-Wave Rollback (`APPRENTICE_WAVE_OVERRIDE`)**: Step back cleanly to `0` (pure `0-GPU`), `1` (1-file GPU reads), `2` (async + 1-file critic), or `3A` (multi-slot + multi-file critic) without reinstalling.
+- **Feature-Wave Rollback (`APPRENTICE_WAVE_OVERRIDE`)**: Step back cleanly to `0` (pure `0-GPU`), `1` (1-file GPU reads), `2` (async + 1-file critic), `3A` (multi-slot + multi-file critic), or `3B` (bounded drafting, pre-Wave-4) without reinstalling.
 - **Opt-In Lifecycle Commands (`APPRENTICE_CMD_START` / `_LOAD` / `_UNLOAD` / `_STOP`)**: Wire allowlisted commands so Apprentice can help load or unload your local model server on request—strictly guarded behind `user_confirmed=True` and running-job locks so active work is never killed mid-flight.
 
 ---

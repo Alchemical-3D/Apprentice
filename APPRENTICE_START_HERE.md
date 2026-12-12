@@ -154,10 +154,14 @@ If Phase 1 found a live local backend (**Direct Pinned `llama-server :8080`** re
      ```bash
      python3 -B benchmarks/benchmark_suite.py run --quick
      ```
-   - Or, on a `Tier M` / `Tier L` `2`-slot workstation, offer the full SHA-256 sealed `26`-vector (`N=3`) baseline suite:
-     ```bash
-     python3 -B benchmarks/benchmark_suite.py run --tier M --min-slots 2
-     ```
+   - Or run the dedicated suite matching your hardware tier:
+     - **Tier S (`8 GiB` / `1`-slot, `12`-vector)**: `python3 -B benchmarks/tier_s_benchmark.py --quick`
+     - **Tier M (`12–24 GiB` / `2`-slot, sealed `26`-vector `N=3`)**: `python3 -B benchmarks/benchmark_suite.py run --tier M --min-slots 2`
+     - **Tier L (`24–32+ GiB` / Wave `4`, `10`-gate + sealed `26`-vector `N=3`)**:
+       ```bash
+       python3 -B benchmarks/tier_l_benchmark.py
+       python3 -B benchmarks/benchmark_suite.py run --tier L --min-slots 2
+       ```
 
 ---
 

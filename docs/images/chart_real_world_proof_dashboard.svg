@@ -26,14 +26,14 @@
 <rect x="28" y="24" width="1744" height="88" rx="14" fill="url(#bannerGrad)" stroke="#484856" stroke-width="1.2"/>
 <rect x="28" y="24" width="7" height="88" rx="3.5" fill="#FF3985"/>
 <text x="54" y="61" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="25" font-weight="800" fill="#FFFFFF" letter-spacing="0.4">PROVEN IN REAL SESSIONS, LIVE CLOUD TESTS &amp; ENDURANCE SOAKS</text>
-<text x="54" y="90" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14.5" font-weight="500" fill="#B4B4C0">End-to-end cloud quota savings, real 141-turn workload split, 33-minute soak stability &amp; cross-vendor GPU proof</text>
+<text x="54" y="90" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14.5" font-weight="500" fill="#B4B4C0">End-to-end cloud quota savings, 498-call daily telemetry, 33-minute soak stability &amp; cross-vendor GPU proof</text>
 <rect x="1518" y="48" width="232" height="40" rx="20" fill="#141417" stroke="#FF3985" stroke-width="1.8"/>
-<text x="1634" y="73" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13" font-weight="700" fill="#FFFFFF">189/189 TESTS • SEALED</text>
+<text x="1634" y="73" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13" font-weight="700" fill="#FFFFFF">299/299 TESTS • SEALED</text>
 <rect x="28.0" y="128" width="422.5" height="92" rx="12" fill="#282830" stroke="#484856" stroke-width="1.2"/>
 <rect x="28.0" y="128" width="6" height="92" rx="3" fill="#FF3985"/>
-<text x="48.0" y="153" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" font-weight="700" fill="#B4B4C0" letter-spacing="0.6">REAL 141-TURN SESSION</text>
-<text x="48.0" y="184" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="22" font-weight="800" fill="#FF3985">+7.72M Tokens</text>
-<text x="48.0" y="206" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#B4B4C0">94.8% instant 0-GPU • 5.2% local GPU</text>
+<text x="48.0" y="153" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" font-weight="700" fill="#B4B4C0" letter-spacing="0.6">498 LIVE DAILY CALLS</text>
+<text x="48.0" y="184" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="22" font-weight="800" fill="#FF3985">+9.79M Tokens</text>
+<text x="48.0" y="206" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#B4B4C0">95.2% saved • 0.01 s med • 98.3% VRF</text>
 <rect x="468.5" y="128" width="422.5" height="92" rx="12" fill="#282830" stroke="#484856" stroke-width="1.2"/>
 <rect x="468.5" y="128" width="6" height="92" rx="3" fill="#86C4A5"/>
 <text x="488.5" y="153" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" font-weight="700" fill="#B4B4C0" letter-spacing="0.6">33.3-MIN ENDURANCE SOAK</text>
@@ -43,7 +43,7 @@
 <rect x="909.0" y="128" width="6" height="92" rx="3" fill="#F2C258"/>
 <text x="929.0" y="153" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" font-weight="700" fill="#B4B4C0" letter-spacing="0.6">LIVE CLOUD E2E QUOTA</text>
 <text x="929.0" y="184" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="22" font-weight="800" fill="#F2C258">-31.6% to -43.0%</text>
-<text x="929.0" y="206" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#B4B4C0">r1.1.0 paired live cloud WTok5x billed cut</text>
+<text x="929.0" y="206" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#B4B4C0">Paired live cloud E2E v4 WTok5x billed cut</text>
 <rect x="1349.5" y="128" width="422.5" height="92" rx="12" fill="#282830" stroke="#484856" stroke-width="1.2"/>
 <rect x="1349.5" y="128" width="6" height="92" rx="3" fill="#4DA3FF"/>
 <text x="1369.5" y="153" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" font-weight="700" fill="#B4B4C0" letter-spacing="0.6">BUG REVIEW ACCURACY</text>
@@ -139,23 +139,23 @@
 <text x="1317.0" y="888" text-anchor="end" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" font-weight="700" fill="#FFFFFF">2.76× mean speedup</text>
 <rect x="1351.0" y="688" width="387.0" height="230" rx="10" fill="#282830" stroke="#FF3985" stroke-width="1.4"/>
 <text x="1367.0" y="716" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="15" font-weight="800" fill="#FF3985">Intel Arc Pro B60</text>
-<text x="1367.0" y="736" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11.5" fill="#B4B4C0">24 GiB VRAM • UD-Q4_K_XL (f16 KV)</text>
+<text x="1367.0" y="736" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11.5" fill="#B4B4C0">24 GiB VRAM • Pinned llama-server (M &amp; L)</text>
 <line x1="1365.0" y1="748" x2="1724.0" y2="748" stroke="#484856" stroke-width="1"/>
-<text x="1367.0" y="772" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" fill="#B4B4C0">VRAM Footprint</text>
-<text x="1722.0" y="772" text-anchor="end" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" font-weight="700" fill="#FFFFFF">15.68 GiB (5.78 free)</text>
-<text x="1367.0" y="801" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" fill="#B4B4C0">Full 26-Vector Suite</text>
-<text x="1722.0" y="801" text-anchor="end" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" font-weight="700" fill="#FFFFFF">628.0 s (56.5 tok/s)</text>
+<text x="1367.0" y="772" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" fill="#B4B4C0">Tier M (Gemma 4 26B)</text>
+<text x="1722.0" y="772" text-anchor="end" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" font-weight="700" fill="#FFFFFF">588.2 s (68.8 tok/s)</text>
+<text x="1367.0" y="801" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" fill="#B4B4C0">Tier L (Qwen4 35B-A3B)</text>
+<text x="1722.0" y="801" text-anchor="end" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" font-weight="700" fill="#FFFFFF">445.9 s (10/10 Wave 4)</text>
 <text x="1367.0" y="830" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" fill="#B4B4C0">Review Bug Recall</text>
 <text x="1722.0" y="830" text-anchor="end" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" font-weight="700" fill="#FFFFFF">100% (0% false alarms)</text>
 <text x="1367.0" y="859" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" fill="#B4B4C0">1st-Pass Local Drafts</text>
 <text x="1722.0" y="859" text-anchor="end" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" font-weight="700" fill="#FFFFFF">100% (9 / 9 passed)</text>
-<text x="1367.0" y="888" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" fill="#B4B4C0">2-Slot Parallel Speed</text>
-<text x="1722.0" y="888" text-anchor="end" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" font-weight="700" fill="#FFFFFF">3.04× mean speedup</text>
+<text x="1367.0" y="888" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" fill="#B4B4C0">Prefilter + 2-Slot Peak</text>
+<text x="1722.0" y="888" text-anchor="end" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" font-weight="700" fill="#FFFFFF">7.13× read · 2.47× fan</text>
 <rect x="28" y="976" width="1744" height="88" rx="12" fill="#141417" stroke="#FF3985" stroke-width="1.4"/>
 <rect x="28" y="976" width="6" height="88" rx="3" fill="#FF3985"/>
 <text x="48" y="1002" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13" font-weight="800" fill="#FF3985" letter-spacing="0.6">PLAIN-ENGLISH TAKEAWAY</text>
-<text x="48" y="1026" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" fill="#F5F5F7">1. Measured on real workflows, not cherry-picked toy prompts: Live cloud tests confirm ~22%–31% total session quota savings alongside faster turn times.</text>
+<text x="48" y="1026" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" fill="#F5F5F7">1. Measured on real workflows, not toy prompts: Paired live cloud tests confirm -31.6% to -43.0% billed WTok5x (E2E v4) and -14.9% to -15.5% Tier L savings (D1–D6).</text>
 <text x="48" y="1048" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" fill="#F5F5F7">2. Hardware-agnostic by design: Auto-calibrates on AMD ROCm, Intel Arc Vulkan, NVIDIA CUDA, Apple Silicon, or pure CPU with zero vendor lock-in.</text>
-<text x="32" y="1086" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11" fill="#8E8E9E">Source: Sealed 26-vector suite, 33.3-min B60 soak, 141-turn session telemetry &amp; paired cloud E2E runs (see benchmarks/README.md)</text>
+<text x="32" y="1086" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11" fill="#8E8E9E">Source: Sealed 26-vector (M &amp; L), 10-gate Tier L, 33.3-min soak, 498-call telemetry &amp; paired cloud runs (see benchmarks/README.md)</text>
 <text x="1768" y="1086" text-anchor="end" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11" fill="#8E8E9E">Alchemical-3D • github.com/Alchemical-3D/Apprentice</text>
 </svg>

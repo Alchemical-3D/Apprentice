@@ -28,16 +28,16 @@
 <text x="54" y="61" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="25" font-weight="800" fill="#FFFFFF" letter-spacing="0.4">WHERE THE TIME SAVINGS COME FROM — SMART FILTERING &amp; PARALLELISM</text>
 <text x="54" y="90" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14.5" font-weight="500" fill="#B4B4C0">Why Apprentice feels fast instead of making you wait on a slow local spinner (24 GiB Arc Pro B60 &amp; 16 GiB RX 9070 XT)</text>
 <rect x="1518" y="48" width="232" height="40" rx="20" fill="#141417" stroke="#FF3985" stroke-width="1.8"/>
-<text x="1634" y="73" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13" font-weight="700" fill="#FFFFFF">UP TO 7.25x FASTER</text>
+<text x="1634" y="73" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13" font-weight="700" fill="#FFFFFF">UP TO 7.13x FASTER</text>
 <rect x="28.0" y="128" width="422.5" height="92" rx="12" fill="#282830" stroke="#484856" stroke-width="1.2"/>
 <rect x="28.0" y="128" width="6" height="92" rx="3" fill="#FF3985"/>
 <text x="48.0" y="153" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" font-weight="700" fill="#B4B4C0" letter-spacing="0.6">MULTI-FILE READ SPEEDUP</text>
-<text x="48.0" y="184" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="22" font-weight="800" fill="#FF3985">7.25× / 4.60×</text>
+<text x="48.0" y="184" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="22" font-weight="800" fill="#FF3985">7.13× / 4.60×</text>
 <text x="48.0" y="206" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#B4B4C0">Pre-filter + 2 slots (B60 / RX 9070 XT)</text>
 <rect x="468.5" y="128" width="422.5" height="92" rx="12" fill="#282830" stroke="#484856" stroke-width="1.2"/>
 <rect x="468.5" y="128" width="6" height="92" rx="3" fill="#F2C258"/>
 <text x="488.5" y="153" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" font-weight="700" fill="#B4B4C0" letter-spacing="0.6">4-TASK PARALLEL FAN-OUT</text>
-<text x="488.5" y="184" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="22" font-weight="800" fill="#F2C258">2.10× / 2.02×</text>
+<text x="488.5" y="184" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="22" font-weight="800" fill="#F2C258">2.47× / 2.02×</text>
 <text x="488.5" y="206" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#B4B4C0">2 concurrent slots cut wait time in half</text>
 <rect x="909.0" y="128" width="422.5" height="92" rx="12" fill="#282830" stroke="#484856" stroke-width="1.2"/>
 <rect x="909.0" y="128" width="6" height="92" rx="3" fill="#86C4A5"/>
@@ -51,7 +51,7 @@
 <text x="1369.5" y="206" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#B4B4C0">Messy cloud diffs finish faster w/ 0 GPU</text>
 <rect x="28.0" y="240.0" width="880.0" height="680.0" rx="14" fill="#282830" stroke="#484856" stroke-width="1.2"/>
 <circle cx="52.0" cy="267.0" r="6" fill="#FF3985"/>
-<text x="68.0" y="272.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="16.5" font-weight="700" fill="#FFFFFF">1. Three-Stage Speedup: Turning a 27-Second Wait Into 3.7 Seconds</text>
+<text x="68.0" y="272.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="16.5" font-weight="700" fill="#FFFFFF">1. Three-Stage Speedup: Turning a 25-Second Wait Into 3.5 Seconds</text>
 <text x="68.0" y="292.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#B4B4C0">Same multi-file coding question, 100% verified grounding at every stage (lower bar = faster)</text>
 <rect x="46.0" y="306.0" width="844.0" height="596.0" rx="10" fill="#141417" stroke="#2A2A34" stroke-width="1"/>
 <rect x="66" y="326" width="16" height="12" rx="3" fill="#FF3985"/>
@@ -60,23 +60,23 @@
 <text x="395" y="337" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">AMD RX 9070 XT (16 GiB · IQ3_S)</text>
 <rect x="58" y="348" width="820" height="154" rx="10" fill="#282830" stroke="#484856" stroke-width="1"/>
 <text x="76" y="372" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="15" font-weight="700" fill="#FFFFFF">Stage 1: Naive Local Read (No Pre-Filter, 1 Slot)</text>
-<text x="76" y="393" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#B4B4C0">Feeds all 20,296 raw tokens straight into a single local GPU slot</text>
+<text x="76" y="393" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#B4B4C0">Feeds all 20,331 raw tokens straight into a single local GPU slot</text>
 <rect x="706" y="358" width="166" height="28" rx="14" fill="#24242C" stroke="#8E8E9E" stroke-width="1.2"/>
 <text x="789" y="376" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" font-weight="800" fill="#8E8E9E">Baseline (1.0×)</text>
 <rect x="76" y="412" width="530.0" height="28" rx="6" fill="#141417"/>
-<rect x="76" y="412" width="508.3" height="28" rx="6" fill="url(#pinkGrad)"/>
-<text x="594.3" y="431" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13.5" font-weight="800" fill="#FF3985">26.85 s  (Arc Pro B60)</text>
+<rect x="76" y="412" width="466.6" height="28" rx="6" fill="url(#pinkGrad)"/>
+<text x="552.6" y="431" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13.5" font-weight="800" fill="#FF3985">24.65 s  (Arc Pro B60)</text>
 <rect x="76" y="450" width="530.0" height="28" rx="6" fill="#141417"/>
 <rect x="76" y="450" width="221.0" height="28" rx="6" fill="url(#sageGrad)"/>
 <text x="307.0" y="469" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13.5" font-weight="800" fill="#86C4A5">11.68 s  (RX 9070 XT)</text>
 <rect x="58" y="526" width="820" height="154" rx="10" fill="#282830" stroke="#484856" stroke-width="1"/>
 <text x="76" y="550" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="15" font-weight="700" fill="#FFFFFF">Stage 2: + Apprentice Smart CPU Pre-Filter (1 Slot)</text>
-<text x="76" y="571" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#B4B4C0">Instant CPU filter trims 57.4% of noise (down to 8,643 tokens) before GPU starts</text>
+<text x="76" y="571" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#B4B4C0">Instant CPU filter trims 57.5% of noise (down to 8,643 tokens) before GPU starts</text>
 <rect x="706" y="536" width="166" height="28" rx="14" fill="#2B2414" stroke="#F2C258" stroke-width="1.2"/>
-<text x="789" y="554" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" font-weight="800" fill="#F2C258">2.3× / 2.0× faster</text>
+<text x="789" y="554" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" font-weight="800" fill="#F2C258">2.4× / 2.0× faster</text>
 <rect x="76" y="590" width="530.0" height="28" rx="6" fill="#141417"/>
-<rect x="76" y="590" width="218.5" height="28" rx="6" fill="url(#pinkGrad)"/>
-<text x="304.5" y="609" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13.5" font-weight="800" fill="#FF3985">11.55 s  (Arc Pro B60)</text>
+<rect x="76" y="590" width="194.6" height="28" rx="6" fill="url(#pinkGrad)"/>
+<text x="280.6" y="609" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13.5" font-weight="800" fill="#FF3985">10.28 s  (Arc Pro B60)</text>
 <rect x="76" y="628" width="530.0" height="28" rx="6" fill="#141417"/>
 <rect x="76" y="628" width="108.1" height="28" rx="6" fill="url(#sageGrad)"/>
 <text x="194.1" y="647" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13.5" font-weight="800" fill="#86C4A5">5.71 s  (RX 9070 XT)</text>
@@ -84,25 +84,25 @@
 <text x="76" y="728" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="15" font-weight="700" fill="#FFFFFF">Stage 3: + 2-Slot Parallel Execution (Apprentice Default)</text>
 <text x="76" y="749" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#B4B4C0">Both GPU slots process filtered chunks side-by-side simultaneously</text>
 <rect x="706" y="714" width="166" height="28" rx="14" fill="#192B22" stroke="#86C4A5" stroke-width="1.2"/>
-<text x="789" y="732" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" font-weight="800" fill="#86C4A5">7.25× / 4.60× faster!</text>
+<text x="789" y="732" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" font-weight="800" fill="#86C4A5">7.13× / 4.60× faster!</text>
 <rect x="76" y="768" width="530.0" height="28" rx="6" fill="#141417"/>
-<rect x="76" y="768" width="70.1" height="28" rx="6" fill="url(#pinkGrad)"/>
-<text x="156.1" y="787" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13.5" font-weight="800" fill="#FF3985">3.70 s  (Arc Pro B60)</text>
+<rect x="76" y="768" width="65.5" height="28" rx="6" fill="url(#pinkGrad)"/>
+<text x="151.5" y="787" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13.5" font-weight="800" fill="#FF3985">3.46 s  (Arc Pro B60)</text>
 <rect x="76" y="806" width="530.0" height="28" rx="6" fill="#141417"/>
 <rect x="76" y="806" width="48.0" height="28" rx="6" fill="url(#sageGrad)"/>
 <text x="134.0" y="825" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13.5" font-weight="800" fill="#86C4A5">2.54 s  (RX 9070 XT)</text>
 <rect x="930.0" y="240.0" width="842.0" height="366.0" rx="14" fill="#282830" stroke="#484856" stroke-width="1.2"/>
 <circle cx="954.0" cy="267.0" r="6" fill="#F2C258"/>
 <text x="970.0" y="272.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="16.5" font-weight="700" fill="#FFFFFF">2. Parallel 2-Slot Workloads (1 Slot Serial vs. 2 Slots Parallel)</text>
-<text x="970.0" y="292.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#B4B4C0">Tier-M GPUs run two local tasks at once without dropping grounding accuracy (100% VRF)</text>
+<text x="970.0" y="292.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#B4B4C0">Tier M/L GPUs run 2–3 local tasks concurrently without dropping grounding accuracy (100% VRF)</text>
 <rect x="948.0" y="306.0" width="806.0" height="282.0" rx="10" fill="#141417" stroke="#2A2A34" stroke-width="1"/>
 <text x="968" y="336" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#FFFFFF">4 Research Tasks — Arc Pro B60</text>
-<rect x="968" y="344" width="519.2" height="15" rx="4" fill="#4C4C5C"/>
-<text x="1497.2" y="356" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11.5" fill="#B4B4C0">1-slot: 34.93 s</text>
-<rect x="968" y="363" width="247.3" height="16" rx="4" fill="url(#goldGrad)"/>
-<text x="1225.3" y="376" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" font-weight="800" fill="#F2C258">2-slot: 16.64 s</text>
+<rect x="968" y="344" width="400.7" height="15" rx="4" fill="#4C4C5C"/>
+<text x="1378.7" y="356" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11.5" fill="#B4B4C0">1-slot: 26.96 s</text>
+<rect x="968" y="363" width="162.0" height="16" rx="4" fill="url(#goldGrad)"/>
+<text x="1140.0" y="376" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" font-weight="800" fill="#F2C258">2-slot: 10.90 s</text>
 <rect x="1648" y="344" width="88" height="32" rx="8" fill="#2B2414" stroke="#F2C258" stroke-width="1.2"/>
-<text x="1692" y="365" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="14" font-weight="800" fill="#F2C258">2.10×</text>
+<text x="1692" y="365" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="14" font-weight="800" fill="#F2C258">2.47×</text>
 <text x="968" y="400" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#FFFFFF">4 Research Tasks — RX 9070 XT</text>
 <rect x="968" y="408" width="170.9" height="15" rx="4" fill="#4C4C5C"/>
 <text x="1148.9" y="420" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11.5" fill="#B4B4C0">1-slot: 11.50 s</text>
@@ -148,7 +148,7 @@
 <rect x="28" y="938" width="1744" height="88" rx="12" fill="#141417" stroke="#FF3985" stroke-width="1.4"/>
 <rect x="28" y="938" width="6" height="88" rx="3" fill="#FF3985"/>
 <text x="48" y="964" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13" font-weight="800" fill="#FF3985" letter-spacing="0.6">PLAIN-ENGLISH TAKEAWAY</text>
-<text x="48" y="988" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" fill="#F5F5F7">1. Smart filtering beats raw hardware: Trimming irrelevant file lines on CPU first + running 2 GPU slots cuts wait time by 4.6×–7.25× with zero accuracy loss.</text>
+<text x="48" y="988" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" fill="#F5F5F7">1. Smart filtering beats raw hardware: Trimming irrelevant file lines on CPU first + running 2 GPU slots cuts wait time by 4.6×–7.13× with zero accuracy loss.</text>
 <text x="48" y="1010" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" fill="#F5F5F7">2. No sitting around waiting: Heavy drafts and audits run asynchronously in the background (2.5 ms launch) while 0-GPU reads and Slot 2 stay wide open.</text>
 <text x="32" y="1048" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11" fill="#8E8E9E">Source: Sealed 26-vector suite Section 3 &amp; DR05 on Arc Pro B60 &amp; RX 9070 XT (see benchmarks/README.md)</text>
 <text x="1768" y="1048" text-anchor="end" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11" fill="#8E8E9E">Alchemical-3D • github.com/Alchemical-3D/Apprentice</text>
