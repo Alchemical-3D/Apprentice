@@ -1756,7 +1756,6 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
         self.assertEqual([r["mode"] for r in rows], ["gpu_skipped", "gpu_skipped", "gpu_1file", "gpu_multifile", "gpu_multifile", "gpu_multifile"])
 
     def test_h5_slim_stage2_rt21_multifile_sync_deadline_and_gate_wait_clamp(self) -> None:
-        import time
         import apprentice.review_critic as rev_mod
 
         mgr = SprintManager()
@@ -1777,19 +1776,20 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
             ("a.py", REPO_ROOT / "apprentice/safety.py", ["1: +x=1"], 40, {1}),
             ("b.py", REPO_ROOT / "apprentice/planner.py", ["1: +y=2"], 40, {1}),
         ]
-        with mock.patch.object(rev_mod, "run_gpu_1file_critic", side_effect=spy_1f):
+        with mock.patch.object(rev_mod, "run_gpu_1file_critic", side_effect=spy_1f), \
+             mock.patch.object(rev_mod.time, "perf_counter", return_value=1000.0):
             # Case A: sync rem_raw < 10.0s -> 0 GPU calls, clean timeout
             r_ex = rev_mod.run_gpu_multifile_critic(
                 prof=pm, repo_root=REPO_ROOT, risky_items=items, skipped_files=[],
                 cpu_checks={"ok": True}, alerts=[], wave="3B", is_async=False,
-                t0=time.perf_counter() - 60.0, sync_budget_s=65.0, mgr=mgr, gate_wait_s=35.0, eff_slots=1,
+                t0=940.0, sync_budget_s=65.0, mgr=mgr, gate_wait_s=35.0, eff_slots=1,
             )
             self.assertEqual((len(calls_seen), r_ex.get("status")), (0, "timeout"))
             # Case B: sync tight (~18s left < 35s gate_wait) -> eff_gw clamped <= 11.0s
             rev_mod.run_gpu_multifile_critic(
                 prof=pm, repo_root=REPO_ROOT, risky_items=items[:1], skipped_files=[],
                 cpu_checks={"ok": True}, alerts=[], wave="3B", is_async=False,
-                t0=time.perf_counter() - 47.0, sync_budget_s=65.0, mgr=mgr, gate_wait_s=35.0, eff_slots=1,
+                t0=953.0, sync_budget_s=65.0, mgr=mgr, gate_wait_s=35.0, eff_slots=1,
             )
             self.assertEqual(len(calls_seen), 1)
             self.assertLessEqual(calls_seen[0][1], 11.0)
@@ -1798,7 +1798,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
             r_as = rev_mod.run_gpu_multifile_critic(
                 prof=pm, repo_root=REPO_ROOT, risky_items=items, skipped_files=[],
                 cpu_checks={"ok": True}, alerts=[], wave="3B", is_async=True,
-                t0=time.perf_counter() - 60.0, sync_budget_s=65.0, mgr=mgr, gate_wait_s=35.0, eff_slots=1,
+                t0=940.0, sync_budget_s=65.0, mgr=mgr, gate_wait_s=35.0, eff_slots=1,
             )
             self.assertEqual((len(calls_seen), r_as.get("status"), calls_seen[0][1]), (2, "ok", 35.0))
 
