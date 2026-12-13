@@ -8,12 +8,40 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from ._text_safety import redact_extended_secrets
+from ._text_safety import cap_utf8_bytes, redact_extended_secrets
 from .backends import calibrate_profile, chat_completion, discover_backend, record_profile_timeout, run_lifecycle_action, tier_effective_slots, validate_lifecycle_request
 from .capabilities import CAPABILITY_MATRIX, MIN_READ_FLOOR_BYTES, TIER_PROFILES, active_runtime_actions, build_inline_contract, check_allowed, get_active_wave, get_tier_profile, get_tier_strategy, is_wave_enabled, wave0_profile_dict
 from .draft_engine import execute_bounded_draft, prepare_draft_request, validate_draft_inputs
-from .extractors import AST_OUTLINE_SUFFIXES, LOG_EXTENSIONS, MAX_FILE_READ_BYTES, _MARKER_QUERY_RE, _rel_label, build_code_outline, extract_from_file, scan_markers, sieve_log_text, slice_files
-from .grounding import WIRE_ENVELOPE_CAP_BYTES, WIRE_ENVELOPE_RESERVE_BYTES, _extract_recall_terms, build_verbatim_hunks, compute_quota_metrics, parse_structured_response, redact_secrets, trim_to_wire_budget, verify_grounded_items
+from .extractors import (
+    AST_OUTLINE_SUFFIXES,
+    LOG_EXTENSIONS,
+    MAX_DIR_EXTRACT_WIRE_BYTES,
+    MAX_DIR_OUTLINE_WIRE_BYTES,
+    MAX_FILE_READ_BYTES,
+    _DIR_STRUCTURAL_STOP,
+    _MARKER_QUERY_RE,
+    _extract_query_terms,
+    _rel_label,
+    _sanitize_dir_text,
+    build_code_outline,
+    build_directory_outline,
+    extract_from_expanded_files,
+    extract_from_file,
+    scan_markers,
+    sieve_log_text,
+    slice_files,
+)
+from .grounding import (
+    WIRE_ENVELOPE_CAP_BYTES,
+    WIRE_ENVELOPE_RESERVE_BYTES,
+    _extract_recall_terms,
+    build_verbatim_hunks,
+    compute_quota_metrics,
+    parse_structured_response,
+    redact_secrets,
+    trim_to_wire_budget,
+    verify_grounded_items,
+)
 from .planner import _git_porcelain_lines, build_execution_plan, capture_git_diff, compute_effective_chunk_cap, discover_changed_files, format_diff_with_real_lines
 from .read_pipeline import (
     _build_chunk_target_hint,
@@ -22,7 +50,18 @@ from .read_pipeline import (
     build_bounded_outline_anchors,
 )
 from .review_critic import MAX_DIFF_CAPTURE_BYTES, MAX_REVIEW_GPU_FILES, _ground_diff_removed_fallbacks, _pack_skipped_files, build_verbatim_diff_blocks, check_tier_diff_ceiling, review_max_out_tokens, run_gpu_1file_critic, run_gpu_multifile_critic
-from .safety import SafetyFirewallError, detect_text_encoding, env_float, has_untrusted_repo_validators, inspect_path_security, resolve_context_items, strip_context_slice
+from .safety import (
+    SafetyFirewallError,
+    detect_text_encoding,
+    env_float,
+    expand_read_specs,
+    glob_static_base,
+    has_glob_pattern,
+    has_untrusted_repo_validators,
+    inspect_path_security,
+    resolve_context_items,
+    strip_context_slice,
+)
 from .sprint import format_conversation_ledger, format_ledger_status_line, get_session_control, get_sprint_manager, is_session_gpu_allowed, record_telemetry_event, resolve_gpu_gate, set_session_control, summarize_goal_metrics
 from .validators import classify_diff_risk, classify_path_diff_skip, compact_cpu_checks_diff, list_registered_validators, run_builtin_cpu_checks, run_test_distiller, run_user_validators, triage_diff_manifest
 
@@ -114,7 +153,14 @@ def _resolve_repo(repo: str | None, files: list[str] | None = None) -> Path | No
     if not p.is_dir():
         raise SafetyFirewallError(f"[MISSING_REPO] Repository directory not found: {p}")
     if inferred is None and raw in {".", "./"} and (p / "plugin.json").is_file() and files:
-        if any(not (p / strip_context_slice(str(f))).exists() for f in files):
+        def _spec_exists_in_p(f: str) -> bool:
+            s = strip_context_slice(str(f))
+            try:
+                return (p / (glob_static_base(s) if has_glob_pattern(s) else s)).exists()
+            except OSError:
+                return False
+
+        if any(not _spec_exists_in_p(f) for f in files):
             raise SafetyFirewallError("[MISSING_REPO] repo='.' resolves to Apprentice plugin dir; pass the absolute workspace path.")
     return p
 
@@ -154,11 +200,134 @@ def _finalize_wave0_response(
     return resp
 
 
+def _dirglob_cache_tag(eff_mode: str, exp: dict[str, Any], *, per_wire: int | None = None) -> str:
+    """Build collision-free cache mode tag distinguishing distinct dir/glob roots, counts, and caps."""
+    roots_sig = ",".join(str(r) for r in (exp.get("roots") or []))
+    wire_sfx = f":{per_wire or 0}" if per_wire is not None else ""
+    return (
+        f"{eff_mode}:dirglob:{exp['expanded_files_count']}:{exp['truncated_file_count']}:"
+        f"{int(bool(exp.get('walk_capped')))}:{roots_sig}{wire_sfx}"
+    )
+
+
+def _enforce_expanded_wire_cap(resp: dict[str, Any], *, max_wire_bytes: int, mcp_headroom: int = 320) -> None:
+    """Strictly bound serialized expanded-read responses under `max_wire_bytes` (including MCP wrapper headroom)."""
+    cap = max(1200, int(max_wire_bytes) - int(mcp_headroom))
+
+    def _wire_len() -> int:
+        return len(json.dumps(resp, separators=(",", ":"), ensure_ascii=False).encode("utf-8", errors="replace"))
+
+    if _wire_len() <= cap:
+        return
+    extra_dropped = 0
+    while _wire_len() > cap and isinstance(resp.get("markers"), list) and resp["markers"]:
+        resp["markers"].pop()
+        extra_dropped += 1
+    if isinstance(resp.get("markers"), list) and not resp["markers"]:
+        resp.pop("markers", None)
+    while _wire_len() > cap and isinstance(resp.get("items"), list) and len(resp["items"]) > 1:
+        resp["items"].pop()
+        extra_dropped += 1
+    while _wire_len() > cap and isinstance(resp.get("blocks"), list) and len(resp["blocks"]) > 1:
+        resp["blocks"].pop()
+        extra_dropped += 1
+    if _wire_len() > cap and isinstance(resp.get("blocks"), list) and len(resp["blocks"]) == 1:
+        blk = resp["blocks"][0]
+        if isinstance(blk, dict) and isinstance(blk.get("text"), str) and blk["text"]:
+            over = _wire_len() - cap
+            cur_b = len(blk["text"].encode("utf-8", errors="ignore"))
+            target_b = max(96, cur_b - over - 32)
+            blk["text"] = cap_utf8_bytes(blk["text"], target_b, suffix="\n... [wire cap]")
+            resp["coverage"] = "partial"
+    if extra_dropped > 0:
+        resp["more"] = int(resp.get("more") or 0) + extra_dropped
+        resp["coverage"] = "partial"
+
+
 def _execute_wave0_read(
     *, eff_mode: str, task: str, context_items: list[tuple[Path, tuple[int, int] | None]], repo_root: Path | None,
-    emit_telemetry: bool = True, max_wire_chars: int | None = None,
+    emit_telemetry: bool = True, max_wire_chars: int | None = None, expansion: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     t0, wave = time.perf_counter(), get_active_wave()
+    was_expanded = bool(expansion and expansion.get("was_expanded"))
+    exp_count = int(expansion.get("expanded_files_count") or 0) if was_expanded and expansion else 0
+    trunc_count = int(expansion.get("truncated_file_count") or 0) if was_expanded and expansion else 0
+    walk_capped = bool(expansion.get("walk_capped")) if was_expanded and expansion else False
+    exp_roots = list(expansion.get("roots") or []) if was_expanded and expansion else []
+
+    if was_expanded and not context_items:
+        elapsed_s = round(time.perf_counter() - t0, 4)
+        root_lbl = ", ".join(exp_roots[:3]) or "expanded path"
+        empty_mode = eff_mode if eff_mode in {"outline", "extract", "sieve", "slice"} else "outline"
+        resp_empty: dict[str, Any] = {
+            "status": "ok", "mode": empty_mode, "wave": wave, "tier": "0-GPU",
+            "provenance": "structural_ast" if empty_mode == "outline" else "disk_verbatim",
+            "coverage": "complete",
+            "summary": _sanitize_dir_text(f"CPU {empty_mode} of {root_lbl}: 0 eligible text files matched."),
+            "items": [],
+            "expanded_files_count": 0,
+            "truncated_file_count": trunc_count,
+            "grounding": {"verified_count": 0, "flagged_count": 0, "verified_pct": None, "verify_ms": round(elapsed_s * 1000.0, 2)},
+        }
+        return _finalize_wave0_response(
+            resp_empty, tool="read", mode=empty_mode, status="ok", wave=wave, tier="0-GPU",
+            raw_bytes=0, elapsed_s=elapsed_s, verified_count=0,
+            emit_telemetry=emit_telemetry, include_zero_tokens=True,
+        )
+
+    if was_expanded and eff_mode == "outline":
+        wire_cap = min(MAX_DIR_OUTLINE_WIRE_BYTES, max_wire_chars) if max_wire_chars else MAX_DIR_OUTLINE_WIRE_BYTES
+        ol_res = build_directory_outline(
+            context_items, repo_root=repo_root, task=task, roots=exp_roots,
+            truncated_file_count=trunc_count, walk_capped=walk_capped, max_wire_bytes=wire_cap,
+        )
+        elapsed_s = round(time.perf_counter() - t0, 4)
+        ver_cnt = len(ol_res["items"])
+        resp_ol: dict[str, Any] = {
+            "status": "ok", "mode": "outline", "wave": wave, "tier": "0-GPU",
+            "provenance": "structural_ast", "coverage": ol_res["coverage"],
+            "summary": ol_res["summary"], "items": ol_res["items"],
+            "expanded_files_count": exp_count, "truncated_file_count": trunc_count,
+            **({"more": ol_res["more"]} if ol_res["more"] > 0 else {}),
+            "grounding": {"verified_count": ver_cnt, "flagged_count": 0, "verified_pct": 100.0 if ver_cnt else None, "verify_ms": round(elapsed_s * 1000.0, 2)},
+        }
+        resp_ol = _finalize_wave0_response(
+            resp_ol, tool="read", mode="outline", status="ok", wave=wave, tier="0-GPU",
+            raw_bytes=int(ol_res["raw_bytes"]), elapsed_s=elapsed_s, verified_count=ver_cnt,
+            emit_telemetry=emit_telemetry, include_zero_tokens=True,
+        )
+        _enforce_expanded_wire_cap(resp_ol, max_wire_bytes=wire_cap)
+        return resp_ol
+
+    if was_expanded and eff_mode == "extract":
+        wire_cap = min(MAX_DIR_EXTRACT_WIRE_BYTES, max_wire_chars) if max_wire_chars else MAX_DIR_EXTRACT_WIRE_BYTES
+        ex_res = extract_from_expanded_files(
+            context_items, repo_root=repo_root, task=task, roots=exp_roots,
+            truncated_file_count=trunc_count, walk_capped=walk_capped, max_wire_bytes=wire_cap,
+        )
+        elapsed_s = round(time.perf_counter() - t0, 4)
+        ex_blocks = ex_res.get("blocks") or []
+        ex_items = ex_res.get("items") or []
+        ex_markers = ex_res.get("markers") or []
+        ver_cnt = len(ex_items) + len(ex_blocks) + len(ex_markers)
+        resp_ex: dict[str, Any] = {
+            "status": "ok", "mode": "extract", "wave": wave, "tier": "0-GPU",
+            "provenance": "disk_verbatim", "coverage": ex_res["coverage"],
+            "summary": ex_res["summary"], "items": ex_items,
+            **({"blocks": ex_blocks} if ex_blocks else {}),
+            **({"markers": ex_markers} if ex_markers else {}),
+            "expanded_files_count": exp_count, "truncated_file_count": trunc_count,
+            **({"more": ex_res["more"]} if int(ex_res.get("more") or 0) > 0 else {}),
+            "grounding": {"verified_count": ver_cnt, "flagged_count": 0, "verified_pct": 100.0 if ver_cnt else None, "verify_ms": round(elapsed_s * 1000.0, 2)},
+        }
+        resp_ex = _finalize_wave0_response(
+            resp_ex, tool="read", mode="extract", status="ok", wave=wave, tier="0-GPU",
+            raw_bytes=int(ex_res["raw_bytes"]), elapsed_s=elapsed_s, verified_count=ver_cnt,
+            emit_telemetry=emit_telemetry, include_zero_tokens=True,
+        )
+        _enforce_expanded_wire_cap(resp_ex, max_wire_bytes=wire_cap)
+        return resp_ex
+
     if eff_mode == "slice":
         try:
             sl_res = slice_files(context_items, repo_root=repo_root, max_total_chars=max_wire_chars or 7400)
@@ -171,7 +340,9 @@ def _execute_wave0_read(
         resp: dict[str, Any] = {
             "status": "ok", "mode": "slice", "wave": wave, "tier": "0-GPU", "provenance": "disk_verbatim",
             "coverage": sl_res["coverage"], "summary": sl_res["summary"], **({"file": single_file} if single_file else {}),
-            "slices": s_list, "grounding": {"verified_count": len(s_list), "flagged_count": 0, "verified_pct": 100.0 if s_list else None, "verify_ms": round(elapsed_s * 1000.0, 2)},
+            "slices": s_list,
+            **({"expanded_files_count": exp_count, "truncated_file_count": trunc_count} if was_expanded else {}),
+            "grounding": {"verified_count": len(s_list), "flagged_count": 0, "verified_pct": 100.0 if s_list else None, "verify_ms": round(elapsed_s * 1000.0, 2)},
         }
         return _finalize_wave0_response(
             resp, tool="read", mode="slice", status="ok", wave=wave, tier="0-GPU",
@@ -191,6 +362,8 @@ def _execute_wave0_read(
                 res = extract_from_file(p, repo_root=repo_root, task=task, line_slice=lslice, max_chars=per_ex)
         except ValueError as exc:
             if "[FILE_TOO_LARGE]" in str(exc) or "[BINARY_FILE]" in str(exc):
+                if was_expanded:
+                    continue
                 return {"status": "handoff_to_cloud", "reason": str(exc), "wave": wave, "tier": "0-GPU"}
             raise
         total_raw += int(res["raw_bytes"]); total_more += int(res.get("more") or 0)
@@ -208,10 +381,11 @@ def _execute_wave0_read(
     resp = {
         "status": "ok", "mode": eff_mode, "wave": wave, "tier": "0-GPU",
         "provenance": "disk_verbatim" if (eff_mode in {"extract", "sieve"} or blocks_out) else "structural_ast",
-        "coverage": "partial" if (any_partial or total_more > 0) else "complete",
+        "coverage": "partial" if (any_partial or total_more > 0 or trunc_count > 0) else "complete",
         "summary": " ".join(summaries).strip(), **({"file": single_file} if single_file else {}),
         "items": items_out, **({"blocks": blocks_out} if blocks_out else {}),
         **({"markers": markers} if markers else {}), **({"more": total_more} if total_more > 0 else {}),
+        **({"expanded_files_count": exp_count, "truncated_file_count": trunc_count} if was_expanded else {}),
         "grounding": {"verified_count": ver_cnt, "flagged_count": 0, "verified_pct": 100.0 if ver_cnt else None, "verify_ms": round(elapsed_s * 1000.0, 2)},
     }
     return _finalize_wave0_response(
@@ -247,6 +421,39 @@ def _gpu_gate_handoff(capability: str, *, wave: str, mode: str | None = None) ->
         "gpu_gate": gate, **({"mode": mode} if mode else {}),
         "reason": f"Local GPU is not engaged for this session (0-GPU mode active). {hint}",
     }
+
+
+def _resolve_dir_glob_auto_route(
+    context_items: list[tuple[Path, tuple[int, int] | None]],
+    *,
+    task: str,
+    roots: list[str] | None = None,
+) -> tuple[str, str]:
+    """Deterministic 0-GPU router for expanded directory/glob queries (never dumps bulk globs onto local GPU)."""
+    if context_items and all(p.suffix.lower() in LOG_EXTENSIONS for p, _ in context_items):
+        return "sieve", "in:dir_glob_sieve"
+    clean_task = (task or "").strip()
+    if not clean_task:
+        return "outline", "in:dir_glob_outline"
+    root_tokens = {
+        seg.lower()
+        for r in (roots or [])
+        for seg in r.replace("\\", "/").split("/")
+        if seg and not has_glob_pattern(seg)
+    }
+    excl = {p.name for p, _ in context_items} | root_tokens
+    if _MARKER_QUERY_RE.search(clean_task) or _extract_recall_terms(clean_task, exclude_files=excl):
+        return "extract", "in:dir_glob_extract"
+    tok = clean_task.strip("`'\"()")
+    if tok and " " not in tok and tok.lower() not in _DIR_STRUCTURAL_STOP and tok.lower() not in root_tokens:
+        return "extract", "in:dir_glob_extract"
+    non_struct = [
+        t for t in _extract_query_terms(clean_task)
+        if t.lower() not in _DIR_STRUCTURAL_STOP and t.lower() not in root_tokens
+    ]
+    if not non_struct:
+        return "outline", "in:dir_glob_outline"
+    return "extract", "in:dir_glob_extract"
 
 
 def _resolve_auto_route(
@@ -980,27 +1187,35 @@ def _run_read_tasks_fanout(
         sub_diff = bool(raw_t.get("include_git_diff", False))
         sub_repo_root = _resolve_repo(sub_repo, sub_files)
         try:
-            sub_ctx = resolve_context_items(sub_files or [], repo_root=sub_repo_root, require_exists=True)
+            sub_exp = expand_read_specs(sub_files or [], repo_root=sub_repo_root)
+            sub_ctx = sub_exp["context_items"]
         except SafetyFirewallError as exc:
             if len(tasks) >= 2 and "[MISSING_FILE]" in str(exc):
-                prepared.append({"idx": idx, "eff_mode": "error", "error": str(exc)[:240], "context_items": []})
+                prepared.append({"idx": idx, "eff_mode": "error", "error": str(exc)[:240], "context_items": [], "expansion": None})
                 continue
             raise
-        if not sub_ctx:
+        sub_was_exp = bool(sub_exp["was_expanded"])
+        if not sub_ctx and not sub_was_exp:
             raise ValueError(f"Sub-task #{idx} requires at least one existing file in `files`.")
         eff_m, r_from, r_reason = sub_mode, None, f"explicit:{sub_mode}"
         if sub_mode == "auto":
             r_from = "auto"
-            eff_m, r_reason = _resolve_auto_route(sub_ctx, task=sub_task, include_git_diff=sub_diff)
-            if eff_m == "answer" and not gpu_allowed and not sub_diff:
-                eff_m = _pick_0gpu_fallback_mode(sub_task, sub_ctx)
-                r_reason = "in:0gpu_mode"
-                if eff_m == "outline":
-                    sub_task = ""
+            if sub_was_exp and not sub_diff:
+                eff_m, r_reason = _resolve_dir_glob_auto_route(sub_ctx, task=sub_task, roots=sub_exp.get("roots"))
+            else:
+                eff_m, r_reason = _resolve_auto_route(sub_ctx, task=sub_task, include_git_diff=sub_diff)
+                if eff_m == "answer" and not gpu_allowed and not sub_diff:
+                    eff_m = _pick_0gpu_fallback_mode(sub_task, sub_ctx)
+                    r_reason = "in:0gpu_mode"
+                    if eff_m == "outline":
+                        sub_task = ""
+        if sub_was_exp and not sub_ctx and eff_m == "answer":
+            eff_m, r_reason = "outline", "in:dir_glob_empty"
         prepared.append({
             "idx": idx, "task": sub_task, "mode": sub_mode, "eff_mode": eff_m,
             "routed_from": r_from, "route_reason": r_reason, "repo_root": sub_repo_root,
             "context_items": sub_ctx, "include_git_diff": sub_diff,
+            "expansion": sub_exp if sub_was_exp else None,
         })
 
     mgr = get_sprint_manager()
@@ -1052,12 +1267,19 @@ def _run_read_tasks_fanout(
 
         def _exec_cpu(item: dict[str, Any]) -> dict[str, Any]:
             try:
-                ck = _read_cache_key(wave, f"{item['eff_mode']}:{per_wire or 0}", item["task"], item["context_items"], item["repo_root"], backend_key="0-GPU")
+                sub_exp = item.get("expansion")
+                mode_tag = (
+                    _dirglob_cache_tag(item["eff_mode"], sub_exp, per_wire=per_wire)
+                    if sub_exp
+                    else f"{item['eff_mode']}:{per_wire or 0}"
+                )
+                ck = _read_cache_key(wave, mode_tag, item["task"], item["context_items"], item["repo_root"], backend_key="0-GPU")
                 if (hit := _cache_get(ck)) is not None:
                     return _maybe_stamp_0gpu_fallback(_stamp_cache_hit(hit, routed_from=item["routed_from"], route_reason=item["route_reason"]), eff_mode=item["eff_mode"], route_reason=item["route_reason"])
                 r0 = _execute_wave0_read(
                     eff_mode=item["eff_mode"], task=item["task"], context_items=item["context_items"],
                     repo_root=item["repo_root"], emit_telemetry=False, max_wire_chars=per_wire,
+                    expansion=sub_exp,
                 )
                 if item["routed_from"]:
                     r0["routed_from"], r0["route_reason"] = item["routed_from"], item["route_reason"]
@@ -1194,16 +1416,24 @@ def run_read(
         }
 
     repo_root = _resolve_repo(repo, files)
-    context_items = resolve_context_items(files or [], repo_root=repo_root, require_exists=True)
-    if not context_items:
+    exp = expand_read_specs(files or [], repo_root=repo_root)
+    context_items = exp["context_items"]
+    was_expanded = bool(exp["was_expanded"])
+    if not context_items and not was_expanded:
         raise ValueError("apprentice_read requires at least one existing file in `files`.")
 
     eff_mode, routed_from, route_reason = m_norm, None, f"explicit:{m_norm}"
     if m_norm == "auto":
         routed_from = "auto"
-        eff_mode, route_reason = _resolve_auto_route(context_items, task=task, include_git_diff=include_git_diff)
-        if deep and eff_mode != "answer":
-            eff_mode, route_reason = "answer", "explicit:deep"
+        if was_expanded and not include_git_diff and not deep:
+            eff_mode, route_reason = _resolve_dir_glob_auto_route(context_items, task=task, roots=exp.get("roots"))
+        else:
+            eff_mode, route_reason = _resolve_auto_route(context_items, task=task, include_git_diff=include_git_diff)
+            if deep and eff_mode != "answer":
+                eff_mode, route_reason = "answer", "explicit:deep"
+
+    if was_expanded and not context_items and eff_mode == "answer":
+        eff_mode, route_reason = "outline", "in:dir_glob_empty"
 
     if eff_mode == "answer" and len(context_items) > 1 and not is_wave_enabled("3A", wave=wave):
         return _reject_multifile_before_w3a(wave)
@@ -1223,14 +1453,18 @@ def run_read(
             async_job=async_job, include_git_diff=include_git_diff, deep=deep,
         )
 
-    cache_key = _read_cache_key(wave, eff_mode, task, context_items, repo_root, backend_key="0-GPU")
+    cache_mode_tag = _dirglob_cache_tag(eff_mode, exp) if was_expanded else eff_mode
+    cache_key = _read_cache_key(wave, cache_mode_tag, task, context_items, repo_root, backend_key="0-GPU")
     if (cached := _cache_get(cache_key)) is not None:
         _stamp_cache_hit(cached, routed_from=routed_from, route_reason=route_reason)
         cached = _maybe_stamp_0gpu_fallback(cached, eff_mode=eff_mode, route_reason=route_reason)
         if async_job:
             return {**get_sprint_manager().register_instant_job("read", cached), "wave": wave, "mode": eff_mode, "cached": True}
         return cached
-    resp = _execute_wave0_read(eff_mode=eff_mode, task=task, context_items=context_items, repo_root=repo_root)
+    resp = _execute_wave0_read(
+        eff_mode=eff_mode, task=task, context_items=context_items, repo_root=repo_root,
+        expansion=(exp if was_expanded else None),
+    )
     if routed_from:
         resp["routed_from"] = routed_from
         resp["route_reason"] = route_reason
