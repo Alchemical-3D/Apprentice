@@ -522,23 +522,158 @@ def _compact_hint_msg(eff_ctx: int, *, committed: bool, prev_advised: int) -> tu
     return None, prev_advised
 
 
-def _iter_transcript_tool_calls(obj: dict[str, Any]) -> tuple[str | None, list[tuple[str, dict[str, Any]]]]:
+_NON_CLEARING_GPU_STATUSES = frozenset(
+    {"degraded", "skipped_0gpu", "handoff_to_cloud", "wave_disabled", "error", "timeout", "busy", "partial"}
+)
+_NON_CLEARING_TOP_STATUSES = frozenset({"error", "degraded", "handoff_to_cloud", "wave_disabled"})
+
+
+def _iter_transcript_tool_results(obj: dict[str, Any]) -> list[tuple[str, Any]]:
+    """Extract `(tool_call_id, content)` pairs from Antigravity or Claude Code tool-result transcript lines."""
+    tp = str(obj.get("type") or "")
+    if tp in {"USER_INPUT", "PLANNER_RESPONSE", "SYSTEM_MESSAGE", "CHECKPOINT", "compact_boundary", "assistant"}:
+        return []
+    if tp == "user" and isinstance(obj.get("message"), dict):
+        content = obj["message"].get("content")
+        if isinstance(content, list):
+            out: list[tuple[str, Any]] = []
+            for blk in content:
+                if isinstance(blk, dict) and blk.get("type") == "tool_result":
+                    out.append((str(blk.get("tool_use_id") or blk.get("tool_call_id") or ""), blk.get("content")))
+            return out
+        return []
+    src = obj.get("content") if "content" in obj else (obj.get("output") if "output" in obj else obj.get("result"))
+    if src is None:
+        return []
+    cid = str(obj.get("tool_call_id") or obj.get("tool_use_id") or obj.get("id") or "")
+    return [(cid, src)]
+
+
+def _verdict_from_review_obj(obj: dict[str, Any]) -> bool | None:
+    has_rev_keys = (
+        "gpu_reviewed" in obj
+        or isinstance(obj.get("gpu_review"), dict)
+        or isinstance(obj.get("compound_results"), dict)
+        or isinstance(obj.get("cpu_checks"), dict)
+    )
+    if not has_rev_keys:
+        if str(obj.get("status") or "").strip().lower() in _NON_CLEARING_TOP_STATUSES and (
+            obj.get("mode") in {"compound", "review", "gpu"} or "review" in str(obj.get("capability") or "")
+        ):
+            return False
+        return None
+    if obj.get("gpu_reviewed") is False:
+        return False
+    gr = obj.get("gpu_review")
+    if isinstance(gr, dict) and str(gr.get("status") or "").strip().lower() in _NON_CLEARING_GPU_STATUSES:
+        return False
+    cr = obj.get("compound_results")
+    if isinstance(cr, dict) and cr.get("gpu_reviewed") is False:
+        return False
+    if str(obj.get("status") or "").strip().lower() in _NON_CLEARING_TOP_STATUSES:
+        return False
+    return True
+
+
+def _parse_review_result_clearing(content: Any) -> bool | None:
+    """Return False if tool result shows failed/unreviewed GPU review, True if clearing, None if not a review JSON."""
+    if isinstance(content, dict):
+        if isinstance(content.get("content"), list):
+            return _parse_review_result_clearing(content["content"])
+        return _verdict_from_review_obj(content)
+    txt = (
+        "\n".join(str(b.get("text") or b.get("content") or "") for b in content if isinstance(b, dict))
+        if isinstance(content, list)
+        else str(content or "")
+    )
+    if not txt or "{" not in txt:
+        return None
+    stripped = txt.strip()
+    if stripped.startswith("{") and stripped.endswith("}"):
+        try:
+            whole = json.loads(stripped)
+        except (json.JSONDecodeError, ValueError):
+            whole = None
+        if isinstance(whole, dict):
+            verdict = _verdict_from_review_obj(whole)
+            if verdict is not None:
+                return verdict
+    for ln in reversed(txt.splitlines()):
+        s = ln.strip()
+        if not s.startswith("{"):
+            continue
+        try:
+            obj = json.loads(s)
+        except (json.JSONDecodeError, ValueError):
+            continue
+        if isinstance(obj, dict):
+            verdict = _verdict_from_review_obj(obj)
+            if verdict is not None:
+                return verdict
+    return None
+
+
+def _apply_review_result_verdict(
+    review_recs: list[dict[str, Any]],
+    call_id: str,
+    verdict: bool,
+) -> None:
+    """Bind a tool-result clearing verdict to its matching review call (by ID first, else earliest unmatched)."""
+    if call_id:
+        for rec in review_recs:
+            if rec.get("id") == call_id:
+                rec["cleared"] = verdict
+                rec["matched"] = True
+                return
+    for rec in review_recs:
+        if not rec.get("matched"):
+            rec["cleared"] = verdict
+            rec["matched"] = True
+            return
+
+
+def _iter_transcript_tool_calls(obj: dict[str, Any]) -> tuple[str | None, list[tuple[str, dict[str, Any], str]]]:
     tp = str(obj.get("type") or "")
     if tp == "PLANNER_RESPONSE":
-        return (str(obj.get("model") or "").strip() or None), [(str(tc.get("name") or ""), tc.get("args") if isinstance(tc.get("args"), dict) else {}) for tc in (obj.get("tool_calls") or []) if isinstance(tc, dict)]
+        return (
+            str(obj.get("model") or "").strip() or None,
+            [
+                (
+                    str(tc.get("name") or ""),
+                    tc.get("args") if isinstance(tc.get("args"), dict) else {},
+                    str(tc.get("id") or tc.get("tool_call_id") or ""),
+                )
+                for tc in (obj.get("tool_calls") or [])
+                if isinstance(tc, dict)
+            ],
+        )
     if tp == "assistant" and isinstance(obj.get("message"), dict):
         msg = obj["message"]
-        return (str(msg.get("model") or "").strip() or None), [(str(b.get("name") or ""), b.get("input") if isinstance(b.get("input"), dict) else {}) for b in (msg.get("content") or []) if isinstance(b, dict) and b.get("type") == "tool_use"]
+        return (
+            str(msg.get("model") or "").strip() or None,
+            [
+                (
+                    str(b.get("name") or ""),
+                    b.get("input") if isinstance(b.get("input"), dict) else {},
+                    str(b.get("id") or ""),
+                )
+                for b in (msg.get("content") or [])
+                if isinstance(b, dict) and b.get("type") == "tool_use"
+            ],
+        )
     return None, []
 
 
 def _replay_code_edit_timeline(timeline: list[tuple[str, Any]], out: dict[str, Any]) -> list[str]:
-    """Replay chronological edit/review/commit events so edit->review clears while review->re-edit persists."""
+    """Replay chronological edit/review/commit events (skipping fail-closed non-clearing reviews)."""
     active_edits: list[str] = []
     for kind, item in timeline:
         if kind == "edit":
             active_edits.append(item)
         elif kind == "review":
+            if not item.get("cleared", True):
+                continue
+            out["code_review_used"] = True
             rrepo = str(item.get("repo") or "").replace("\\", "/").rstrip("/")
             clean_rf = item.get("files") or []
             if clean_rf:
@@ -559,7 +694,7 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
     out: dict[str, Any] = {
         "compacted": False, "new_offset": prev_offset, "wide_read_paths": [], "mapped_files": [], "scratch_drafts": 0,
         "code_edits": [], "pending_code_edits": [], "precommit_seen": False, "committed": False, "apprentice_used": False, "runtime_used": False, "review_used": False,
-        "code_review_all": False, "code_review_files": [], "code_review_file_specs": [], "test_review_used": False, "draft_used": False,
+        "code_review_used": False, "code_review_all": False, "code_review_files": [], "code_review_file_specs": [], "test_review_used": False, "draft_used": False,
         "session_ids": [], "owned_job_ids": [], "latest_host_model": None, "on_contract_seen": False,
         "latest_ctx_tokens": 0, "serial_multi_reads": 0, "native_test_runs": 0, "local_research_subagents": 0,
     }
@@ -578,6 +713,7 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
     start_off = prev_offset if (size - prev_offset) <= MAX_TAIL_SCAN_BYTES else max(0, size - MAX_TAIL_SCAN_BYTES)
     new_offset = start_off
     timeline: list[tuple[str, Any]] = []
+    review_recs: list[dict[str, Any]] = []
     try:
         with p.open("rb") as fh:
             fh.seek(start_off)
@@ -593,7 +729,14 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
                 is_comp = (b"CHECKPOINT" in raw) or (b"compact_boundary" in raw)
                 is_pr = (b'"PLANNER_RESPONSE"' in raw) or (b'"assistant"' in raw)
                 is_mcp = (b"SES-" in raw) or (b"SPR-" in raw)
-                if not (is_comp or is_pr or is_mcp):
+                is_rev_res = (
+                    (b"gpu_reviewed" in raw)
+                    or (b"gpu_review" in raw)
+                    or (b"compound_results" in raw)
+                    or (b"handoff_to_cloud" in raw)
+                    or (b"wave_disabled" in raw)
+                )
+                if not (is_comp or is_pr or is_mcp or is_rev_res):
                     continue
                 try:
                     obj = json.loads(raw.decode("utf-8", errors="replace"))
@@ -616,7 +759,7 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
                 if host_m and host_m.lower() != "auto":
                     out["latest_host_model"] = host_m
                 sync_reads_turn = 0
-                for name, args in calls:
+                for name, args, call_id in calls:
                     tname = _clean_arg(args.get("ToolName")) if name == "call_mcp_tool" else name
                     if "apprentice_" in tname:
                         out["apprentice_used"] = True
@@ -632,14 +775,21 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
                         if "review" in tname:
                             out["review_used"] = True
                             rev_a = _parse_json_args(args.get("Arguments") if name == "call_mcp_tool" else args)
-                            rfocus = str(rev_a.get("focus") or "").strip().lower() if isinstance(rev_a, dict) else ""
-                            if rfocus == "tests" or rfocus.startswith("tests:"):
+                            rfocus = str(rev_a.get("focus") or "").strip() if isinstance(rev_a, dict) else ""
+                            from .review_compound import parse_review_focus
+                            parsed_rf = parse_review_focus(rfocus)
+                            if parsed_rf.wants_tests:
                                 out["test_review_used"] = True
-                            elif rfocus != "validators" and not rfocus.startswith("validators:"):
+                            has_code_review = parsed_rf.wants_gpu or parsed_rf.wants_diff or (
+                                not parsed_rf.wants_tests and not parsed_rf.wants_validators
+                            )
+                            if has_code_review:
                                 rrepo = _clean_arg(rev_a.get("repo")) if isinstance(rev_a, dict) else ""
                                 rfiles = rev_a.get("files") if isinstance(rev_a, dict) else None
                                 clean_rf = [strip_dot_slash(strip_context_slice(x.strip())) for x in (rfiles if isinstance(rfiles, list) else []) if isinstance(x, str) and x.strip()]
-                                timeline.append(("review", {"repo": rrepo, "files": clean_rf}))
+                                rec = {"id": call_id, "repo": rrepo, "files": clean_rf, "cleared": True, "matched": False}
+                                review_recs.append(rec)
+                                timeline.append(("review", rec))
                         if "draft" in tname:
                             out["draft_used"] = True
                     elif name in READ_TOOLS:
@@ -675,6 +825,11 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
                             out["native_test_runs"] += 1
                 if sync_reads_turn >= 2:
                     out["serial_multi_reads"] += 1
+                if (is_mcp or is_rev_res) and review_recs:
+                    for cid_ref, r_content in _iter_transcript_tool_results(obj):
+                        verdict = _parse_review_result_clearing(r_content)
+                        if verdict is not None:
+                            _apply_review_result_verdict(review_recs, cid_ref, verdict)
     except OSError:
         return out
     out["new_offset"] = new_offset

@@ -6,9 +6,11 @@ from pathlib import Path
 from typing import Any
 
 from ._text_safety import (
+    INJECTION_TAG_RE as _INJECTION_TAG_RE,
     redact_extended_secrets as _redact_extended_secrets,
     strip_ansi_and_ctrl as _strip_ansi_and_ctrl,
     strip_bidi_and_invisible as _strip_bidi_and_invisible,
+    strip_private_key_blocks_bytes as _strip_private_key_blocks,
 )
 from .grounding import _smoke_rlimits, redact_secrets, run_deterministic_review_checks
 from .planner import capture_git_diff, discover_diff_manifest, format_diff_with_real_lines
@@ -239,6 +241,28 @@ def compact_cpu_checks_diff(cpu_checks: dict[str, Any]) -> dict[str, Any]:
     return {**cpu_checks, "git_diff": compact_gd}
 
 
+def _normalize_test_focus_backslashes(rest: str) -> str:
+    """Convert unquoted Windows path backslashes (e.g. `tests\\test_a.py`) to `/` before POSIX shlex."""
+    if "\\" not in rest:
+        return rest
+    out: list[str] = []
+    quote: str | None = None
+    n = len(rest)
+    for i, ch in enumerate(rest):
+        if quote is not None:
+            out.append(ch)
+            if ch == quote:
+                quote = None
+        elif ch in ("'", '"'):
+            quote = ch
+            out.append(ch)
+        elif ch == "\\" and (i + 1 < n) and rest[i + 1] not in (" ", "\t", "'", '"'):
+            out.append("/")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
 def _parse_test_focus(repo_root: Path, focus: str) -> tuple[str, list[str] | None, str | None]:
     rest = focus.split(":", 1)[1].strip() if ":" in focus else ""
     if "\x00" in rest:
@@ -246,8 +270,9 @@ def _parse_test_focus(repo_root: Path, focus: str) -> tuple[str, list[str] | Non
     if not rest:
         args = ["discover", "-s", "tests"] if (repo_root / "tests").is_dir() else ["discover"]
         return "unittest", [sys.executable, "-B", "-m", "unittest", *args], None
+    norm_rest = _normalize_test_focus_backslashes(rest) if os.name != "nt" else rest
     try:
-        tokens = split_cmd_tokens(rest, split_fn=shlex.split)
+        tokens = split_cmd_tokens(norm_rest, split_fn=shlex.split)
     except ValueError as exc:
         return "unittest", None, f"[TEST_REJECTED] Invalid test focus syntax: {exc}"
     runner = tokens.pop(0).lower() if (tokens and tokens[0].lower() in {"unittest", "pytest"}) else "unittest"
@@ -281,14 +306,19 @@ def _parse_test_focus(repo_root: Path, focus: str) -> tuple[str, list[str] | Non
             safe_args.append(tok); expect_flag = tok; continue
         if tok.startswith("-"):
             return runner, None, f"[TEST_REJECTED] Disallowed test flag: {tok!r}"
-        path_part = tok.split("::", 1)[0] if (runner == "pytest" and "::" in tok) else tok
-        cand = (repo_root / path_part.replace("\\", "/")).resolve(strict=False)
-        if cand.exists():
+        norm_tok = re.sub(r"/+", "/", tok.replace("\\", "/"))
+        path_part = norm_tok.split("::", 1)[0] if (runner == "pytest" and "::" in norm_tok) else norm_tok
+        try:
+            cand = (repo_root / path_part).resolve(strict=False)
+            exists = cand.exists()
+        except (OSError, ValueError):
+            return runner, None, f"[TEST_REJECTED] Invalid test target: {tok!r}"
+        if exists:
             if not is_path_within(cand, repo_root):
                 return runner, None, f"[TEST_REJECTED] Test path escapes repo: {tok!r}"
             if (sec := inspect_path_security(cand, forbidden_segments=forbid)) is not None:
                 return runner, None, f"[TEST_REJECTED] {sec}"
-            safe_args.append(tok)
+            safe_args.append(norm_tok)
         elif _PY_MODULE_RE.match(tok):
             safe_args.append(tok)
         else:
@@ -301,7 +331,10 @@ def _parse_test_focus(repo_root: Path, focus: str) -> tuple[str, list[str] | Non
 
 
 def _clean_output(text: str) -> str:
-    return _redact_extended_secrets(_strip_bidi_and_invisible(_strip_ansi_and_ctrl(text, keep_newlines=True)))
+    raw = _strip_bidi_and_invisible(_strip_ansi_and_ctrl(text, keep_newlines=True))
+    if "PRIVATE KEY-----" in raw:
+        raw = _strip_private_key_blocks(raw.encode("utf-8", errors="replace")).decode("utf-8", errors="replace")
+    return _INJECTION_TAG_RE.sub("[STRIPPED:TAG]", _redact_extended_secrets(raw))
 
 
 def _distill_test_output(runner: str, rc: int, stdout: str, stderr: str, elapsed_s: float) -> tuple[str, list[str]]:

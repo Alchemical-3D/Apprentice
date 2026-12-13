@@ -244,7 +244,9 @@ def neutralize_fences(text: str) -> str:
 
 def sanitize_untrusted_label(text: str, *, max_chars: int = 160) -> str:
     """Sanitize short local-LLM labels/findings derived from untrusted files or diffs."""
-    raw = strip_bidi_and_invisible(strip_ansi_and_ctrl(str(text or ""), keep_newlines=False, replace_with=" "))
+    raw = strip_bidi_and_invisible(strip_ansi_and_ctrl(str(text or ""), keep_newlines=True, replace_with=" "))
+    if "PRIVATE KEY-----" in raw:
+        raw = strip_private_key_blocks_bytes(raw.encode("utf-8", errors="replace")).decode("utf-8", errors="replace")
     clean = " ".join(redact_extended_secrets(raw).split())
     if not clean:
         return ""

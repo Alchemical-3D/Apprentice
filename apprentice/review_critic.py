@@ -425,6 +425,7 @@ def run_gpu_multifile_critic(
     skipped_files: list[dict[str, Any]], cpu_checks: dict[str, Any], alerts: list[str],
     wave: str, is_async: bool, t0: float, eff_slots: int = 2, sync_budget_s: float = 65.0,
     error_only: bool = False, chat_fn: Any = None, mgr: Any = None, gate_wait_s: float = 15.0, deep: bool = False,
+    emit_telemetry: bool = True,
 ) -> dict[str, Any]:
     """Wave 3A/4 Tier M/L multi-file diff critic: fans out verified 1-file critics across `eff_slots` (serial exclusive when deep)."""
     slots = 1 if deep else max(1, min(int(eff_slots), len(risky_items)))
@@ -533,7 +534,7 @@ def run_gpu_multifile_critic(
         },
         **({"security_alerts": alerts} if alerts else {}),
     }
-    quota = compute_quota_metrics(raw_b, resp)
+    quota = compute_quota_metrics(raw_b, resp) if emit_telemetry else {}
     sk_chg_lns = sum(int(s.get("changed_lines") or 0) for s in (skipped_files or []))
     resp["metrics"] = {
         "elapsed_s": elapsed_s, "gpu_elapsed_s": min(wall_gpu_s, elapsed_s), "slots_used": slots,
@@ -542,13 +543,14 @@ def run_gpu_multifile_critic(
         "raw_input_bytes": raw_b, "prompt_tokens": prompt_tok, "completion_tokens": comp_tok,
         **({"deep": True} if deep else {}), **({"async_job": True} if is_async else {}), **quota,
     }
-    record_telemetry_event({
-        "tool": "review", "mode": "gpu_multifile", "status": agg_status, "wave": wave, "tier": prof.tier,
-        "model_id": prof.model_id, "deep": bool(deep), "elapsed_s": elapsed_s, "gpu_elapsed_s": min(wall_gpu_s, elapsed_s),
-        "verified_count": ver_c, "flagged_count": flag_c, "findings_count": len(findings),
-        "dropped_out_of_hunk": dropped_hunk, **({"async_job": True} if is_async else {}),
-        "net_tokens_saved": int(quota.get("net_tokens_saved") or 0),
-        "weighted_tokens_saved": int(quota.get("weighted_tokens_saved") or 0),
-        "native_baseline_tokens": int(quota.get("native_baseline_tokens") or 0),
-    })
+    if emit_telemetry:
+        record_telemetry_event({
+            "tool": "review", "mode": "gpu_multifile", "status": agg_status, "wave": wave, "tier": prof.tier,
+            "model_id": prof.model_id, "deep": bool(deep), "elapsed_s": elapsed_s, "gpu_elapsed_s": min(wall_gpu_s, elapsed_s),
+            "verified_count": ver_c, "flagged_count": flag_c, "findings_count": len(findings),
+            "dropped_out_of_hunk": dropped_hunk, **({"async_job": True} if is_async else {}),
+            "net_tokens_saved": int(quota.get("net_tokens_saved") or 0),
+            "weighted_tokens_saved": int(quota.get("weighted_tokens_saved") or 0),
+            "native_baseline_tokens": int(quota.get("native_baseline_tokens") or 0),
+        })
     return resp

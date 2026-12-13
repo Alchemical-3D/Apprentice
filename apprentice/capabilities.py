@@ -230,12 +230,12 @@ def active_tool_definitions(wave: int | str | None = None, tier: str | None = No
         })
 
     rv_focus_desc = (
-        "'' (AST+secrets+diff), 'tests' or 'tests:tests/a.py tests/b.py' (runs ALL listed tests + AST/secrets in 1 call), or 'validators' / 'validators:a,b'."
+        "'' (AST+secrets+diff), 'tests[:a.py b.py]', 'validators[:a,b]', or '+'-joined compound (e.g. 'tests:a.py+validators:v1')."
         if not has_w2
         else (
-            "'' (AST+secrets+diff), 'tests[:a.py b.py]', 'validators[:a,b]', or 'gpu' (1-file code diff critic; S<=80L/8KB, M<=160KB, L<=320KB)."
+            "'' (AST+secrets+diff), 'tests[:a.py b.py]', 'validators[:a,b]', 'gpu' (1-file diff critic; S<=80L/8KB, M<=160KB, L<=320KB), or '+'-joined compound (e.g. 'gpu+tests:a.py')."
             if not has_w3a
-            else "'' (AST+secrets+diff), 'tests[:a.py b.py]', 'validators[:a,b]', or 'gpu' (code diff critic; non-code auto-skips)."
+            else "'' (AST+secrets+diff), 'tests[:a.py b.py]', 'validators[:a,b]', 'gpu' (code diff critic), or '+'-joined compound (e.g. 'gpu+tests:a.py+validators:v1')."
         )
     )
     rv_props: dict[str, Any] = {

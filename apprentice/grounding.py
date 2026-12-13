@@ -1554,6 +1554,24 @@ def slim_wire_dict(obj: Any) -> Any:
                 gr["skipped_files"] = [_compact_skipped_entry(x) for x in sk_raw]
         out["gpu_review"] = gr
 
+    if out.get("mode") == "compound":
+        if isinstance(out.get("tests"), dict) and out["tests"].get("ok") is True:
+            out["tests"] = {
+                k: v for k, v in out["tests"].items()
+                if k not in {"ran", "returncode", "raw_output_bytes"}
+            }
+        if isinstance(out.get("validators"), dict) and isinstance(out["validators"].get("results"), list):
+            slim_vrows = []
+            for vr in out["validators"]["results"]:
+                if not isinstance(vr, dict):
+                    slim_vrows.append(vr)
+                    continue
+                if vr.get("ok") is True:
+                    slim_vrows.append({k: v for k, v in vr.items() if k not in {"returncode", "raw_output_bytes"}})
+                else:
+                    slim_vrows.append({k: v for k, v in vr.items() if k != "raw_output_bytes"})
+            out["validators"] = {**out["validators"], "results": slim_vrows}
+
     if isinstance(out.get("results"), list):
         parent_wave, parent_tier, parent_model = out.get("wave"), out.get("tier"), out.get("model_id")
         is_tasks = out.get("mode") == "tasks"
