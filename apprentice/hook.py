@@ -790,7 +790,7 @@ def _ctx_window_state(prev: dict[str, Any], delta: dict[str, Any], *, compacted:
 
 
 def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, now_override: float | None = None) -> dict[str, Any]:
-    """Evaluate SessionStart, PreInvocation/UserPromptSubmit, PreToolUse, or extension events."""
+    """Evaluate SessionStart, PreInvocation/UserPromptSubmit, PreToolUse, PostToolUse, or extension events."""
     fast_ptu = try_fast_pretooluse(payload)
     if fast_ptu is not None:
         return fast_ptu
@@ -799,6 +799,10 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
         return fast_ext
     norm = _normalize_hook_payload(payload)
     dialect, event, conv_id = norm["dialect"], norm["event"], norm["conv_id"]
+    if event == "PostToolUse":
+        from .post_tool_sieve import evaluate_post_tool_use
+
+        return evaluate_post_tool_use(payload, dialect=dialect)
 
     prev, now = _load_state(conv_id), (now_override if now_override is not None else time.time())
     if event == "SessionStart":

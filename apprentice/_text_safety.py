@@ -42,6 +42,7 @@ PEM_TRUNC_RE = re.compile(
 PRIVKEY_BEGIN_RE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
 PRIVKEY_END_RE = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY-----")
 PEM_BODY_LINE_RE = re.compile(r"^(?:[A-Za-z0-9+/=]{16,}|(?:Proc-Type|DEK-Info):.*)$")
+PEM_FINAL_B64_RE = re.compile(r"^[A-Za-z0-9+/]+={0,2}$")
 
 URI_CRED_RE = re.compile(
     r"([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]{1,64}:)([^/\s@'\"`]+)(@)"
@@ -200,11 +201,25 @@ def strip_private_key_blocks_bytes(raw_bytes: bytes) -> bytes:
                 continue
             in_key = False
         if PRIVKEY_END_RE.search(ln):
-            # Handle tail windows that started mid-PEM block (END without matching BEGIN).
+            # Handle tail windows that started mid-PEM block (END without matching BEGIN),
+            # including ANSI-wrapped lines and short final base64 lines before END.
             stripped = 0
             while cleaned and stripped < 128:
-                prev = cleaned[-1].strip()
-                if not prev or PEM_BODY_LINE_RE.match(prev):
+                prev = strip_ansi_and_ctrl(cleaned[-1], keep_newlines=False).strip()
+                is_short_tail = (
+                    stripped == 0
+                    and 2 <= len(prev) < 16
+                    and bool(PEM_FINAL_B64_RE.fullmatch(prev))
+                    and (
+                        prev.endswith("=")
+                        or (len(prev) >= 4 and len(prev) % 4 == 0)
+                        or (
+                            len(cleaned) >= 2
+                            and bool(PEM_BODY_LINE_RE.match(strip_ansi_and_ctrl(cleaned[-2], keep_newlines=False).strip()))
+                        )
+                    )
+                )
+                if not prev or PEM_BODY_LINE_RE.match(prev) or is_short_tail:
                     cleaned.pop()
                     stripped += 1
                 else:

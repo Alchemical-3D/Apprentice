@@ -1,10 +1,10 @@
 """Ultra-lean fast-path hook dispatcher for Apprentice (`python3 -m apprentice hook`).
 
 Imports ONLY `json`, `re`, and `sys` at module load so `PreToolUse`, `PostToolUse`
-(extension seam or fast no-op), `Stop`, and unknown host events run near the bare Python
-startup floor, while `SessionStart` and quiet mid-turn `PreInvocation` no-ops bypass
-`hook.py`, `backends.py`, `planner.py`, `sprint.py`, and `capabilities.py` under strict
-fail-closed invariants.
+(shell auto-sieve or no-op), and unknown host events run near the bare Python startup
+floor, while `SessionStart` and quiet mid-turn `PreInvocation` no-ops bypass `hook.py`,
+`backends.py`, `planner.py`, `sprint.py`, and `capabilities.py` under strict fail-closed
+invariants.
 """
 from __future__ import annotations
 
@@ -139,11 +139,26 @@ def try_fast_pretooluse(payload: dict[str, object]) -> dict[str, object] | None:
     return allow_tool(dialect)
 
 
-def try_fast_extension_or_unknown(payload: dict[str, object]) -> dict[str, object] | None:
-    """Route registered fast extensions (e.g. future PostToolUse/Stop) and unknown events cleanly.
+def try_fast_posttooluse(payload: dict[str, object]) -> dict[str, object] | None:
+    """Route PostToolUse directly onto zero-heavy-import shell auto-sieve handler."""
+    raw_ev = str(payload.get("hookEventName") or payload.get("hook_event_name") or "").strip()
+    if raw_ev != "PostToolUse":
+        return None
+    norm = normalize_hook_payload(payload)
+    tool_name = str(norm["tool_name"])
+    dialect = str(norm["dialect"])
+    if tool_name in {"run_command", "Bash"}:
+        from .post_tool_sieve import evaluate_post_tool_use
 
-    Returns a dict when handled (including `{}` fast no-op for unregistered PostToolUse,
-    Stop, and unknown future host events), or `None` for core events (`PreToolUse`,
+        return evaluate_post_tool_use(payload, dialect=dialect)
+    return {}
+
+
+def try_fast_extension_or_unknown(payload: dict[str, object]) -> dict[str, object] | None:
+    """Route PostToolUse, registered extensions, and unknown events without eager imports.
+
+    Returns a dict when handled (including `{}` fast no-op for unregistered PostToolUse
+    and unknown future host events), or `None` for core events (`PreToolUse`,
     `SessionStart`, `PreInvocation`, `UserPromptSubmit`) or handlers requesting fallback.
     """
     raw_ev = str(payload.get("hookEventName") or payload.get("hook_event_name") or "").strip()
@@ -155,6 +170,8 @@ def try_fast_extension_or_unknown(payload: dict[str, object]) -> dict[str, objec
         if isinstance(res, dict):
             return res
         return None
+    if raw_ev == "PostToolUse":
+        return try_fast_posttooluse(payload)
     if raw_ev in _CORE_HOOK_EVENTS:
         return None
     return {}

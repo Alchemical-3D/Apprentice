@@ -25,6 +25,18 @@
           }
         ]
       }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "env PYTHONPATH={{APPRENTICE_REPO_ROOT}} {{PYTHON_BIN}} -B -m apprentice hook",
+            "timeout": 5
+          }
+        ]
+      }
     ]
   }
 }
