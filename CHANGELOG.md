@@ -4,6 +4,26 @@ All notable releases of **Apprentice** are documented here with a structured **U
 
 ---
 
+## `Unreleased` *(Post-`r1.2.0` Core-5 Proactive & Security Hardening on `main`)*
+
+| Upgrade Impact | Value |
+| :--- | :--- |
+| **Plugin Re-Sync Required** | **Yes** (`python3 -B scripts/install.py --sync-installed` activates the `PostToolUse` auto-sieve hook registration, `C03` fast-path hooks, and `.apprentice-manifest.json`) |
+| **GPU Recalibration Required** | **No** (optional if switching between single-GPU 2-slot and multi-GPU 3-slot backends) |
+| **Breaking Changes** | **None** (`4/4` MCP tools, `26/26` params, `AGENTS.md <= 800 B`, `SKILL.md <= 2,300 B`, and `BASELINE_SEAL.json` preserved) |
+| **Migration Notes** | None — existing `validators.json`, `.apprentice.json`, env configs, and local LLM backends remain untouched. |
+
+### Added & Hardened (Core-5 Proactive Release, `b861192..68ba4c3`)
+- **Phase 1 — Baseline Security & Fail-Closed Validators (`BL-01..06`, `C07`, `apprentice/_text_safety.py`, `safety.py`, `validators.py`, `grounding.py`)**: Centralized extended secret/PEM/ANSI/BiDi redaction, git `.gitattributes` clean/smudge filter RCE guard, `PATH` sanitization in smoke/validator env scrubbing, symlinked telemetry write guard, and fail-closed `validators:<unknown>` / bare `validators:` handling.
+- **Phase 2 — Hook Fast-Path & Multi-GPU Probe Hardening (`C03`, `apprentice/_hook_io.py`, `_telemetry_core.py`, `backend_probes.py`, `backends.py`)**: Cut hook-cadence wall time (`-73.4%` Single-GPU B60 / `-74.6%` Dual-GPU, `0` heavy imports across all 4 hook routes) and hardened secondary-GPU VRAM headroom checks, multi-GPU split fingerprints, and 3-slot stepdown recovery.
+- **Phase 3 — Wire-Envelope Cap & Per-File Floor (`C04`, `apprentice/mcp_stdio.py`, `core.py`)**: Enforced `<= 8,800 B` slim wire-envelope capping with per-file fairness, preventing tool-output spills across dense `0-GPU` extracts and `3`-slot `tasks=` batches without starving multi-file coverage.
+- **Phase 4 — `PostToolUse` Auto-Sieve & Dual-Host Hook Templates (`C02`, `apprentice/hook.py`, `plugin/hooks.json.template`, `plugin/claude_hooks.json.template`)**: Automatically sieves noisy failing command/test outputs in-hook while preserving tracebacks and assertions, with chunk-straddling PEM scrubbing, ancestor-symlink guards, and binary ELF skips.
+- **Phase 5 — Directory & Glob `0-GPU` `outline`/`extract` (`C08a`, `apprentice/extractors.py`, `core.py`)**: Added deterministic directory and glob target expansion for `outline` and `extract` with iterative stack-based traversal, polyglot Rust/TS/Go/Bash symbol parsing, and distinct glob cache keys.
+- **Phase 6 — Compound `gpu+tests+validators` Review (`C05`, `apprentice/review_compound.py`, `core.py`)**: Combined GPU diff review, test execution, and user validators into a single compound `apprentice_review` call under a single-pass `<= 8,540 B` pre-MCP wire budget.
+- **Verification**: `423` offline unit tests PASS, `[BASELINE SEAL OK]`, `0` boundary/portability violations, `N=3` sealed `26`-vector `[GATE: PASS]` and `10/10` Tier-L gates on both Single-GPU Tier L (`475.64s` / `115.94s`, `-88.0%` cold-start day-to-day wire, `-45.5%` turns) and Dual-GPU 3-slot Tier L (`382.44s` / `76.24s`, `-84.6%` cold-start day-to-day wire, `-50.0%` turns).
+
+---
+
 ## `r1.2.0` — `2026-12-11` *(Public Beta — Wave 4 Tier L Graduation, Tier M Raw-JSON Hardening & Release-First Onboarding)*
 
 | Upgrade Impact | Value |
