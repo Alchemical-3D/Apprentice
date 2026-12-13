@@ -1,23 +1,39 @@
 """Agile-Sprint parallel job pool, session control state & wave-aware goal telemetry for Apprentice."""
 from __future__ import annotations
 
-import calendar, contextlib, json, os, statistics, tempfile, threading, time, uuid
+import contextlib, json, os, tempfile, threading, time, uuid
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from ._hook_io import (
+    get_host_tier_gate as _io_get_host_tier_gate,
+    get_session_control as _io_get_session_control,
+    is_pid_alive,
+    is_symlink_or_junction,
+    read_json_dict as _read_json_dict,
+    read_live_active_jobs as _io_read_live_active_jobs,
+    resolve_gpu_gate as _io_resolve_gpu_gate,
+    safe_session_id as _safe_session_id,
+    set_host_tier_gate as _io_set_host_tier_gate,
+    set_session_control as _io_set_session_control,
+)
+from ._telemetry_core import (
+    fmt_tool_counts as _fmt_tool_counts,
+    fmt_wtok_sfx as _fmt_wtok_sfx,
+    format_conv_summary_clause,
+    format_conversation_ledger,
+    format_ledger_status_line,
+    ledger_head_and_net as _ledger_head_and_net,
+    parse_utc_iso,
+    read_telemetry_tail_lines as _read_telemetry_tail_lines,
+    summarize_goal_metrics as _core_summarize_goal_metrics,
+)
 from ._text_safety import redact_extended_secrets
 from .backends import atomic_write_json, resolve_cache_dir
 from .capabilities import get_active_wave
-from .safety import (
-    MAX_JSON_DICT_BYTES,
-    current_user_tag,
-    is_symlink_or_junction,
-    load_apprentice_config,
-    read_bounded_json_file,
-    read_json_dict,
-)
+from .safety import current_user_tag, load_apprentice_config
 
 
 @dataclass
@@ -39,78 +55,19 @@ def _active_jobs_dir() -> Path:
     return resolve_cache_dir() / "active_jobs"
 
 
-def is_pid_alive(pid: int) -> bool:
-    """Return False only when `pid` is confirmed dead (cross-OS stdlib; fail-open on permission/unknown)."""
-    if not isinstance(pid, int) or pid <= 0:
-        return True
-    if os.name == "posix":
-        try:
-            os.kill(pid, 0)
-            return True
-        except ProcessLookupError:
-            return False
-        except PermissionError:
-            return True
-    if os.name == "nt":
-        try:
-            import ctypes
-            h = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)
-            if not h:
-                return False
-            try:
-                code = ctypes.c_ulong()
-                ok = ctypes.windll.kernel32.GetExitCodeProcess(h, ctypes.byref(code))
-                return (not ok) or (code.value == 259)
-            finally:
-                ctypes.windll.kernel32.CloseHandle(h)
-        except Exception:
-            return True
-    return True
-
-
 def read_live_active_jobs(
     *, now: float | None = None, ttl_s: float = 600.0,
     session_ids: set[str] | None = None, job_ids: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Read uncollected live sprint jobs across per-session files, pruning dead PIDs & scoping ownership."""
-    aj_dir = _active_jobs_dir()
-    if is_symlink_or_junction(aj_dir):
-        return []
-    files: list[Path] = []
-    try:
-        with os.scandir(aj_dir) as it:
-            files = [Path(e.path) for e in it if e.name.endswith(".json") and e.is_file(follow_symlinks=False)]
-    except OSError:
-        return []
-    files.sort(key=lambda p: p.name)
-    ts, live = (now if now is not None else time.time()), []
-    for fp in files:
-        rows, r_err = read_bounded_json_file(fp, max_bytes=MAX_JSON_DICT_BYTES)
-        if r_err is not None:
-            continue
-        file_live = 0
-        for j in rows if isinstance(rows, list) else []:
-            if not isinstance(j, dict) or j.get("collected"):
-                continue
-            try:
-                upd = float(j.get("updated_at") or 0.0)
-            except (TypeError, ValueError):
-                upd = 0.0
-            if upd > 0 and (ts - upd) > ttl_s:
-                continue
-            pid = j.get("pid")
-            if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 and not is_pid_alive(pid):
-                continue
-            file_live += 1
-            sid = j.get("session_id")
-            if sid and (job_ids is not None or session_ids is not None):
-                if (job_ids is not None and j.get("job_id") not in job_ids) or (job_ids is None and (not session_ids or sid not in session_ids)):
-                    continue
-            live.append(j)
-        if file_live == 0:
-            with contextlib.suppress(OSError):
-                fp.unlink()
-    return live
+    return _io_read_live_active_jobs(
+        now=now,
+        ttl_s=ttl_s,
+        session_ids=session_ids,
+        job_ids=job_ids,
+        cache_dir=resolve_cache_dir(),
+        pid_alive_fn=is_pid_alive,
+    )
 
 
 class SprintManager:
@@ -485,28 +442,14 @@ def _sessions_dir() -> Path:
     return resolve_cache_dir() / "sessions"
 
 
-def _safe_session_id(session_id: str) -> str:
-    return "".join(ch for ch in (session_id or "") if ch.isalnum() or ch in "._-")[:64]
-
-
-def _read_json_dict(path: Path) -> dict[str, Any]:
-    return read_json_dict(path)
-
-
 def get_session_control(session_id: str) -> dict[str, Any]:
     """Read atomic per-session On/Off control state (`enabled`, `forced`, `updated_at`)."""
-    safe = _safe_session_id(session_id)
-    return _read_json_dict(_sessions_dir() / f"{safe}.json") if safe else {}
+    return _io_get_session_control(session_id, cache_dir=resolve_cache_dir())
 
 
 def resolve_gpu_gate() -> str:
     """Resolve Mode 2 GPU gate policy (`auto` default, `ask`, or `off`; invalid non-empty fails closed to `ask`)."""
-    raw = (os.environ.get("APPRENTICE_GPU_GATE") or "").strip().lower()
-    if not raw:
-        raw = str((load_apprentice_config() or {}).get("gpu_gate") or "").strip().lower()
-    if not raw:
-        return "auto"
-    return raw if raw in {"auto", "ask", "off"} else "ask"
+    return _io_resolve_gpu_gate(config_fn=load_apprentice_config)
 
 
 def _host_gate_path() -> Path:
@@ -515,21 +458,12 @@ def _host_gate_path() -> Path:
 
 def get_host_tier_gate() -> dict[str, Any]:
     """Read latest hook host-tier GPU gate marker (`host_tier`, `gpu_allowed`, `updated_at`)."""
-    return _read_json_dict(_host_gate_path())
+    return _io_get_host_tier_gate(cache_dir=resolve_cache_dir())
 
 
 def set_host_tier_gate(host_tier: str, *, gpu_allowed: bool, now: float | None = None) -> dict[str, Any]:
     """Persist atomic hook host-tier Turn-1 cutoff marker (`0600`, RO-safe)."""
-    rec = {
-        "host_tier": str(host_tier or "unknown"),
-        "gpu_allowed": bool(gpu_allowed),
-        "updated_at": round(time.time() if now is None else float(now), 3),
-    }
-    p = _host_gate_path()
-    with contextlib.suppress(OSError):
-        p.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_json(p, rec)
-    return rec
+    return _io_set_host_tier_gate(host_tier, gpu_allowed=gpu_allowed, now=now, cache_dir=resolve_cache_dir())
 
 
 def is_session_gpu_allowed(session_id: str, *, via_mcp: bool = False) -> bool:
@@ -557,39 +491,19 @@ def set_session_control(
     forced: bool | None = None, declined: bool | None = None, pid: int | None = None,
 ) -> dict[str, Any]:
     """Persist per-session 2-axis (`enabled`, `gpu_enabled`) state atomically (0600, RO-safe)."""
-    safe = _safe_session_id(session_id)
-    if not safe:
-        return {}
-    cur = get_session_control(safe)
-    if enabled is not None:
-        cur["enabled"] = bool(enabled)
-    if gpu_enabled is not None:
-        cur["gpu_enabled"] = bool(gpu_enabled)
-    if forced is not None:
-        cur["forced"] = bool(forced)
-    if declined is not None:
-        cur["declined"] = bool(declined)
-    if pid is not None and int(pid) > 0:
-        cur["pid"] = int(pid)
-    cur["session_id"] = safe
-    cur["updated_at"] = round(time.time(), 3)
-    p = _sessions_dir() / f"{safe}.json"
-    with contextlib.suppress(OSError):
-        p.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_json(p, cur)
-    return cur
+    return _io_set_session_control(
+        session_id,
+        enabled=enabled,
+        gpu_enabled=gpu_enabled,
+        forced=forced,
+        declined=declined,
+        pid=pid,
+        cache_dir=resolve_cache_dir(),
+    )
 
 
 def _telemetry_path() -> Path:
     return resolve_cache_dir() / "telemetry.jsonl"
-
-
-def parse_utc_iso(ts_str: str) -> float | None:
-    """DST-safe UTC ISO-8601 timestamp parser."""
-    try:
-        return float(calendar.timegm(time.strptime(ts_str, "%Y-%m-%dT%H:%M:%SZ")))
-    except (ValueError, TypeError):
-        return None
 
 
 def record_telemetry_event(event: dict[str, Any]) -> None:
@@ -615,16 +529,6 @@ def record_telemetry_event(event: dict[str, Any]) -> None:
         pass
 
 
-def _read_telemetry_tail_lines(path: Path, limit: int = 500, max_bytes: int = 512 * 1024) -> list[str]:
-    size = path.stat().st_size
-    with path.open("rb") as fh:
-        if size > max_bytes:
-            fh.seek(size - max_bytes)
-            fh.readline()
-        data = fh.read()
-    return data.decode("utf-8", errors="replace").splitlines()[-limit:]
-
-
 def summarize_goal_metrics(
     limit: int = 500,
     *,
@@ -636,165 +540,13 @@ def summarize_goal_metrics(
     now: float | None = None,
 ) -> dict[str, Any]:
     """Compute honest net/weighted goal summary (lifetime, conversation, or delta window)."""
-    empty = {
-        "calls": 0, "ok_calls": 0, "partial_calls": 0, "error_calls": 0, "standard_calls": 0, "deep_calls": 0,
-        "net_tokens_saved": 0, "weighted_tokens_saved": 0, "native_baseline_tokens": 0, "net_savings_pct": None,
-        "gpu_elapsed_s": 0.0, "median_standard_s": 0.0, "verified_pct": None, "handoffs": 0,
-        "by_tool": {"read": 0, "draft": 0, "review": 0}, "by_mode": {}, "by_wave": {}, "recent_failure": False,
-    }
-    path = _telemetry_path()
-    if is_symlink_or_junction(path) or not path.is_file():
-        return empty
-    cur_ts = now if now is not None else time.time()
-    try:
-        lines = _read_telemetry_tail_lines(path, limit=limit)
-    except OSError:
-        return {**empty, "error": "telemetry_read_failed"}
-
-    std_lat: list[float] = []
-    ok_cnt = part_cnt = err_cnt = deep_cnt = std_cnt = 0
-    net_tok = w_tok = nat_base = net_with_base = 0
-    ver_total = ver_ok = handoffs = 0
-    gpu_s = 0.0
-    by_tool = {"read": 0, "draft": 0, "review": 0}
-    by_mode: dict[str, int] = {}
-    by_wave: dict[str, int] = {}
-    recent_fail = False
-    for ln in lines:
-        if not ln.strip():
-            continue
-        try:
-            r = json.loads(ln)
-        except json.JSONDecodeError:
-            continue
-        row_ts = float(r["ts_epoch"]) if isinstance(r.get("ts_epoch"), (int, float)) else parse_utc_iso(str(r.get("ts") or ""))
-        if since_ts is not None and (row_ts is None or row_ts < since_ts):
-            continue
-        if after_ts is not None and (row_ts is None or row_ts <= after_ts):
-            continue
-        if session_id is not None and r.get("session_id") != session_id:
-            continue
-        if session_ids is not None and r.get("session_id") not in session_ids:
-            continue
-        if exclude_session_ids and r.get("session_id") in exclude_session_ids:
-            continue
-        st = str(r.get("status") or "ok")
-        if st in {"handoff", "handoff_to_cloud", "native_cheaper", "wave_disabled"}:
-            handoffs += 1
-            continue
-        tool = str(r.get("tool") or "")
-        if tool in by_tool:
-            by_tool[tool] += 1
-        m_tag = str(r.get("mode") or "")
-        if m_tag:
-            by_mode[m_tag] = by_mode.get(m_tag, 0) + 1
-        w_tag = str(r.get("wave") or "")
-        if w_tag:
-            by_wave[w_tag] = by_wave.get(w_tag, 0) + 1
-        if st in {"timeout", "error", "busy"}:
-            err_cnt += 1
-            recent_fail = recent_fail or (row_ts is not None and (cur_ts - row_ts) <= 300.0)
-            continue
-        if st in {"partial", "needs_review"}:
-            part_cnt += 1
-        else:
-            ok_cnt += 1
-        if r.get("deep"):
-            deep_cnt += 1
-        else:
-            std_cnt += 1
-            if isinstance(r.get("elapsed_s"), (int, float)) and r["elapsed_s"] > 0:
-                std_lat.append(float(r["elapsed_s"]))
-        if isinstance(r.get("gpu_elapsed_s"), (int, float)):
-            gpu_s += float(r["gpu_elapsed_s"])
-        r_net = int(r.get("net_tokens_saved") or 0)
-        r_wtok = int(r["weighted_tokens_saved"]) if "weighted_tokens_saved" in r else r_net
-        r_nbase = int(r.get("native_baseline_tokens") or 0)
-        net_tok += r_net
-        w_tok += r_wtok
-        if r_nbase > 0:
-            nat_base += r_nbase
-            net_with_base += r_net
-        vc, fc = int(r.get("verified_count") or 0), int(r.get("flagged_count") or 0)
-        ver_ok, ver_total = ver_ok + vc, ver_total + vc + fc
-    net_pct = round(100.0 * net_with_base / nat_base, 1) if nat_base > 0 else None
-    return {
-        "calls": ok_cnt + part_cnt + err_cnt, "ok_calls": ok_cnt, "partial_calls": part_cnt, "error_calls": err_cnt,
-        "standard_calls": std_cnt, "deep_calls": deep_cnt,
-        "net_tokens_saved": net_tok, "weighted_tokens_saved": w_tok, "native_baseline_tokens": nat_base,
-        "net_savings_pct": net_pct, "gpu_elapsed_s": round(gpu_s, 1),
-        "median_standard_s": round(statistics.median(std_lat), 2) if std_lat else 0.0,
-        "verified_pct": round(100.0 * ver_ok / ver_total, 1) if ver_total > 0 else None,
-        "handoffs": handoffs, "by_tool": by_tool, "by_mode": by_mode, "by_wave": by_wave, "recent_failure": recent_fail,
-    }
-
-
-def _fmt_tool_counts(by_tool: dict[str, int], *, plus: bool = False) -> str:
-    pfx = "+" if plus else ""
-    parts = [f"{pfx}{by_tool.get(k, 0)} {k}" for k in ("read", "draft", "review") if by_tool.get(k, 0) > 0]
-    return ", ".join(parts) if parts else ("0 calls" if not plus else "no new calls")
-
-
-def _ledger_head_and_net(profile_dict: dict[str, Any], metrics: dict[str, Any]) -> tuple[str, int, int]:
-    if str(profile_dict.get("wave") or "") == "0" or profile_dict.get("tier") == "0-GPU":
-        head = "WAVE 0 (0-GPU)"
-    else:
-        v_sfx = ", degraded_offload" if profile_dict.get("vram_regime") == "degraded_offload" else ""
-        head = f"{profile_dict.get('state', 'OFFLINE')} ({profile_dict.get('model_id', 'none')}, Tier {profile_dict.get('tier', 'S')}, ctx={profile_dict.get('context_length', 0)}{v_sfx})"
-    net = int(metrics.get("net_tokens_saved", 0) or 0)
-    wtok = int(metrics.get("weighted_tokens_saved", net) or 0)
-    return head, net, wtok
-
-
-def _fmt_wtok_sfx(net: int, wtok: int, *, parens: bool = True) -> str:
-    if wtok == net:
-        return ""
-    return f" ({wtok:+,} wtok)" if parens else f", {wtok:+,} wtok"
-
-
-def format_conv_summary_clause(conv_metrics: dict[str, Any]) -> str:
-    """Format the shared 'Conv: X ok, Y partial, Z err (...) · Net +N tok ...' ledger clause."""
-    net = int(conv_metrics.get("net_tokens_saved", 0) or 0)
-    wtok = int(conv_metrics.get("weighted_tokens_saved", net) or 0)
-    vp = conv_metrics.get("verified_pct")
-    anc = f" · Anchored {vp}%" if vp is not None else ""
-    wt_sfx = _fmt_wtok_sfx(net, wtok)
-    tools_s = f" ({_fmt_tool_counts(conv_metrics.get('by_tool') or {})})" if conv_metrics.get("calls", 0) > 0 else ""
-    return (
-        f"Conv: {conv_metrics.get('ok_calls', 0)} ok, {conv_metrics.get('partial_calls', 0)} partial, "
-        f"{conv_metrics.get('error_calls', 0)} err{tools_s} · Net {net:+,} tok{wt_sfx}{anc}"
+    return _core_summarize_goal_metrics(
+        limit=limit,
+        since_ts=since_ts,
+        after_ts=after_ts,
+        session_id=session_id,
+        session_ids=session_ids,
+        exclude_session_ids=exclude_session_ids,
+        now=now,
+        cache_dir=resolve_cache_dir(),
     )
-
-
-def format_conversation_ledger(
-    profile_dict: dict[str, Any], conv_metrics: dict[str, Any], delta_metrics: dict[str, Any] | None = None,
-) -> str:
-    """Honest 2-line conversation-wide + since-last-report Ledger summary."""
-    head, _net, _wtok = _ledger_head_and_net(profile_dict, conv_metrics)
-    line1 = f"{head} | {format_conv_summary_clause(conv_metrics)}"
-    if delta_metrics is None:
-        return line1
-    if delta_metrics.get("calls", 0) == 0:
-        return f"{line1}\nSince Last Report: no new Apprentice calls"
-    dnet = int(delta_metrics.get("net_tokens_saved", 0) or 0)
-    dwt = int(delta_metrics.get("weighted_tokens_saved", dnet) or 0)
-    dwt_sfx = _fmt_wtok_sfx(dnet, dwt)
-    dgpu = float(delta_metrics.get("gpu_elapsed_s", 0.0) or 0.0)
-    return f"{line1}\nSince Last Report: {_fmt_tool_counts(delta_metrics.get('by_tool') or {}, plus=True)} · Net {dnet:+,} tok{dwt_sfx} · {dgpu:.1f}s GPU"
-
-
-def format_ledger_status_line(
-    profile_dict: dict[str, Any], metrics: dict[str, Any], *, session_only: bool = False,
-) -> str:
-    """One-line human-readable status (honest net savings; session_only emits Session form)."""
-    head, net, wtok = _ledger_head_and_net(profile_dict, metrics)
-    err_c = metrics.get("error_calls", 0)
-    net_pct = metrics.get("net_savings_pct")
-    pct_val = f"{net_pct:.1f}% net" if (net_pct is not None and metrics.get("calls", 0) > 0) else ""
-    if session_only:
-        wt_sfx = _fmt_wtok_sfx(net, wtok, parens=False)
-        pct_sfx = f", {pct_val}" if pct_val else ""
-        return f"{head} | Session: {metrics.get('ok_calls', 0)} ok, {metrics.get('partial_calls', 0)} partial, {err_c} err (Net {net:+,} tok{wt_sfx}{pct_sfx})"
-    err_s, pct_s = (f" ({err_c} err)" if err_c else ""), (f" ({pct_val})" if pct_val else "")
-    vp = metrics.get("verified_pct")
-    return f"{head} | Calls={metrics.get('calls', 0)}{err_s} · Net {net:+,} tok{pct_s} · Med={metrics.get('median_standard_s', 0.0)}s · Anchored={f'{vp}%' if vp is not None else 'n/a'}"

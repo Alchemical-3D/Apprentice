@@ -1,17 +1,22 @@
 """Wave x Tier Capability Registry — delegates tier specialization cleanly to `apprentice.tiers`."""
 from __future__ import annotations
 
-import os
 from typing import Any
 
 from . import __version__
+from ._hook_io import (
+    DEFAULT_ENABLED_WAVE,
+    WAVE_ALIASES as _WAVE_ALIASES,
+    WAVE_RANK,
+    get_active_wave as _io_get_active_wave,
+    is_wave_enabled as _io_is_wave_enabled,
+    normalize_wave as _io_normalize_wave,
+    wave0_profile_dict,
+)
 from .tiers import TIER_PROFILES, get_tier_profile, get_tier_strategy, normalize_tier
 
 # Code-pinned active wave — bump ONLY after Wave N passes R1 + R2 + R3 gates.
-ENABLED_WAVE: int | str = "4"
-
-WAVE_RANK: dict[str, int] = {"0": 0, "1": 1, "2": 2, "3A": 3, "3B": 4, "4": 5}
-_WAVE_ALIASES: dict[str, str] = {"0": "0", "1": "1", "2": "2", "3": "3A", "3a": "3A", "3b": "3B", "4": "4"}
+ENABLED_WAVE: int | str = DEFAULT_ENABLED_WAVE
 
 ALL_TIERS: tuple[str, ...] = ("0-GPU", "S", "M", "L")
 GPU_TIERS: tuple[str, ...] = ("S", "M", "L")
@@ -54,8 +59,7 @@ MIN_READ_FLOOR_BYTES = 4096
 
 
 def normalize_wave(val: int | str | None) -> str:
-    key = str(ENABLED_WAVE if val is None else val).strip().lower()
-    return _WAVE_ALIASES.get(key, "0")
+    return _io_normalize_wave(val, default_wave=ENABLED_WAVE)
 
 
 def wave_rank(val: int | str | None) -> int:
@@ -64,8 +68,7 @@ def wave_rank(val: int | str | None) -> int:
 
 def get_active_wave() -> str:
     """Return active wave (honors APPRENTICE_WAVE_OVERRIDE strictly when valid)."""
-    raw_ov = os.environ.get("APPRENTICE_WAVE_OVERRIDE", "").strip().lower()
-    return _WAVE_ALIASES[raw_ov] if raw_ov in _WAVE_ALIASES else normalize_wave(ENABLED_WAVE)
+    return _io_get_active_wave(default_wave=ENABLED_WAVE)
 
 
 def build_arch_c_system(tier: str | None = "M") -> str:
@@ -84,8 +87,7 @@ def build_draft_system(tier: str | None = "M") -> str:
 
 
 def is_wave_enabled(min_wave: int | str, *, wave: int | str | None = None) -> bool:
-    cur = get_active_wave() if wave is None else normalize_wave(wave)
-    return wave_rank(cur) >= wave_rank(min_wave)
+    return _io_is_wave_enabled(min_wave, wave=(get_active_wave() if wave is None else normalize_wave(wave)))
 
 
 def check_allowed(
@@ -340,11 +342,6 @@ def build_tier_routing_hint(
     if vram_regime == "degraded_offload":
         return "[APPRENTICE DEGRADED OFFLOAD — 0-GPU PREFERRED] Slow offload detected; use Wave 0 `apprentice_read` & `apprentice_review` CPU receipts."
     return get_tier_strategy(norm).build_routing_hint(wave=cur, kb=kb, eff_slots=eff_slots)
-
-
-def wave0_profile_dict(wave: str = "0") -> dict[str, Any]:
-    """Return canonical synthetic 0-GPU profile dict for Wave 0 / GPU-off status & ledgers."""
-    return {"state": "WAVE_0_READY", "wave": wave, "tier": "0-GPU", "model_id": "0-gpu-python", "context_length": 0}
 
 
 def build_inline_contract(

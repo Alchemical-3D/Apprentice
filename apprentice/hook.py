@@ -2,15 +2,76 @@
 from __future__ import annotations
 
 import json, os, re, sys, time
-from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from .backends import ModelProfile, atomic_write_json, discover_backend, get_effective_slots, resolve_cache_dir
-from .capabilities import build_inline_contract, build_tier_routing_hint, check_allowed, get_active_wave, get_tier_profile, is_wave_enabled, wave0_profile_dict
-from .planner import compute_context_budgets, compute_effective_chunk_cap
-from .safety import is_symlink_or_junction, load_apprentice_config, read_json_dict, strip_context_slice, strip_dot_slash
-from .sprint import format_conversation_ledger, get_session_control, is_pid_alive, read_live_active_jobs, resolve_gpu_gate, set_host_tier_gate, set_session_control, summarize_goal_metrics
+from ._hook_io import (
+    atomic_write_json,
+    clean_arg as _clean_arg,
+    get_active_wave,
+    get_session_control as _io_get_session_control,
+    is_pid_alive,
+    is_symlink_or_junction,
+    is_wave_enabled,
+    load_apprentice_config,
+    merge_recent_ids as _merge_recent_ids,
+    parse_json_args as _parse_json_args,
+    read_json_dict,
+    read_live_active_jobs as _io_read_live_active_jobs,
+    resolve_cache_dir,
+    resolve_gpu_gate,
+    safe_float as _safe_float,
+    safe_int as _safe_int,
+    set_host_tier_gate as _io_set_host_tier_gate,
+    set_session_control as _io_set_session_control,
+    strip_context_slice,
+    strip_dot_slash,
+    wave0_profile_dict,
+)
+from ._telemetry_core import format_conversation_ledger as _format_conversation_ledger
+from .hook_cache import CachedBackendProfile, load_backend_probe_cache, save_backend_probe_cache, summarize_goal_metrics_cached
+from .hook_fastpath import (
+    MAX_HOOK_STDIN_BYTES as _MAX_HOOK_STDIN_BYTES,
+    RAW_LOOPBACK_INFERENCE_RE,
+    allow_tool as _allow_tool,
+    format_hook_output as _format_hook_output,
+    normalize_hook_payload as _normalize_hook_payload,
+    read_hook_stdin,
+    safe_conv_id as _safe_conv_id,
+    try_fast_extension_or_unknown,
+    try_fast_pretooluse,
+    write_hook_stdout,
+)
+
+
+def _default_discover_backend(*args: Any, **kwargs: Any) -> Any:
+    from .backends import discover_backend as _real_discover_backend
+    return _real_discover_backend(*args, **kwargs)
+
+
+discover_backend = _default_discover_backend
+
+
+def read_live_active_jobs(
+    *, now: float | None = None, ttl_s: float = 600.0,
+    session_ids: set[str] | None = None, job_ids: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    return _io_read_live_active_jobs(now=now, ttl_s=ttl_s, session_ids=session_ids, job_ids=job_ids, cache_dir=resolve_cache_dir(), pid_alive_fn=is_pid_alive)
+
+
+def get_session_control(session_id: str) -> dict[str, Any]:
+    return _io_get_session_control(session_id, cache_dir=resolve_cache_dir())
+
+
+def set_session_control(
+    session_id: str, *, enabled: bool | None = None, gpu_enabled: bool | None = None,
+    forced: bool | None = None, declined: bool | None = None, pid: int | None = None,
+) -> dict[str, Any]:
+    return _io_set_session_control(session_id, enabled=enabled, gpu_enabled=gpu_enabled, forced=forced, declined=declined, pid=pid, cache_dir=resolve_cache_dir())
+
+
+def set_host_tier_gate(host_tier: str, *, gpu_allowed: bool, now: float | None = None) -> dict[str, Any]:
+    return _io_set_host_tier_gate(host_tier, gpu_allowed=gpu_allowed, now=now, cache_dir=resolve_cache_dir())
 
 IDLE_RENOTIFY_S = 900.0
 STEP_CADENCE = 80
@@ -32,10 +93,6 @@ READ_TOOLS = frozenset({"read_file", "Read", "view_file"})
 _ZERO_GPU_READ_MODES = frozenset({"extract", "outline", "sieve", "slice"})
 WRITE_TOOLS = frozenset({"write_file", "Write"})
 EDIT_TOOLS = frozenset({"edit_file", "Edit", "write_file", "Write"})
-RAW_LOOPBACK_INFERENCE_RE = re.compile(
-    r"\b(?:curl|wget|http|xh|invoke-webrequest|invoke-restmethod|iwr|irm)\s+[^\n]*(?:127\.0\.0\.1|localhost|\[::1\]):(?:(?:1234|11434)\b|8080/(?:v1/|api/|completion\b|props\b|slots\b|tokenize\b|embedding\b|infill\b))",
-    re.IGNORECASE,
-)
 _MCP_JSON_HDR_RE = re.compile(r'^\{\s*"(?:session_id"\s*:\s*"(SES-[A-Za-z0-9_-]{4,32})"|status"\s*:)')
 _SES_ID_RE = re.compile(r'"(SES-[A-Za-z0-9_-]{4,32})"')
 _SPR_ID_RE = re.compile(r'"(SPR-[0-9a-f]{8})"')
@@ -141,10 +198,6 @@ def classify_host_model(raw_model: str | None, *, cfg: dict[str, Any] | None = N
     return "unknown", clean
 
 
-def _safe_conv_id(conv_id: str) -> str:
-    return re.sub(r"[^A-Za-z0-9_.-]+", "_", conv_id or "default")[:64] or "default"
-
-
 def _hook_state_path(conv_id: str) -> Path:
     base = resolve_cache_dir()
     d = base / "hook_state"
@@ -182,13 +235,8 @@ def _other_conv_session_ids(conv_id: str, now: float) -> set[str]:
         if p.name == own:
             continue
         obj = read_json_dict(p)
-        if obj:
-            try:
-                upd = float(obj.get("updated_at") or 0.0)
-            except (TypeError, ValueError):
-                upd = 0.0
-            if (now - upd) <= 86400.0:
-                out.update(s for s in (obj.get("session_ids") or []) if isinstance(s, str))
+        if obj and (now - _safe_float(obj.get("updated_at"), 0.0)) <= 86400.0:
+            out.update(s for s in (obj.get("session_ids") or []) if isinstance(s, str))
     return out
 
 
@@ -203,11 +251,6 @@ def _extract_mcp_identities(content: Any) -> tuple[list[str], list[str], bool]:
             has_on_contract = ('"enabled":true' in s or '"enabled": true' in s) and '"contract":' in s
             return ([sid] if sid else []), _SPR_ID_RE.findall(s), has_on_contract
     return [], [], False
-
-
-def _clean_arg(val: Any) -> str:
-    s = str(val or "").strip()
-    return s[1:-1] if len(s) >= 2 and s[0] == '"' and s[-1] == '"' else s
 
 
 def _int_arg(val: Any) -> int | None:
@@ -229,15 +272,6 @@ def _safe_file_size(fp: str, file_size: int | None = None) -> int:
         return os.path.getsize(fp) if os.path.exists(fp) else 0
     except OSError:
         return 0
-
-
-def _parse_json_args(raw: Any) -> Any:
-    if isinstance(raw, str):
-        try:
-            return json.loads(raw)
-        except json.JSONDecodeError:
-            return {}
-    return raw
 
 
 def _is_exempt_read(fp: str, *, file_size: int | None = None) -> bool:
@@ -385,7 +419,7 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
     """Incremental JSONL scan (<0.3ms) across Antigravity & Claude Code transcripts."""
     out: dict[str, Any] = {
         "compacted": False, "new_offset": prev_offset, "wide_read_paths": [], "mapped_files": [], "scratch_drafts": 0,
-        "code_edits": [], "pending_code_edits": [], "precommit_seen": False, "committed": False, "apprentice_used": False, "review_used": False,
+        "code_edits": [], "pending_code_edits": [], "precommit_seen": False, "committed": False, "apprentice_used": False, "runtime_used": False, "review_used": False,
         "code_review_all": False, "code_review_files": [], "code_review_file_specs": [], "test_review_used": False, "draft_used": False,
         "session_ids": [], "owned_job_ids": [], "latest_host_model": None, "on_contract_seen": False,
         "latest_ctx_tokens": 0, "serial_multi_reads": 0, "native_test_runs": 0, "local_research_subagents": 0,
@@ -447,6 +481,8 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
                     tname = _clean_arg(args.get("ToolName")) if name == "call_mcp_tool" else name
                     if "apprentice_" in tname:
                         out["apprentice_used"] = True
+                        if "runtime" in tname:
+                            out["runtime_used"] = True
                         if tname == "apprentice_read":
                             raw_a = _parse_json_args(args.get("Arguments") if name == "call_mcp_tool" else args)
                             rmode = str(raw_a.get("mode") or "auto").strip().lower() if isinstance(raw_a, dict) else "auto"
@@ -507,7 +543,10 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
     return out
 
 
-def _single_chunk_hint_kb(prof: ModelProfile) -> int:
+def _single_chunk_hint_kb(prof: Any) -> int:
+    from .backends import get_effective_slots
+    from .planner import compute_context_budgets, compute_effective_chunk_cap
+
     _max_out, in_budget, _margin = compute_context_budgets(prof, deep=False)
     eff_slots = max(1, get_effective_slots(prof, deep=False))
     cap_tok = compute_effective_chunk_cap(prof, input_budget=max(768, in_budget - 128), deep=False, multi_slot=(eff_slots > 1))
@@ -515,73 +554,37 @@ def _single_chunk_hint_kb(prof: ModelProfile) -> int:
     return max(4, min(128, int((cap_tok * bpt * 0.85) / 1024.0)))
 
 
-def _build_routing_hint(prof: ModelProfile | None, *, wave: str | None = None) -> str:
+def _build_routing_hint(prof: Any | None, *, wave: str | None = None) -> str:
+    from .capabilities import build_tier_routing_hint
+
     cur = get_active_wave() if wave is None else wave
     if cur == "0" or prof is None:
         return build_tier_routing_hint(wave=cur, tier="0-GPU", kb=0, eff_slots=0)
+    from .backends import get_effective_slots
+
     kb, eff_slots = _single_chunk_hint_kb(prof), max(1, get_effective_slots(prof, deep=False))
     return build_tier_routing_hint(wave=cur, tier=prof.tier, kb=kb, eff_slots=eff_slots, vram_regime=prof.vram_regime)
 
 
-def _build_compaction_recap(prof: ModelProfile | None, *, wave: str) -> str:
+def _build_compaction_recap(prof: Any | None, *, wave: str) -> str:
     base = _build_routing_hint(prof, wave=wave)
     if wave == "0" or prof is None or prof.state != "ONLINE_READY" or prof.vram_regime == "degraded_offload":
         return base
+    from .capabilities import build_inline_contract
+
     tools = build_inline_contract(wave=wave, tier=prof.tier, vram_regime=prof.vram_regime).get("tools") or {}
     sigs = " | ".join(f"{k}: {v}" for k, v in tools.items() if k != "apprentice_runtime")
     return f"{base}\n[CONTRACT RECAP] {sigs} | collect: apprentice_runtime(action='collect')"
-
-
-def _normalize_hook_payload(payload: dict[str, Any]) -> dict[str, Any]:
-    is_claude = ("hook_event_name" in payload or "tool_name" in payload or "tool_input" in payload) and ("hookEventName" not in payload)
-    raw_ev = str(payload.get("hookEventName") or payload.get("hook_event_name") or "")
-    tc = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
-    tc_args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
-    ti = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
-    raw_tr = payload.get("transcriptPath") or payload.get("transcript_path")
-    return {
-        "dialect": "claude" if is_claude else "agy",
-        "event": "PrePrompt" if raw_ev in {"PreInvocation", "UserPromptSubmit"} else raw_ev,
-        "conv_id": str(payload.get("conversationId") or payload.get("session_id") or "default"),
-        "tr_path": raw_tr if isinstance(raw_tr, str) else None,
-        "cur_step": payload.get("initialNumSteps"),
-        "model_raw": str(payload.get("modelName") or payload.get("model") or payload.get("model_name") or "").strip(),
-        "prompt": str(payload.get("lastUserInput") or payload.get("prompt") or ""),
-        "tool_name": str(tc.get("name") or payload.get("tool_name") or ""),
-        "tool_cmd": str(tc_args.get("CommandLine") or ti.get("command") or ""),
-    }
-
-
-def _format_hook_output(dialect: str, *, msg: str | None = None, deny_reason: str | None = None) -> dict[str, Any]:
-    if deny_reason is not None:
-        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny"}, "systemMessage": deny_reason} if dialect == "claude" else {"decision": "deny", "reason": deny_reason}
-    if not msg:
-        return {}
-    return {"systemMessage": msg} if dialect == "claude" else {"injectSteps": [{"systemMessage": {"systemMessage": msg}}]}
-
-
-def _merge_recent_ids(prev_ids: list[str] | None, new_ids: list[str] | None, limit: int) -> list[str]:
-    """Preserve chronological recency (LRU) so active session/job IDs are never evicted lexicographically."""
-    seen: dict[str, None] = {}
-    for item in (prev_ids or []):
-        if item:
-            seen[str(item)] = None
-    for item in (new_ids or []):
-        if item:
-            s = str(item)
-            seen.pop(s, None)
-            seen[s] = None
-    return list(seen.keys())[-limit:]
 
 
 def _sync_session_control(prev: dict[str, Any], bound_sids: list[str], *, gpu_gate: str) -> tuple[bool, bool, bool, bool, float]:
     enabled = bool(prev.get("enabled", True))
     default_gpu = (gpu_gate == "auto")
     gpu_enabled = bool(prev.get("gpu_enabled", default_gpu)) if "gpu_enabled" in prev else (bool(prev.get("enabled")) if "enabled" in prev else default_gpu)
-    forced, declined, ctrl_ts = bool(prev.get("forced", False)), bool(prev.get("declined", False)), float(prev.get("control_updated_at") or 0.0)
+    forced, declined, ctrl_ts = bool(prev.get("forced", False)), bool(prev.get("declined", False)), _safe_float(prev.get("control_updated_at"), 0.0)
     for sid in bound_sids:
         sc = get_session_control(sid)
-        sc_ts = float(sc.get("updated_at") or 0.0)
+        sc_ts = _safe_float(sc.get("updated_at"), 0.0)
         if sc and sc_ts > ctrl_ts:
             ctrl_ts = sc_ts
             if "enabled" in sc:
@@ -610,10 +613,6 @@ def _should_offer_apprentice(prompt: str, delta: dict[str, Any]) -> bool:
     return len(_OFFER_PATH_RE.sub("", p).strip()) >= 140
 
 
-def _allow_tool(dialect: str) -> dict[str, Any]:
-    return {} if dialect == "claude" else {"decision": "allow"}
-
-
 def _filter_owned_jobs(
     jobs: list[dict[str, Any]], *, session_ids: set[str] | None, job_ids: set[str] | None,
 ) -> list[dict[str, Any]]:
@@ -628,17 +627,19 @@ def _filter_owned_jobs(
 
 
 def _update_read_tracking(prev: dict[str, Any], delta: dict[str, Any]) -> tuple[set[str], int, int, int]:
-    mapped_files = set(prev.get("mapped_files") or []) | set(delta["mapped_files"])
+    prev_mapped = prev.get("mapped_files") if isinstance(prev.get("mapped_files"), list) else []
+    mapped_files = {str(x) for x in prev_mapped if isinstance(x, str)} | set(delta["mapped_files"])
     new_wide = sum(1 for fp in delta["wide_read_paths"] if not any(fp.replace("\\", "/") == m or fp.replace("\\", "/").endswith("/" + m.lstrip("/")) for m in mapped_files))
-    missed_reads = 0 if delta["apprentice_used"] else int(prev.get("missed_reads") or 0) + new_wide
-    ignored_nudges = 0 if delta["apprentice_used"] else int(prev.get("ignored_nudges") or 0)
-    inv_nudge = 999 if prev.get("invocations_since_nudge") is None else int(prev["invocations_since_nudge"]) + 1
+    missed_reads = 0 if delta["apprentice_used"] else _safe_int(prev.get("missed_reads"), 0) + new_wide
+    ignored_nudges = 0 if delta["apprentice_used"] else _safe_int(prev.get("ignored_nudges"), 0)
+    inv_nudge = 999 if prev.get("invocations_since_nudge") is None else _safe_int(prev.get("invocations_since_nudge"), 0) + 1
     return mapped_files, missed_reads, ignored_nudges, inv_nudge
 
 
 def _partition_done_jobs(prev: dict[str, Any], live_jobs: list[dict[str, Any]]) -> tuple[set[str], list[dict[str, Any]]]:
     live_ids = {j.get("job_id") for j in live_jobs if j.get("job_id")}
-    announced_done = {jid for jid in (prev.get("announced_done_jobs") or []) if jid in live_ids}
+    prev_ann = prev.get("announced_done_jobs") if isinstance(prev.get("announced_done_jobs"), list) else []
+    announced_done = {jid for jid in prev_ann if isinstance(jid, str) and jid in live_ids}
     newly_done = [j for j in live_jobs if j.get("status") in {"done", "error"} and j.get("job_id") not in announced_done]
     return announced_done, newly_done
 
@@ -646,29 +647,34 @@ def _partition_done_jobs(prev: dict[str, Any], live_jobs: list[dict[str, Any]]) 
 def _ctx_window_state(prev: dict[str, Any], delta: dict[str, Any], *, compacted: bool) -> tuple[int, int]:
     if compacted:
         return 0, 0
-    return (delta["latest_ctx_tokens"] or int(prev.get("last_ctx_tokens") or 0)), int(prev.get("compact_advised_at_ctx") or 0)
+    return (delta["latest_ctx_tokens"] or _safe_int(prev.get("last_ctx_tokens"), 0)), _safe_int(prev.get("compact_advised_at_ctx"), 0)
 
 
 def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, now_override: float | None = None) -> dict[str, Any]:
-    """Evaluate SessionStart, PreInvocation/UserPromptSubmit, or PreToolUse with strict wave gating."""
+    """Evaluate SessionStart, PreInvocation/UserPromptSubmit, PreToolUse, or extension events."""
+    fast_ptu = try_fast_pretooluse(payload)
+    if fast_ptu is not None:
+        return fast_ptu
+    fast_ext = try_fast_extension_or_unknown(payload)
+    if fast_ext is not None:
+        return fast_ext
     norm = _normalize_hook_payload(payload)
     dialect, event, conv_id = norm["dialect"], norm["event"], norm["conv_id"]
-    if event == "PreToolUse":
-        if norm["tool_name"] not in {"run_command", "Bash"}:
-            return _allow_tool(dialect)
-        if RAW_LOOPBACK_INFERENCE_RE.search(norm["tool_cmd"]):
-            return _format_hook_output(dialect, deny_reason="[APPRENTICE_REQUIRED] Direct HTTP calls to local inference ports (:1234/:11434/:8080) bypass safety firewalls. Route via Apprentice MCP tools.")
-        return _allow_tool(dialect)
 
     prev, now = _load_state(conv_id), (now_override if now_override is not None else time.time())
     if event == "SessionStart":
-        _save_state(conv_id, {**prev, "session_started_at": float(prev.get("session_started_at") or now), "pending_notice": True, "pending_compaction": ("session_started_at" in prev) or bool(prev.get("pending_compaction")), "updated_at": now})
+        prev_started = _safe_float(prev.get("session_started_at"), 0.0)
+        _save_state(conv_id, {**prev, "session_started_at": prev_started if prev_started > 0.0 else now, "pending_notice": True, "pending_compaction": ("session_started_at" in prev) or bool(prev.get("pending_compaction")), "updated_at": now})
         return {}
 
-    started_at, last_reported_ts, tr_path = float(prev.get("session_started_at") or now), float(prev.get("last_reported_ts") or 0.0), norm["tr_path"]
-    delta = scan_transcript_delta(tr_path, int(prev.get("transcript_offset") or 0))
-    bound_sids = _merge_recent_ids(prev.get("session_ids"), delta["session_ids"], 8)
-    owned_jids = _merge_recent_ids(prev.get("owned_job_ids"), delta["owned_job_ids"], 64)
+    prev_started = _safe_float(prev.get("session_started_at"), 0.0)
+    started_at = prev_started if prev_started > 0.0 else now
+    last_reported_ts, tr_path = _safe_float(prev.get("last_reported_ts"), 0.0), norm["tr_path"]
+    delta = scan_transcript_delta(tr_path, _safe_int(prev.get("transcript_offset"), 0))
+    prev_sids = prev.get("session_ids") if isinstance(prev.get("session_ids"), list) else []
+    prev_jids = prev.get("owned_job_ids") if isinstance(prev.get("owned_job_ids"), list) else []
+    bound_sids = _merge_recent_ids(prev_sids, delta["session_ids"], 8)
+    owned_jids = _merge_recent_ids(prev_jids, delta["owned_job_ids"], 64)
     raw_model = norm["model_raw"] if (norm["model_raw"] and norm["model_raw"].lower() != "auto") else (delta["latest_host_model"] or str(prev.get("host_model") or "") or os.environ.get("APPRENTICE_HOST_MODEL", "").strip())
     host_tier, host_model = classify_host_model(raw_model)
     gpu_gate = resolve_gpu_gate()
@@ -750,7 +756,7 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
             )
         eff_ctx_0, prev_adv_0 = _ctx_window_state(prev, delta, compacted=compacted)
         new_adv_0 = prev_adv_0
-        missed_tests_0 = 0 if delta["test_review_used"] else int(prev.get("missed_tests") or 0) + int(delta.get("native_test_runs") or 0)
+        missed_tests_0 = 0 if delta["test_review_used"] else _safe_int(prev.get("missed_tests"), 0) + int(delta.get("native_test_runs") or 0)
         tests_due_0 = missed_tests_0 >= NATIVE_TEST_NUDGE_THRESHOLD
         if msg is None:
             if inv_nudge >= NUDGE_BASE_COOLDOWN * (2 ** min(ignored_nudges, 2)) and (missed_reads >= 3 or tests_due_0):
@@ -763,26 +769,93 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
         _save_state(conv_id, _base(offered=offered, used_any=used_any, state=None, pending_notice=True, missed_reads=missed_reads, missed_tests=missed_tests_0, ignored_nudges=ignored_nudges, invocations_since_nudge=inv_nudge, last_ctx_tokens=eff_ctx_0, compact_advised_at_ctx=new_adv_0, mapped_files=sorted(mapped_files)[-32:], announced_done_jobs=sorted(announced_done)[-32:]))
         return _format_hook_output(dialect, msg=msg)
 
-    # Wave 0 stays strictly 0-GPU (no backend discovery); Wave 1+ discovers live backend
-    prof: ModelProfile | None = None if wave == "0" else discover_backend(api_url=api_url, timeout_s=0.25)
-    p_dict = wave0_profile_dict("0") if prof is None else {**asdict(prof), "wave": wave}
+    # Always check live sprint jobs first (os.scandir, never TTL-cached) so ready_jobs is never missed.
+    all_live_jobs = read_live_active_jobs(now=now) if is_wave_enabled("2", wave=wave) else []
+    live_jobs = _filter_owned_jobs(all_live_jobs, session_ids=set(bound_sids) if bound_sids else None, job_ids=set(owned_jids) if tr_path else None)
+    announced_done, newly_done = _partition_done_jobs(prev, live_jobs)
+
+    first_or_pending = (not prev.get("state")) or bool(prev.get("pending_notice"))
+    cur_step = norm["cur_step"]
+    raw_last_step = prev.get("last_notified_step")
+    last_step = _safe_int(raw_last_step, -1) if raw_last_step is not None else None
+    if last_step == -1 and raw_last_step != -1:
+        last_step = None
+    last_notified_at = _safe_float(prev.get("last_notified_at"), 0.0)
+    inv_since = _safe_int(prev.get("invocations_since_notice"), 0) + 1
+    step_due = cur_step is not None and last_step is not None and (int(cur_step) - int(last_step)) >= STEP_CADENCE
+    idle_elapsed = (last_notified_at > 0.0) and ((now - last_notified_at) >= IDLE_RENOTIFY_S)
+
+    # Wave 0 stays strictly 0-GPU (no backend discovery); Wave 1+ uses TTL/profiles.json-keyed intra-turn cache
+    # on mid-turn invocations and probes live on Turn 0, compaction, drift, ready_jobs, runtime calls, or mocked discover_backend.
+    prof: Any | None = None
+    if wave != "0":
+        cache_dir = resolve_cache_dir()
+        discover_is_patched = (discover_backend is not _default_discover_backend)
+        can_use_backend_cache = (
+            not discover_is_patched
+            and not first_or_pending
+            and not compacted
+            and not newly_done
+            and not delta.get("runtime_used")
+            and not step_due
+            and not ((cur_step is None) and inv_since >= 25)
+            and not idle_elapsed
+        )
+        if can_use_backend_cache:
+            prof = load_backend_probe_cache(cache_dir=cache_dir, api_url=api_url, now=now)
+        if prof is None:
+            prof = discover_backend(api_url=api_url, timeout_s=0.25)
+            if not discover_is_patched and prof is not None:
+                save_backend_probe_cache(cache_dir=cache_dir, api_url=api_url, now=now, prof=prof)
+
+    if prof is None:
+        p_dict = wave0_profile_dict("0")
+    elif isinstance(prof, CachedBackendProfile):
+        p_dict = prof.to_dict(wave=wave)
+    else:
+        from dataclasses import asdict
+
+        p_dict = {**asdict(prof), "wave": wave}
     state_ready = (prof is None) or (prof.state == "ONLINE_READY")
     degraded = bool(prof is not None and prof.vram_regime == "degraded_offload")
 
-    sid_kw = {"session_ids": set(bound_sids)} if bound_sids else {"exclude_session_ids": _other_conv_session_ids(conv_id, now)}
-    sess = summarize_goal_metrics(since_ts=started_at, now=now, **sid_kw)
-    delta_metrics = summarize_goal_metrics(after_ts=last_reported_ts, now=now, **sid_kw) if last_reported_ts > 0.0 else None
-    all_live_jobs = read_live_active_jobs(now=now) if is_wave_enabled("2", wave=wave) else []
-    live_jobs = _filter_owned_jobs(all_live_jobs, session_ids=set(bound_sids) if bound_sids else None, job_ids=set(owned_jids) if tr_path else None)
-    ledger_line = format_conversation_ledger(p_dict, sess, delta_metrics)
+    metrics_pair: tuple[dict[str, Any], dict[str, Any] | None] | None = None
+
+    def _get_metrics() -> tuple[dict[str, Any], dict[str, Any] | None]:
+        nonlocal metrics_pair
+        if metrics_pair is None:
+            sid_kw = (
+                {"session_ids": set(bound_sids)}
+                if bound_sids
+                else {"exclude_session_ids": _other_conv_session_ids(conv_id, now)}
+            )
+            metrics_pair = summarize_goal_metrics_cached(
+                started_at=started_at,
+                last_reported_ts=last_reported_ts,
+                now=now,
+                cache_dir=resolve_cache_dir(),
+                **sid_kw,
+            )
+        return metrics_pair
+
+    def _get_ledger_line() -> str:
+        s_m, d_m = _get_metrics()
+        return _format_conversation_ledger(p_dict, s_m, d_m)
 
     mapped_files, missed_reads, ignored_nudges, inv_nudge = _update_read_tracking(prev, delta)
     eff_tier = prof.tier if (prof is not None and prof.state == "ONLINE_READY") else "0-GPU"
     eff_vram = prof.vram_regime if prof is not None else "full_vram"
-    can_draft = check_allowed("draft.bounded", tier=eff_tier, wave=wave, vram_regime=eff_vram)[0]
-    missed_drafts = 0 if (delta["draft_used"] or not can_draft) else int(prev.get("missed_drafts") or 0) + delta["scratch_drafts"]
-    missed_tests = 0 if delta["test_review_used"] else int(prev.get("missed_tests") or 0) + int(delta.get("native_test_runs") or 0)
-    prev_cf = set() if (delta["code_review_all"] or delta["committed"] or not is_wave_enabled("3A", wave=wave)) else set(prev.get("unreviewed_code_files") or [])
+    prev_missed_drafts = _safe_int(prev.get("missed_drafts"), 0)
+    if delta["draft_used"] or (prev_missed_drafts == 0 and delta["scratch_drafts"] == 0):
+        missed_drafts = 0
+    else:
+        from .capabilities import check_allowed
+
+        can_draft = check_allowed("draft.bounded", tier=eff_tier, wave=wave, vram_regime=eff_vram)[0]
+        missed_drafts = 0 if not can_draft else prev_missed_drafts + delta["scratch_drafts"]
+    missed_tests = 0 if delta["test_review_used"] else _safe_int(prev.get("missed_tests"), 0) + int(delta.get("native_test_runs") or 0)
+    raw_prev_cf = prev.get("unreviewed_code_files") if isinstance(prev.get("unreviewed_code_files"), list) else []
+    prev_cf = set() if (delta["code_review_all"] or delta["committed"] or not is_wave_enabled("3A", wave=wave)) else {str(x) for x in raw_prev_cf if isinstance(x, str)}
     if delta.get("code_review_file_specs"):
         prev_cf = {fp for fp in prev_cf if not any(_matches_path_ref(fp, rf, repo=rp) for rp, rf in delta["code_review_file_specs"])}
     elif delta["code_review_files"]:
@@ -790,40 +863,55 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
     pending_edits = delta.get("pending_code_edits", delta["code_edits"])
     code_files = prev_cf | (set(pending_edits) if is_wave_enabled("3A", wave=wave) else set())
 
-    announced_done, newly_done = _partition_done_jobs(prev, live_jobs)
-
-    first_or_pending = (not prev.get("state")) or bool(prev.get("pending_notice"))
+    prev_slots = prev.get("slots")
+    slots_changed = prof is not None and prev_slots is not None and _safe_int(prev_slots, -1) != int(prof.max_slots)
     cap_changed = bool(prev.get("state")) and prev_gpu_enabled and (
         (prev.get("state"), prev.get("model_id"), prev.get("tier"), prev.get("ctx")) != (p_dict["state"], p_dict["model_id"], p_dict["tier"], p_dict["context_length"])
-        or (prof is not None and prev.get("slots") is not None and int(prev.get("slots")) != int(prof.max_slots))
+        or slots_changed
         or ((prev.get("vram_regime") or "full_vram") != eff_vram)
     )
     just_delivered_on = bool(delta.get("on_contract_seen")) and first_or_pending and state_ready and not compacted and not cap_changed and not newly_done
-    cur_step, last_step = norm["cur_step"], prev.get("last_notified_step")
-    last_notified_at = float(prev.get("last_notified_at") or 0.0)
-    inv_since = int(prev.get("invocations_since_notice") or 0) + 1
-    step_due = cur_step is not None and last_step is not None and (int(cur_step) - int(last_step)) >= STEP_CADENCE
-    time_due = (last_notified_at > 0.0) and ((now - last_notified_at) >= IDLE_RENOTIFY_S) and (bool((delta_metrics or {}).get("calls", 0) > 0) or delta["apprentice_used"])
+    time_due = False
+    if idle_elapsed:
+        if delta["apprentice_used"]:
+            time_due = True
+        else:
+            _, delta_metrics = _get_metrics()
+            time_due = bool((delta_metrics or {}).get("calls", 0) > 0)
     drift_due = (step_due or ((cur_step is None) and inv_since >= 25) or time_due) if state_ready else False
 
-    gpu_busy = any(j.get("status") in {"queued", "running"} for j in all_live_jobs) or bool(sess.get("recent_failure"))
     cooldown_inv = NUDGE_BASE_COOLDOWN * (2 ** min(ignored_nudges, 2))
-    nudged_count = 0 if not code_files else min(int(prev.get("second_eyes_nudged_count") or 0), len(code_files))
+    nudged_count = 0 if not code_files else min(_safe_int(prev.get("second_eyes_nudged_count"), 0), len(code_files))
     new_unreviewed = max(0, len(code_files) - nudged_count)
-    se_spec = get_tier_profile(prof.tier) if prof is not None else None
-    se_max_files = int(se_spec.review_max_gpu_files or SECOND_EYES_MAX_BATCH_FILES) if (is_wave_enabled("4", wave=wave) and se_spec is not None) else SECOND_EYES_MAX_BATCH_FILES
-    can_se = is_wave_enabled("3A", wave=wave) and not degraded and se_spec is not None and se_spec.allow_second_eyes_nudge
+    se_max_files = SECOND_EYES_MAX_BATCH_FILES
+    can_se = False
+    if code_files and is_wave_enabled("3A", wave=wave) and not degraded and prof is not None:
+        from .capabilities import get_tier_profile
+
+        se_spec = get_tier_profile(prof.tier)
+        if se_spec is not None:
+            if is_wave_enabled("4", wave=wave) and se_spec.review_max_gpu_files:
+                se_max_files = int(se_spec.review_max_gpu_files)
+            can_se = bool(se_spec.allow_second_eyes_nudge)
     se_force = can_se and ((bool(delta["precommit_seen"]) and len(code_files) >= 1) or (len(code_files) > se_max_files and new_unreviewed >= 1))
     second_eyes_due = can_se and ((len(code_files) >= 2 and new_unreviewed >= 2) or se_force)
     second_eyes_urgent = se_force or (second_eyes_due and ((dialect != "agy") or not delta["code_edits"]) and new_unreviewed >= SECOND_EYES_IMMEDIATE_FILES)
     draft_due = False  # Disabled: empirical A/B proved 30-80L draft delegation adds cloud round-trips (+47-72% WTok5x).
     tests_due = missed_tests >= NATIVE_TEST_NUDGE_THRESHOLD
-    nudge_due = state_ready and not gpu_busy and not degraded and ((inv_nudge >= cooldown_inv and (missed_reads >= 3 or draft_due or tests_due or second_eyes_due)) or second_eyes_urgent)
+    nudge_candidate = state_ready and not degraded and ((inv_nudge >= cooldown_inv and (missed_reads >= 3 or draft_due or tests_due or second_eyes_due)) or second_eyes_urgent)
+    if nudge_candidate:
+        gpu_busy = any(j.get("status") in {"queued", "running"} for j in all_live_jobs)
+        if not gpu_busy:
+            sess_metrics, _ = _get_metrics()
+            gpu_busy = bool(sess_metrics.get("recent_failure"))
+        nudge_due = not gpu_busy
+    else:
+        nudge_due = False
 
     eff_ctx, prev_adv = _ctx_window_state(prev, delta, compacted=compacted)
     new_adv = prev_adv
     compact_msg, cand_adv = (None, prev_adv) if compacted else _compact_hint_msg(eff_ctx, committed=bool(delta["committed"]), prev_advised=prev_adv)
-    par_inv = 999 if prev.get("invocations_since_parallel_hint") is None else int(prev["invocations_since_parallel_hint"]) + 1
+    par_inv = 999 if prev.get("invocations_since_parallel_hint") is None else _safe_int(prev.get("invocations_since_parallel_hint"), 0) + 1
     can_parallel = state_ready and (not degraded) and is_wave_enabled("3A", wave=wave) and (prof is not None and int(prof.max_slots) >= 2)
     parallel_due = can_parallel and int(delta.get("serial_multi_reads") or 0) >= 1 and par_inv >= 10
     research_sub_due = can_parallel and int(delta.get("local_research_subagents") or 0) >= 1 and par_inv >= 10
@@ -839,18 +927,18 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
         if not state_ready and prof is not None:
             out_msg, emitted_notice = f"APPRENTICE={prof.state} ({prof.backend} at {prof.api_url}). Wave 0 0-GPU tools remain active; start/load model for GPU waves.", True
         elif compacted:
-            out_msg, emitted_notice, emitted_conv_ledger = f"APPRENTICE={ledger_line}{job_sfx}\n[COMPACTION RE-SYNC] {_build_compaction_recap(prof, wave=wave)}", True, True
+            out_msg, emitted_notice, emitted_conv_ledger = f"APPRENTICE={_get_ledger_line()}{job_sfx}\n[COMPACTION RE-SYNC] {_build_compaction_recap(prof, wave=wave)}", True, True
         elif first_or_pending or cap_changed:
             ex_sfx = (
                 " [EXHAUSTIVE AUDIT: use native `read_file` directly — do not run exploratory `apprentice_read` first.]"
                 if (first_or_pending and wave != "0" and _is_exhaustive_multifile_audit(norm.get("prompt") or ""))
                 else ""
             )
-            out_msg, emitted_notice, emitted_conv_ledger = f"APPRENTICE={ledger_line}{job_sfx}\n{_build_routing_hint(prof, wave=wave)}{ex_sfx}", True, True
+            out_msg, emitted_notice, emitted_conv_ledger = f"APPRENTICE={_get_ledger_line()}{job_sfx}\n{_build_routing_hint(prof, wave=wave)}{ex_sfx}", True, True
         elif newly_done:
             done_txt = ", ".join(f"{j['job_id']} ({j['kind']}:{j['status']})" for j in newly_done[:4])
             emitted_notice = emitted_conv_ledger = drift_due
-            out_msg = f"{f'APPRENTICE={ledger_line}\n' if drift_due else ''}[APPRENTICE READY] Uncollected sprint job(s) finished: {done_txt}. Call `apprentice_runtime(action='collect')` to retrieve."
+            out_msg = f"{f'APPRENTICE={_get_ledger_line()}\n' if drift_due else ''}[APPRENTICE READY] Uncollected sprint job(s) finished: {done_txt}. Call `apprentice_runtime(action='collect')` to retrieve."
         elif nudge_due and not drift_due:
             if second_eyes_due:
                 split_sfx = f" (split into <={se_max_files}-file batches via `files=[...]`)" if len(code_files) > se_max_files else ""
@@ -863,7 +951,7 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
                 missed_reads = missed_drafts = missed_tests = 0
                 ignored_nudges += 1; inv_nudge = 0
         else:
-            out_msg, emitted_notice, emitted_conv_ledger = f"APPRENTICE={ledger_line}{job_sfx}\n{_build_routing_hint(prof, wave=wave)}", True, True
+            out_msg, emitted_notice, emitted_conv_ledger = f"APPRENTICE={_get_ledger_line()}{job_sfx}\n{_build_routing_hint(prof, wave=wave)}", True, True
         if state_ready and newly_done:
             announced_done.update(j["job_id"] for j in newly_done if j.get("job_id"))
         if emitted_notice:
@@ -894,35 +982,6 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
     return _format_hook_output(dialect, msg=out_msg)
 
 
-_MAX_HOOK_STDIN_BYTES = 4 * 1024 * 1024
-
-
 def run_hook_cli() -> int:
-    payload: Any = {}
-    try:
-        buf = getattr(sys.stdin, "buffer", None)
-        if buf is not None:
-            raw_chunk = buf.read(_MAX_HOOK_STDIN_BYTES + 1)
-            if isinstance(raw_chunk, (bytes, bytearray)):
-                if len(raw_chunk) <= _MAX_HOOK_STDIN_BYTES:
-                    raw = raw_chunk.decode("utf-8", errors="replace").lstrip("\ufeff").strip()
-                    payload = json.loads(raw) if raw else {}
-            else:
-                raw_str = str(raw_chunk)
-                if len(raw_str) <= _MAX_HOOK_STDIN_BYTES:
-                    raw = raw_str.lstrip("\ufeff").strip()
-                    payload = json.loads(raw) if raw else {}
-        else:
-            raw_str = sys.stdin.read(_MAX_HOOK_STDIN_BYTES + 1)
-            if len(raw_str) <= _MAX_HOOK_STDIN_BYTES:
-                raw = raw_str.lstrip("\ufeff").strip()
-                payload = json.loads(raw) if raw else {}
-    except (json.JSONDecodeError, UnicodeDecodeError, RecursionError, ValueError, OSError):
-        payload = {}
-    out = json.dumps(evaluate_hook_event(payload if isinstance(payload, dict) else {})) + "\n"
-    try:
-        sys.stdout.write(out)
-        sys.stdout.flush()
-    except OSError:
-        return 0
-    return 0
+    payload = read_hook_stdin()
+    return write_hook_stdout(evaluate_hook_event(payload))

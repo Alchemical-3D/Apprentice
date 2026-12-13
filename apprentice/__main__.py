@@ -1,18 +1,51 @@
 """CLI entrypoint for Apprentice (`python3 -m apprentice <command>`)."""
 from __future__ import annotations
 
-import argparse
-import json
 import sys
 
-from . import __version__
-from .capabilities import get_active_wave, is_wave_enabled
-from .core import run_draft, run_read, run_review, run_runtime
-from .hook import run_hook_cli
-from .mcp_stdio import serve_stdio
+
+def run_hook_cli() -> int:
+    """Fast-path hook CLI entrypoint (avoids importing core/mcp_stdio/argparse)."""
+    from .hook_fastpath import run_hook_cli_fast
+
+    return run_hook_cli_fast()
+
+
+def serve_stdio() -> int:
+    from .mcp_stdio import serve_stdio as _serve_stdio
+
+    return _serve_stdio()
+
+
+def run_runtime(*args: object, **kwargs: object) -> dict[str, object]:
+    from .core import run_runtime as _run_runtime
+
+    return _run_runtime(*args, **kwargs)  # type: ignore[arg-type]
+
+
+def run_read(*args: object, **kwargs: object) -> dict[str, object]:
+    from .core import run_read as _run_read
+
+    return _run_read(*args, **kwargs)  # type: ignore[arg-type]
+
+
+def run_draft(*args: object, **kwargs: object) -> dict[str, object]:
+    from .core import run_draft as _run_draft
+
+    return _run_draft(*args, **kwargs)  # type: ignore[arg-type]
+
+
+def run_review(*args: object, **kwargs: object) -> dict[str, object]:
+    from .core import run_review as _run_review
+
+    return _run_review(*args, **kwargs)  # type: ignore[arg-type]
 
 
 def build_parser() -> argparse.ArgumentParser:
+    import argparse
+    from . import __version__
+    from .capabilities import get_active_wave
+
     p = argparse.ArgumentParser(
         prog="apprentice",
         description=f"Apprentice r{__version__} (Wave {get_active_wave()}) — Portable Local Engineering Sidecar",
@@ -100,11 +133,18 @@ def _normalize_argv(argv: list[str]) -> list[str]:
 
 def main(argv: list[str] | None = None) -> int:
     raw_argv = sys.argv[1:] if argv is None else list(argv)
+    if raw_argv == ["hook"]:
+        return run_hook_cli()
+
     args = build_parser().parse_args(_normalize_argv(raw_argv))
     if args.cmd == "mcp":
         return serve_stdio()
     if args.cmd == "hook":
         return run_hook_cli()
+
+    import json
+    from .capabilities import is_wave_enabled
+
     if args.cmd == "on":
         res = run_runtime(action="on", user_confirmed=args.confirm, api_url=args.api_url, session_id=args.session_id)
     elif args.cmd == "0gpu":

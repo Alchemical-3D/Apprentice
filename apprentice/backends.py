@@ -26,18 +26,17 @@ try:
 except ImportError:  # Non-Windows
     winreg = None  # type: ignore[assignment]
 
+from ._hook_io import atomic_write_json as _io_atomic_write_json, is_symlink_or_junction, read_json_dict, resolve_cache_dir
 from ._text_safety import redact_extended_secrets
 from .backend_probes import check_vram_weight_headroom as _bp_check_vram_headroom, detect_perf_regression as _bp_detect_perf_regression, extract_direct_timings as _bp_extract_timings, probe_openai_compat_endpoint as _bp_probe_openai_compat, probe_result as _bp_probe_result, sanitize_engine_build as _bp_sanitize_eng
 from .capabilities import TIER_PROFILES
 from .gpu_probe import MIN_GPU_VRAM_BYTES as _MIN_GPU_VRAM_BYTES, MIN_GPU_VRAM_MIB as _MIN_GPU_VRAM_MIB, find_nvidia_smi as _gp_find_nvidia_smi, make_gpu_entry as _gp_make_gpu_entry, probe_macos_gpus as _gp_probe_macos_gpus, probe_windows_gpus as _gp_probe_windows_gpus, query_xe_vram_bytes as _gp_query_xe_vram_bytes
 from .grounding import redact_secrets
+from .hook_cache import invalidate_backend_probe_cache
 from .safety import (
     SafetyFirewallError,
     env_float,
     env_int,
-    is_symlink_or_junction,
-    read_json_dict,
-    resolve_cache_base,
     safe_subprocess_cwd,
     split_cmd_tokens,
     subprocess_isolation_kwargs,
@@ -138,6 +137,7 @@ def evaluate_vram_regime(profile: ModelProfile, *, all_cached: dict[str, dict[st
         elif profile.tg_tok_s >= (tg_floor + 3.0) and profile.pp_tok_s >= (pp_floor + 50.0):
             if profile.vram_regime == "degraded_offload":
                 profile.effective_slots = profile.max_slots
+                profile.slot_stepdown_at = 0.0
             profile.vram_regime = "full_vram"
             profile.vram_warning = None
     return profile.vram_regime
@@ -170,16 +170,6 @@ def tier_effective_slots(profile: ModelProfile, tier_max_slots: int | None = Non
     return max(1, min(get_effective_slots(profile, deep=deep), tier_max_slots or 1))
 
 
-def resolve_cache_dir() -> Path:
-    """Resolve isolated Apprentice cache directory (0700; never chmod symlinks)."""
-    base = resolve_cache_base()
-    if not is_symlink_or_junction(base):
-        base.mkdir(parents=True, exist_ok=True)
-        with contextlib.suppress(OSError):
-            os.chmod(base, 0o700)
-    return base
-
-
 def _profiles_path() -> Path:
     return resolve_cache_dir() / "profiles.json"
 
@@ -188,47 +178,9 @@ def _load_cached_profiles() -> dict[str, dict[str, Any]]:
     return read_json_dict(_profiles_path())
 
 
-_ATOMIC_WRITE_STRIPES = tuple(threading.Lock() for _ in range(16))
-_WIN_CONTENTION_ERRS = frozenset({5, 32})
-
-
-def _replace_with_win_retry(tmp: Path, path: Path, *, max_attempts: int = 12) -> None:
-    """Replace path atomically; on Windows WinError 5/32 sharing contention, retry with jittered backoff."""
-    if os.name != "nt":
-        tmp.replace(path)
-        return
-    stripe = _ATOMIC_WRITE_STRIPES[hash(os.path.normcase(os.path.abspath(path))) & 15]
-    with stripe:
-        delay = 0.002
-        for attempt in range(max_attempts):
-            try:
-                tmp.replace(path)
-                return
-            except OSError as exc:
-                if getattr(exc, "winerror", None) not in _WIN_CONTENTION_ERRS or attempt == max_attempts - 1:
-                    raise
-                jitter = ((threading.get_ident() + attempt) % 5) * 0.0005
-                time.sleep(min(0.04, delay) + jitter)
-                delay *= 1.6
-
-
 def atomic_write_json(path: Path, data: Any, *, indent: int | None = None) -> bool:
     """Atomically write JSON with PID+TID+nonce temp file, 0600 mode, and guaranteed temp cleanup."""
-    tmp: Path | None = None
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:6]}.tmp")
-        txt = json.dumps(data, indent=indent) if indent is not None else json.dumps(data, separators=(",", ":"))
-        tmp.write_text(txt + "\n", encoding="utf-8")
-        with contextlib.suppress(OSError):
-            os.chmod(tmp, 0o600)
-        _replace_with_win_retry(tmp, path)
-        return True
-    except OSError:
-        if tmp is not None:
-            with contextlib.suppress(OSError):
-                tmp.unlink()
-        return False
+    return _io_atomic_write_json(path, data, indent=indent, os_mod=os)
 
 
 def _save_cached_profiles(data: dict[str, dict[str, Any]]) -> None:
@@ -442,9 +394,18 @@ def _detect_hw_fingerprint() -> str:
     if gpu_tags:
         parts.extend(sorted(set(gpu_tags)))
     if len(discrete) >= 2:
-        active = select_active_gpu(discrete)
-        if active:
-            parts.append(f"active={_gpu_tag(active, with_pci=True)}")
+        pref = os.environ.get("APPRENTICE_BENCH_GPU", "").strip()
+        loaded = [] if pref else [
+            g for g in discrete
+            if isinstance(g.get("used_gib"), (int, float)) and not isinstance(g.get("used_gib"), bool)
+            and math.isfinite(float(g["used_gib"])) and float(g["used_gib"]) >= 3.0
+        ]
+        if len(loaded) >= 2:
+            parts.append("split=" + "+".join(sorted(_gpu_tag(g, with_pci=True) for g in loaded)))
+        else:
+            active = select_active_gpu(discrete)
+            if active:
+                parts.append(f"active={_gpu_tag(active, with_pci=True)}")
         return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:8]
     _HW_FINGERPRINT_CACHE = hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:8]
     return _HW_FINGERPRINT_CACHE
@@ -1109,4 +1070,6 @@ def run_lifecycle_action(action: str, *, profile_name: str = "", user_confirmed:
     except (subprocess.TimeoutExpired, OSError) as exc:
         return {"status": "error", "ok": False, "action": act, "error": redact_extended_secrets(f"Lifecycle command '{act}' failed: {exc}")}
     ok = proc.returncode == 0
+    if ok:
+        invalidate_backend_probe_cache(cache_dir=resolve_cache_dir())
     return {"status": "ok" if ok else "error", "ok": ok, "action": act, "returncode": proc.returncode, "stdout": redact_extended_secrets(proc.stdout.strip())[-600:], "stderr": redact_extended_secrets(proc.stderr.strip())[-600:]}

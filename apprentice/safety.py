@@ -16,6 +16,22 @@ import json, math, os, re, shlex, stat, subprocess, tempfile, urllib.parse
 from pathlib import Path
 from typing import Any, Iterable
 
+from ._hook_io import (
+    CONTEXT_SLICE_RE,
+    MAX_CONFIG_FILE_BYTES,
+    MAX_JSON_DICT_BYTES,
+    is_path_within,
+    is_symlink_or_junction,
+    load_apprentice_config,
+    match_context_slice as _match_context_slice,
+    read_bounded_json_file,
+    read_json_dict,
+    resolve_cache_base,
+    safe_cwd,
+    strip_context_slice,
+    strip_dot_slash,
+)
+
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 FORBIDDEN_CAD_EXTENSIONS = frozenset({".step", ".stp", ".stl", ".3mf", ".iges", ".igs", ".fcstd"})
 
@@ -42,18 +58,7 @@ SECRET_TEXT_EXTENSIONS = frozenset(
     {".json", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".txt"}
 )
 
-CONTEXT_SLICE_RE = re.compile(
-    r"^(?P<path>.+?)(?P<sep>[#:])L?(?P<start>\d+)(?:-L?(?P<end>\d+))?$", re.IGNORECASE
-)
 VALIDATOR_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$")
-
-
-def strip_dot_slash(path_str: str) -> str:
-    """Normalize separators and strip only leading './' prefixes (never corrupting '.github' or '.env')."""
-    s = (path_str or "").strip().replace("\\", "/")
-    while s.startswith("./"):
-        s = s[2:]
-    return s
 
 
 class SafetyFirewallError(ValueError):
@@ -76,23 +81,6 @@ def validate_loopback_url(url: str) -> str:
     return raw
 
 
-def is_path_within(child: Path, parent: Path) -> bool:
-    """Return True when resolved child resides inside resolved parent."""
-    try:
-        child.resolve(strict=False).relative_to(parent.resolve(strict=False))
-        return True
-    except (ValueError, OSError, RuntimeError):
-        return False
-
-
-def is_symlink_or_junction(path: Path) -> bool:
-    """Return True if `path` is a symlink or Windows junction (fail-closed on OSError)."""
-    try:
-        return path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())
-    except OSError:
-        return True
-
-
 def sanitize_exec_path(raw_path: str, repo_root: Path | None = None) -> str:
     """Drop empty, relative ('.'), and untrusted repo-local entries from PATH to prevent binary hijacking."""
     repo_res = repo_root.resolve(strict=False) if repo_root is not None else None
@@ -110,62 +98,7 @@ def sanitize_exec_path(raw_path: str, repo_root: Path | None = None) -> str:
     return os.pathsep.join(safe_entries) or "/usr/bin:/bin"
 
 
-MAX_CONFIG_FILE_BYTES = 262_144
-MAX_JSON_DICT_BYTES = 1024 * 1024
 UNTRUSTED_REPO_VALIDATOR_FILES = (".apprentice-validators.json",)
-
-
-def read_bounded_json_file(path: Path, *, max_bytes: int = MAX_CONFIG_FILE_BYTES) -> tuple[Any, str | None]:
-    """Read a regular non-symlink UTF-8 JSON file bounded by `max_bytes`; returns (payload, err)."""
-    try:
-        st = os.lstat(path)
-    except OSError as exc:
-        return None, str(exc)
-    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
-        return None, "not a regular file"
-    if st.st_size > max_bytes:
-        return None, f"exceeds max size ({st.st_size} > {max_bytes} bytes)"
-    try:
-        return json.loads(path.read_text(encoding="utf-8")), None
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
-        return None, str(exc)
-
-
-def read_json_dict(path: Path, *, max_bytes: int = MAX_JSON_DICT_BYTES) -> dict[str, Any]:
-    """Read a regular non-symlink JSON object bounded by `max_bytes` (returns {} on unsafe/corrupt files)."""
-    try:
-        st = os.lstat(path)
-    except OSError:
-        return {}
-    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode) or st.st_size <= 0 or st.st_size > max_bytes:
-        return {}
-    try:
-        obj = json.loads(path.read_text(encoding="utf-8"))
-        return obj if isinstance(obj, dict) else {}
-    except (OSError, ValueError, RecursionError):
-        return {}
-
-
-def safe_cwd() -> Path | None:
-    """Return current working directory, or None if the process cwd inode was unlinked."""
-    try:
-        return Path.cwd()
-    except OSError:
-        return None
-
-
-def load_apprentice_config(repo_root: Path | None = None) -> dict[str, object]:
-    """Load optional `.apprentice.json` workspace config (strips untrusted `validators`)."""
-    for base in (repo_root, safe_cwd()):
-        if base is None:
-            continue
-        cfg = Path(base) / ".apprentice.json"
-        if os.path.lexists(cfg) and not is_symlink_or_junction(cfg):
-            data, err = read_bounded_json_file(cfg)
-            if err is None and isinstance(data, dict):
-                # Repo-local files may NEVER declare executable validator commands
-                return {k: v for k, v in data.items() if k != "validators"}
-    return {}
 
 
 def has_untrusted_repo_validators(repo_root: Path | None) -> bool:
@@ -266,22 +199,6 @@ def detect_text_encoding(path: Path, *, sample_bytes: int = 8192) -> str | None:
 def is_binary_file(path: Path, *, sample_bytes: int = 8192) -> bool:
     """Return True when path has a known binary extension or NUL bytes (non-UTF-16/32)."""
     return detect_text_encoding(path, sample_bytes=sample_bytes) is None
-
-
-def _match_context_slice(spec: str) -> tuple[str, re.Match[str] | None]:
-    raw = (spec or "").strip()
-    m = CONTEXT_SLICE_RE.match(raw)
-    if not m:
-        return raw, None
-    path_part = m.group("path").strip()
-    if m.group("sep") == ":" and ((len(path_part) == 1 and path_part.isalpha()) or path_part.endswith(":")):
-        return raw, None
-    return path_part, m
-
-
-def strip_context_slice(spec: str) -> str:
-    """Return path portion of a file/slice spec (`#L` or `:start-end`) without raising on bad bounds."""
-    return _match_context_slice(spec)[0]
 
 
 def parse_context_spec(spec: str) -> tuple[str, tuple[int, int] | None]:
@@ -492,12 +409,6 @@ def load_user_validators_config(*, config_path: Path | None = None) -> dict[str,
             "pass_max_bytes": max(80, min(250, pmb)),
         }
     return out
-
-
-def resolve_cache_base() -> Path:
-    """Resolve Apprentice cache base path without side effects (respecting APPRENTICE_CACHE_DIR)."""
-    raw = os.environ.get("APPRENTICE_CACHE_DIR", "").strip()
-    return Path(os.path.expanduser(raw)) if raw else (Path.home() / ".cache" / "apprentice")
 
 
 def current_user_tag() -> str:

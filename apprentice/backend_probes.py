@@ -1,11 +1,12 @@
 """OpenAI-compatible / llama.cpp Router Mode / llama-swap probes & throughput regression guards (stdlib)."""
 from __future__ import annotations
 
-import re, urllib.parse
+import math, re, urllib.parse
 from typing import Any, Callable
 
 _ENG_SANITIZE_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _HW_SEG_RE = re.compile(r"(?:^|\|)(hw=[A-Za-z0-9_-]+)(?:$|\|)")
+_DUAL_GPU_MIN_FREE_GIB = 0.50
 
 
 def sanitize_engine_build(raw: Any) -> str:
@@ -105,32 +106,68 @@ def extract_direct_timings(raw: dict[str, Any], prompt_tokens: int) -> tuple[flo
     return obs_pp, obs_tg
 
 
+def _finite_num(val: Any) -> float | None:
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        f = float(val)
+        return f if math.isfinite(f) else None
+    return None
+
+
+def _gpu_free_gib(g: dict[str, Any]) -> float | None:
+    fg = _finite_num(g.get("free_gib"))
+    if fg is not None:
+        return fg
+    tg, ug = _finite_num(g.get("total_gib")), _finite_num(g.get("used_gib"))
+    if tg is not None and ug is not None:
+        return max(0.0, tg - ug)
+    return None
+
+
 def check_vram_weight_headroom(
     sel_meta: dict[str, Any], active_gpu: dict[str, Any] | None, *, all_gpus: list[dict[str, Any]] | None = None,
 ) -> str | None:
-    """Flag Day-1 partial-VRAM spillover when weights exceed 96% of VRAM unless live telemetry proves headroom."""
-    size_b = sel_meta.get("model_size_bytes")
-    if not (isinstance(size_b, (int, float)) and size_b > 0 and isinstance(active_gpu, dict)):
+    """Flag Day-1 partial-VRAM spillover or multi-GPU tight-card pressure unless live telemetry proves headroom."""
+    size_f = _finite_num(sel_meta.get("model_size_bytes"))
+    if not (size_f is not None and size_f > 0.0 and isinstance(active_gpu, dict)):
         return None
-    vg = active_gpu.get("total_gib")
-    vram_gib = float(vg) if (isinstance(vg, (int, float)) and vg > 0) else 0.0
-    model_gib = float(size_b) / (1024.0 ** 3)
-    if not (vram_gib > 0.0 and model_gib > vram_gib * 0.96):
-        return None
-    used_g, free_g = active_gpu.get("used_gib"), active_gpu.get("free_gib")
-    if (
-        isinstance(used_g, (int, float)) and isinstance(free_g, (int, float))
-        and float(used_g) >= max(3.0, model_gib * 0.50) and float(free_g) >= 1.0
-    ):
-        return None
+    vram_gib = _finite_num(active_gpu.get("total_gib")) or 0.0
+    model_gib = size_f / (1024.0 ** 3)
+
     if all_gpus:
         loaded_gpus = [
             g for g in all_gpus
-            if isinstance(g, dict) and isinstance(g.get("used_gib"), (int, float)) and float(g["used_gib"]) >= 3.0
-            and isinstance(g.get("total_gib"), (int, float)) and float(g["total_gib"]) > 0.0
+            if isinstance(g, dict)
+            and (_finite_num(g.get("used_gib")) or 0.0) >= 3.0
+            and (_finite_num(g.get("total_gib")) or 0.0) > 0.0
         ]
-        if len(loaded_gpus) >= 2 and sum(float(g["total_gib"]) for g in loaded_gpus) * 0.96 >= model_gib:
-            return None
+        if len(loaded_gpus) >= 2:
+            for g in loaded_gpus:
+                fg = _gpu_free_gib(g)
+                if fg is not None and fg < _DUAL_GPU_MIN_FREE_GIB:
+                    card = str(g.get("card") or g.get("driver") or "gpu")
+                    ug = _finite_num(g.get("used_gib")) or 0.0
+                    tg = _finite_num(g.get("total_gib")) or 0.0
+                    return (
+                        f"Multi-GPU VRAM headroom critically tight on {card} "
+                        f"({ug:.2f}/{tg:.2f} GiB, {fg:.2f} GiB free < {_DUAL_GPU_MIN_FREE_GIB:.2f} GiB) — "
+                        "partial RAM offload or OOM likely; rebalance tensor split, lower context, or reduce slots."
+                    )
+            combined_total = sum(float(_finite_num(g.get("total_gib")) or 0.0) for g in loaded_gpus)
+            if combined_total * 0.96 >= model_gib:
+                return None
+            combined_used = sum(float(_finite_num(g.get("used_gib")) or 0.0) for g in loaded_gpus)
+            if combined_used >= max(6.0, model_gib * 0.50) and all((_gpu_free_gib(g) or 0.0) >= 1.0 for g in loaded_gpus):
+                return None
+            return (
+                f"Model weights ({model_gib:.1f} GiB) exceed 96% of combined multi-GPU VRAM ({combined_total:.1f} GiB) — "
+                "partial RAM offload likely; use a smaller quant or lower context."
+            )
+
+    if not (vram_gib > 0.0 and model_gib > vram_gib * 0.96):
+        return None
+    used_g, free_g = _finite_num(active_gpu.get("used_gib")), _gpu_free_gib(active_gpu)
+    if used_g is not None and free_g is not None and used_g >= max(3.0, model_gib * 0.50) and free_g >= 1.0:
+        return None
     return f"Model weights ({model_gib:.1f} GiB) exceed 96% of active GPU VRAM ({vram_gib:.1f} GiB) — partial RAM offload likely; use a smaller quant or lower context."
 
 
