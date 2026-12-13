@@ -13,7 +13,7 @@ from .backends import calibrate_profile, chat_completion, discover_backend, reco
 from .capabilities import CAPABILITY_MATRIX, MIN_READ_FLOOR_BYTES, TIER_PROFILES, active_runtime_actions, build_inline_contract, check_allowed, get_active_wave, get_tier_profile, get_tier_strategy, is_wave_enabled, wave0_profile_dict
 from .draft_engine import execute_bounded_draft, prepare_draft_request, validate_draft_inputs
 from .extractors import AST_OUTLINE_SUFFIXES, LOG_EXTENSIONS, MAX_FILE_READ_BYTES, _MARKER_QUERY_RE, _rel_label, build_code_outline, extract_from_file, scan_markers, sieve_log_text, slice_files
-from .grounding import _extract_recall_terms, build_verbatim_hunks, compute_quota_metrics, parse_structured_response, redact_secrets, verify_grounded_items
+from .grounding import WIRE_ENVELOPE_CAP_BYTES, WIRE_ENVELOPE_RESERVE_BYTES, _extract_recall_terms, build_verbatim_hunks, compute_quota_metrics, parse_structured_response, redact_secrets, trim_to_wire_budget, verify_grounded_items
 from .planner import _git_porcelain_lines, build_execution_plan, capture_git_diff, compute_effective_chunk_cap, discover_changed_files, format_diff_with_real_lines
 from .read_pipeline import (
     _build_chunk_target_hint,
@@ -136,6 +136,13 @@ def _finalize_wave0_response(
     raw_bytes: int, elapsed_s: float, verified_count: int,
     emit_telemetry: bool = True, include_zero_tokens: bool = False,
 ) -> dict[str, Any]:
+    if tool in {"read", "review"}:
+        resp = trim_to_wire_budget(
+            resp,
+            max_bytes=WIRE_ENVELOPE_CAP_BYTES,
+            measure_slim=True,
+            envelope_overhead=WIRE_ENVELOPE_RESERVE_BYTES,
+        )
     quota = compute_quota_metrics(raw_bytes, resp)
     resp["metrics"] = {
         "elapsed_s": elapsed_s, "gpu_elapsed_s": 0.0, "raw_input_bytes": raw_bytes,
@@ -583,6 +590,12 @@ def _assemble_arch_c_response(
         **({"routed_from": routed_from, "route_reason": route_reason} if routed_from else {}),
         "grounding": {"verified_count": ver_c, "flagged_count": flag_c, "verified_pct": vrf["verified_pct"], "verify_ms": vrf["elapsed_ms"]},
     }
+    resp = trim_to_wire_budget(
+        resp,
+        max_bytes=WIRE_ENVELOPE_CAP_BYTES,
+        measure_slim=True,
+        envelope_overhead=WIRE_ENVELOPE_RESERVE_BYTES,
+    )
     quota = compute_quota_metrics(plan.raw_input_bytes, resp)
     resp["metrics"] = {
         "elapsed_s": elapsed_s, "gpu_elapsed_s": gpu_elapsed_s, "raw_input_bytes": plan.raw_input_bytes,
@@ -614,7 +627,7 @@ def _run_arch_c_chunks(
     mgr: Any = None, gate_wait_s: float = 15.0, has_targets: bool = True,
     eff_slots: int = 1, slot_cap: int | None = None, workers_hint: int | None = None,
     diff_lines_all: list[str] | None = None, emit_telemetry: bool = True, max_hunk_budget: int = 4800,
-    deep: bool = False,
+    deep: bool = False, in_tasks_batch: bool = False,
 ) -> dict[str, Any]:
     """Execute planned Arch-C chunks (per-chunk GPU slot; 2-slot parallel on Wave 3A M/L; exclusive when deep)."""
     active_chunks = list(pre_chunks) if pre_chunks is not None else list(plan.chunks)
@@ -669,11 +682,13 @@ def _run_arch_c_chunks(
             "error": batch["last_err"], "reason": "Local GPU read failed; use Wave 0 mode='extract'|'outline' or read natively.",
         }
 
-    if len(context_items) > 1 and max_hunk_budget >= 4000:
-        eff_hunk_budget = min(11_200, max_hunk_budget + 1_600 * (len(context_items) - 1))
+    if in_tasks_batch:
+        eff_hunk_budget = max_hunk_budget
+    elif len(context_items) > 1 and max_hunk_budget >= 4000:
+        eff_hunk_budget = min(7_600, max_hunk_budget + 1_200 * (len(context_items) - 1))
     elif len(context_items) == 1 and max_hunk_budget >= 4000 and plan.raw_input_bytes > 20_480:
-        extra_b = int(((plan.raw_input_bytes - 20_480) / 16_384.0) * 1_600)
-        eff_hunk_budget = min(9_600, max_hunk_budget + extra_b)
+        extra_b = int(((plan.raw_input_bytes - 20_480) / 16_384.0) * 1_200)
+        eff_hunk_budget = min(7_400, max_hunk_budget + extra_b)
     else:
         eff_hunk_budget = max_hunk_budget
     return _assemble_arch_c_response(
@@ -738,7 +753,7 @@ def _execute_wave1_arch_c_read(
     include_git_diff: bool = False, pre_prof: Any = None, max_gpu_slots: int | None = None,
     slot_cap: int | None = None, workers_hint: int | None = None, multi_slot_hint: bool = False,
     emit_telemetry: bool = True, is_async_context: bool = False, max_hunk_budget: int = 4800,
-    deep: bool = False,
+    deep: bool = False, in_tasks_batch: bool = False,
 ) -> dict[str, Any]:
     """Wave 1/2 1-file, Wave 3A multi-file/git-diff, & Wave 4 Tier L exclusive deep Arch-C Span-Locator Read."""
     t0 = time.perf_counter()
@@ -915,7 +930,7 @@ def _execute_wave1_arch_c_read(
         "mgr": mgr, "gate_wait_s": gate_wait_s, "has_targets": has_targets,
         "eff_slots": eff_slots, "slot_cap": slot_cap, "workers_hint": workers_hint,
         "diff_lines_all": (diff_lines_all or None), "emit_telemetry": emit_telemetry, "max_hunk_budget": max_hunk_budget,
-        "deep": bool(deep),
+        "deep": bool(deep), "in_tasks_batch": bool(multi_slot_hint or in_tasks_batch),
     }
     if async_job:
         sub = mgr.submit_gpu_managed(
@@ -1063,7 +1078,7 @@ def _run_read_tasks_fanout(
                     async_job=False, include_git_diff=item["include_git_diff"], pre_prof=prof,
                     max_gpu_slots=per_task_chunk_slots, slot_cap=eff_slots, workers_hint=gpu_workers,
                     multi_slot_hint=(len(gpu_jobs) > 1), emit_telemetry=False, is_async_context=as_async,
-                    max_hunk_budget=gpu_wire or 4800,
+                    max_hunk_budget=gpu_wire or 4800, in_tasks_batch=(len(prepared) > 1),
                 )
             except Exception as exc:
                 return {"status": "error", "mode": "answer", "wave": wave, "tier": batch_tier, "error": redact_extended_secrets(str(exc))[:240]}
@@ -1110,6 +1125,12 @@ def _run_read_tasks_fanout(
             "results": final_res,
             "grounding": {"verified_count": ver_c, "flagged_count": flag_c, "verified_pct": round(100.0 * ver_c / (ver_c + flag_c), 1) if (ver_c + flag_c) > 0 else None},
         }
+        out_resp = trim_to_wire_budget(
+            out_resp,
+            max_bytes=WIRE_ENVELOPE_CAP_BYTES,
+            measure_slim=True,
+            envelope_overhead=WIRE_ENVELOPE_RESERVE_BYTES,
+        )
         quota = compute_quota_metrics(raw_b, out_resp)
         out_resp["metrics"] = {
             "elapsed_s": elapsed_s, "gpu_elapsed_s": min(wall_gpu_s, elapsed_s),

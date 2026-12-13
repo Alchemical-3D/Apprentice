@@ -1,7 +1,7 @@
 """Portable, user-engaged, wave-aware lifecycle hook adapter for Apprentice."""
 from __future__ import annotations
 
-import json, os, re, sys, time
+import json, os, re, stat, sys, time
 from pathlib import Path
 from typing import Any
 
@@ -94,6 +94,14 @@ _ZERO_GPU_READ_MODES = frozenset({"extract", "outline", "sieve", "slice"})
 WRITE_TOOLS = frozenset({"write_file", "Write"})
 EDIT_TOOLS = frozenset({"edit_file", "Edit", "write_file", "Write"})
 _MCP_JSON_HDR_RE = re.compile(r'^\{\s*"(?:session_id"\s*:\s*"(SES-[A-Za-z0-9_-]{4,32})"|status"\s*:)')
+_SPILLED_JSON_OBJ_RE = re.compile(r'^\{\s*"[^"\\\n\r]{1,80}"\s*:')
+_SPILLED_JSON_ARR_RE = re.compile(r'^\[\s*(?:\{\s*"[^"\\\n\r]{1,80}"\s*:|"[^"\n\r]*"\s*[,\]])')
+_SPILLED_JSON_OBJ_TAIL_RE = re.compile(r'(?:["}\]\d]|true|false|null)\s*\}$')
+_SPILLED_JSON_ARR_TAIL_RE = re.compile(r'(?:["}\]\d]|true|false|null)\s*\]$')
+_SPILLED_NDJSON_BOUNDARY_RE = re.compile(r'\}\s*\r?\n\s*\{')
+_SPILLED_JSON_EXACT_VERIFY_MAX_BYTES = 262_144
+_SPILLED_JSON_MAX_DEPTH = 64
+_SPILLED_JSON_STR_RE = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"')
 _SES_ID_RE = re.compile(r'"(SES-[A-Za-z0-9_-]{4,32})"')
 _SPR_ID_RE = re.compile(r'"(SPR-[0-9a-f]{8})"')
 READ_EXEMPT_SEGS = ("/.cache/apprentice/", "/apprentice_staging/")
@@ -274,6 +282,124 @@ def _safe_file_size(fp: str, file_size: int | None = None) -> int:
         return 0
 
 
+def _spilled_json_too_deep(text: str, max_depth: int = _SPILLED_JSON_MAX_DEPTH, *, full_body: bool = False) -> bool:
+    """Reject adversarial deeply-nested JSON payloads before json.loads (guards against RecursionError & stack bombs)."""
+    if full_body:
+        stripped = _SPILLED_JSON_STR_RE.sub("", text)
+        depth = 0
+        for ch in stripped:
+            if ch in "{[":
+                depth += 1
+                if depth > max_depth:
+                    return True
+            elif ch in "}]" and depth > 0:
+                depth -= 1
+        return False
+    depth = 0
+    in_str = False
+    esc = False
+    for ch in text:
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        elif ch == '"':
+            in_str = True
+        elif ch in "{[":
+            depth += 1
+            if depth > max_depth:
+                return True
+        elif ch in "}]" and depth > 0:
+            depth -= 1
+    return False
+
+
+def _is_spilled_mcp_tool_output(fp: str) -> bool:
+    """Detect spilled structured JSON MCP/tool outputs under .system_generated/steps/*/output.txt safely.
+
+    Non-blocking regular-file-only (`O_NONBLOCK | O_NOFOLLOW` + `S_ISREG`) O(1) head+tail sniff
+    with nesting-depth & early-document-termination guards, followed by exact `json.loads`
+    verification for candidates <= 256 KB so deeply-nested JSON DoS, fake-brace command logs,
+    NDJSON logs, FIFOs, and symlinks can never hang, crash, or falsely bypass the >= 12 KB nudge.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+    fd: int | None = None
+    try:
+        fd = os.open(fp, flags)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size <= 0:
+            return False
+        raw_head = os.read(fd, 512)
+        if st.st_size > 512:
+            os.lseek(fd, max(0, st.st_size - 128), os.SEEK_SET)
+            raw_tail = os.read(fd, 128)
+        else:
+            raw_tail = raw_head
+        head = raw_head.decode("utf-8", errors="replace").lstrip("\ufeff \t\r\n")
+        tail = raw_tail.decode("utf-8", errors="replace").rstrip(" \t\r\n")
+        if not head or not tail:
+            return False
+        if "Command exited with code " in head or "Command exited with code " in tail:
+            return False
+        if _SPILLED_NDJSON_BOUNDARY_RE.search(head) or _SPILLED_NDJSON_BOUNDARY_RE.search(tail):
+            return False
+        if _spilled_json_too_deep(head):
+            return False
+
+        is_obj_cand = bool(_SPILLED_JSON_OBJ_RE.match(head) and _SPILLED_JSON_OBJ_TAIL_RE.search(tail))
+        is_arr_cand = bool(_SPILLED_JSON_ARR_RE.match(head) and _SPILLED_JSON_ARR_TAIL_RE.search(tail))
+        hdr_line_idx = -1
+        if not (is_obj_cand or is_arr_cand):
+            for idx_ln, ln in enumerate(head.splitlines()[:6]):
+                if _MCP_JSON_HDR_RE.match(ln.strip()) and _SPILLED_JSON_OBJ_TAIL_RE.search(tail):
+                    hdr_line_idx = idx_ln
+                    break
+            if hdr_line_idx < 0:
+                return False
+
+        cand_head = "\n".join(head.splitlines()[hdr_line_idx:]).lstrip() if hdr_line_idx > 0 else head
+        if st.st_size > 512:
+            try:
+                _, end_idx = json.JSONDecoder().raw_decode(cand_head)
+            except (json.JSONDecodeError, ValueError, RecursionError):
+                end_idx = -1
+            if end_idx >= 0 and cand_head[end_idx:].strip():
+                return False
+
+        if st.st_size <= _SPILLED_JSON_EXACT_VERIFY_MAX_BYTES:
+            os.lseek(fd, 0, os.SEEK_SET)
+            chunks: list[bytes] = []
+            remaining = st.st_size
+            while remaining > 0:
+                buf = os.read(fd, min(65536, remaining))
+                if not buf:
+                    break
+                chunks.append(buf)
+                remaining -= len(buf)
+            body = b"".join(chunks).decode("utf-8", errors="replace").lstrip("\ufeff \t\r\n")
+            if hdr_line_idx > 0:
+                body = "\n".join(body.splitlines()[hdr_line_idx:]).strip()
+            if _spilled_json_too_deep(body, full_body=True):
+                return False
+            try:
+                parsed = json.loads(body)
+            except (json.JSONDecodeError, ValueError, RecursionError):
+                return False
+            return isinstance(parsed, (dict, list))
+        return True
+    except OSError:
+        return False
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
 def _is_exempt_read(fp: str, *, file_size: int | None = None) -> bool:
     norm = fp.replace("\\", "/").lower()
     if Path(norm).suffix in MEDIA_EXEMPT_EXTS:
@@ -282,7 +408,20 @@ def _is_exempt_read(fp: str, *, file_size: int | None = None) -> bool:
         return True
     if "/.system_generated/" in norm:
         if "/.system_generated/steps/" in norm and norm.endswith((".txt", ".log")):
-            return _safe_file_size(fp, file_size) < STEP_OUTPUT_SIEVE_BYTES
+            try:
+                lst = os.lstat(fp)
+            except OSError:
+                lst = None
+            if lst is not None:
+                if not stat.S_ISREG(lst.st_mode):
+                    return False
+                eff_size = file_size if file_size is not None else lst.st_size
+                if eff_size < STEP_OUTPUT_SIEVE_BYTES:
+                    return True
+                return _is_spilled_mcp_tool_output(fp)
+            if _safe_file_size(fp, file_size) < STEP_OUTPUT_SIEVE_BYTES:
+                return True
+            return _is_spilled_mcp_tool_output(fp)
         return True
     if norm.endswith((".md", ".mdc")) and any(k in norm for k in ("/rules/", "/.gemini/", "/.claude/", "/.cursor/")):
         return True

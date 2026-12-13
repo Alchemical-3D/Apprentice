@@ -26,7 +26,11 @@ from .capabilities import (
     server_instructions,
 )
 from .core import run_draft, run_read, run_review, run_runtime
-from .grounding import slim_wire_dict as _slim_wire_dict
+from .grounding import (
+    WIRE_ENVELOPE_CAP_BYTES as _WIRE_ENVELOPE_CAP_BYTES,
+    slim_wire_dict as _slim_wire_dict,
+    trim_to_wire_budget as _trim_to_wire_budget,
+)
 from .sprint import format_conv_summary_clause, get_sprint_manager, is_session_gpu_allowed, summarize_goal_metrics
 
 
@@ -122,7 +126,10 @@ def dispatch_tool_call(name: str, arguments: dict[str, Any] | None) -> dict[str,
     ready_jobs = get_sprint_manager().pop_ready_notifications(exclude_job_id=out.get("job_id"))
     if ready_jobs:
         out["ready_jobs"] = ready_jobs
-    return {"session_id": sid, **out} if "session_id" not in out else out
+    final_out = {"session_id": sid, **out} if "session_id" not in out else out
+    if name in {"apprentice_read", "apprentice_review"}:
+        final_out = _trim_to_wire_budget(final_out, max_bytes=_WIRE_ENVELOPE_CAP_BYTES)
+    return final_out
 
 
 def handle_jsonrpc_message(msg: dict[str, Any]) -> dict[str, Any] | None:
