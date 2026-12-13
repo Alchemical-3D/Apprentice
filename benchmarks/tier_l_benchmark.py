@@ -317,8 +317,8 @@ def run_live_suite(*, api_url: str | None = None, output_path: Path | None = Non
         r_l8 = core.run_read(
             repo=str(REPO_ROOT),
             tasks=[
-                {"task": "trace discover_backend VRAM headroom guard and chat_completion retry loop", "mode": "answer", "files": ["apprentice/backends.py"]},
-                {"task": "trace SprintManager is_deep exclusive drain and release_gpu_batch", "mode": "answer", "files": ["apprentice/sprint.py"]},
+                {"task": "trace verify_grounded_items anchor verification and build_verbatim_hunks span merging", "mode": "answer", "files": ["benchmarks/fixtures/code/grounding.py"]},
+                {"task": "trace scan_transcript_delta JSONL parsing and evaluate_hook_event state transitions", "mode": "answer", "files": ["benchmarks/fixtures/code/hook.py"]},
             ],
             async_job=False,
             api_url=api_url,

@@ -19,6 +19,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
+from ._text_safety import redact_extended_secrets
 from .backends import ModelProfile, ctx_safety_margin, tier_effective_slots, unified_slot_cap
 from .capabilities import build_draft_system, get_tier_profile
 from .extractors import AST_OUTLINE_SUFFIXES, build_code_outline
@@ -293,7 +294,7 @@ def execute_bounded_draft(
                 )
             except Exception as exc:
                 st = "timeout" if (isinstance(exc, TimeoutError) or "timed out" in str(exc).lower() or "timeout" in str(exc).lower()) else "error"
-                return None, {"status": st, "wave": wave, "tier": prof.tier, "model_id": prof.model_id, "error": str(exc)}
+                return None, {"status": st, "wave": wave, "tier": prof.tier, "model_id": prof.model_id, "error": redact_extended_secrets(str(exc))}
         gpu_elapsed_s += float(comp.get("elapsed_s") or 0.0)
         prompt_tok += int(comp.get("prompt_tokens") or 0)
         comp_tok += int(comp.get("completion_tokens") or 0)

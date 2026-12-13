@@ -7,9 +7,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from ._text_safety import redact_extended_secrets
 from .backends import atomic_write_json, resolve_cache_dir
 from .capabilities import get_active_wave
-from .safety import current_user_tag, load_apprentice_config
+from .safety import (
+    MAX_JSON_DICT_BYTES,
+    current_user_tag,
+    is_symlink_or_junction,
+    load_apprentice_config,
+    read_bounded_json_file,
+    read_json_dict,
+)
 
 
 @dataclass
@@ -66,25 +74,32 @@ def read_live_active_jobs(
 ) -> list[dict[str, Any]]:
     """Read uncollected live sprint jobs across per-session files, pruning dead PIDs & scoping ownership."""
     aj_dir = _active_jobs_dir()
+    if is_symlink_or_junction(aj_dir):
+        return []
     files: list[Path] = []
-    with contextlib.suppress(OSError):
-        if aj_dir.is_dir():
-            files.extend(sorted(aj_dir.glob("*.json")))
+    try:
+        with os.scandir(aj_dir) as it:
+            files = [Path(e.path) for e in it if e.name.endswith(".json") and e.is_file(follow_symlinks=False)]
+    except OSError:
+        return []
+    files.sort(key=lambda p: p.name)
     ts, live = (now if now is not None else time.time()), []
     for fp in files:
-        try:
-            rows = json.loads(fp.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+        rows, r_err = read_bounded_json_file(fp, max_bytes=MAX_JSON_DICT_BYTES)
+        if r_err is not None:
             continue
         file_live = 0
         for j in rows if isinstance(rows, list) else []:
             if not isinstance(j, dict) or j.get("collected"):
                 continue
-            upd = float(j.get("updated_at") or 0.0)
+            try:
+                upd = float(j.get("updated_at") or 0.0)
+            except (TypeError, ValueError):
+                upd = 0.0
             if upd > 0 and (ts - upd) > ttl_s:
                 continue
             pid = j.get("pid")
-            if isinstance(pid, int) and pid > 0 and not is_pid_alive(pid):
+            if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 and not is_pid_alive(pid):
                 continue
             file_live += 1
             sid = j.get("session_id")
@@ -404,9 +419,10 @@ class SprintManager:
             job.status = "done"
             return res
         except Exception as exc:
-            job.error = str(exc)
+            safe_err = redact_extended_secrets(str(exc))
+            job.error = safe_err
             job.status = "error"
-            return {"status": "error", "job_id": job.job_id, "error": str(exc)}
+            return {"status": "error", "job_id": job.job_id, "error": safe_err}
 
     def collect(self, job_ids: list[str] | None = None, *, wait_seconds: float = 60.0) -> dict[str, Any]:
         with self._lock:
@@ -474,11 +490,7 @@ def _safe_session_id(session_id: str) -> str:
 
 
 def _read_json_dict(path: Path) -> dict[str, Any]:
-    try:
-        obj = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
-        return obj if isinstance(obj, dict) else {}
-    except (OSError, json.JSONDecodeError):
-        return {}
+    return read_json_dict(path)
 
 
 def get_session_control(session_id: str) -> dict[str, Any]:
@@ -583,6 +595,8 @@ def parse_utc_iso(ts_str: str) -> float | None:
 def record_telemetry_event(event: dict[str, Any]) -> None:
     """Append one compact wave- and tier-tagged telemetry event (0600, pure JSONL)."""
     path = _telemetry_path()
+    if is_symlink_or_junction(path):
+        return
     now_ep = time.time()
     row = {
         "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_ep)),
@@ -595,7 +609,8 @@ def record_telemetry_event(event: dict[str, Any]) -> None:
     try:
         with path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(row, separators=(",", ":")) + "\n")
-        os.chmod(path, 0o600)
+        if not is_symlink_or_junction(path):
+            os.chmod(path, 0o600)
     except OSError:
         pass
 
@@ -628,7 +643,7 @@ def summarize_goal_metrics(
         "by_tool": {"read": 0, "draft": 0, "review": 0}, "by_mode": {}, "by_wave": {}, "recent_failure": False,
     }
     path = _telemetry_path()
-    if not path.is_file():
+    if is_symlink_or_junction(path) or not path.is_file():
         return empty
     cur_ts = now if now is not None else time.time()
     try:

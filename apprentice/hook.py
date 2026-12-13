@@ -9,7 +9,7 @@ from typing import Any
 from .backends import ModelProfile, atomic_write_json, discover_backend, get_effective_slots, resolve_cache_dir
 from .capabilities import build_inline_contract, build_tier_routing_hint, check_allowed, get_active_wave, get_tier_profile, is_wave_enabled, wave0_profile_dict
 from .planner import compute_context_budgets, compute_effective_chunk_cap
-from .safety import load_apprentice_config, strip_context_slice, strip_dot_slash
+from .safety import is_symlink_or_junction, load_apprentice_config, read_json_dict, strip_context_slice, strip_dot_slash
 from .sprint import format_conversation_ledger, get_session_control, is_pid_alive, read_live_active_jobs, resolve_gpu_gate, set_host_tier_gate, set_session_control, summarize_goal_metrics
 
 IDLE_RENOTIFY_S = 900.0
@@ -85,9 +85,16 @@ def _is_exhaustive_multifile_audit(prompt: str) -> bool:
     return len(files_named) >= 3
 
 
-def _matches_path_ref(full_path: str, ref: str) -> bool:
+def _matches_path_ref(full_path: str, ref: str, *, repo: str = "") -> bool:
     nf, nr = full_path.replace("\\", "/"), strip_dot_slash(ref.replace("\\", "/")).lstrip("/")
-    return bool(nr) and (nf == nr or nf.endswith("/" + nr))
+    if not nr:
+        return False
+    rrepo = repo.replace("\\", "/").rstrip("/")
+    is_abs_ref = ref.replace("\\", "/").startswith("/") or bool(re.match(r"^[A-Za-z]:/", ref.replace("\\", "/")))
+    if rrepo and rrepo != "." and not is_abs_ref:
+        scoped = f"{rrepo}/{nr}"
+        return nf == scoped or nf.endswith("/" + scoped.lstrip("/"))
+    return nf == nr or nf.endswith("/" + nr)
 
 
 def _is_native_test_cmd(cmd: str) -> bool:
@@ -139,17 +146,17 @@ def _safe_conv_id(conv_id: str) -> str:
 
 
 def _hook_state_path(conv_id: str) -> Path:
-    d = resolve_cache_dir() / "hook_state"
-    d.mkdir(parents=True, exist_ok=True)
+    base = resolve_cache_dir()
+    d = base / "hook_state"
+    if not is_symlink_or_junction(base) and not is_symlink_or_junction(d):
+        d.mkdir(parents=True, exist_ok=True)
     return d / f"{_safe_conv_id(conv_id)}.json"
 
 
 def _load_state(conv_id: str) -> dict[str, Any]:
     try:
-        p = _hook_state_path(conv_id)
-        obj = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
-        return obj if isinstance(obj, dict) else {}
-    except (OSError, json.JSONDecodeError):
+        return read_json_dict(_hook_state_path(conv_id))
+    except OSError:
         return {}
 
 
@@ -163,19 +170,25 @@ def _save_state(conv_id: str, data: dict[str, Any]) -> None:
 def _other_conv_session_ids(conv_id: str, now: float) -> set[str]:
     own = f"{_safe_conv_id(conv_id)}.json"
     out: set[str] = set()
+    state_dir = resolve_cache_dir() / "hook_state"
+    if is_symlink_or_junction(state_dir):
+        return out
     try:
-        paths = list((resolve_cache_dir() / "hook_state").glob("*.json"))
+        with os.scandir(state_dir) as it:
+            paths = [Path(e.path) for e in it if e.name.endswith(".json") and e.is_file(follow_symlinks=False)]
     except OSError:
         return out
     for p in paths:
         if p.name == own:
             continue
-        try:
-            obj = json.loads(p.read_text(encoding="utf-8"))
-            if isinstance(obj, dict) and (now - float(obj.get("updated_at") or 0.0)) <= 86400.0:
+        obj = read_json_dict(p)
+        if obj:
+            try:
+                upd = float(obj.get("updated_at") or 0.0)
+            except (TypeError, ValueError):
+                upd = 0.0
+            if (now - upd) <= 86400.0:
                 out.update(s for s in (obj.get("session_ids") or []) if isinstance(s, str))
-        except (OSError, json.JSONDecodeError, ValueError, TypeError):
-            continue
     return out
 
 
@@ -346,12 +359,34 @@ def _iter_transcript_tool_calls(obj: dict[str, Any]) -> tuple[str | None, list[t
     return None, []
 
 
+def _replay_code_edit_timeline(timeline: list[tuple[str, Any]], out: dict[str, Any]) -> list[str]:
+    """Replay chronological edit/review/commit events so edit->review clears while review->re-edit persists."""
+    active_edits: list[str] = []
+    for kind, item in timeline:
+        if kind == "edit":
+            active_edits.append(item)
+        elif kind == "review":
+            rrepo = str(item.get("repo") or "").replace("\\", "/").rstrip("/")
+            clean_rf = item.get("files") or []
+            if clean_rf:
+                out["code_review_files"].extend(clean_rf)
+                out["code_review_file_specs"].extend((rrepo, rf) for rf in clean_rf)
+                active_edits = [fp for fp in active_edits if not any(_matches_path_ref(fp, rf, repo=rrepo) for rf in clean_rf)]
+            else:
+                out["code_review_all"] = True
+                active_edits = []
+        elif kind == "commit":
+            out["committed"] = True
+            active_edits = []
+    return active_edits
+
+
 def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) -> dict[str, Any]:
     """Incremental JSONL scan (<0.3ms) across Antigravity & Claude Code transcripts."""
     out: dict[str, Any] = {
         "compacted": False, "new_offset": prev_offset, "wide_read_paths": [], "mapped_files": [], "scratch_drafts": 0,
-        "code_edits": [], "precommit_seen": False, "committed": False, "apprentice_used": False, "review_used": False,
-        "code_review_all": False, "code_review_files": [], "test_review_used": False, "draft_used": False,
+        "code_edits": [], "pending_code_edits": [], "precommit_seen": False, "committed": False, "apprentice_used": False, "review_used": False,
+        "code_review_all": False, "code_review_files": [], "code_review_file_specs": [], "test_review_used": False, "draft_used": False,
         "session_ids": [], "owned_job_ids": [], "latest_host_model": None, "on_contract_seen": False,
         "latest_ctx_tokens": 0, "serial_multi_reads": 0, "native_test_runs": 0, "local_research_subagents": 0,
     }
@@ -369,6 +404,7 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
 
     start_off = prev_offset if (size - prev_offset) <= MAX_TAIL_SCAN_BYTES else max(0, size - MAX_TAIL_SCAN_BYTES)
     new_offset = start_off
+    timeline: list[tuple[str, Any]] = []
     try:
         with p.open("rb") as fh:
             fh.seek(start_off)
@@ -425,12 +461,10 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
                             if rfocus == "tests" or rfocus.startswith("tests:"):
                                 out["test_review_used"] = True
                             elif rfocus != "validators" and not rfocus.startswith("validators:"):
+                                rrepo = _clean_arg(rev_a.get("repo")) if isinstance(rev_a, dict) else ""
                                 rfiles = rev_a.get("files") if isinstance(rev_a, dict) else None
                                 clean_rf = [strip_dot_slash(strip_context_slice(x.strip())) for x in (rfiles if isinstance(rfiles, list) else []) if isinstance(x, str) and x.strip()]
-                                if clean_rf:
-                                    out["code_review_files"].extend(clean_rf)
-                                else:
-                                    out["code_review_all"] = True
+                                timeline.append(("review", {"repo": rrepo, "files": clean_rf}))
                         if "draft" in tname:
                             out["draft_used"] = True
                     elif name in READ_TOOLS:
@@ -449,6 +483,7 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
                             out["scratch_drafts"] += 1
                         if _is_code_repo_path(fp):
                             out["code_edits"].append(fp)
+                            timeline.append(("edit", fp))
                     elif name in {"invoke_subagent", "Agent", "Task"}:
                         st_type = _clean_arg(args.get("TypeName") or args.get("subagent_type")).lower()
                         ws_mode = _clean_arg(args.get("Workspace")).lower()
@@ -458,7 +493,7 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
                     elif name in {"run_command", "Bash"}:
                         cmd = _clean_arg(args.get("CommandLine") or args.get("command"))
                         if re.search(r"\bgit\b.*\bcommit\b", cmd):
-                            out["committed"] = True
+                            timeline.append(("commit", None))
                         elif re.search(r"\bgit\b.*\badd\b", cmd):
                             out["precommit_seen"] = True
                         if _is_native_test_cmd(cmd):
@@ -468,6 +503,7 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
     except OSError:
         return out
     out["new_offset"] = new_offset
+    out["pending_code_edits"] = _replay_code_edit_timeline(timeline, out)
     return out
 
 
@@ -747,9 +783,12 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
     missed_drafts = 0 if (delta["draft_used"] or not can_draft) else int(prev.get("missed_drafts") or 0) + delta["scratch_drafts"]
     missed_tests = 0 if delta["test_review_used"] else int(prev.get("missed_tests") or 0) + int(delta.get("native_test_runs") or 0)
     prev_cf = set() if (delta["code_review_all"] or delta["committed"] or not is_wave_enabled("3A", wave=wave)) else set(prev.get("unreviewed_code_files") or [])
-    if delta["code_review_files"]:
+    if delta.get("code_review_file_specs"):
+        prev_cf = {fp for fp in prev_cf if not any(_matches_path_ref(fp, rf, repo=rp) for rp, rf in delta["code_review_file_specs"])}
+    elif delta["code_review_files"]:
         prev_cf = {fp for fp in prev_cf if not any(_matches_path_ref(fp, rf) for rf in delta["code_review_files"])}
-    code_files = prev_cf | (set(delta["code_edits"]) if is_wave_enabled("3A", wave=wave) else set())
+    pending_edits = delta.get("pending_code_edits", delta["code_edits"])
+    code_files = prev_cf | (set(pending_edits) if is_wave_enabled("3A", wave=wave) else set())
 
     announced_done, newly_done = _partition_done_jobs(prev, live_jobs)
 

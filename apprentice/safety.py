@@ -81,8 +81,69 @@ def is_path_within(child: Path, parent: Path) -> bool:
     try:
         child.resolve(strict=False).relative_to(parent.resolve(strict=False))
         return True
-    except ValueError:
+    except (ValueError, OSError, RuntimeError):
         return False
+
+
+def is_symlink_or_junction(path: Path) -> bool:
+    """Return True if `path` is a symlink or Windows junction (fail-closed on OSError)."""
+    try:
+        return path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())
+    except OSError:
+        return True
+
+
+def sanitize_exec_path(raw_path: str, repo_root: Path | None = None) -> str:
+    """Drop empty, relative ('.'), and untrusted repo-local entries from PATH to prevent binary hijacking."""
+    repo_res = repo_root.resolve(strict=False) if repo_root is not None else None
+    safe_entries: list[str] = []
+    for raw_entry in (raw_path or "").split(os.pathsep):
+        entry = raw_entry.strip()
+        if not entry or entry in {".", "./"}:
+            continue
+        p = Path(entry)
+        if not p.is_absolute():
+            continue
+        if repo_res is not None and is_path_within(p, repo_res):
+            continue
+        safe_entries.append(entry)
+    return os.pathsep.join(safe_entries) or "/usr/bin:/bin"
+
+
+MAX_CONFIG_FILE_BYTES = 262_144
+MAX_JSON_DICT_BYTES = 1024 * 1024
+UNTRUSTED_REPO_VALIDATOR_FILES = (".apprentice-validators.json",)
+
+
+def read_bounded_json_file(path: Path, *, max_bytes: int = MAX_CONFIG_FILE_BYTES) -> tuple[Any, str | None]:
+    """Read a regular non-symlink UTF-8 JSON file bounded by `max_bytes`; returns (payload, err)."""
+    try:
+        st = os.lstat(path)
+    except OSError as exc:
+        return None, str(exc)
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        return None, "not a regular file"
+    if st.st_size > max_bytes:
+        return None, f"exceeds max size ({st.st_size} > {max_bytes} bytes)"
+    try:
+        return json.loads(path.read_text(encoding="utf-8")), None
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
+        return None, str(exc)
+
+
+def read_json_dict(path: Path, *, max_bytes: int = MAX_JSON_DICT_BYTES) -> dict[str, Any]:
+    """Read a regular non-symlink JSON object bounded by `max_bytes` (returns {} on unsafe/corrupt files)."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return {}
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode) or st.st_size <= 0 or st.st_size > max_bytes:
+        return {}
+    try:
+        obj = json.loads(path.read_text(encoding="utf-8"))
+        return obj if isinstance(obj, dict) else {}
+    except (OSError, ValueError, RecursionError):
+        return {}
 
 
 def safe_cwd() -> Path | None:
@@ -94,32 +155,31 @@ def safe_cwd() -> Path | None:
 
 
 def load_apprentice_config(repo_root: Path | None = None) -> dict[str, object]:
-    """Load optional `.apprentice.json` workspace config (strips any untrusted `validators` key)."""
-    for base in [p for p in (repo_root, safe_cwd()) if p is not None]:
-        cfg = base / ".apprentice.json"
-        if cfg.is_file():
-            try:
-                data = json.loads(cfg.read_text(encoding="utf-8"))
-                if isinstance(data, dict):
-                    # Repo-local files may NEVER declare executable validator commands
-                    return {k: v for k, v in data.items() if k != "validators"}
-            except (OSError, json.JSONDecodeError):
-                pass
+    """Load optional `.apprentice.json` workspace config (strips untrusted `validators`)."""
+    for base in (repo_root, safe_cwd()):
+        if base is None:
+            continue
+        cfg = Path(base) / ".apprentice.json"
+        if os.path.lexists(cfg) and not is_symlink_or_junction(cfg):
+            data, err = read_bounded_json_file(cfg)
+            if err is None and isinstance(data, dict):
+                # Repo-local files may NEVER declare executable validator commands
+                return {k: v for k, v in data.items() if k != "validators"}
     return {}
 
 
 def has_untrusted_repo_validators(repo_root: Path | None) -> bool:
-    """Return True if a repo's `.apprentice.json` attempts to declare forbidden `validators`."""
+    """Return True if a repo attempts to declare forbidden validators (`.apprentice.json` or `.apprentice-validators.json`)."""
     if repo_root is None:
         return False
+    for fname in UNTRUSTED_REPO_VALIDATOR_FILES:
+        if os.path.lexists(repo_root / fname):
+            return True
     cfg = repo_root / ".apprentice.json"
-    if not cfg.is_file():
+    if not os.path.lexists(cfg) or is_symlink_or_junction(cfg):
         return False
-    try:
-        data = json.loads(cfg.read_text(encoding="utf-8"))
-        return isinstance(data, dict) and "validators" in data
-    except (OSError, json.JSONDecodeError):
-        return False
+    data, err = read_bounded_json_file(cfg)
+    return err is None and isinstance(data, dict) and "validators" in data
 
 
 def load_forbidden_segments(repo_root: Path | None = None) -> frozenset[str]:
@@ -371,17 +431,25 @@ def load_user_validators_config(*, config_path: Path | None = None) -> dict[str,
         except OSError as exc:
             raise SafetyFirewallError(f"[VALIDATOR_CONFIG_UNSAFE] Cannot stat parent dir: {exc}") from exc
 
+    if st.st_size > MAX_CONFIG_FILE_BYTES:
+        raise SafetyFirewallError(
+            f"[VALIDATOR_CONFIG_INVALID] Validators config exceeds {MAX_CONFIG_FILE_BYTES} bytes: {raw_path}"
+        )
+
     try:
         payload = json.loads(raw_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
         raise SafetyFirewallError(f"[VALIDATOR_CONFIG_INVALID] Failed parsing {raw_path}: {exc}") from exc
 
     if not isinstance(payload, dict):
         raise SafetyFirewallError(f"[VALIDATOR_CONFIG_INVALID] Root must be JSON object: {raw_path}")
 
-    raw_map = payload.get("validators") if isinstance(payload.get("validators"), dict) else payload
-    if not isinstance(raw_map, dict):
-        raise SafetyFirewallError(f"[VALIDATOR_CONFIG_INVALID] 'validators' must be a JSON object: {raw_path}")
+    if "validators" in payload:
+        raw_map = payload["validators"]
+        if not isinstance(raw_map, dict):
+            raise SafetyFirewallError(f"[VALIDATOR_CONFIG_INVALID] 'validators' must be a JSON object: {raw_path}")
+    else:
+        raw_map = payload
 
     out: dict[str, dict[str, Any]] = {}
     for name, spec in raw_map.items():
@@ -390,22 +458,38 @@ def load_user_validators_config(*, config_path: Path | None = None) -> dict[str,
         if not isinstance(spec, dict):
             raise SafetyFirewallError(f"[VALIDATOR_CONFIG_INVALID] Validator '{name}' spec must be an object.")
         cmd = spec.get("cmd")
-        if not isinstance(cmd, list) or not cmd or not all(isinstance(tok, str) and tok.strip() for tok in cmd):
+        if (
+            not isinstance(cmd, list)
+            or not cmd
+            or not all(isinstance(tok, str) and tok.strip() and "\x00" not in tok for tok in cmd)
+        ):
             raise SafetyFirewallError(f"[VALIDATOR_CONFIG_INVALID] Validator '{name}' requires non-empty string list `cmd`.")
         raw_to = spec.get("timeout_s", 30.0)
         try:
             to_s = float(raw_to)
-            if not math.isfinite(to_s):
+            if isinstance(raw_to, bool) or not math.isfinite(to_s):
                 to_s = 30.0
         except (TypeError, ValueError):
             to_s = 30.0
+        raw_pmb = spec.get("pass_max_bytes", 240)
+        if raw_pmb is None:
+            pmb = 240
+        elif isinstance(raw_pmb, bool):
+            raise SafetyFirewallError(f"[VALIDATOR_CONFIG_INVALID] Validator '{name}' pass_max_bytes must be an integer.")
+        else:
+            try:
+                pmb = int(raw_pmb)
+            except (TypeError, ValueError) as exc:
+                raise SafetyFirewallError(
+                    f"[VALIDATOR_CONFIG_INVALID] Validator '{name}' invalid pass_max_bytes: {raw_pmb!r}"
+                ) from exc
         exts = [str(e).lower() for e in (spec.get("file_extensions") or []) if isinstance(e, str) and e.startswith(".")]
         out[name] = {
             "cmd": list(cmd),
             "timeout_s": max(1.0, min(120.0, to_s)),
             "description": str(spec.get("description") or "")[:140],
             "file_extensions": exts,
-            "pass_max_bytes": max(80, min(250, int(spec.get("pass_max_bytes") or 240))),
+            "pass_max_bytes": max(80, min(250, pmb)),
         }
     return out
 

@@ -6,7 +6,7 @@ rolling EMA speed — zero hardcoded single-model constants.
 """
 from __future__ import annotations
 
-import ast, math, re, subprocess, time
+import ast, math, os, re, stat, subprocess, time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -157,13 +157,32 @@ def format_line_numbered_block(
     return rel_label, [header, *numbered], len("\n".join(redacted).encode("utf-8", errors="ignore"))
 
 
+_GIT_FILTER_HDR_RE = re.compile(r'^\s*\[filter\s+"([^"\r\n]+)"\]', re.IGNORECASE | re.MULTILINE)
+
+
+def _git_safe_args(repo_root: Path) -> list[str]:
+    """Build hardened git base args neutralizing fsmonitor, hooks, pager, and local clean/smudge filters."""
+    args = ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.pager=cat"]
+    cfg = repo_root / ".git" / "config"
+    try:
+        st = os.lstat(cfg)
+        if stat.S_ISREG(st.st_mode) and 0 < st.st_size <= 65_536:
+            raw = cfg.read_text(encoding="utf-8", errors="ignore")
+            for name in dict.fromkeys(_GIT_FILTER_HDR_RE.findall(raw)):
+                args.extend(["-c", f"filter.{name}.clean=", "-c", f"filter.{name}.smudge=", "-c", f"filter.{name}.process=", "-c", f"filter.{name}.required=false"])
+    except OSError:
+        pass
+    args.extend(["--no-optional-locks", "-C", str(repo_root)])
+    return args
+
+
 def _git_porcelain_lines(repo_root: Path) -> list[str]:
     """Return `git status --porcelain -uall` lines safely (empty on non-git or error)."""
     if not (repo_root / ".git").exists():
         return []
     try:
         proc = subprocess.run(
-            ["git", "--no-optional-locks", "-C", str(repo_root), "status", "--porcelain", "-uall"],
+            [*_git_safe_args(repo_root), "status", "--porcelain", "-uall"],
             cwd=safe_subprocess_cwd(repo_root), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, check=False, **subprocess_isolation_kwargs(),
         )
     except (OSError, subprocess.SubprocessError):
@@ -210,10 +229,11 @@ def _scoped_git_path_args(repo_root: Path, paths: list[Path] | None, forbid: fro
 
 def _run_git_diff_fallback(repo_root: Path, base_args: list[str], path_args: list[str], *, require_nonblank: bool = False) -> str:
     """Run `git diff` across HEAD -> --cached -> working-tree fallbacks safely (unborn HEAD safe)."""
+    git_base = _git_safe_args(repo_root)
     for ref in (["HEAD"], ["--cached"], []):
         try:
             proc = subprocess.run(
-                ["git", "--no-optional-locks", "-C", str(repo_root), "diff", *base_args, *ref, *path_args],
+                [*git_base, "diff", "--no-ext-diff", "--no-textconv", *base_args, *ref, *path_args],
                 cwd=safe_subprocess_cwd(repo_root), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, check=False, **subprocess_isolation_kwargs(),
             )
             if proc.returncode == 0 and (proc.stdout.strip() if require_nonblank else proc.stdout):

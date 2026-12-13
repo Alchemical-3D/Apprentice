@@ -26,6 +26,7 @@ try:
 except ImportError:  # Non-Windows
     winreg = None  # type: ignore[assignment]
 
+from ._text_safety import redact_extended_secrets
 from .backend_probes import check_vram_weight_headroom as _bp_check_vram_headroom, detect_perf_regression as _bp_detect_perf_regression, extract_direct_timings as _bp_extract_timings, probe_openai_compat_endpoint as _bp_probe_openai_compat, probe_result as _bp_probe_result, sanitize_engine_build as _bp_sanitize_eng
 from .capabilities import TIER_PROFILES
 from .gpu_probe import MIN_GPU_VRAM_BYTES as _MIN_GPU_VRAM_BYTES, MIN_GPU_VRAM_MIB as _MIN_GPU_VRAM_MIB, find_nvidia_smi as _gp_find_nvidia_smi, make_gpu_entry as _gp_make_gpu_entry, probe_macos_gpus as _gp_probe_macos_gpus, probe_windows_gpus as _gp_probe_windows_gpus, query_xe_vram_bytes as _gp_query_xe_vram_bytes
@@ -34,6 +35,8 @@ from .safety import (
     SafetyFirewallError,
     env_float,
     env_int,
+    is_symlink_or_junction,
+    read_json_dict,
     resolve_cache_base,
     safe_subprocess_cwd,
     split_cmd_tokens,
@@ -168,11 +171,12 @@ def tier_effective_slots(profile: ModelProfile, tier_max_slots: int | None = Non
 
 
 def resolve_cache_dir() -> Path:
-    """Resolve isolated Apprentice cache directory (respecting bench/test overrides)."""
+    """Resolve isolated Apprentice cache directory (0700; never chmod symlinks)."""
     base = resolve_cache_base()
-    base.mkdir(parents=True, exist_ok=True)
-    with contextlib.suppress(OSError):
-        os.chmod(base, 0o700)
+    if not is_symlink_or_junction(base):
+        base.mkdir(parents=True, exist_ok=True)
+        with contextlib.suppress(OSError):
+            os.chmod(base, 0o700)
     return base
 
 
@@ -181,14 +185,7 @@ def _profiles_path() -> Path:
 
 
 def _load_cached_profiles() -> dict[str, dict[str, Any]]:
-    p = _profiles_path()
-    if not p.is_file():
-        return {}
-    try:
-        data = json.loads(p.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, json.JSONDecodeError):
-        return {}
+    return read_json_dict(_profiles_path())
 
 
 _ATOMIC_WRITE_STRIPES = tuple(threading.Lock() for _ in range(16))
@@ -1094,7 +1091,7 @@ def validate_lifecycle_request(action: str, *, profile_name: str = "", user_conf
     try:
         cmd_args = [tok.replace("{profile}", safe_prof) for tok in split_cmd_tokens(cmd_env)]
     except ValueError as exc:
-        return None, {"status": "error", "ok": False, "error": f"Invalid lifecycle command syntax for '{act}': {exc}"}
+        return None, {"status": "error", "ok": False, "error": redact_extended_secrets(f"Invalid lifecycle command syntax for '{act}': {exc}")}
     return (cmd_args, None) if cmd_args else (None, {"status": "error", "ok": False, "error": f"Empty lifecycle command for '{act}'."})
 
 
@@ -1110,6 +1107,6 @@ def run_lifecycle_action(action: str, *, profile_name: str = "", user_confirmed:
     try:
         proc = subprocess.run(cmd_args, cwd=safe_subprocess_cwd(), capture_output=True, text=True, timeout=60, check=False, **subprocess_isolation_kwargs())
     except (subprocess.TimeoutExpired, OSError) as exc:
-        return {"status": "error", "ok": False, "action": act, "error": redact_secrets(f"Lifecycle command '{act}' failed: {exc}")}
+        return {"status": "error", "ok": False, "action": act, "error": redact_extended_secrets(f"Lifecycle command '{act}' failed: {exc}")}
     ok = proc.returncode == 0
-    return {"status": "ok" if ok else "error", "ok": ok, "action": act, "returncode": proc.returncode, "stdout": redact_secrets(proc.stdout.strip())[-600:], "stderr": redact_secrets(proc.stderr.strip())[-600:]}
+    return {"status": "ok" if ok else "error", "ok": ok, "action": act, "returncode": proc.returncode, "stdout": redact_extended_secrets(proc.stdout.strip())[-600:], "stderr": redact_extended_secrets(proc.stderr.strip())[-600:]}

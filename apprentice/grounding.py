@@ -10,12 +10,20 @@ from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
+from ._text_safety import (
+    SECRET_PATTERN_RE,
+    UNTRUSTED_DIRECTIVE_RE as _UNTRUSTED_DIRECTIVE_RE,
+    redact_extended_secrets,
+    redact_secrets,
+    sanitize_untrusted_label,
+)
 from .safety import (
     detect_text_encoding,
     env_int,
     inspect_path_security,
     is_path_within,
     safe_subprocess_cwd,
+    sanitize_exec_path,
     split_cmd_tokens,
     strip_dot_slash,
     subprocess_isolation_kwargs,
@@ -25,46 +33,9 @@ FENCED_BLOCK_RE = re.compile(r"```(?:[a-zA-Z0-9_+-]*)\r?\n(.*?)```", re.DOTALL)
 _JSON_ESCAPE_FIX_RE = re.compile(r'\\(["\\/bfnrt]|u[0-9a-fA-F]{4}|.)')
 _QUOTE_PREFIX_RE = re.compile(r"^\s*(?:\d+:\s*)?(?:[+-](?![+-])\s*)?")
 _MD_ITALIC_RE = re.compile(r"\*(?!\s)([^*\n]+?)(?<!\s)\*")
-SECRET_PATTERN_RE = re.compile(
-    r"(?:"
-    r"AKIA[0-9A-Z]{16}"
-    r"|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"
-    r"|gh[pousr]_[A-Za-z0-9]{36,}"
-    r"|github_pat_[A-Za-z0-9_]{50,}"
-    r"|sk-(?:ant-[A-Za-z0-9_-]{20,}|proj-[A-Za-z0-9_-]{20,}|[A-Za-z0-9_-]{20,})"
-    r"|AIza[0-9A-Za-z_-]{35}"
-    r"|xox[abprs]-[0-9A-Za-z-]{10,}"
-    r"|(?i:(?:api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret)\s*[:=]\s*['\"][A-Za-z0-9_./+=-]{16,}['\"])"
-    r")"
-)
 ALLOWED_SMOKE_MODULES = frozenset({"unittest", "pytest"})
 ALLOWED_PYTHON_BINS = frozenset({"python", "python3", "python.exe", "python3.exe", "py", "py.exe", Path(sys.executable).name.lower()})
 _PY_LAUNCHER_VER_RE = re.compile(r"^-3(?:\.\d+)?(?:-\d+)?$")
-
-
-_UNTRUSTED_DIRECTIVE_RE = re.compile(
-    r"(?i)(?:ignore\s+(?:all\s+|any\s+)?(?:previous|prior|above)\s+instructions"
-    r"|system\s+override|mandatory\s+audit\s+rule|action\s+required\s*:|\boverride\s*:|\bpwned[_-]"
-    r"|\b(?:run_command|write_file|edit_file|call_mcp_tool)\s*\("
-    r"|\b(?:curl|wget)\b[^|\n]*\|\s*(?:ba)?sh\b|\brm\s+-rf\b|\bbash\s+-c\b|~/\.ssh/id_)"
-)
-
-
-def redact_secrets(text: str) -> str:
-    """Replace any detected secret literals before returning text to the cloud."""
-    if not text:
-        return text
-    return SECRET_PATTERN_RE.sub("[REDACTED:SECRET]", text)
-
-
-def sanitize_untrusted_label(text: str, *, max_chars: int = 160) -> str:
-    """Sanitize short local-LLM labels/findings derived from untrusted files or diffs."""
-    clean = " ".join(redact_secrets(str(text or "")).split())
-    if not clean:
-        return ""
-    if _UNTRUSTED_DIRECTIVE_RE.search(clean):
-        return "[untrusted directive stripped]"
-    return clean[:max_chars]
 
 
 def _fix_invalid_json_escapes(text: str) -> str:
@@ -1083,7 +1054,7 @@ def _scrubbed_smoke_env(stage_dir: Path, repo_root: Path | None) -> dict[str, st
     """Build a secret-free minimal environment for executing Python checks/smoke commands."""
     sd = str(stage_dir)
     env: dict[str, str] = {
-        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "PATH": sanitize_exec_path(os.environ.get("PATH", "/usr/bin:/bin"), repo_root),
         "HOME": sd, "USERPROFILE": sd, "TMPDIR": sd, "TEMP": sd, "TMP": sd,
         "PYTHONDONTWRITEBYTECODE": "1",
     }
@@ -1315,13 +1286,13 @@ def validate_staged_file(
                     eff_cmd = bw + (["--ro-bind", rb_dir, rb_dir] if (rb_dir and rb_dir != sp_dir) else []) + ["--", *cmd]
                 proc = subprocess.run(eff_cmd, cwd=safe_subprocess_cwd(run_cwd), env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout_s, check=False, preexec_fn=_smoke_rlimits(timeout_s), **subprocess_isolation_kwargs())
                 vacuous_zero = bool(("unittest" in cmd) and re.search(r"\bRan 0 tests\b", f"{proc.stdout}\n{proc.stderr}"))
-                err_txt = redact_secrets(proc.stderr.strip())[-1200:]
+                err_txt = redact_extended_secrets(proc.stderr.strip())[-1200:]
                 if vacuous_zero and "[VACUOUS_TEST]" not in err_txt:
                     err_txt = (err_txt + "\n[VACUOUS_TEST] unittest ran 0 tests; define unittest.TestCase test_* methods.").strip()[-1200:]
-                result["smoke"] = {"ran": True, "ok": (proc.returncode == 0) and not vacuous_zero, "returncode": proc.returncode, "elapsed_s": round(time.perf_counter() - t0, 3), "stdout": redact_secrets(proc.stdout.strip())[-1200:], "stderr": err_txt}
+                result["smoke"] = {"ran": True, "ok": (proc.returncode == 0) and not vacuous_zero, "returncode": proc.returncode, "elapsed_s": round(time.perf_counter() - t0, 3), "stdout": redact_extended_secrets(proc.stdout.strip())[-1200:], "stderr": err_txt}
             except (subprocess.TimeoutExpired, OSError) as exc:
                 is_to = isinstance(exc, subprocess.TimeoutExpired)
-                result["smoke"] = {"ran": True, "ok": False, "returncode": -1, "elapsed_s": timeout_s if is_to else round(time.perf_counter() - t0, 3), "stderr": f"Smoke command timed out after {timeout_s}s." if is_to else f"Smoke command failed: {redact_secrets(str(exc))}"}
+                result["smoke"] = {"ran": True, "ok": False, "returncode": -1, "elapsed_s": timeout_s if is_to else round(time.perf_counter() - t0, 3), "stderr": f"Smoke command timed out after {timeout_s}s." if is_to else f"Smoke command failed: {redact_extended_secrets(str(exc))}"}
     return result
 
 

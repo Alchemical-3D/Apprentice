@@ -5,6 +5,11 @@ import os, re, shlex, subprocess, sys, tempfile, time
 from pathlib import Path
 from typing import Any
 
+from ._text_safety import (
+    redact_extended_secrets as _redact_extended_secrets,
+    strip_ansi_and_ctrl as _strip_ansi_and_ctrl,
+    strip_bidi_and_invisible as _strip_bidi_and_invisible,
+)
 from .grounding import _smoke_rlimits, redact_secrets, run_deterministic_review_checks
 from .planner import capture_git_diff, discover_diff_manifest, format_diff_with_real_lines
 from .safety import (
@@ -16,6 +21,7 @@ from .safety import (
     load_forbidden_segments,
     load_user_validators_config,
     safe_subprocess_cwd,
+    sanitize_exec_path as _sanitize_exec_path,
     split_cmd_tokens,
     subprocess_isolation_kwargs,
 )
@@ -32,7 +38,8 @@ _FAIL_HDR_RE = re.compile(r"^(?:={4,}\s*$|FAIL:|ERROR:|FAILED\b|Traceback\b|Asse
 def _clean_env(repo_root: Path) -> dict[str, str]:
     tmp = tempfile.gettempdir()
     env: dict[str, str] = {
-        "PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.environ.get("HOME", tmp),
+        "PATH": _sanitize_exec_path(os.environ.get("PATH", "/usr/bin:/bin"), repo_root),
+        "HOME": os.environ.get("HOME", tmp),
         "TMPDIR": os.environ.get("TMPDIR", tmp), "PYTHONDONTWRITEBYTECODE": "1",
         "PYTHONPATH": str(repo_root), "APPRENTICE_REPO_ROOT": str(repo_root),
     }
@@ -234,6 +241,8 @@ def compact_cpu_checks_diff(cpu_checks: dict[str, Any]) -> dict[str, Any]:
 
 def _parse_test_focus(repo_root: Path, focus: str) -> tuple[str, list[str] | None, str | None]:
     rest = focus.split(":", 1)[1].strip() if ":" in focus else ""
+    if "\x00" in rest:
+        return "unittest", None, "[TEST_REJECTED] Invalid test focus: NUL byte not permitted."
     if not rest:
         args = ["discover", "-s", "tests"] if (repo_root / "tests").is_dir() else ["discover"]
         return "unittest", [sys.executable, "-B", "-m", "unittest", *args], None
@@ -245,7 +254,7 @@ def _parse_test_focus(repo_root: Path, focus: str) -> tuple[str, list[str] | Non
     forbid, safe_args, expect_flag = load_forbidden_segments(repo_root), [], ""
 
     def _check_flag_val(flag_name: str, val: str, raw_tok: str) -> str | None:
-        if not val or any(c in val for c in (";", "|", "&", "`", "$")):
+        if not val or any(c in val for c in (";", "|", "&", "`", "$", "\x00")):
             return f"[TEST_REJECTED] Unsafe flag value: {raw_tok!r}"
         if flag_name in _SAFE_TEST_PATH_VAL_FLAGS:
             cand_dir = (repo_root / val.replace("\\", "/")).resolve(strict=False)
@@ -291,8 +300,12 @@ def _parse_test_focus(repo_root: Path, focus: str) -> tuple[str, list[str] | Non
     return runner, [sys.executable, "-B", "-m", runner, *safe_args], None
 
 
+def _clean_output(text: str) -> str:
+    return _redact_extended_secrets(_strip_bidi_and_invisible(_strip_ansi_and_ctrl(text, keep_newlines=True)))
+
+
 def _distill_test_output(runner: str, rc: int, stdout: str, stderr: str, elapsed_s: float) -> tuple[str, list[str]]:
-    combined = redact_secrets((stdout + "\n" + stderr).strip())
+    combined = _clean_output((stdout + "\n" + stderr).strip())
     if rc == 0:
         if (m_u := _UNITTEST_RAN_RE.search(combined)):
             return f"PASS ({runner}): Ran {m_u.group(1)} test(s) in {m_u.group(2)} (rc=0)."[:250], []
@@ -362,10 +375,10 @@ def run_test_distiller(repo_root: Path, *, focus: str = "tests", timeout_s: floa
             "returncode": -1,
             "elapsed_s": elapsed_s,
             "receipt": hint[:250],
-            "failures": partial_failures[:20] + [redact_secrets(str(exc))[:300]],
+            "failures": partial_failures[:20] + [_clean_output(str(exc))[:300]],
         }
     except OSError as exc:
-        clean_err = redact_secrets(str(exc))
+        clean_err = _clean_output(str(exc))
         return {"ok": False, "runner": runner, "ran": True, "returncode": -1, "elapsed_s": round(time.perf_counter() - t0, 3), "receipt": f"FAIL ({runner}): {clean_err[:200]}", "failures": [clean_err[:400]]}
 
 
@@ -391,9 +404,11 @@ def _expand_validator_argv(cmd: list[str], repo_root: Path, files: list[Path]) -
 
 
 def _distill_validator_pass(name: str, combined: str, elapsed_ms: float, max_bytes: int) -> str:
-    clean = redact_secrets(combined).strip()
+    clean = _clean_output(combined).strip()
     if (m_vrf := re.search(r"(VRF-[0-9a-fA-F]{6,24}|SBX-[0-9A-Za-z_-]{8,32})", clean)):
         return f"PASS [{name}] ({elapsed_ms:.1f}ms) {m_vrf.group(1)}"[:max_bytes]
+    if (m_u := _UNITTEST_RAN_RE.search(clean)):
+        return f"PASS [{name}] ({elapsed_ms:.1f}ms): Ran {m_u.group(1)} test(s) in {m_u.group(2)}"[:max_bytes]
     tail = next((ln.strip() for ln in reversed(clean.splitlines()) if ln.strip()), "OK")
     return f"PASS [{name}] ({elapsed_ms:.1f}ms): {tail}"[:max_bytes]
 
@@ -406,11 +421,25 @@ def run_user_validators(
         registry = load_user_validators_config(config_path=config_path)
     except SafetyFirewallError as exc:
         return {"ok": False, "error": str(exc), "results": []}
-    if not registry:
-        return {"ok": True, "configured": False, "message": "No user validators configured in ~/.config/apprentice/validators.json.", "results": []}
-
     rest = focus.split(":", 1)[1].strip() if ":" in focus else ""
-    requested = [x.strip() for x in rest.split(",") if x.strip()] if rest else sorted(registry.keys())
+    explicit_request = ":" in focus
+    requested = [x.strip() for x in rest.split(",") if x.strip()] if rest else ([] if explicit_request else sorted(registry.keys()))
+    if explicit_request and not requested:
+        return {
+            "ok": False,
+            "configured": bool(registry),
+            "error": f"Invalid empty validator selection in focus: {focus!r}",
+            "results": [],
+        }
+    if not registry:
+        if requested:
+            return {
+                "ok": False,
+                "configured": False,
+                "error": f"Unknown validator(s): {requested}. No user validators configured in ~/.config/apprentice/validators.json.",
+                "results": [],
+            }
+        return {"ok": True, "configured": False, "message": "No user validators configured in ~/.config/apprentice/validators.json.", "results": []}
     if unknown := [n for n in requested if n not in registry]:
         return {"ok": False, "configured": True, "error": f"Unknown validator(s): {unknown}. Registered: {sorted(registry.keys())}", "results": []}
 
@@ -444,8 +473,8 @@ def run_user_validators(
                 results.append({"name": name, "ok": True, "returncode": 0, "elapsed_ms": ms, "raw_output_bytes": raw_b, "receipt": _distill_validator_pass(name, comb, ms, spec["pass_max_bytes"])})
             else:
                 all_ok = False
-                results.append({"name": name, "ok": False, "returncode": proc.returncode, "elapsed_ms": ms, "raw_output_bytes": raw_b, "receipt": f"FAIL [{name}] (rc={proc.returncode}, {ms:.1f}ms)", "tail": redact_secrets(comb)[-1200:]})
+                results.append({"name": name, "ok": False, "returncode": proc.returncode, "elapsed_ms": ms, "raw_output_bytes": raw_b, "receipt": f"FAIL [{name}] (rc={proc.returncode}, {ms:.1f}ms)", "tail": _clean_output(comb)[-1200:]})
         except (subprocess.TimeoutExpired, OSError) as exc:
             all_ok = False
-            results.append({"name": name, "ok": False, "returncode": -1, "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2), "receipt": f"FAIL [{name}]: {redact_secrets(str(exc))[:200]}"})
+            results.append({"name": name, "ok": False, "returncode": -1, "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2), "receipt": f"FAIL [{name}]: {_clean_output(str(exc))[:200]}"})
     return {"ok": all_ok, "configured": True, "results": results}

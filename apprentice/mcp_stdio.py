@@ -17,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from . import __version__
+from ._text_safety import redact_extended_secrets as _redact_extended_secrets
 from .capabilities import (
     active_tool_definitions,
     check_allowed,
@@ -150,13 +151,14 @@ def handle_jsonrpc_message(msg: dict[str, Any]) -> dict[str, Any] | None:
             payload = dispatch_tool_call(tool_name, tool_args)
             return _ok({"content": [{"type": "text", "text": json.dumps(payload, separators=(",", ":"), ensure_ascii=False)}], "isError": False})
         except Exception as exc:
-            return _ok({"content": [{"type": "text", "text": json.dumps({"status": "error", "error": str(exc)}, separators=(",", ":"))}], "isError": True})
+            safe_err = _redact_extended_secrets(str(exc)).encode("utf-8", errors="replace").decode("utf-8")
+            return _ok({"content": [{"type": "text", "text": json.dumps({"status": "error", "error": safe_err}, separators=(",", ":"))}], "isError": True})
     return None if req_id is None else _err(-32601, f"Method not found: {method}")
 
 
 def _write_reply(stdout: Any, reply: dict[str, Any], use_content_length: bool, write_lock: threading.Lock) -> None:
     """Serialize one JSON-RPC reply safely across concurrent tool worker threads."""
-    encoded = json.dumps(reply, separators=(",", ":")).encode("utf-8")
+    encoded = json.dumps(reply, separators=(",", ":")).encode("utf-8", errors="replace")
     frame = f"Content-Length: {len(encoded)}\r\n\r\n".encode("ascii") + encoded if use_content_length else encoded + b"\n"
     with write_lock:
         stdout.write(frame)

@@ -8,6 +8,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+from ._text_safety import redact_extended_secrets
 from .backends import calibrate_profile, chat_completion, discover_backend, record_profile_timeout, run_lifecycle_action, tier_effective_slots, validate_lifecycle_request
 from .capabilities import CAPABILITY_MATRIX, MIN_READ_FLOOR_BYTES, TIER_PROFILES, active_runtime_actions, build_inline_contract, check_allowed, get_active_wave, get_tier_profile, get_tier_strategy, is_wave_enabled, wave0_profile_dict
 from .draft_engine import execute_bounded_draft, prepare_draft_request, validate_draft_inputs
@@ -1049,7 +1050,7 @@ def _run_read_tasks_fanout(
                     _cache_put(ck, r0)
                 return _maybe_stamp_0gpu_fallback(r0, eff_mode=item["eff_mode"], route_reason=item["route_reason"])
             except Exception as exc:
-                return {"status": "error", "mode": item["eff_mode"], "wave": wave, "tier": "0-GPU", "error": str(exc)[:240]}
+                return {"status": "error", "mode": item["eff_mode"], "wave": wave, "tier": "0-GPU", "error": redact_extended_secrets(str(exc))[:240]}
 
         gpu_workers = max(1, min(eff_slots, len(gpu_jobs))) if gpu_jobs else 0
         per_task_chunk_slots = 1 if len(gpu_jobs) > 1 else eff_slots
@@ -1065,7 +1066,7 @@ def _run_read_tasks_fanout(
                     max_hunk_budget=gpu_wire or 4800,
                 )
             except Exception as exc:
-                return {"status": "error", "mode": "answer", "wave": wave, "tier": batch_tier, "error": str(exc)[:240]}
+                return {"status": "error", "mode": "answer", "wave": wave, "tier": batch_tier, "error": redact_extended_secrets(str(exc))[:240]}
 
         # Overlap 0-GPU CPU sub-tasks concurrently with GPU sub-tasks & bracket gpu_t0 strictly around GPU work!
         cpu_pool: ThreadPoolExecutor | None = None
