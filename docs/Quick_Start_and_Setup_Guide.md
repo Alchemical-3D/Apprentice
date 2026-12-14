@@ -270,6 +270,7 @@ If you stay in `0-GPU` Mode, your AI skips this question completely. If you want
 - **`llama-swap` (`:8080`) or `vLLM` / `SGLang`**: Pick these only if you already run a multi-model proxy or custom OpenAI-compatible server on loopback.
 
 **What about the "Quick vs. Deep Optimization" question?**
+
 Right after your GPU server starts, your assistant offers **Track 1 — Quick Optimization (`~1–2 min`)** by default. Say **yes** to Quick Optimization—it checks your VRAM/RAM headroom, applies safe flags, and runs one `~6 s` calibration check (`python3 -B -m apprentice calibrate`) to confirm `ONLINE_READY` and `full_vram`. You can skip **Track 2 — Deep Optimization (`~5–15 min`)** during initial setup and run it anytime later if you want to benchmark micro-batch (`-ub`) or KV-cache tweaks for extra throughput.
 
 ---

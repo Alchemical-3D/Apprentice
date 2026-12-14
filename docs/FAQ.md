@@ -49,6 +49,7 @@ Because **two completely separate context windows** are involved: your **cloud m
 
 > [!NOTE]
 > **What about overhead and tiny files?**
+>
 > You only pay a tiny fixed footprint (`<= 800 B` instruction rule + small tool calls), and local GPU processing costs **`0` cloud quota** (just local compute/power). For small files (`< 4 KB`) or files your assistant needs to edit in full, Apprentice is bypassed automatically so it never adds an extra step where it cannot save tokens.
 
 ---
