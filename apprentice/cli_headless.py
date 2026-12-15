@@ -63,7 +63,7 @@ def should_use_strict_exit(args: Any) -> bool:
     `--output`, `--quiet`, non-default `--format`, or non-default `--gpu-policy`)
     is passed. Pure legacy `r1.2.0` invocations preserve `rc=0` JSON envelopes.
     """
-    if str(getattr(args, "cmd", "") or "").lower() == "batch":
+    if str(getattr(args, "cmd", "") or "").lower() in {"batch", "digest"}:
         return True
     env_flag = (os.environ.get("APPRENTICE_CLI_STRICT_EXIT") or "").strip().lower()
     if env_flag in {"1", "true", "yes", "on"}:
@@ -102,7 +102,7 @@ def classify_exit_code(
     if not status or status in _HARD_ERROR_STATUSES:
         return EXIT_ERROR
 
-    if cmd == "batch":
+    if cmd in {"batch", "digest"}:
         raw_rc = res.get("exit_code")
         if isinstance(raw_rc, int) and raw_rc in {EXIT_OK, EXIT_FINDINGS, EXIT_ERROR}:
             return raw_rc

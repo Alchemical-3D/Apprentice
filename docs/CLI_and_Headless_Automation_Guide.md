@@ -5,7 +5,7 @@ Run **Apprentice** directly from terminals, Git hooks, CI pipelines, cron/`syste
 > [!IMPORTANT]
 > **MCP Surface Untouched**
 >
-> All headless CLI capabilities live strictly in the CLI layer (`apprentice/cli_headless.py`, `apprentice/cli_batch.py`, `apprentice/__main__.py`). Apprentice's MCP tool ceiling (`<= 4` tools, `<= 26` parameters) and prompt-size caps (`AGENTS.md <= 800 B`, `SKILL.md <= 2,300 B`) remain unchanged, and the `apprentice hook` fast-path incurs zero extra imports.
+> All headless CLI capabilities live strictly in the CLI layer (`apprentice/cli_headless.py`, `apprentice/cli_batch.py`, `apprentice/cli_digest.py`, `apprentice/__main__.py`). Apprentice's MCP tool ceiling (`<= 4` tools, `<= 26` parameters) and prompt-size caps (`AGENTS.md <= 800 B`, `SKILL.md <= 2,300 B`) remain unchanged, and the `apprentice hook` fast-path incurs zero extra imports.
 
 ---
 
@@ -18,6 +18,7 @@ Run **Apprentice** directly from terminals, Git hooks, CI pipelines, cron/`syste
 | `apprentice review` | Run `<250 ms` CPU syntax/JSON/secret checks, distilled test runs (`--focus tests`), custom validators (`--focus validators`), or local GPU diff critic (`--focus gpu`). | `--repo` *(required)*, `--file`, `--no-git-diff`, `--focus`, `--deep`, `--gpu-policy`, `--format`, `--output`, `--quiet`, `--strict-exit` |
 | `apprentice draft` | Draft a bounded brand-new file with syntax, secret, and smoke checks. | `--target-file`, `--prompt`, `--context-file`, `--repo`, `--staging-dir`, `--smoke-cmd`, `--gpu-policy`, `--format`, `--output`, `--quiet`, `--strict-exit` |
 | `apprentice batch` | Execute a declarative JSON or JSONL manifest of read-only jobs (`read`, `review`, `status`) with bounded concurrency and deterministic ordering. | `--manifest <path\|->`, `--repo`, `--gpu-policy`, `--max-workers <auto\|1..8>`, `--fail-fast`, `--api-url`, `--format`, `--output`, `--quiet` |
+| `apprentice digest` | Safely digest, classify, or summarize an untrusted stdin/file payload (`<= 128 KiB`) via `0-GPU` or local loopback LLM with pre/post secret redaction and randomized data-only framing. | `--task` *(required)*, `--input <path\|->`, `--gpu-policy`, `--max-tokens`, `--timeout`, `--api-url`, `--format`, `--output`, `--quiet` |
 | `apprentice on \| 0gpu \| off` | Engage Apprentice, pause local GPU (`0-GPU` only), or disengage for a session ID. | `--session-id`, `--confirm` (`on`), `--api-url`, `--format`, `--output`, `--quiet`, `--strict-exit` |
 | `apprentice calibrate` | Run the 2-phase salted micro-probe to calibrate live local decode/prefill throughput. | `--api-url`, `--format`, `--output`, `--quiet`, `--strict-exit` |
 | `apprentice lifecycle` | Run a user-confirmed local backend lifecycle command (`start`, `load`, `unload`, `stop`). | `<action>`, `--profile`, `--confirm`, `--api-url`, `--format`, `--output`, `--quiet`, `--strict-exit` |
@@ -28,7 +29,7 @@ Run **Apprentice** directly from terminals, Git hooks, CI pipelines, cron/`syste
 
 ## 2. Deterministic Exit Codes (`0` / `1` / `2`)
 
-Strict headless exit codes are enforced automatically whenever you run `apprentice batch`, pass `--strict-exit`, set `APPRENTICE_CLI_STRICT_EXIT=1`, or pass any headless flag (`--check`, `--require-gpu`, `--output`, `--quiet`, `--format summary|markdown`, or `--gpu-policy off|require`). Plain legacy invocations preserve `rc=0` JSON envelopes for backward compatibility.
+Strict headless exit codes are enforced automatically whenever you run `apprentice batch` or `apprentice digest`, pass `--strict-exit`, set `APPRENTICE_CLI_STRICT_EXIT=1`, or pass any headless flag (`--check`, `--require-gpu`, `--output`, `--quiet`, `--format summary|markdown`, or `--gpu-policy off|require`). Plain legacy invocations preserve `rc=0` JSON envelopes for backward compatibility.
 
 | Exit Code | Constant | Meaning |
 | :---: | :--- | :--- |
@@ -87,6 +88,15 @@ cat daily_checks.jsonl | apprentice batch \
   --max-workers 4 \
   --format markdown \
   --output /path/to/reports/daily_report.md \
+  --quiet
+
+# 4. Digest an untrusted log or message payload locally (0 cloud quota, data-only framing)
+cat untrusted_alerts.log | apprentice digest \
+  --task "Group alerts by severity and list distinct root causes." \
+  --input - \
+  --gpu-policy auto \
+  --format markdown \
+  --output /path/to/reports/alert_digest.md \
   --quiet
 ```
 

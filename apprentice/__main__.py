@@ -133,6 +133,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_bt.add_argument("--api-url", default=None)
     _add_output_flags(p_bt)
 
+    p_dg = sub.add_parser("digest", help="Safely digest an untrusted stdin/file payload via 0-GPU or local loopback LLM.")
+    p_dg.add_argument("--task", required=True, help="Concise instruction describing how to classify or summarize the payload.")
+    p_dg.add_argument("--input", dest="input_path", default="-", help="Input file path or '-' for stdin (<= 128 KiB).")
+    p_dg.add_argument("--gpu-policy", default="auto", choices=["auto", "require", "off"])
+    p_dg.add_argument("--max-tokens", type=int, default=600)
+    p_dg.add_argument("--timeout", type=float, default=60.0)
+    p_dg.add_argument("--api-url", default=None)
+    _add_output_flags(p_dg)
+
     return p
 
 
@@ -254,6 +263,17 @@ def main(argv: list[str] | None = None) -> int:
                 max_workers=args.max_workers,
                 fail_fast=args.fail_fast,
                 default_repo=args.repo,
+                api_url=args.api_url,
+            )
+        elif args.cmd == "digest":
+            from .cli_digest import run_digest
+
+            res = run_digest(
+                task=args.task,
+                input_path=args.input_path,
+                gpu_policy=args.gpu_policy,
+                max_tokens=args.max_tokens,
+                timeout_s=args.timeout,
                 api_url=args.api_url,
             )
         else:
