@@ -18,7 +18,7 @@ from concurrent.futures import Future, ThreadPoolExecutor, wait as _wait_futures
 from typing import Any
 
 from . import __version__
-from ._hook_io import safe_float as _safe_float
+from ._fs_io import safe_float as _safe_float
 from ._text_safety import redact_extended_secrets as _redact_extended_secrets
 from .capabilities import (
     active_tool_definitions,

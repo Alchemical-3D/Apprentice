@@ -50,11 +50,14 @@ class TestC08aDirGlobRead(unittest.TestCase):
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         wire_b = _wire_bytes(resp)
 
+        total_pkg_py = sum(1 for p in (REPO_ROOT / "apprentice").rglob("*.py") if "__pycache__" not in p.parts)
+        from apprentice.safety import MAX_GLOB_FILES
+
         self.assertEqual(resp["status"], "ok")
         self.assertEqual(resp["mode"], "outline")
         self.assertEqual(resp["tier"], "0-GPU")
-        self.assertEqual(resp["truncated_file_count"], 0)
-        self.assertGreaterEqual(resp["expanded_files_count"], 20)
+        self.assertEqual(resp["truncated_file_count"], max(0, total_pkg_py - MAX_GLOB_FILES))
+        self.assertEqual(resp["expanded_files_count"], min(total_pkg_py, MAX_GLOB_FILES))
         self.assertLessEqual(wire_b, MAX_DIR_OUTLINE_WIRE_BYTES, f"wire_b={wire_b} > {MAX_DIR_OUTLINE_WIRE_BYTES}")
         self.assertLess(elapsed_ms, 30.0, f"outline took {elapsed_ms:.2f}ms (target < 30ms)")
 
@@ -62,9 +65,16 @@ class TestC08aDirGlobRead(unittest.TestCase):
         self.assertIn("apprentice/core.py", joined)
         self.assertIn("run_read", joined)
         self.assertIn("apprentice/safety.py", joined)
-        self.assertIn("apprentice/tiers/tier_l.py", joined)
         self.assertNotIn("__pycache__", joined)
         self.assertNotIn(".pyc", joined)
+
+        # Subpackage outline verifies nested tiers/ discovery cleanly under MAX_GLOB_FILES=40
+        resp_tiers = dispatch_tool_call(
+            "apprentice_read",
+            {"files": ["apprentice/tiers/"], "mode": "outline", "repo": str(REPO_ROOT)},
+        )
+        self.assertEqual(resp_tiers["status"], "ok")
+        self.assertIn("apprentice/tiers/tier_l.py", "\n".join(resp_tiers["items"]))
 
         # Deterministic sorted POSIX order
         paths = [it.split(" (", 1)[0] for it in resp["items"]]

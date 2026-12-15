@@ -5,10 +5,13 @@ import json, math, re
 from pathlib import Path
 from typing import Any
 
+from ._fs_io import rel_posix_label as _rel_label
+from ._syntax_patterns import is_definition_line as _is_definition_line
+from ._text_safety import redact_secrets
 from .backends import tier_effective_slots
 from .capabilities import get_tier_profile
-from .extractors import AST_OUTLINE_SUFFIXES, MAX_FILE_READ_BYTES, _rel_label, build_code_outline
-from .grounding import _RECALL_CALLSITE_RE, _extract_recall_terms, _is_definition_line, _term_pattern, redact_secrets
+from .extractors import AST_OUTLINE_SUFFIXES, MAX_FILE_READ_BYTES, build_code_outline
+from .grounding import _RECALL_CALLSITE_RE, _extract_recall_terms, _term_pattern
 from .planner import (
     ContextChunk,
     _pack_section_chunks,

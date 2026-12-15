@@ -12,12 +12,13 @@ Enforces:
 """
 from __future__ import annotations
 
-import json, math, os, re, shlex, stat, subprocess, tempfile, urllib.parse
+import json, math, os, re, stat, tempfile, urllib.parse
 from pathlib import Path
 from typing import Any, Iterable
 
-from ._hook_io import (
+from ._fs_io import (
     MAX_CONFIG_FILE_BYTES,
+    has_symlink_component,
     is_path_within,
     is_symlink_or_junction,
     load_apprentice_config,
@@ -27,6 +28,16 @@ from ._hook_io import (
     safe_cwd,
     strip_context_slice,
     strip_dot_slash,
+)
+from ._proc_utils import (
+    current_user_tag as _proc_current_user_tag,
+    env_float,
+    env_int,
+    safe_subprocess_cwd,
+    sanitize_exec_path,
+    split_cmd_tokens,
+    subprocess_isolation_kwargs,
+    unquote_nonposix_token as _unquote_nonposix_token,
 )
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -89,23 +100,6 @@ def validate_loopback_url(url: str) -> str:
     if parsed.username or parsed.password:
         raise SafetyFirewallError("[LOOPBACK_REQUIRED] Credentials in URL rejected.")
     return raw
-
-
-def sanitize_exec_path(raw_path: str, repo_root: Path | None = None) -> str:
-    """Drop empty, relative ('.'), and untrusted repo-local entries from PATH to prevent binary hijacking."""
-    repo_res = repo_root.resolve(strict=False) if repo_root is not None else None
-    safe_entries: list[str] = []
-    for raw_entry in (raw_path or "").split(os.pathsep):
-        entry = raw_entry.strip()
-        if not entry or entry in {".", "./"}:
-            continue
-        p = Path(entry)
-        if not p.is_absolute():
-            continue
-        if repo_res is not None and is_path_within(p, repo_res):
-            continue
-        safe_entries.append(entry)
-    return os.pathsep.join(safe_entries) or "/usr/bin:/bin"
 
 
 UNTRUSTED_REPO_VALIDATOR_FILES = (".apprentice-validators.json",)
@@ -937,18 +931,7 @@ def expand_read_specs(
 
 def _has_unsafe_symlink_component(path: Path) -> bool:
     """Reject symlinks on path or its non-system ancestors (preserving OS /var -> /private/var)."""
-    if path.is_absolute():
-        cur = path
-    else:
-        base_cwd = safe_cwd()
-        cur = (base_cwd / path) if base_cwd is not None else path
-    os_roots = {Path("/"), Path("/var"), Path("/tmp"), Path("/etc")}
-    for cand in (cur, *cur.parents):
-        if cand in os_roots or cand.parent == cand:
-            break
-        if cand.is_symlink() or (hasattr(cand, "is_junction") and cand.is_junction()):
-            return True
-    return False
+    return has_symlink_component(path, cwd_fn=safe_cwd)
 
 
 def resolve_user_validators_path() -> Path:
@@ -1066,12 +1049,8 @@ def load_user_validators_config(*, config_path: Path | None = None) -> dict[str,
 
 
 def current_user_tag() -> str:
-    """Return a filesystem-safe per-user identifier (POSIX UID or sanitized username)."""
-    if hasattr(os, "getuid"):
-        return str(os.getuid())
-    raw = os.environ.get("USERNAME") or os.environ.get("USER") or "user"
-    cleaned = "".join(ch for ch in raw if ch.isalnum() or ch in "._-").strip(".")
-    return cleaned or "user"
+    """Return a filesystem-safe per-user identifier (preserves `safety.os` mock seam)."""
+    return _proc_current_user_tag(os_mod=os)
 
 
 def resolve_staging_dir(
@@ -1120,64 +1099,3 @@ def resolve_staging_dir(
     except OSError:
         pass
     return res
-
-
-def env_int(name: str, default: int, *, minimum: int | None = None) -> int:
-    """Parse integer environment variable safely (never crashes on malformed strings)."""
-    raw = (os.environ.get(name) or "").strip()
-    try:
-        val = int(raw) if raw else default
-    except ValueError:
-        val = default
-    return max(minimum, val) if minimum is not None else val
-
-
-def env_float(name: str, default: float, *, minimum: float | None = None) -> float:
-    """Parse finite float environment variable safely (rejects NaN/Inf/malformed strings)."""
-    raw = (os.environ.get(name) or "").strip()
-    try:
-        val = float(raw) if raw else default
-        if not math.isfinite(val):
-            val = default
-    except ValueError:
-        val = default
-    return max(minimum, val) if minimum is not None else val
-
-
-def safe_subprocess_cwd(preferred: Path | None = None) -> str:
-    """Return an existing directory for subprocess cwd even if the caller's cwd was unlinked."""
-    for cand in (preferred, Path.home(), Path(tempfile.gettempdir())):
-        if cand is not None:
-            try:
-                if cand.is_dir():
-                    return str(cand)
-            except OSError:
-                continue
-    return tempfile.gettempdir()
-
-
-def _unquote_nonposix_token(tok: str) -> str:
-    """Strip matching outer quotes retained by shlex.split(..., posix=False) on Windows."""
-    if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in {'"', "'"}:
-        return tok[1:-1]
-    if "=" in tok:
-        k, v = tok.split("=", 1)
-        if len(v) >= 2 and v[0] == v[-1] and v[0] in {'"', "'"}:
-            return f"{k}={v[1:-1]}"
-    return tok
-
-
-def split_cmd_tokens(cmd: str, *, split_fn: Any = None) -> list[str]:
-    """Split a command string cross-OS, unquoting Windows non-POSIX tokens safely."""
-    use_posix = os.name != "nt"
-    splitter = split_fn or shlex.split
-    tokens = splitter(cmd, posix=use_posix)
-    return tokens if use_posix else [_unquote_nonposix_token(t) for t in tokens]
-
-
-def subprocess_isolation_kwargs() -> dict[str, Any]:
-    """Return cross-OS subprocess kwargs that sever inherited MCP STDIO stdin handles."""
-    kw: dict[str, Any] = {"stdin": subprocess.DEVNULL, "close_fds": True}
-    if os.name == "nt" and hasattr(subprocess, "CREATE_NO_WINDOW"):
-        kw["creationflags"] = subprocess.CREATE_NO_WINDOW
-    return kw

@@ -5,30 +5,28 @@ import json, os, re, stat, time
 from pathlib import Path
 from typing import Any
 
-from ._hook_io import (
+from ._fs_io import (
     atomic_write_json,
-    clean_arg as _clean_arg,
-    get_active_wave,
-    get_session_control as _io_get_session_control,
-    is_pid_alive,
     is_symlink_or_junction,
-    is_wave_enabled,
     load_apprentice_config,
-    merge_recent_ids as _merge_recent_ids,
-    parse_json_args as _parse_json_args,
     read_json_dict,
-    read_live_active_jobs as _io_read_live_active_jobs,
     resolve_cache_dir,
-    resolve_gpu_gate,
     safe_float as _safe_float,
     safe_int as _safe_int,
-    set_host_tier_gate as _io_set_host_tier_gate,
-    set_session_control as _io_set_session_control,
     strip_context_slice,
     strip_dot_slash,
-    wave0_profile_dict,
+)
+from ._review_focus import parse_review_focus
+from ._session_store import (
+    get_session_control as _io_get_session_control,
+    is_pid_alive,
+    read_live_active_jobs as _io_read_live_active_jobs,
+    resolve_gpu_gate,
+    set_host_tier_gate as _io_set_host_tier_gate,
+    set_session_control as _io_set_session_control,
 )
 from ._telemetry_core import format_conversation_ledger as _format_conversation_ledger
+from ._wave import get_active_wave, is_wave_enabled, wave0_profile_dict
 from .hook_cache import CachedBackendProfile, load_backend_probe_cache, save_backend_probe_cache, summarize_goal_metrics_cached
 from .hook_fastpath import (
     MAX_HOOK_STDIN_BYTES as _MAX_HOOK_STDIN_BYTES,
@@ -41,6 +39,36 @@ from .hook_fastpath import (
     try_fast_pretooluse,
     write_hook_stdout,
 )
+
+
+def _clean_arg(val: Any) -> str:
+    """Strip whitespace and matching outer double quotes from a hook/transcript tool argument."""
+    s = str(val or "").strip()
+    return s[1:-1] if len(s) >= 2 and s[0] == '"' and s[-1] == '"' else s
+
+
+def _parse_json_args(raw: Any) -> Any:
+    """Parse a JSON-encoded tool argument string, returning {} on invalid JSON or raw otherwise."""
+    if isinstance(raw, str):
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError:
+            return {}
+    return raw
+
+
+def _merge_recent_ids(prev_ids: list[str] | None, new_ids: list[str] | None, limit: int) -> list[str]:
+    """Preserve chronological recency (LRU) so active session/job IDs are never evicted lexicographically."""
+    seen: dict[str, None] = {}
+    for item in prev_ids or []:
+        if item:
+            seen[str(item)] = None
+    for item in new_ids or []:
+        if item:
+            s = str(item)
+            seen.pop(s, None)
+            seen[s] = None
+    return list(seen.keys())[-limit:]
 
 
 def _default_discover_backend(*args: Any, **kwargs: Any) -> Any:
@@ -775,7 +803,6 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
                             out["review_used"] = True
                             rev_a = _parse_json_args(args.get("Arguments") if name == "call_mcp_tool" else args)
                             rfocus = str(rev_a.get("focus") or "").strip() if isinstance(rev_a, dict) else ""
-                            from .review_compound import parse_review_focus
                             parsed_rf = parse_review_focus(rfocus)
                             if parsed_rf.wants_tests:
                                 out["test_review_used"] = True

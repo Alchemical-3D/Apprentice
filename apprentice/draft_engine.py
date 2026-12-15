@@ -19,23 +19,20 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from ._text_safety import redact_extended_secrets
+from ._fs_io import has_symlink_component as _has_unsafe_symlink_component, is_path_within
+from ._text_safety import SECRET_PATTERN_RE, redact_extended_secrets, redact_secrets
 from .backends import ModelProfile, ctx_safety_margin, tier_effective_slots, unified_slot_cap
 from .capabilities import build_draft_system, get_tier_profile
 from .extractors import AST_OUTLINE_SUFFIXES, build_code_outline
 from .grounding import (
-    SECRET_PATTERN_RE,
     extract_fenced_code,
     measure_slim_wire_bytes,
-    redact_secrets,
     validate_staged_file,
 )
 from .planner import build_execution_plan, estimate_tokens
 from .safety import (
     SafetyFirewallError,
-    _has_unsafe_symlink_component,
     inspect_path_security,
-    is_path_within,
     load_forbidden_segments,
     resolve_context_items,
     resolve_staging_dir,

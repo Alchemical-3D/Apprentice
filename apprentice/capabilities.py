@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 from . import __version__
-from ._hook_io import (
+from ._wave import (
     DEFAULT_ENABLED_WAVE,
     WAVE_RANK,
     get_active_wave as _io_get_active_wave,

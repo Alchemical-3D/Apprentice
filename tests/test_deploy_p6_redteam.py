@@ -815,7 +815,7 @@ class TestDeployP6RedTeam(unittest.TestCase):
                     "model": "claude-opus-4-6",
                 },
                 forbidden_heavy,
-                True,
+                False,  # parse_review_focus lives in zero-heavy-import _review_focus.py (never loads review_compound)
             ),
             "PreInvocation_retained": (
                 {
@@ -826,7 +826,7 @@ class TestDeployP6RedTeam(unittest.TestCase):
                     "model": "claude-opus-4-6",
                 },
                 [m for m in forbidden_heavy if m != "apprentice.capabilities"],
-                True,
+                False,  # parse_review_focus lives in zero-heavy-import _review_focus.py (never loads review_compound)
             ),
         }
         env = {

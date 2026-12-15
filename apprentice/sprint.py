@@ -12,11 +12,13 @@ if os.name == "nt":
 else:
     import fcntl
 
-from ._hook_io import (
+from ._fs_io import atomic_write_json, is_symlink_or_junction, load_apprentice_config, resolve_cache_dir
+from ._proc_utils import current_user_tag
+from ._session_store import (
     get_host_tier_gate as _io_get_host_tier_gate,
     get_session_control as _io_get_session_control,
     is_pid_alive,
-    is_symlink_or_junction,
+    is_session_gpu_allowed as _io_is_session_gpu_allowed,
     read_live_active_jobs as _io_read_live_active_jobs,
     resolve_gpu_gate as _io_resolve_gpu_gate,
     set_session_control as _io_set_session_control,
@@ -29,9 +31,7 @@ from ._telemetry_core import (
     summarize_goal_metrics as _core_summarize_goal_metrics,
 )
 from ._text_safety import redact_extended_secrets
-from .backends import atomic_write_json, resolve_cache_dir
-from .capabilities import get_active_wave
-from .safety import current_user_tag, load_apprentice_config
+from ._wave import get_active_wave
 
 
 @dataclass
@@ -485,22 +485,13 @@ def get_host_tier_gate() -> dict[str, Any]:
 
 def is_session_gpu_allowed(session_id: str, *, via_mcp: bool = False) -> bool:
     """Single-source GPU execution gate: `auto` defaults ON for Mid-Deep w/ Light/Fast Turn-1 cutoff; `ask` fails closed on MCP Turn 1."""
-    gate = resolve_gpu_gate()
-    if gate == "off":
-        return False
-    ctrl = get_session_control(session_id)
-    if "gpu_enabled" in ctrl:
-        return bool(ctrl["gpu_enabled"])
-    if "enabled" in ctrl:
-        return bool(ctrl["enabled"])
-    if via_mcp and gate == "ask":
-        return False
-    if via_mcp and gate == "auto":
-        hg = get_host_tier_gate()
-        ts = float(hg.get("updated_at") or 0.0)
-        if hg and ts > 0.0 and (time.time() - ts) <= 300.0 and not bool(hg.get("gpu_allowed", True)):
-            return False
-    return True
+    return _io_is_session_gpu_allowed(
+        session_id,
+        via_mcp=via_mcp,
+        gate_fn=resolve_gpu_gate,
+        ctrl_fn=get_session_control,
+        host_gate_fn=get_host_tier_gate,
+    )
 
 
 def set_session_control(

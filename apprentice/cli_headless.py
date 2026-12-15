@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from ._hook_io import is_symlink_or_junction
+from ._fs_io import is_symlink_or_junction
 from ._text_safety import redact_extended_secrets
 from .safety import DEFAULT_FORBIDDEN_DIRS
 

@@ -10,6 +10,24 @@ from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
+from ._fs_io import is_path_within, strip_dot_slash
+from ._proc_utils import (
+    build_scrubbed_env as _build_scrubbed_env,
+    env_int,
+    safe_subprocess_cwd,
+    sanitize_exec_path,
+    smoke_rlimits as _smoke_rlimits,
+    split_cmd_tokens,
+    subprocess_isolation_kwargs,
+)
+from ._syntax_patterns import (
+    INI_SEC_RE as _INI_SEC_RE,
+    MD_TABLE_SEP_RE as _MD_TABLE_SEP_RE,
+    NUM_LINE_PFX_RE as _NUM_LINE_PFX_RE,
+    is_definition_line as _is_definition_line,
+    parent_header_line as _parent_header_line,
+    water_fill_caps as _water_fill_caps,
+)
 from ._text_safety import (
     SECRET_PATTERN_RE,
     redact_extended_secrets,
@@ -18,15 +36,8 @@ from ._text_safety import (
 )
 from .safety import (
     detect_text_encoding,
-    env_int,
     inspect_path_security,
-    is_path_within,
     load_forbidden_segments,
-    safe_subprocess_cwd,
-    sanitize_exec_path,
-    split_cmd_tokens,
-    strip_dot_slash,
-    subprocess_isolation_kwargs,
 )
 
 FENCED_BLOCK_RE = re.compile(r"```(?:[a-zA-Z0-9_+-]*)\r?\n(.*?)```", re.DOTALL)
@@ -475,41 +486,6 @@ def _term_pattern(term: str) -> re.Pattern[str]:
 _RECALL_CALLSITE_RE = re.compile(r"\b(?:callers?|call[- ]?sites?|references?|usages?|every\s+occurrence)\b", re.IGNORECASE)
 _RECALL_EVERY_OCC_RE = re.compile(r"\b(?:every|all)\s+occurrences?\b", re.IGNORECASE)
 _CODE_EXT_SET = frozenset({".py", ".js", ".ts", ".tsx", ".jsx", ".go", ".rs", ".c", ".cc", ".cpp", ".h", ".hpp", ".java", ".sh", ".ps1"})
-_MD_TABLE_SEP_RE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$")
-_INI_SEC_RE = re.compile(r"^\[{1,2}([^\[\]]+)\]{1,2}\s*$")
-_NUM_LINE_PFX_RE = re.compile(r"^(\d+):", re.M)
-
-
-def _parent_header_line(rel: str, lines: list[str], s_ln: int) -> int | None:
-    """Return 1-based parent header line for mid-table Markdown, INI/TOML/cfg, or Python def/class blocks."""
-    if s_ln <= 1 or s_ln > len(lines):
-        return None
-    suf, cur = Path(rel).suffix.lower(), lines[s_ln - 1]
-    if suf in {".md", ".mdx"}:
-        if "|" not in cur:
-            return None
-        top = s_ln - 1
-        while top > 0 and "|" in lines[top - 1]:
-            top -= 1
-        return (top + 1) if (top + 1 < len(lines) and _MD_TABLE_SEP_RE.match(lines[top + 1]) and (top + 1) < s_ln) else None
-    if suf in {".toml", ".ini", ".cfg", ".conf"}:
-        s_cur = cur.strip()
-        if not s_cur or s_cur.startswith(("#", ";")) or _INI_SEC_RE.match(s_cur):
-            return None
-        for k in range(s_ln - 2, -1, -1):
-            if (sk := lines[k].strip()) and not sk.startswith(("#", ";")) and _INI_SEC_RE.match(sk):
-                return k + 1
-        return None
-    if suf == ".py" and (cur_ind := len(cur) - len(cur.lstrip(" \t"))) > 0 and not re.match(r"^(?:async\s+)?(?:def|class)\s+[A-Za-z_]", cur.lstrip()):
-        for k in range(s_ln - 2, max(-1, s_ln - 142), -1):
-            if not (sk := lines[k].lstrip(" \t")) or sk.startswith("#"):
-                continue
-            if (k_ind := len(lines[k]) - len(sk)) < cur_ind:
-                if re.match(r"^(?:async\s+)?(?:def|class)\s+[A-Za-z_]", sk):
-                    return k + 1
-                if k_ind == 0:
-                    return None
-    return None
 
 
 def _doc_or_comment_lines(rel: str, lines: list[str]) -> set[int]:
@@ -537,20 +513,6 @@ def _doc_or_comment_lines(rel: str, lines: list[str]) -> set[int]:
                         in_delim = q
                     break
     return marked
-
-
-def _is_definition_line(line: str, term: str) -> bool:
-    esc = re.escape(term)
-    if term.startswith("[") and term.endswith("]"):
-        return bool(re.match(rf"^\s*{esc}\s*$", line, re.IGNORECASE))
-    return bool(
-        re.match(
-            rf"^\s*(?:export\s+)?(?:async\s+)?(?:def|class|function|fn|func|struct|impl|interface|type|const|let|var)\s+{esc}\b",
-            line,
-        )
-        or re.match(rf"^\s*{esc}\s*(?::[^=]+)?=", line)
-        or re.match(rf"^\s*\[{{1,2}}[^\]]*{esc}[^\]]*\]{{1,2}}\s*$", line, re.IGNORECASE)
-    )
 
 
 def audit_task_term_recall(
@@ -1096,35 +1058,7 @@ def _build_allowlisted_smoke_cmd(staged_path: Path, smoke_cmd: list[str] | str) 
 
 def _scrubbed_smoke_env(stage_dir: Path, repo_root: Path | None) -> dict[str, str]:
     """Build a secret-free minimal environment for executing Python checks/smoke commands."""
-    sd = str(stage_dir)
-    env: dict[str, str] = {
-        "PATH": sanitize_exec_path(os.environ.get("PATH", "/usr/bin:/bin"), repo_root),
-        "HOME": sd, "USERPROFILE": sd, "TMPDIR": sd, "TEMP": sd, "TMP": sd,
-        "PYTHONDONTWRITEBYTECODE": "1",
-    }
-    for k in ("LANG", "LC_ALL", "SYSTEMROOT", "COMSPEC", "PATHEXT", "WINDIR"):
-        if os.environ.get(k):
-            env[k] = os.environ[k]
-    if repo_root is not None and repo_root.is_dir():
-        env["PYTHONPATH"] = str(repo_root)
-        env["APPRENTICE_REPO_ROOT"] = str(repo_root)
-    return env
-
-
-def _smoke_rlimits(timeout_s: float) -> Any:
-    """Return a POSIX preexec_fn applying CPU bounds, or None on Windows."""
-    if os.name != "posix":
-        return None
-    cpu_lim = max(5, int(timeout_s) + 5)
-
-    def _apply() -> None:
-        try:
-            import resource
-            resource.setrlimit(resource.RLIMIT_CPU, (cpu_lim, cpu_lim))
-        except (ImportError, OSError, ValueError):
-            pass
-
-    return _apply
+    return _build_scrubbed_env(repo_root, isolated_home=stage_dir, include_cache_dir=False)
 
 
 _SMOKE_MIRROR_MAX_FILE_BYTES = 2 * 1024 * 1024

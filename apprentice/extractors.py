@@ -2,21 +2,34 @@
 from __future__ import annotations
 
 import ast, json, re
-from collections import Counter, deque
 from pathlib import Path
 from typing import Any
 
+from ._fs_io import is_path_within, rel_posix_label as _rel_label
+from ._log_sieve import (
+    sieve_byte_lines as _sieve_byte_lines,
+    sieve_log_bytes,
+)
+from ._proc_utils import env_int
+from ._syntax_patterns import (
+    GENERIC_SYM_RE as _GENERIC_SYM_RE,
+    INI_SEC_RE as _INI_SEC_RE,
+    JSON_TOP_KEY_RE as _JSON_TOP_KEY_RE,
+    MD_HDR_RE as _MD_HDR_RE,
+    MD_TABLE_SEP_RE as _MD_TABLE_SEP_RE,
+    SHELL_FN_RE as _SHELL_FN_RE,
+    SHELL_KW_FN_RE as _SHELL_KW_FN_RE,
+    is_definition_line as _is_definition_line,
+    parent_header_line as _parent_header_line,
+)
 from ._text_safety import (
-    PEM_BODY_LINE_RE,
-    PEM_FINAL_B64_RE,
-    PRIVKEY_BEGIN_RE,
-    PRIVKEY_END_RE,
+    find_private_key_line_numbers as _pem_secret_line_numbers,
     redact_extended_secrets,
+    redact_secrets,
     strip_ansi_and_ctrl,
     strip_bidi_and_invisible,
 )
-from .grounding import _INI_SEC_RE, _MD_TABLE_SEP_RE, _is_definition_line, _parent_header_line, redact_secrets
-from .safety import BINARY_EXTENSIONS, detect_text_encoding, env_int, is_binary_file, is_path_within
+from .safety import BINARY_EXTENSIONS, detect_text_encoding, is_binary_file
 
 MAX_FILE_READ_BYTES = env_int("APPRENTICE_MAX_FILE_BYTES", 4 * 1024 * 1024, minimum=65536)
 SMALL_PASSTHROUGH_BYTES = 4096
@@ -27,7 +40,6 @@ LOG_EXTENSIONS = frozenset({".log", ".jsonl", ".out", ".trace", ".err"})
 AST_OUTLINE_SUFFIXES = frozenset({".py", ".js", ".ts", ".tsx", ".jsx", ".rs", ".go", ".json", ".toml", ".ini", ".cfg"})
 
 _PY_TOP_SYM_RE = re.compile(r"^(?:async\s+def|def|(class))\s+([A-Za-z_][A-Za-z0-9_]*)", re.M)
-_JSON_TOP_KEY_RE = re.compile(r'^\s{1,4}"([^"]+)"\s*:')
 _DIR_STRUCTURAL_STOP = frozenset({
     "modules", "directory", "directories", "dir", "dirs", "folder", "folders",
     "tree", "layout", "repo", "repository", "package", "packages", "exports",
@@ -36,46 +48,8 @@ _DIR_STRUCTURAL_STOP = frozenset({
     "within", "hierarchy", "structure", "files", "entrypoint", "entrypoints",
 })
 
-_GENERIC_SYM_RE = re.compile(
-    r"^\s*"
-    r"(?:export\s+)?"
-    r"(?:default\s+)?"
-    r"(?:declare\s+)?"
-    r"(?:pub(?:\([^)\n]{1,32}\))?\s+)?"
-    r"(?:abstract\s+)?"
-    r"(?:unsafe\s+)?"
-    r"(?:async\s+)?"
-    r"(?:(?:def|class|function|fn|struct|enum|trait|interface|type)\s+"
-    r"|impl(?:<[^>\n]{1,64}>)?\s+"
-    r"|func\s+(?:\([^)\n]{1,64}\)\s+)?)"
-    r"([A-Za-z_][A-Za-z0-9_]*)"
-)
-_SHELL_FN_RE = re.compile(r"^\s*(?:function\s+)?([A-Za-z_][A-Za-z0-9_-]*)\s*\(\)\s*\{")
-_SHELL_KW_FN_RE = re.compile(r"^\s*function\s+([A-Za-z_][A-Za-z0-9_-]*)\s*(?:\(\)\s*)?\{")
-_MD_HDR_RE = re.compile(r"^(#{1,4})\s+(.+?)\s*$")
 _MD_ALERT_RE = re.compile(r"^\s*>\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$", re.I)
 _KV_LINE_RE = re.compile(r"^\s*([A-Za-z0-9_.\"-]+)\s*([=:])\s*(.+?)\s*$")
-_LOG_FLAG_RE = re.compile(
-    r'(?i)(?:"(?:error|partial|timeout|needs_review|fail(?:ed)?)"'
-    r"|(?:Error|Exception)s?\b"
-    r"|\b(?:fail(?:ed|ure)?|traceback|fatal|critical|panic(?:ked)?|warn(?:ing)?|violation(?:s)?)\b"
-    r"|undefined reference\b|ld returned \d+ exit status|cannot find -l|^\s*E\s{2,})"
-)
-_LOG_HARD_RE = re.compile(
-    r'(?i)(?:"(?:error|partial|timeout|needs_review|fail(?:ed)?)"'
-    r"|(?:Error|Exception)s?\b"
-    r"|\b(?:error|fail(?:ed|ure)?|traceback|fatal|critical|panic(?:ked)?|timeout|violation(?:s)?)\b"
-    r"|undefined reference\b|ld returned \d+ exit status|cannot find -l|^\s*E\s{2,})"
-)
-_LOG_CTX_TRIG_RE = re.compile(
-    r"(?i)(?:traceback\b|\bFAIL\b|\b(?:fatal|panic(?:ked)?)\b|(?:Error|Exception)(?:\s*\[[A-Za-z0-9_]+\])?:)"
-)
-_LOG_STEP_RE = re.compile(
-    r"^\s*(?:\[STEP\b|CI FINAL STATUS|SUMMARY:|Ran\s+\d+\s+tests?\b|FAILED\s*\(|Found\s+\d+\s+errors?\b|={3,}\s+\d+\s+failed\b|={6,}\s*$)"
-)
-_LOG_TS_RE = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}[^\s\"']*")
-_LOG_HEX_RE = re.compile(r"[0-9a-f]{8,}", re.IGNORECASE)
-_LOG_NUM_RE = re.compile(r"\b\d+(?:\.\d+)?(?=\b|[a-zA-Z%])")
 _INDEXED_OUTLINE_RE = re.compile(r"^L(\d+)(?:-(\d+))?:\s*((?:(?:def|class|function|fn|func|struct|impl|interface|type)\s+)|\[|)([A-Za-z_][A-Za-z0-9_]{2,}[A-Za-z_])(\d+)(?:\(|:(?:\s|$)|\]$|\s*—|\s*$)")
 _MARKER_QUERY_RE = re.compile(r"\b(TBD|TODO|FIXME|CONFLICT|XXX)\b", re.I)
 _CALLSITE_HINT_RE = re.compile(r"\b(?:callers?|call[- ]?sites?|references?|where\b.*\bcalled|invocations?)\b", re.I)
@@ -94,12 +68,6 @@ _QUERY_STOP = frozenset({
     "about", "across", "verify", "whether", "state", "also", "both", "any", "only", "using", "used",
     "callers", "caller", "call", "calls", "callsite", "callsites", "call-site", "call-sites", "sites", "site", "references",
 })
-
-
-def _rel_label(path: Path, repo_root: Path | None) -> str:
-    if repo_root is not None and is_path_within(path, repo_root):
-        return path.resolve(strict=False).relative_to(repo_root.resolve(strict=False)).as_posix()
-    return path.name
 
 
 def _read_bounded_text(path: Path, rel: str, *, max_file_bytes: int | None = None) -> tuple[str, list[str], int]:
@@ -818,143 +786,6 @@ def extract_from_file(
     }
 
 
-_ANSI_ESCAPE_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
-
-
-def _sieve_byte_lines(
-    line_iter: Any,
-    *,
-    rel: str,
-    st_size: int,
-    truncated: bool = False,
-    line_offset: int = 0,
-    loc_pfx: str = "L",
-    max_lines: int = 44,
-    query: str = "",
-    strip_ansi: bool = False,
-    max_shape_lines: int = 4000,
-) -> dict[str, Any]:
-    """Core O(1)-RAM streaming log line sieve shared by file and inline-buffer entrypoints."""
-    q_terms = [t.lower() for t in _extract_query_terms(query, exclude_file=rel) if len(t) >= 4]
-    head_lim, tail_lim = max(12, max_lines // 3), max(16, max_lines - max(12, max_lines // 3) - 6)
-    hard_head, hard_tail, warns, q_hits, steps = [], deque(maxlen=tail_lim), [], [], []
-    shapes, samples = Counter(), {}
-    hard_total = warn_total = line_cnt = ctx_left = 0
-
-    def _push_hard(item: str) -> None:
-        nonlocal hard_total
-        hard_total += 1
-        (hard_head if len(hard_head) < head_lim else hard_tail).append(item)
-
-    in_pem = False
-    pem_skipped = 0
-    for raw_ln in line_iter:
-        line_cnt += 1
-        if isinstance(raw_ln, (bytes, bytearray)):
-            s = raw_ln[:2048].decode("utf-8", errors="replace")
-        else:
-            s = str(raw_ln)[:2048]
-        if strip_ansi and "\x1b" in s:
-            s = _ANSI_ESCAPE_RE.sub("", s)
-        s = s.replace("\x00", "").strip()
-        if not s:
-            ctx_left = 0
-            continue
-        if PRIVKEY_BEGIN_RE.search(s):
-            in_pem = True
-            pem_skipped = 0
-            s = "[REDACTED:PRIVATE_KEY_BLOCK]"
-        elif in_pem:
-            pem_skipped += 1
-            if PRIVKEY_END_RE.search(s):
-                in_pem = False
-                continue
-            if pem_skipped <= 128:
-                continue
-            in_pem = False
-        elif PRIVKEY_END_RE.search(s):
-            s = "[REDACTED:PRIVATE_KEY_BLOCK]"
-        lbl_l = f"{loc_pfx}{line_offset + line_cnt}"
-        if _LOG_FLAG_RE.search(s):
-            item = redact_extended_secrets(f"{lbl_l}: {s[:220]}")
-            if _LOG_HARD_RE.search(s):
-                _push_hard(item)
-                if _LOG_CTX_TRIG_RE.search(s):
-                    ctx_left = 6
-            else:
-                warn_total += 1
-                if len(warns) < 12:
-                    warns.append(item)
-        elif ctx_left > 0:
-            _push_hard(redact_extended_secrets(f"{lbl_l}: {s[:220]}"))
-            ctx_left -= 1
-        elif _LOG_STEP_RE.match(s) and not s.startswith("======") and len(steps) < 16:
-            steps.append(redact_extended_secrets(f"{lbl_l}: {s[:160]}"))
-        elif q_terms and len(q_hits) < 10 and any(t in s.lower() for t in q_terms):
-            q_hits.append(redact_extended_secrets(f"{lbl_l}: {s[:220]}"))
-        if line_cnt <= max_shape_lines and len(shapes) < 4096:
-            sig = _LOG_NUM_RE.sub("<N>", _LOG_HEX_RE.sub("<HEX>", _LOG_TS_RE.sub("<TS>", s[:200])))
-            shapes[sig] += 1
-            if sig not in samples:
-                samples[sig] = redact_extended_secrets(f"{lbl_l}: {s[:120]}")
-
-    flagged = hard_head + list(hard_tail)
-    if len(flagged) < max_lines:
-        flagged = flagged + warns[: max_lines - len(flagged)]
-    top_shapes = [f"[x{cnt}] {samples[sig]}" for sig, cnt in shapes.most_common(6)]
-    step_room = max(0, max_lines - min(len(flagged), max(16, max_lines - 14)) - len(top_shapes))
-    core_f = flagged[: max(16, max_lines - len(top_shapes) - min(len(steps), step_room))]
-    q_room = max(0, max_lines - len(core_f) - min(len(steps), step_room) - len(top_shapes))
-    items = core_f + steps[:step_room] + q_hits[:q_room] + top_shapes
-    partial = truncated or (hard_total > len(hard_head) + len(hard_tail))
-    tot_flag = hard_total + warn_total
-    return {
-        "file": rel, "lines": line_cnt, "raw_bytes": st_size, "tail_only": truncated,
-        "coverage": "partial" if partial else "complete",
-        "flagged_lines": tot_flag, "unique_shapes": len(shapes), "items": items[:max_lines],
-        "hard_head": hard_head, "hard_tail": list(hard_tail), "steps": steps, "top_shapes": top_shapes,
-        "summary": f"CPU log sieve of {rel} ({st_size:,}B, {line_cnt}L{' tail' if truncated else ''}): {tot_flag} error/warn lines, {len(shapes)} unique shapes.",
-    }
-
-
-def sieve_log_bytes(
-    raw: bytes,
-    *,
-    label: str = "inline",
-    total_bytes: int | None = None,
-    truncated: bool = False,
-    max_lines: int = 44,
-    query: str = "",
-    stream_cap: int = 16 * 1024 * 1024,
-    strip_ansi: bool = True,
-    max_shape_lines: int = 4000,
-) -> dict[str, Any]:
-    """Pure-Python (0 GPU) log sieve over an in-memory bytes buffer (for inline hook/tool outputs)."""
-    st_size = total_bytes if total_bytes is not None else len(raw)
-    tail_cap = 256 * 1024
-    is_trunc = truncated or (len(raw) > stream_cap)
-    line_offset = 0
-    buf = raw
-    if len(raw) > stream_cap:
-        cut = max(0, len(raw) - tail_cap)
-        nl = raw.find(b"\n", cut)
-        tail_start = (nl + 1) if nl != -1 else cut
-        line_offset = raw[:tail_start].count(b"\n")
-        buf = raw[tail_start:]
-    return _sieve_byte_lines(
-        buf.splitlines(),
-        rel=label,
-        st_size=st_size,
-        truncated=is_trunc,
-        line_offset=line_offset,
-        loc_pfx="tail+L" if truncated else "L",
-        max_lines=max_lines,
-        query=query,
-        strip_ansi=strip_ansi,
-        max_shape_lines=max_shape_lines,
-    )
-
-
 def sieve_log_text(
     path: Path, repo_root: Path | None = None, *, max_lines: int = 44, query: str = "", stream_cap: int = 16 * 1024 * 1024,
 ) -> dict[str, Any]:
@@ -964,6 +795,7 @@ def sieve_log_text(
         raise ValueError(f"[BINARY_FILE] {rel} is binary and cannot be sieved as text.")
     st_size, tail_cap = path.stat().st_size, 256 * 1024
     truncated, line_offset, loc_pfx = st_size > stream_cap, 0, "L"
+    q_terms = [t.lower() for t in _extract_query_terms(query, exclude_file=rel) if len(t) >= 4]
 
     with path.open("rb") as fh:
         if truncated:
@@ -978,7 +810,7 @@ def sieve_log_text(
             fh.seek(tail_start)
         res = _sieve_byte_lines(
             fh, rel=rel, st_size=st_size, truncated=truncated, line_offset=line_offset,
-            loc_pfx=loc_pfx, max_lines=max_lines, query=query,
+            loc_pfx=loc_pfx, max_lines=max_lines, query=query, query_terms=q_terms,
         )
     res.pop("hard_head", None)
     res.pop("hard_tail", None)
@@ -1053,36 +885,6 @@ def _sanitize_symbol_list(syms: list[str]) -> list[str]:
     one_lines = [s.replace("\r", " ").replace("\n", " ") for s in syms]
     cleaned = _sanitize_dir_text("\n".join(one_lines), keep_newlines=True).splitlines()
     return [c.strip() for c in cleaned if c.strip()]
-
-
-def _pem_secret_line_numbers(lines: list[str]) -> set[int]:
-    """Return 1-based line numbers belonging to full, truncated, or orphan-END PEM private key blocks."""
-    out: set[int] = set()
-    in_key = False
-    key_lines = 0
-    for idx, ln in enumerate(lines, start=1):
-        if PRIVKEY_BEGIN_RE.search(ln):
-            in_key = True
-            key_lines = 0
-            out.add(idx)
-            continue
-        if in_key:
-            key_lines += 1
-            out.add(idx)
-            if PRIVKEY_END_RE.search(ln) or key_lines >= 128:
-                in_key = False
-            continue
-        if PRIVKEY_END_RE.search(ln):
-            out.add(idx)
-            back = idx - 1
-            while back >= 1 and (idx - back) <= 128:
-                prev = strip_ansi_and_ctrl(lines[back - 1], keep_newlines=False).strip()
-                if not prev or PEM_BODY_LINE_RE.match(prev) or (len(prev) >= 2 and PEM_FINAL_B64_RE.fullmatch(prev)):
-                    out.add(back)
-                    back -= 1
-                else:
-                    break
-    return out
 
 
 def _fmt_compact_bytes(n_bytes: int) -> str:

@@ -11,18 +11,28 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ._fs_io import is_path_within, rel_posix_label as _rel_label
+from ._proc_utils import safe_subprocess_cwd, subprocess_isolation_kwargs
+from ._syntax_patterns import (
+    DIFF_HUNK_RE as _DIFF_HUNK_RE,
+    GENERIC_SYM_RE as _GENERIC_SYM_RE,
+    INI_SEC_RE as _INI_SEC_RE,
+    JSON_TOP_KEY_RE as _JSON_TOP_KEY_RE,
+    LINE_NUM_CONTENT_RE as _LINE_NUM_RE,
+    MD_HDR_RE as _MD_HDR_RE,
+    MD_TABLE_SEP_RE as _MD_TABLE_SEP_RE,
+    PY_HDR_RE as _PY_HDR_RE,
+    SHELL_FN_RE as _SHELL_FN_RE,
+)
+from ._text_safety import redact_secrets
 from .backends import ModelProfile, ctx_safety_margin, get_effective_slots, tier_effective_slots, unified_slot_cap
 from .capabilities import TIER_PROFILES, get_tier_profile
-from .extractors import MAX_FILE_READ_BYTES, _GENERIC_SYM_RE, _INI_SEC_RE, _MD_HDR_RE, _MD_TABLE_SEP_RE, _SHELL_FN_RE, _rel_label
-from .grounding import redact_secrets
+from .extractors import MAX_FILE_READ_BYTES
 from .safety import (
     detect_text_encoding,
     inspect_path_security,
     is_binary_file,
-    is_path_within,
     load_forbidden_segments,
-    safe_subprocess_cwd,
-    subprocess_isolation_kwargs,
 )
 
 __all__ = [
@@ -33,11 +43,7 @@ __all__ = [
     "format_line_numbered_block", "split_structural_units", "stable_fit_bpt",
 ]
 
-_LINE_NUM_RE = re.compile(r"^(\d+): (.*)$")
-_JSON_TOP_KEY_RE = re.compile(r'^\s{1,4}"[^"]+"\s*:')
-_DIFF_HUNK_RE = re.compile(r"^# @@ ")
 _DIFF_GIT_HDR_RE = re.compile(r"^diff --git a/(.+?) b/(.+)$")
-_PY_HDR_RE = re.compile(r"^\s*(?:async\s+)?(?:def|class)\s+[A-Za-z_]")
 _BPE_ATOM_RE = re.compile(r"[A-Za-z_]{1,8}|[0-9]|[^\sA-Za-z0-9_]|\n| {2,4}")
 _FILE_HDR_LINES_RE = re.compile(r"^(=== FILE: .+? )\(lines \d+-\d+ of ([^)]+)\)( ===)$")
 _CODE_SUFFIXES = frozenset({".py", ".js", ".ts", ".tsx", ".jsx", ".rs", ".go", ".sh", ".bash", ".zsh", ".ps1", ".c", ".cc", ".cpp", ".h", ".hpp", ".java"})

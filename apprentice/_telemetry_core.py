@@ -14,14 +14,14 @@ import stat
 import time
 from pathlib import Path
 
-from ._hook_io import (
-    atomic_write_json,
+from ._fs_io import (
     is_symlink_or_junction,
-    read_json_dict,
+    read_versioned_cache_entries,
     resolve_cache_dir,
     safe_float,
     safe_int,
     stat_signature,
+    write_versioned_cache_entries,
 )
 
 _CACHE_SCHEMA_VERSION = 1
@@ -222,9 +222,8 @@ def summarize_goal_metrics_cached(
     inc = ",".join(sorted(session_ids)) if session_ids is not None else "*"
     exc = ",".join(sorted(exclude_session_ids)) if exclude_session_ids else ""
     cache_key = f"{started_at:.6f}|{last_reported_ts:.6f}|{inc}|{exc}"
-    raw_cache = read_json_dict(cache_path)
-    entries = raw_cache.get("entries") if (raw_cache.get("v") == _CACHE_SCHEMA_VERSION and isinstance(raw_cache.get("entries"), dict)) else {}
-    hit = entries.get(cache_key) if isinstance(entries, dict) else None
+    entries = read_versioned_cache_entries(cache_path, schema_version=_CACHE_SCHEMA_VERSION)
+    hit = entries.get(cache_key)
     if (
         isinstance(hit, dict)
         and hit.get("file_sig") == cur_sig
@@ -262,17 +261,14 @@ def summarize_goal_metrics_cached(
     sess_sum, latest_sess_fail = _finalize_accum(sess_acc, now)
     delta_sum, latest_delta_fail = _finalize_accum(delta_acc, now) if delta_acc is not None else (None, None)
     new_entries: dict[str, object] = {
-        k: v for k, v in (entries.items() if isinstance(entries, dict) else [])
+        k: v for k, v in entries.items()
         if isinstance(v, dict) and v.get("file_sig") == cur_sig
     }
     new_entries[cache_key] = {
         "file_sig": cur_sig, "sess": sess_sum, "delta": delta_sum,
         "latest_sess_fail_ts": latest_sess_fail, "latest_delta_fail_ts": latest_delta_fail, "cached_at": now,
     }
-    if len(new_entries) > _MAX_TELEMETRY_CACHE_ENTRIES:
-        ordered = sorted(new_entries.items(), key=lambda kv: safe_float(kv[1].get("cached_at"), 0.0) if isinstance(kv[1], dict) else 0.0)
-        new_entries = dict(ordered[-_MAX_TELEMETRY_CACHE_ENTRIES:])
-    atomic_write_json(cache_path, {"v": _CACHE_SCHEMA_VERSION, "entries": new_entries})
+    write_versioned_cache_entries(cache_path, new_entries, max_entries=_MAX_TELEMETRY_CACHE_ENTRIES, schema_version=_CACHE_SCHEMA_VERSION)
     return sess_sum, delta_sum
 
 

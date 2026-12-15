@@ -14,21 +14,31 @@ with local GPU diff review (`gpu`) in one call with zero new MCP tools or parame
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
 import time
 from typing import Any, Callable
 
-from ._text_safety import (
-    INJECTION_TAG_RE as _INJECTION_TAG_RE,
-    redact_extended_secrets as _redact_extended_secrets,
-    sanitize_untrusted_label,
-    strip_ansi_and_ctrl as _strip_ansi_and_ctrl,
-    strip_bidi_and_invisible as _strip_bidi_and_invisible,
-    strip_private_key_blocks_bytes as _strip_private_key_blocks,
+from ._review_focus import (
+    GPU_FOCUS_ALIASES as _GPU_FOCUS_ALIASES,
+    ParsedReviewFocus,
+    TEST_RUNNERS as _TEST_RUNNERS,
+    parse_review_focus,
 )
+from ._text_safety import (
+    clean_wire_text as _clean_wire_text,
+    sanitize_untrusted_label,
+)
+from .grounding import (
+    WIRE_ENVELOPE_CAP_BYTES,
+    WIRE_ENVELOPE_RESERVE_BYTES,
+    compute_quota_metrics,
+    measure_slim_wire_bytes,
+    serialized_utf8_bytes,
+    slim_wire_dict,
+    trim_to_wire_budget,
+)
+from .sprint import record_telemetry_event
+from .validators import compact_cpu_checks_diff
 
-_GPU_FOCUS_ALIASES = frozenset({"gpu", "critic", "second-eyes", "second_eyes"})
-_TEST_RUNNERS = frozenset({"unittest", "pytest"})
 _DEGRADED_GPU_STATUSES = frozenset({"degraded", "handoff_to_cloud", "wave_disabled"})
 
 MAX_COMPOUND_WIRE_BYTES = 8800
@@ -38,205 +48,6 @@ MAX_COMPOUND_TEST_FAILURES_BYTES = 1800
 MAX_COMPOUND_VAL_TAIL_BYTES = 800
 MAX_COMPOUND_VAL_TOTAL_TAIL_BYTES = 1200
 MAX_COMPOUND_DIFF_PREVIEW_CHARS = 2400
-
-
-@dataclass(frozen=True)
-class ParsedReviewFocus:
-    """Normalized representation of `apprentice_review(focus=...)`."""
-
-    raw: str
-    is_compound: bool
-    sub_focuses: tuple[str, ...]
-    wants_gpu: bool
-    wants_tests: bool
-    wants_validators: bool
-    wants_diff: bool
-    tests_focus: str | None
-    validators_focus: str | None
-    normalized_focus: str
-
-
-def _split_unquoted_plus(text: str) -> list[str]:
-    """Split `text` on `+` outside single/double quotes (preserving escaped `\"` inside double quotes)."""
-    parts: list[str] = []
-    buf: list[str] = []
-    quote: str | None = None
-    i = 0
-    n = len(text)
-    while i < n:
-        ch = text[i]
-        if quote is not None:
-            if quote == '"' and ch == "\\" and (i + 1) < n and text[i + 1] in ('"', "\\"):
-                buf.append(ch)
-                buf.append(text[i + 1])
-                i += 2
-                continue
-            buf.append(ch)
-            if ch == quote:
-                quote = None
-        elif ch in ("'", '"'):
-            quote = ch
-            buf.append(ch)
-        elif ch == "+":
-            parts.append("".join(buf))
-            buf.clear()
-        else:
-            buf.append(ch)
-        i += 1
-    parts.append("".join(buf))
-    return parts
-
-
-def _parse_single_focus_token(segment: str) -> tuple[str, str] | None:
-    """Recognize one structured focus token (`gpu`, `tests[:...]`, `validators[:...]`, `diff`)."""
-    s = segment.strip()
-    if not s:
-        return None
-    low = s.lower()
-    if low in _GPU_FOCUS_ALIASES:
-        return "gpu", "gpu"
-    if low == "diff":
-        return "diff", "diff"
-    for prefix in ("tests", "validators"):
-        if low == prefix:
-            return prefix, prefix
-        if low.startswith(prefix + ":"):
-            rest = s.split(":", 1)[1].strip()
-            if prefix == "validators":
-                # Always preserve ':' so empty validator selections (`validators:` / `validators: , `) fail closed!
-                return prefix, f"validators:{rest}"
-            return prefix, (f"{prefix}:{rest}" if rest else prefix)
-    return None
-
-
-def _merge_test_targets(parts: list[str]) -> str:
-    """Merge deduplicated `tests:<targets>` payloads without duplicating a leading runner name."""
-    merged: list[str] = []
-    seen: set[str] = set()
-    lead_runner: str | None = None
-    for raw_part in parts:
-        part = raw_part.strip()
-        if not part:
-            continue
-        toks = part.split(None, 1)
-        if toks and toks[0].lower() in _TEST_RUNNERS:
-            runner = toks[0].lower()
-            if lead_runner is None:
-                lead_runner = runner
-            elif runner == lead_runner and len(toks) > 1:
-                part = toks[1].strip()
-        if part and part not in seen:
-            seen.add(part)
-            merged.append(part)
-    return f"tests:{' '.join(merged)}" if merged else "tests"
-
-
-def parse_review_focus(focus: str, *, deep: bool = False) -> ParsedReviewFocus:
-    """Parse single, free-text, or `+`-delimited compound `focus` strings safely.
-
-    Structured compound mode activates ONLY when EVERY non-empty `+`-delimited
-    segment matches a recognized token (`gpu`/`critic`/`second-eyes`, `tests[:...]`,
-    `validators[:...]`, `diff`). Free-text strings containing `+` fall through
-    untouched to single-focus CPU review.
-    """
-    f_clean = (focus or "").strip()
-    if not f_clean:
-        wants_gpu = bool(deep)
-        return ParsedReviewFocus(
-            raw=f_clean, is_compound=False,
-            sub_focuses=("gpu",) if wants_gpu else (),
-            wants_gpu=wants_gpu, wants_tests=False, wants_validators=False, wants_diff=False,
-            tests_focus=None, validators_focus=None, normalized_focus="",
-        )
-
-    raw_parts = _split_unquoted_plus(f_clean)
-    if len(raw_parts) > 1:
-        non_empty = [p.strip() for p in raw_parts if p.strip()]
-        parsed = [_parse_single_focus_token(p) for p in non_empty] if non_empty else []
-        if parsed and all(item is not None for item in parsed):
-            order: list[str] = []
-            tests_parts: list[str] = []
-            val_names: list[str] = []
-            tests_bare = val_bare = val_explicit_empty = False
-            for item in parsed:
-                assert item is not None
-                kind, canonical = item
-                if kind not in order:
-                    order.append(kind)
-                if kind == "tests":
-                    if ":" in canonical:
-                        tests_parts.append(canonical.split(":", 1)[1].strip())
-                    else:
-                        tests_bare = True
-                elif kind == "validators":
-                    if ":" in canonical:
-                        names = [x.strip() for x in canonical.split(":", 1)[1].split(",") if x.strip()]
-                        if not names:
-                            val_explicit_empty = True
-                        for vn in names:
-                            if vn not in val_names:
-                                val_names.append(vn)
-                    else:
-                        val_bare = True
-
-            tests_focus = (
-                ("tests" if (tests_bare and not tests_parts) else _merge_test_targets(tests_parts))
-                if "tests" in order else None
-            )
-            validators_focus = (
-                (
-                    "validators:"
-                    if val_explicit_empty
-                    else ("validators" if (val_bare or not val_names) else f"validators:{','.join(val_names)}")
-                )
-                if "validators" in order else None
-            )
-            norm_parts = [
-                tests_focus if (k == "tests" and tests_focus)
-                else (validators_focus if (k == "validators" and validators_focus) else k)
-                for k in order
-            ]
-            return ParsedReviewFocus(
-                raw=f_clean,
-                is_compound=(len(order) >= 2),
-                sub_focuses=tuple(order),
-                wants_gpu=("gpu" in order),
-                wants_tests=("tests" in order),
-                wants_validators=("validators" in order),
-                wants_diff=("diff" in order),
-                tests_focus=tests_focus,
-                validators_focus=validators_focus,
-                normalized_focus="+".join(norm_parts),
-            )
-
-    if (single := _parse_single_focus_token(f_clean)) is not None:
-        kind, canonical = single
-        return ParsedReviewFocus(
-            raw=f_clean, is_compound=False, sub_focuses=(kind,),
-            wants_gpu=(kind == "gpu"), wants_tests=(kind == "tests"),
-            wants_validators=(kind == "validators"), wants_diff=(kind == "diff"),
-            tests_focus=canonical if kind == "tests" else None,
-            validators_focus=canonical if kind == "validators" else None,
-            normalized_focus=canonical,
-        )
-
-    return ParsedReviewFocus(
-        raw=f_clean, is_compound=False, sub_focuses=(),
-        wants_gpu=False, wants_tests=False, wants_validators=False, wants_diff=False,
-        tests_focus=None, validators_focus=None, normalized_focus=f_clean,
-    )
-
-
-def _clean_wire_text(text: str, *, keep_newlines: bool = False) -> str:
-    """Strip ANSI/BiDi/control chars, scrub multiline PEM blocks & extended secrets, and strip injection tags."""
-    raw = _strip_bidi_and_invisible(_strip_ansi_and_ctrl(str(text or ""), keep_newlines=True))
-    if "PRIVATE KEY-----" in raw:
-        raw = _strip_private_key_blocks(raw.encode("utf-8", errors="replace")).decode("utf-8", errors="replace")
-    raw = _redact_extended_secrets(raw)
-    raw = _INJECTION_TAG_RE.sub("[STRIPPED:TAG]", raw)
-    if not keep_newlines:
-        raw = raw.replace("\r", " ").replace("\n", " ")
-    return raw
 
 
 def _trim_text(text: str, max_chars: int = MAX_COMPOUND_SUMMARY_CHARS) -> str:
@@ -250,9 +61,7 @@ def _cap_utf8_lines(lines: list[Any], max_bytes: int, *, min_lines: int = 1) -> 
     """Scrub line-split PEM blocks/secrets/BiDi/ANSI/tags and bound diagnostic lines strictly to `max_bytes` UTF-8."""
     str_lines = [str(ln) for ln in lines]
     if any("PRIVATE KEY-----" in ln for ln in str_lines):
-        joined = _strip_bidi_and_invisible(_strip_ansi_and_ctrl("\n".join(str_lines), keep_newlines=True))
-        scrubbed = _strip_private_key_blocks(joined.encode("utf-8", errors="replace")).decode("utf-8", errors="replace")
-        str_lines = scrubbed.splitlines()
+        str_lines = _clean_wire_text("\n".join(str_lines), keep_newlines=True).splitlines()
     kept: list[str] = []
     used = 0
     truncated = False
@@ -556,8 +365,6 @@ def _bound_cpu_diff_preview(
 
 
 def _over_budget(resp: dict[str, Any], max_bytes: int) -> bool:
-    from .grounding import serialized_utf8_bytes, slim_wire_dict
-
     return serialized_utf8_bytes(resp) > max_bytes or serialized_utf8_bytes(slim_wire_dict(resp)) > max_bytes
 
 
@@ -570,9 +377,6 @@ def enforce_compound_wire_budget(
     `failure_reasons`, `security_alerts`, `tests.ok`, `validators.ok`) and always marks
     `wire_capped=True` with explicit omitted counts when trimming occurs.
     """
-    from .grounding import measure_slim_wire_bytes, serialized_utf8_bytes, slim_wire_dict, trim_to_wire_budget
-    from .validators import compact_cpu_checks_diff
-
     if not _over_budget(resp, max_bytes):
         return resp
 

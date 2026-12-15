@@ -5,28 +5,28 @@ import os, re, shlex, subprocess, sys, tempfile, time
 from pathlib import Path
 from typing import Any
 
-from ._text_safety import (
-    INJECTION_TAG_RE as _INJECTION_TAG_RE,
-    cap_utf8_bytes as _cap_utf8_bytes,
-    redact_extended_secrets as _redact_extended_secrets,
-    strip_ansi_and_ctrl as _strip_ansi_and_ctrl,
-    strip_bidi_and_invisible as _strip_bidi_and_invisible,
-    strip_private_key_blocks_bytes as _strip_private_key_blocks,
+from ._proc_utils import (
+    build_scrubbed_env as _build_scrubbed_env,
+    env_float,
+    safe_subprocess_cwd,
+    sanitize_exec_path as _sanitize_exec_path,
+    smoke_rlimits as _smoke_rlimits,
+    split_cmd_tokens,
+    subprocess_isolation_kwargs,
+    unquote_nonposix_token as _unquote_nonposix_token,
 )
-from .grounding import _smoke_rlimits, run_deterministic_review_checks
+from ._text_safety import (
+    cap_utf8_bytes as _cap_utf8_bytes,
+    clean_wire_text as _clean_wire_text,
+)
+from .grounding import run_deterministic_review_checks
 from .planner import capture_git_diff, discover_diff_manifest, format_diff_with_real_lines
 from .safety import (
     SafetyFirewallError,
-    _unquote_nonposix_token,
-    env_float,
     inspect_path_security,
     is_path_within,
     load_forbidden_segments,
     load_user_validators_config,
-    safe_subprocess_cwd,
-    sanitize_exec_path as _sanitize_exec_path,
-    split_cmd_tokens,
-    subprocess_isolation_kwargs,
 )
 
 _SAFE_TEST_FLAGS = frozenset({"-v", "--verbose", "-q", "--quiet", "-f", "--failfast", "-c", "--catch", "-b", "--buffer", "-x", "--exitfirst", "discover"})
@@ -39,21 +39,7 @@ _FAIL_HDR_RE = re.compile(r"^(?:={4,}\s*$|FAIL:|ERROR:|FAILED\b|Traceback\b|Asse
 
 
 def _clean_env(repo_root: Path) -> dict[str, str]:
-    tmp = tempfile.gettempdir()
-    env: dict[str, str] = {
-        "PATH": _sanitize_exec_path(os.environ.get("PATH", "/usr/bin:/bin"), repo_root),
-        "HOME": os.environ.get("HOME", tmp),
-        "TMPDIR": os.environ.get("TMPDIR", tmp), "PYTHONDONTWRITEBYTECODE": "1",
-        "PYTHONPATH": str(repo_root), "APPRENTICE_REPO_ROOT": str(repo_root),
-    }
-    for k in (
-        "LANG", "LC_ALL", "SYSTEMROOT", "COMSPEC", "PATHEXT", "WINDIR",
-        "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "TEMP", "TMP", "LOCALAPPDATA", "APPDATA",
-        "APPRENTICE_CACHE_DIR",
-    ):
-        if os.environ.get(k):
-            env[k] = os.environ[k]
-    return env
+    return _build_scrubbed_env(repo_root, isolated_home=None, include_cache_dir=True)
 
 
 _DOC_ONLY_SUFFIXES = frozenset({".md", ".mdx", ".txt", ".rst"})
@@ -332,10 +318,7 @@ def _parse_test_focus(repo_root: Path, focus: str) -> tuple[str, list[str] | Non
 
 
 def _clean_output(text: str) -> str:
-    raw = _strip_bidi_and_invisible(_strip_ansi_and_ctrl(text, keep_newlines=True))
-    if "PRIVATE KEY-----" in raw:
-        raw = _strip_private_key_blocks(raw.encode("utf-8", errors="replace")).decode("utf-8", errors="replace")
-    return _INJECTION_TAG_RE.sub("[STRIPPED:TAG]", _redact_extended_secrets(raw))
+    return _clean_wire_text(text, keep_newlines=True)
 
 
 def _distill_test_output(runner: str, rc: int, stdout: str, stderr: str, elapsed_s: float) -> tuple[str, list[str]]:

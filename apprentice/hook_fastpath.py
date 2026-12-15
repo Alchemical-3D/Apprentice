@@ -32,6 +32,48 @@ _STEP_CADENCE = 80
 _COMPACT_CEILING_CTX_FLOOR = 300_000
 _COMPACT_CEILING_MIN_DELTA = 120_000
 
+_WORKSPACE_LIST_KEYS = (
+    "workspaceRoots",
+    "workspace_roots",
+    "workspacePaths",
+    "workspace_paths",
+    "workspaceFolders",
+    "workspace_folders",
+)
+_WORKSPACE_STR_KEYS = ("workspacePath", "workspace_path", "workspaceDir", "workspace_dir", "cwd")
+
+
+def extract_workspace_candidates(payload: dict[str, object]) -> list[str]:
+    """Extract ordered workspace/cwd path candidates across Antigravity, Claude Code & VSCode payloads."""
+    out: list[str] = []
+    seen: set[str] = set()
+
+    def _add(val: object) -> None:
+        if isinstance(val, str):
+            s = val.strip()
+            if s and s not in seen:
+                seen.add(s)
+                out.append(s)
+        elif isinstance(val, dict):
+            for k in ("path", "fsPath", "uri"):
+                v = val.get(k)
+                if isinstance(v, str) and v.strip():
+                    _add(v)
+                    break
+
+    for list_key in _WORKSPACE_LIST_KEYS:
+        raw_list = payload.get(list_key)
+        if isinstance(raw_list, list):
+            for item in raw_list[:8]:
+                _add(item)
+        elif isinstance(raw_list, (str, dict)):
+            _add(raw_list)
+
+    for str_key in _WORKSPACE_STR_KEYS:
+        _add(payload.get(str_key))
+
+    return out
+
 # Pending extension state flags in hook_state that MUST force a full hook.py pass.
 _POST_TOOL_STATE_KEYS = ("pending_post_tool",)
 
@@ -223,7 +265,7 @@ def try_fast_session_start(
     if raw_ev != "SessionStart":
         return None
     import time
-    from ._hook_io import atomic_write_json, is_symlink_or_junction, read_json_dict, resolve_cache_dir, safe_float
+    from ._fs_io import atomic_write_json, is_symlink_or_junction, read_json_dict, resolve_cache_dir, safe_float
 
     conv_id = str(payload.get("conversationId") or payload.get("session_id") or "default")
     try:
@@ -274,20 +316,9 @@ def try_fast_midturn_noop(
 
     import os
     import time
-    from ._hook_io import (
-        atomic_write_json,
-        extract_workspace_candidates,
-        get_active_wave,
-        get_session_control,
-        has_any_active_job_files,
-        is_symlink_or_junction,
-        read_json_dict,
-        resolve_cache_dir,
-        resolve_gpu_gate,
-        safe_float,
-        safe_int,
-        set_host_tier_gate,
-    )
+    from ._fs_io import atomic_write_json, is_symlink_or_junction, read_json_dict, resolve_cache_dir, safe_float, safe_int
+    from ._session_store import get_session_control, has_any_active_job_files, resolve_gpu_gate, set_host_tier_gate
+    from ._wave import get_active_wave
     from .hook_cache import load_backend_probe_cache
 
     if os.environ.get("APPRENTICE_MODEL_DENYLIST") or os.environ.get("APPRENTICE_MODEL_ALLOWLIST"):
@@ -462,10 +493,6 @@ def try_fast_midturn_noop(
 def run_hook_cli_fast() -> int:
     """Fast-path CLI runner invoked by `python3 -m apprentice hook`."""
     payload = read_hook_stdin()
-    loaded_hook = sys.modules.get("apprentice.hook")
-    if loaded_hook is not None:
-        return write_hook_stdout(loaded_hook.evaluate_hook_event(payload))
-
     if not payload:
         return write_hook_stdout({})
 

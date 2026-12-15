@@ -20,12 +20,19 @@ import stat
 from pathlib import Path
 from typing import Any
 
-from ._hook_io import is_path_within, is_symlink_or_junction as _is_link_or_junction
+from ._fs_io import (
+    has_symlink_component as _fs_has_symlink_component,
+    is_path_within,
+    is_symlink_or_junction as _is_link_or_junction,
+    safe_optional_int as _coerce_int,
+)
+from ._log_sieve import sieve_log_bytes
 from ._text_safety import (
     CTRL_CHARS_RE as _CTRL_CHARS_RE,
     INJECTION_TAG_RE as _INJECTION_TAG_RE,
     cap_utf8_bytes as _cap_utf8_bytes,
     has_prompt_injection as _has_prompt_injection,
+    is_pure_binary_bytes as _is_pure_binary,
     redact_extended_secrets,
     strip_ansi_and_ctrl,
     strip_bidi_and_invisible,
@@ -71,16 +78,8 @@ def _parse_step_idx(raw: Any) -> int | None:
 
 def _has_symlink_component(path: Path) -> bool:
     """Return True if path or any non-OS-root parent component is a symlink or junction."""
-    cur = path if path.is_absolute() else (Path.cwd() / path)
-    if _is_link_or_junction(cur):
-        return True
-    os_roots = {Path("/"), Path("/var"), Path("/tmp"), Path("/etc")} if os.name != "nt" else set()
-    for cand in cur.parents:
-        if cand in os_roots or cand.parent == cand:
-            break
-        if _is_link_or_junction(cand):
-            return True
-    return False
+    roots = frozenset({"/var", "/tmp", "/etc"}) if os.name != "nt" else frozenset()
+    return _fs_has_symlink_component(path, allow_system_roots=roots)
 
 
 def resolve_agy_step_output_path(artifact_dir: str | Path | None, step_idx: Any) -> Path | None:
@@ -208,27 +207,6 @@ def _read_step_output_bytes(path: Path) -> tuple[bytes, bytes, int, bool] | None
                 pass
 
 
-def _is_pure_binary(raw: bytes) -> bool:
-    """Return True if raw bytes are predominantly binary with no usable text lines."""
-    if not raw:
-        return False
-    sample = raw[:8192]
-    if sample.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff", b"\xff\xfe", b"\xfe\xff")):
-        return False
-    nul_ratio = sample.count(b"\x00") / len(sample)
-    ctrl_count = sum(1 for b in sample if b < 32 and b not in (9, 10, 13, 27))
-    ctrl_ratio = ctrl_count / len(sample)
-    if nul_ratio < 0.10 and ctrl_ratio < 0.30:
-        return False
-    decoded = _CTRL_CHARS_RE.sub("", sample.decode("utf-8", errors="replace")).replace("\ufffd", "")
-    printable_lines = [
-        ln.strip()
-        for ln in decoded.splitlines()
-        if len(ln.strip()) >= 8 and sum(1 for c in ln if c.isprintable() and not c.isspace()) >= 8
-    ]
-    return len(printable_lines) == 0
-
-
 def redact_shell_secrets(text: str) -> str:
     """Redact credentials via Apprentice's shared extended redactor."""
     return redact_extended_secrets(text)
@@ -259,15 +237,6 @@ def _extract_exit_code_from_header(head_bytes: bytes) -> int | None:
     try:
         return int(m.group(1))
     except ValueError:
-        return None
-
-
-def _coerce_int(val: Any) -> int | None:
-    if isinstance(val, bool) or val is None:
-        return None
-    try:
-        return int(val)
-    except (TypeError, ValueError):
         return None
 
 
@@ -467,8 +436,6 @@ def build_post_tool_digest(
     max_bytes: int = POST_TOOL_MAX_DIGEST_BYTES,
 ) -> str:
     """Build a compact, redacted, prompt-injection-fenced 0-GPU sieve digest with wire JSON <= max_bytes."""
-    from .extractors import sieve_log_bytes
-
     safe_head = _strip_private_key_blocks(body_bytes)
     safe_tail = _strip_private_key_blocks(tail_bytes) if tail_bytes else b""
     label = file_path.name if file_path is not None else "Bash"
