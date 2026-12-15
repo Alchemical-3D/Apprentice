@@ -5,6 +5,7 @@ Pure Python 3.10+ stdlib; lazy-imported by `apprentice.__main__` so the
 """
 from __future__ import annotations
 
+import math
 import secrets
 import sys
 import time
@@ -76,10 +77,11 @@ def _load_digest_input(input_path: str, *, stdin_text: str | None = None) -> tup
     if err or resolved is None:
         return None, err or "Invalid input path."
     try:
-        st = resolved.stat()
-        if st.st_size > MAX_DIGEST_INPUT_BYTES:
-            return None, f"Input file exceeds {MAX_DIGEST_INPUT_BYTES} byte cap ({st.st_size}B)."
-        return resolved.read_text(encoding="utf-8"), None
+        with resolved.open("rb") as fh:
+            raw_bytes = fh.read(MAX_DIGEST_INPUT_BYTES + 1)
+        if len(raw_bytes) > MAX_DIGEST_INPUT_BYTES:
+            return None, f"Input file exceeds {MAX_DIGEST_INPUT_BYTES} byte cap."
+        return raw_bytes.decode("utf-8-sig"), None
     except (OSError, UnicodeDecodeError) as exc:
         return None, f"Failed reading input '{input_path}': {exc}"
 
@@ -125,11 +127,17 @@ def run_digest(
     if pol not in GPU_POLICIES:
         return {"status": "error", "exit_code": EXIT_ERROR, "reason": f"Invalid --gpu-policy '{gpu_policy}'."}
 
+    if isinstance(max_tokens, bool) or isinstance(timeout_s, bool):
+        return {"status": "error", "exit_code": EXIT_ERROR, "reason": "Boolean values are not valid for --max-tokens or --timeout."}
     try:
-        eff_max_tok = max(64, min(MAX_DIGEST_MAX_TOKENS, int(max_tokens)))
-        eff_timeout = max(_MIN_DIGEST_TIMEOUT_S, min(_MAX_DIGEST_TIMEOUT_S, float(timeout_s)))
+        raw_tok = int(max_tokens)
+        raw_to = float(timeout_s)
     except (TypeError, ValueError) as exc:
         return {"status": "error", "exit_code": EXIT_ERROR, "reason": f"Invalid numeric option: {exc}"}
+    if raw_tok <= 0 or not math.isfinite(raw_to) or raw_to <= 0.0:
+        return {"status": "error", "exit_code": EXIT_ERROR, "reason": "--max-tokens and --timeout must be finite positive numbers."}
+    eff_max_tok = max(64, min(MAX_DIGEST_MAX_TOKENS, raw_tok))
+    eff_timeout = max(_MIN_DIGEST_TIMEOUT_S, min(_MAX_DIGEST_TIMEOUT_S, raw_to))
 
     raw_text, in_err = _load_digest_input(input_path, stdin_text=stdin_text)
     if in_err or raw_text is None:
@@ -176,13 +184,14 @@ def run_digest(
                 "reason": f"--gpu-policy=require failed: backend state={prof.state}, vram_regime={vram}.",
                 "security": sec_meta,
             }
+        fb_reason = "backend_degraded_offload" if vram == "degraded_offload" else f"backend_{prof.state.lower()}"
         digest_text = _deterministic_0gpu_digest(sanitized, clean_task)
         return {
             "status": "ok",
             "exit_code": EXIT_OK,
             "tier": "0-GPU",
             "gpu_policy": pol,
-            "fallback_reason": f"backend_{prof.state.lower()}",
+            "fallback_reason": fb_reason,
             "summary": digest_text,
             "security": sec_meta,
             "metrics": {"elapsed_s": round(time.perf_counter() - t0, 4)},
@@ -229,6 +238,16 @@ def run_digest(
             "metrics": {"elapsed_s": round(time.perf_counter() - t0, 4)},
         }
 
+    if not isinstance(llm_res, dict):
+        return {
+            "status": "error",
+            "exit_code": EXIT_ERROR,
+            "tier": prof.tier,
+            "model_id": prof.model_id,
+            "reason": "Local LLM returned malformed non-dict response.",
+            "security": sec_meta,
+            "metrics": {"elapsed_s": round(time.perf_counter() - t0, 4)},
+        }
     raw_out = str(llm_res.get("content") or "").strip()
     safe_out = INJECTION_TAG_RE.sub(
         "[STRIPPED:TAG]",

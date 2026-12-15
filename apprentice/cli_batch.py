@@ -36,6 +36,7 @@ def _parse_manifest_text(raw_text: str) -> tuple[list[dict[str, Any]] | None, st
     """Parse JSON (`{"jobs": [...]}` or `[...]`) or JSONL manifest text fail-closed."""
     if len(raw_text.encode("utf-8")) > MAX_BATCH_MANIFEST_BYTES:
         return None, f"Manifest exceeds {MAX_BATCH_MANIFEST_BYTES} byte cap.", "unknown"
+    raw_text = raw_text.lstrip("\ufeff")
     stripped = raw_text.strip()
     if not stripped:
         return None, "Manifest is empty.", "unknown"
@@ -116,13 +117,24 @@ def _validate_jobs(
                 f"('{job_pol}' > batch '{batch_gpu_policy}')."
             )
 
+        job_api_url = item.get("api_url")
+        if job_api_url is not None:
+            if not isinstance(job_api_url, str) or not job_api_url.strip():
+                return None, f"Job '{job_id}' has invalid api_url."
+            from .safety import validate_loopback_url
+
+            try:
+                job_api_url = validate_loopback_url(job_api_url.strip())
+            except ValueError as exc:
+                return None, f"Job '{job_id}' rejected non-loopback api_url: {exc}"
+
         spec: dict[str, Any] = {
             "index": idx,
             "id": job_id,
             "cmd": cmd,
             "gpu_policy": job_pol,
             "repo": item.get("repo") if item.get("repo") is not None else default_repo,
-            "api_url": item.get("api_url"),
+            "api_url": job_api_url,
         }
 
         if cmd == "read":
@@ -192,10 +204,11 @@ def load_batch_manifest(
         if err or resolved is None:
             return None, err or "Invalid manifest path.", "unknown"
         try:
-            st = resolved.stat()
-            if st.st_size > MAX_BATCH_MANIFEST_BYTES:
-                return None, f"Manifest exceeds {MAX_BATCH_MANIFEST_BYTES} byte cap ({st.st_size}B).", "unknown"
-            raw_text = resolved.read_text(encoding="utf-8")
+            with resolved.open("rb") as fh:
+                raw_bytes = fh.read(MAX_BATCH_MANIFEST_BYTES + 1)
+            if len(raw_bytes) > MAX_BATCH_MANIFEST_BYTES:
+                return None, f"Manifest exceeds {MAX_BATCH_MANIFEST_BYTES} byte cap.", "unknown"
+            raw_text = raw_bytes.decode("utf-8-sig")
         except (OSError, UnicodeDecodeError) as exc:
             return None, f"Failed reading manifest '{manifest_path}': {exc}", "unknown"
 
@@ -215,6 +228,8 @@ def _resolve_worker_count(raw_workers: str | int, *, job_count: int, fail_fast: 
     if isinstance(raw_workers, str) and raw_workers.strip().lower() == "auto":
         cap = 4 if gpu_policy == "off" else 2
         return max(1, min(job_count, cap)), None
+    if isinstance(raw_workers, bool):
+        return 1, f"Invalid --max-workers '{raw_workers}'. Expected 'auto' or 1..{MAX_BATCH_WORKERS}."
     try:
         n = int(raw_workers)
     except (TypeError, ValueError):

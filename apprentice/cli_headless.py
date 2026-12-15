@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -104,7 +105,7 @@ def classify_exit_code(
 
     if cmd in {"batch", "digest"}:
         raw_rc = res.get("exit_code")
-        if isinstance(raw_rc, int) and raw_rc in {EXIT_OK, EXIT_FINDINGS, EXIT_ERROR}:
+        if isinstance(raw_rc, int) and not isinstance(raw_rc, bool) and raw_rc in {EXIT_OK, EXIT_FINDINGS, EXIT_ERROR}:
             return raw_rc
         if status in _FINDING_STATUSES:
             return EXIT_FINDINGS
@@ -234,6 +235,13 @@ def _extract_summary_fields(res: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _md_cell(val: Any) -> str:
+    """Sanitize a value for safe single-line Markdown table rendering."""
+    s = redact_extended_secrets(str(val if val is not None else ""))
+    s = s.replace("\r", " ").replace("\n", " ").replace("|", "\\|").replace("`", "'")
+    return " ".join(s.split())
+
+
 def format_cli_output(
     cmd: str,
     res: Any,
@@ -245,7 +253,7 @@ def format_cli_output(
     safe_res = redact_payload(res) if isinstance(res, dict) else {"status": "error", "raw": redact_payload(res)}
     norm_fmt = (fmt or "json").strip().lower()
     if norm_fmt == "json":
-        return json.dumps(safe_res, indent=2)
+        return json.dumps(safe_res, indent=2, default=lambda o: redact_extended_secrets(str(o)))
 
     fields = _extract_summary_fields(safe_res)
     parts = [f"status={fields['status']}", f"rc={exit_code}", f"tier={fields['tier']}"]
@@ -286,19 +294,19 @@ def format_cli_output(
 
     if norm_fmt == "markdown":
         lines = [
-            f"## Apprentice `{cmd}` Report",
+            f"## Apprentice `{_md_cell(cmd)}` Report",
             "",
             "| Field | Value |",
             "| :--- | :--- |",
-            f"| Status | `{fields['status']}` (exit `{exit_code}`) |",
-            f"| Tier | `{fields['tier']}` |",
+            f"| Status | `{_md_cell(fields['status'])}` (exit `{exit_code}`) |",
+            f"| Tier | `{_md_cell(fields['tier'])}` |",
         ]
         if fields["backend_state"]:
-            lines.append(f"| Backend | `{fields['backend_state']}` (`{fields['model_id'] or 'n/a'}`) |")
-        if isinstance(fields["elapsed_s"], (int, float)):
+            lines.append(f"| Backend | `{_md_cell(fields['backend_state'])}` (`{_md_cell(fields['model_id'] or 'n/a')}`) |")
+        if isinstance(fields["elapsed_s"], (int, float)) and not isinstance(fields["elapsed_s"], bool):
             lines.append(f"| Elapsed | `{fields['elapsed_s']:.2f}s` |")
         if "all_passed" in safe_res:
-            lines.append(f"| All Passed | `{safe_res['all_passed']}` |")
+            lines.append(f"| All Passed | `{_md_cell(safe_res['all_passed'])}` |")
         if cmd == "batch" and isinstance(safe_res.get("counts"), dict):
             c = safe_res["counts"]
             lines.append(
@@ -315,16 +323,16 @@ def format_cli_output(
             for jr in safe_res["results"]:
                 if isinstance(jr, dict):
                     lines.append(
-                        f"| `{jr.get('id', '?')}` | `{jr.get('cmd', '?')}` | "
-                        f"`{jr.get('status', '?')}` | `{jr.get('exit_code', '?')}` | "
-                        f"`{jr.get('elapsed_s', 0)}s` |"
+                        f"| `{_md_cell(jr.get('id', '?'))}` | `{_md_cell(jr.get('cmd', '?'))}` | "
+                        f"`{_md_cell(jr.get('status', '?'))}` | `{_md_cell(jr.get('exit_code', '?'))}` | "
+                        f"`{_md_cell(jr.get('elapsed_s', 0))}s` |"
                     )
         tests_obj = safe_res.get("tests")
         if isinstance(tests_obj, dict) and tests_obj.get("receipt"):
-            lines.extend(["", f"**Tests:** `{tests_obj['receipt']}`"])
+            lines.extend(["", f"**Tests:** `{_md_cell(tests_obj['receipt'])}`"])
         return redact_extended_secrets("\n".join(lines))
 
-    return json.dumps(safe_res, indent=2)
+    return json.dumps(safe_res, indent=2, default=lambda o: redact_extended_secrets(str(o)))
 
 
 def validate_safe_cli_path(
@@ -341,7 +349,7 @@ def validate_safe_cli_path(
 
     raw = Path(path_str)
     name_stem = raw.name.split(".", 1)[0].strip().lower()
-    if not raw.name or raw.name in {".", ".."} or name_stem in _WIN_RESERVED_NAMES:
+    if not raw.name or raw.name in {".", ".."} or ":" in raw.name or name_stem in _WIN_RESERVED_NAMES:
         return None, f"Refusing unsafe {label.lower()} filename: '{raw.name}'."
 
     lower_parts = {part.lower() for part in raw.parts}
@@ -352,10 +360,16 @@ def validate_safe_cli_path(
     if must_exist and not os.path.lexists(raw):
         return None, f"{label} file does not exist: '{path_str}'."
     if os.path.lexists(raw):
-        if raw.is_symlink():
+        try:
+            lst = os.lstat(raw)
+        except OSError as exc:
+            return None, f"Cannot stat {label.lower()} path '{path_str}': {exc}"
+        if stat.S_ISLNK(lst.st_mode):
             return None, f"Refusing symlink {label.lower()} target: '{path_str}'."
-        if raw.is_dir():
+        if stat.S_ISDIR(lst.st_mode):
             return None, f"{label} target is a directory: '{path_str}'."
+        if not stat.S_ISREG(lst.st_mode):
+            return None, f"Refusing special/non-regular {label.lower()} target (FIFO/device/socket): '{path_str}'."
 
     parent = raw.parent if str(raw.parent) else Path(".")
     if not os.path.lexists(parent):
@@ -373,7 +387,12 @@ def validate_safe_cli_path(
             break
         cur = cur.parent
 
-    return parent.resolve(strict=True) / raw.name, None
+    resolved_target = parent.resolve(strict=True) / raw.name
+    res_bad = sorted({part.lower() for part in resolved_target.parts} & DEFAULT_FORBIDDEN_DIRS)
+    if res_bad:
+        return None, f"Refusing resolved {label.lower()} path inside forbidden directory segment(s): {', '.join(res_bad)}."
+
+    return resolved_target, None
 
 
 def validate_output_path(output_path: str) -> tuple[Path | None, str | None]:
