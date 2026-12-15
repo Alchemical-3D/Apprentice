@@ -32,7 +32,6 @@ class TierProfileSpec:
     multi_file_auto_fallback: bool = False
     allow_second_eyes_nudge: bool = False
     draft_max_out: int = 0
-    draft_prompt_delta: str = ""
     bpt_low_max: float = 2.40
     bpt_mid_max: float = 3.14
     tasks_sync_max_bytes: int = 80_000
@@ -142,8 +141,8 @@ class BaseTierStrategy:
         }
 
     def build_draft_system(self) -> str:
-        """Sealed composer: Draft Header + Tier Task Rules + Non-Overridable Grounding/Security Firewall + Optional Delta."""
-        return self._compose_system_prompt(_DRAFT_HEADER, self.draft_task_rules(), DRAFT_MANDATORY_RULES, self.spec.draft_prompt_delta)
+        """Sealed composer: Draft Header + Tier Task Rules + Non-Overridable Grounding/Security Firewall."""
+        return self._compose_system_prompt(_DRAFT_HEADER, self.draft_task_rules(), DRAFT_MANDATORY_RULES, "")
 
     def build_arch_c_system(self) -> str:
         """Sealed composer: Schema Header + Tier Task Rules + Non-Overridable Grounding/Security Firewall + Optional Delta."""

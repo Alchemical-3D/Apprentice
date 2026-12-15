@@ -164,7 +164,7 @@ def _build_hook_command(repo_root: Path, python_bin: str, *, target_os: str) -> 
         return (
             f'"{py_win}" -B -c '
             f'"import sys; sys.path.insert(0, \'{repo_esc}\'); '
-            f'from apprentice.hook import run_hook_cli; raise SystemExit(run_hook_cli())"'
+            f'from apprentice.hook_fastpath import run_hook_cli_fast; raise SystemExit(run_hook_cli_fast())"'
         )
     return f"env PYTHONPATH={shlex.quote(repo_posix)} {shlex.quote(python_bin)} -B -m apprentice hook"
 
@@ -647,7 +647,11 @@ def main(argv: list[str] | None = None) -> int:
     py_bin = explicit_py or sys.executable
 
     if args.inspect:
-        info = inspect_installs(python_bin=explicit_py, target_os=args.target_os)
+        try:
+            info = inspect_installs(python_bin=explicit_py, target_os=args.target_os)
+        except InstallSafetyError as exc:
+            sys.stderr.write(f"[ERROR] {exc}\n")
+            return 1
         print(json.dumps(info, indent=2))
         return 0
 

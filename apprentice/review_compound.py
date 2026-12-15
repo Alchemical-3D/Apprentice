@@ -859,6 +859,9 @@ def execute_compound_review(
     resp = enforce_compound_wire_budget(
         resp, max_bytes=max(1024, WIRE_ENVELOPE_CAP_BYTES - WIRE_ENVELOPE_RESERVE_BYTES),
     )
+    quota = compute_quota_metrics(raw_b, resp)
+    if isinstance(resp.get("metrics"), dict):
+        resp["metrics"].update(quota)
 
     ver_c = int((grounding or {}).get("verified_count") or 0) if isinstance(grounding, dict) else (1 if all_passed else 0)
     flag_c = int((grounding or {}).get("flagged_count") or 0) if isinstance(grounding, dict) else 0

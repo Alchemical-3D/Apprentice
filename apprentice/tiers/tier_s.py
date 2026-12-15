@@ -33,13 +33,11 @@ class TierSStrategy(BaseTierStrategy):
     def build_routing_hint(self, *, wave: str, kb: int, eff_slots: int) -> str:
         if wave == "1":
             return f"[APPRENTICE TIER S] Wave 1 Tier S (1-file <=1 chunk, <~{kb}KB/chunk): use `apprentice_read` (auto/answer 1-file >=4KB; extract multi-file 0-GPU)."
-        if wave in {"2", "3A", "3B", "4"}:
-            return (
-                f"[APPRENTICE TIER S] Wave {wave} Tier S (1-slot async/sync, Prefilter-First <={self.spec.max_post_pf_targeted} targeted ch, <~{kb}KB/chunk): "
-                "overlap `apprentice_read(async_job=True)` with `0-GPU extract`/`outline` or `apprentice_review(focus='tests', async_job=True)`; "
-                f"opt-in 1-file `focus='gpu'` (<={self.spec.review_1file_max_lines}L/{self.spec.review_1file_max_bytes // 1024}KB code diffs); never solo async+collect."
-            )
-        return f"[APPRENTICE TIER S] Wave {wave} Tier S (1-file sync, <~{kb}KB/chunk): use `apprentice_read`."
+        return (
+            f"[APPRENTICE TIER S] Wave {wave} Tier S (1-slot async/sync, Prefilter-First <={self.spec.max_post_pf_targeted} targeted ch, <~{kb}KB/chunk): "
+            "overlap `apprentice_read(async_job=True)` with `0-GPU extract`/`outline` or `apprentice_review(focus='tests', async_job=True)`; "
+            f"opt-in 1-file `focus='gpu'` (<={self.spec.review_1file_max_lines}L/{self.spec.review_1file_max_bytes // 1024}KB code diffs); never solo async+collect."
+        )
 
     def build_contract_rule(self, *, wave: str) -> str:
         if wave in {"3A", "3B", "4"}:

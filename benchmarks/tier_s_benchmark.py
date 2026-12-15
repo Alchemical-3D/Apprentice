@@ -265,7 +265,32 @@ REVIEW_VECTORS: list[dict[str, Any]] = [
 
 
 def run_tier_s_benchmark(args: argparse.Namespace) -> dict[str, Any]:
+    old_wave = os.environ.get("APPRENTICE_WAVE_OVERRIDE")
+    old_cache = os.environ.get("APPRENTICE_CACHE_DIR")
+    old_tmpdir = os.environ.get("TMPDIR")
+    bench_tmp = tempfile.TemporaryDirectory(prefix="apprentice_tier_s_bench_")
     os.environ["APPRENTICE_WAVE_OVERRIDE"] = "3B"
+    os.environ["APPRENTICE_CACHE_DIR"] = str(Path(bench_tmp.name) / "cache")
+    os.environ["TMPDIR"] = bench_tmp.name
+    try:
+        return _run_tier_s_benchmark_inner(args)
+    finally:
+        if old_wave is None:
+            os.environ.pop("APPRENTICE_WAVE_OVERRIDE", None)
+        else:
+            os.environ["APPRENTICE_WAVE_OVERRIDE"] = old_wave
+        if old_cache is None:
+            os.environ.pop("APPRENTICE_CACHE_DIR", None)
+        else:
+            os.environ["APPRENTICE_CACHE_DIR"] = old_cache
+        if old_tmpdir is None:
+            os.environ.pop("TMPDIR", None)
+        else:
+            os.environ["TMPDIR"] = old_tmpdir
+        bench_tmp.cleanup()
+
+
+def _run_tier_s_benchmark_inner(args: argparse.Namespace) -> dict[str, Any]:
     import apprentice.core as core
 
     t_suite_start = time.perf_counter()
@@ -459,12 +484,14 @@ def run_tier_s_benchmark(args: argparse.Namespace) -> dict[str, Any]:
     collected: dict[str, Any] = {}
     if jid:
         for _ in range(120):
-            col = core.run_runtime(action="collect", job_ids=[jid])
-            jobs_list = col.get("jobs") or []
-            j0 = jobs_list[0] if jobs_list and isinstance(jobs_list[0], dict) else col
-            st = str(j0.get("status") or col.get("status") or "")
-            if st not in ("running", "queued", "pending", "in_progress"):
-                collected = j0
+            col = core.run_runtime(action="collect", job_ids=[jid], wait_seconds=0.25)
+            res_map = col.get("results") or {}
+            if isinstance(res_map, dict) and jid in res_map and isinstance(res_map[jid], dict):
+                collected = res_map[jid]
+                break
+            pending_ids = col.get("pending_job_ids") or []
+            if jid not in pending_ids:
+                collected = {"status": "missing_or_error", "collect_response": col}
                 break
             time.sleep(0.25)
     total_async_ms = round((time.perf_counter() - t_sub0) * 1000.0, 2)

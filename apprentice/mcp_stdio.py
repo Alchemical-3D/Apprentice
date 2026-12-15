@@ -11,12 +11,14 @@ Dynamically advertises ONLY tools, modes, and parameters enabled for the active
 from __future__ import annotations
 
 import json
+import math
 import sys
 import threading
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait as _wait_futures
 from typing import Any
 
 from . import __version__
+from ._hook_io import safe_float as _safe_float
 from ._text_safety import redact_extended_secrets as _redact_extended_secrets
 from .capabilities import (
     active_tool_definitions,
@@ -97,7 +99,10 @@ def dispatch_tool_call(name: str, arguments: dict[str, Any] | None) -> dict[str,
         )
     elif name == "apprentice_runtime":
         raw_wait = args.get("wait_seconds")
-        wait_s = max(0.0, min(50.0, float(50.0 if raw_wait is None else raw_wait)))
+        parsed_wait = _safe_float(raw_wait, 50.0) if raw_wait is not None else 50.0
+        if not math.isfinite(parsed_wait):
+            parsed_wait = 50.0
+        wait_s = max(0.0, min(50.0, parsed_wait))
         res = run_runtime(
             action=str(args.get("action") or "status"),
             job_ids=args.get("job_ids"),
@@ -134,9 +139,11 @@ def dispatch_tool_call(name: str, arguments: dict[str, Any] | None) -> dict[str,
 
 def handle_jsonrpc_message(msg: dict[str, Any]) -> dict[str, Any] | None:
     """Process one JSON-RPC 2.0 request/notification and return response dict (or None for notifications)."""
-    method, req_id = str(msg.get("method") or ""), msg.get("id")
+    method = str(msg.get("method") or "")
+    has_id = "id" in msg
+    req_id = msg.get("id")
     params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
-    if req_id is None and method.startswith("notifications/"):
+    if not has_id:
         return None
     _ok = lambda result: {"jsonrpc": "2.0", "id": req_id, "result": result}
     _err = lambda code, message: {"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}}
@@ -159,51 +166,107 @@ def handle_jsonrpc_message(msg: dict[str, Any]) -> dict[str, Any] | None:
             return _ok({"content": [{"type": "text", "text": json.dumps(payload, separators=(",", ":"), ensure_ascii=False)}], "isError": False})
         except Exception as exc:
             safe_err = _redact_extended_secrets(str(exc)).encode("utf-8", errors="replace").decode("utf-8")
-            return _ok({"content": [{"type": "text", "text": json.dumps({"status": "error", "error": safe_err}, separators=(",", ":"))}], "isError": True})
-    return None if req_id is None else _err(-32601, f"Method not found: {method}")
+            return _ok({"content": [{"type": "text", "text": json.dumps({"status": "error", "error": safe_err}, separators=(",", ":"), ensure_ascii=False)}], "isError": True})
+    return _err(-32601, f"Method not found: {method}")
 
 
 def _write_reply(stdout: Any, reply: dict[str, Any], use_content_length: bool, write_lock: threading.Lock) -> None:
     """Serialize one JSON-RPC reply safely across concurrent tool worker threads."""
-    encoded = json.dumps(reply, separators=(",", ":")).encode("utf-8", errors="replace")
+    encoded = json.dumps(reply, separators=(",", ":"), ensure_ascii=False).encode("utf-8", errors="replace")
     frame = f"Content-Length: {len(encoded)}\r\n\r\n".encode("ascii") + encoded if use_content_length else encoded + b"\n"
     with write_lock:
-        stdout.write(frame)
-        stdout.flush()
+        try:
+            stdout.write(frame)
+            stdout.flush()
+        except (BrokenPipeError, OSError):
+            pass
 
 
 _MAX_FRAME_BYTES = 16 * 1024 * 1024
+_MAX_HEADER_LINES = 32
+_MAX_HEADER_LINE_BYTES = 8192
+_EOF_DRAIN_TIMEOUT_S = 5.0
+
+
+def _read_exact_bytes(stream: Any, length: int) -> bytes | None:
+    """Read exactly `length` bytes from stream; return None on premature EOF."""
+    buf = bytearray()
+    while len(buf) < length:
+        chunk = stream.read(length - len(buf))
+        if not chunk:
+            return None
+        buf.extend(chunk)
+    return bytes(buf)
 
 
 def serve_stdio() -> int:
     """Run the pure-stdlib MCP JSON-RPC stdio event loop with concurrent tools/call dispatch."""
     stdin, stdout, use_content_length, write_lock = sys.stdin.buffer, sys.stdout.buffer, False, threading.Lock()
+    pending_futs: set[Future[None]] = set()
+    futs_lock = threading.Lock()
 
     def _run_tool(request: dict[str, Any], framed: bool) -> None:
         if (res := handle_jsonrpc_message(request)) is not None:
             _write_reply(stdout, res, framed, write_lock)
 
-    with ThreadPoolExecutor(max_workers=8, thread_name_prefix="apprentice-mcp") as pool:
-        while first_line := stdin.readline():
+    pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="apprentice-mcp")
+    try:
+        while first_line := stdin.readline(_MAX_FRAME_BYTES + 1):
+            if len(first_line) > _MAX_FRAME_BYTES and not first_line.endswith(b"\n"):
+                sys.stderr.write(f"[apprentice-mcp] NDJSON frame exceeds {_MAX_FRAME_BYTES} byte cap; closing stream\n")
+                sys.stderr.flush()
+                break
             stripped = first_line.strip()
             if not stripped:
                 continue
-            if stripped.lower().startswith(b"content-length:"):
+            is_header_block = (
+                b":" in stripped
+                and not stripped.startswith((b"{", b"["))
+                and stripped.split(b":", 1)[0].strip().lower() in {b"content-length", b"content-type"}
+            )
+            if is_header_block:
                 use_content_length = True
+                headers: dict[bytes, bytes] = {}
+                cur_line: bytes | None = first_line
+                hdr_count = 0
+                hdr_err = False
+                while cur_line and cur_line not in (b"\r\n", b"\n"):
+                    hdr_count += 1
+                    if hdr_count > _MAX_HEADER_LINES or len(cur_line) > _MAX_HEADER_LINE_BYTES:
+                        sys.stderr.write("[apprentice-mcp] malformed header block; closing framed stream\n")
+                        sys.stderr.flush()
+                        hdr_err = True
+                        break
+                    if b":" in cur_line:
+                        k, v = cur_line.split(b":", 1)
+                        headers[k.strip().lower()] = v.strip()
+                    cur_line = stdin.readline(_MAX_HEADER_LINE_BYTES + 1)
+                if hdr_err:
+                    break
+                raw_len = headers.get(b"content-length")
+                if raw_len is None:
+                    sys.stderr.write("[apprentice-mcp] missing Content-Length header\n")
+                    sys.stderr.flush()
+                    continue
                 try:
-                    length = int(stripped.split(b":", 1)[1].strip())
+                    length = int(raw_len)
                 except ValueError:
                     sys.stderr.write("[apprentice-mcp] invalid Content-Length header\n")
                     sys.stderr.flush()
                     continue
-                while (hdr := stdin.readline()) and hdr not in (b"\r\n", b"\n"):
-                    pass
                 if length <= 0 or length > _MAX_FRAME_BYTES:
                     sys.stderr.write(f"[apprentice-mcp] Content-Length out of bounds ({length}); closing framed stream\n")
                     sys.stderr.flush()
                     break
-                raw_body = stdin.read(length)
+                raw_body_opt = _read_exact_bytes(stdin, length)
+                if raw_body_opt is None:
+                    break
+                raw_body = raw_body_opt
             else:
+                if len(stripped) > _MAX_FRAME_BYTES:
+                    sys.stderr.write(f"[apprentice-mcp] NDJSON frame exceeds {_MAX_FRAME_BYTES} byte cap; closing stream\n")
+                    sys.stderr.flush()
+                    break
                 raw_body = stripped
             try:
                 msg = json.loads(raw_body.decode("utf-8"))
@@ -214,8 +277,22 @@ def serve_stdio() -> int:
             if not isinstance(msg, dict):
                 continue
             if str(msg.get("method") or "") == "tools/call":
-                pool.submit(_run_tool, msg, use_content_length)
+                fut = pool.submit(_run_tool, msg, use_content_length)
+                with futs_lock:
+                    pending_futs.add(fut)
+                fut.add_done_callback(lambda f: _discard_future(futs_lock, pending_futs, f))
                 continue
             if (reply := handle_jsonrpc_message(msg)) is not None:
                 _write_reply(stdout, reply, use_content_length, write_lock)
+    finally:
+        with futs_lock:
+            to_drain = list(pending_futs)
+        if to_drain:
+            _wait_futures(to_drain, timeout=_EOF_DRAIN_TIMEOUT_S)
+        pool.shutdown(wait=False, cancel_futures=True)
     return 0
+
+
+def _discard_future(lock: threading.Lock, bucket: set[Future[None]], fut: Future[None]) -> None:
+    with lock:
+        bucket.discard(fut)

@@ -7,12 +7,13 @@ from typing import Any
 
 from ._text_safety import (
     INJECTION_TAG_RE as _INJECTION_TAG_RE,
+    cap_utf8_bytes as _cap_utf8_bytes,
     redact_extended_secrets as _redact_extended_secrets,
     strip_ansi_and_ctrl as _strip_ansi_and_ctrl,
     strip_bidi_and_invisible as _strip_bidi_and_invisible,
     strip_private_key_blocks_bytes as _strip_private_key_blocks,
 )
-from .grounding import _smoke_rlimits, redact_secrets, run_deterministic_review_checks
+from .grounding import _smoke_rlimits, run_deterministic_review_checks
 from .planner import capture_git_diff, discover_diff_manifest, format_diff_with_real_lines
 from .safety import (
     SafetyFirewallError,
@@ -439,11 +440,11 @@ def _expand_validator_argv(cmd: list[str], repo_root: Path, files: list[Path]) -
 def _distill_validator_pass(name: str, combined: str, elapsed_ms: float, max_bytes: int) -> str:
     clean = _clean_output(combined).strip()
     if (m_vrf := re.search(r"(VRF-[0-9a-fA-F]{6,24}|SBX-[0-9A-Za-z_-]{8,32})", clean)):
-        return f"PASS [{name}] ({elapsed_ms:.1f}ms) {m_vrf.group(1)}"[:max_bytes]
+        return _cap_utf8_bytes(f"PASS [{name}] ({elapsed_ms:.1f}ms) {m_vrf.group(1)}", max_bytes, suffix="")
     if (m_u := _UNITTEST_RAN_RE.search(clean)):
-        return f"PASS [{name}] ({elapsed_ms:.1f}ms): Ran {m_u.group(1)} test(s) in {m_u.group(2)}"[:max_bytes]
+        return _cap_utf8_bytes(f"PASS [{name}] ({elapsed_ms:.1f}ms): Ran {m_u.group(1)} test(s) in {m_u.group(2)}", max_bytes, suffix="")
     tail = next((ln.strip() for ln in reversed(clean.splitlines()) if ln.strip()), "OK")
-    return f"PASS [{name}] ({elapsed_ms:.1f}ms): {tail}"[:max_bytes]
+    return _cap_utf8_bytes(f"PASS [{name}] ({elapsed_ms:.1f}ms): {tail}", max_bytes, suffix="")
 
 
 def run_user_validators(

@@ -12,7 +12,6 @@ from typing import Any
 
 from ._text_safety import (
     SECRET_PATTERN_RE,
-    UNTRUSTED_DIRECTIVE_RE as _UNTRUSTED_DIRECTIVE_RE,
     redact_extended_secrets,
     redact_secrets,
     sanitize_untrusted_label,
@@ -22,6 +21,7 @@ from .safety import (
     env_int,
     inspect_path_security,
     is_path_within,
+    load_forbidden_segments,
     safe_subprocess_cwd,
     sanitize_exec_path,
     split_cmd_tokens,
@@ -1198,6 +1198,7 @@ def _populate_smoke_mirror(
     local_junctions: list[Path] = []
     symlink_ok = True
     copied_bytes = 0
+    forbid = load_forbidden_segments(repo_res)
     try:
         cur_src, cur_dst = repo_res, mroot
         for i, part in enumerate(rel.parts):
@@ -1205,7 +1206,7 @@ def _populate_smoke_mirror(
                 for idx, ent in enumerate(cur_src.iterdir()):
                     if idx >= 512:
                         break
-                    if ent.name == part or ent.name.lower() == ".git" or inspect_path_security(ent) is not None:
+                    if ent.name == part or ent.name.lower() == ".git" or inspect_path_security(ent, forbidden_segments=forbid) is not None:
                         continue
                     if not is_path_within(ent.resolve(strict=False), repo_res):
                         continue
@@ -1221,7 +1222,7 @@ def _populate_smoke_mirror(
                                 nonlocal copied_bytes
                                 dd.mkdir(parents=True, exist_ok=True)
                                 for ci, ch in enumerate(sd.iterdir()):
-                                    if ci >= 512 or ch.is_symlink() or ch.name in {".git", "__pycache__", ".pytest_cache"} or inspect_path_security(ch) is not None or not is_path_within(ch.resolve(strict=False), repo_res):
+                                    if ci >= 512 or ch.is_symlink() or ch.name in {".git", "__pycache__", ".pytest_cache"} or inspect_path_security(ch, forbidden_segments=forbid) is not None or not is_path_within(ch.resolve(strict=False), repo_res):
                                         continue
                                     tc = dd / ch.name
                                     if ch.is_dir():
@@ -1670,12 +1671,6 @@ def truncate_text_to_json_budget(text: str, max_json_bytes: int, suffix: str = _
     if lo == 0:
         return eff_suffix if (eff_suffix and json_str_bytes(eff_suffix) <= max_json_bytes) else ""
     return text[:lo] + eff_suffix
-
-
-# Internal aliases kept for backward compatibility within grounding/tests.
-_serialized_utf8_bytes = serialized_utf8_bytes
-_json_str_bytes = json_str_bytes
-_truncate_text_to_json_budget = truncate_text_to_json_budget
 
 
 def _wire_containers(out: dict[str, Any]) -> list[dict[str, Any]]:

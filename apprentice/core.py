@@ -166,10 +166,14 @@ def _resolve_repo(repo: str | None, files: list[str] | None = None) -> Path | No
     return p
 
 
-def _emit_wave0_telemetry(tool: str, *, mode: str, status: str, elapsed_s: float, verified_count: int, quota: dict[str, Any], **extra: Any) -> None:
+def _emit_wave0_telemetry(
+    tool: str, *, mode: str, status: str, elapsed_s: float, verified_count: int, quota: dict[str, Any],
+    tier: str = "0-GPU", model_id: str | None = None, **extra: Any,
+) -> None:
     record_telemetry_event({
-        "tool": tool, "mode": mode, "status": status, "wave": get_active_wave(), "tier": "0-GPU",
-        "model_id": "0-gpu-python", "deep": False, "elapsed_s": elapsed_s, "gpu_elapsed_s": 0.0,
+        "tool": tool, "mode": mode, "status": status, "wave": get_active_wave(), "tier": tier,
+        "model_id": model_id or ("0-gpu-python" if tier == "0-GPU" else ""),
+        "deep": False, "elapsed_s": elapsed_s, "gpu_elapsed_s": 0.0,
         "verified_count": verified_count, "flagged_count": 0,
         "net_tokens_saved": int(quota.get("net_tokens_saved") or 0),
         "weighted_tokens_saved": int(quota.get("weighted_tokens_saved") or 0),
@@ -182,7 +186,10 @@ def _finalize_wave0_response(
     resp: dict[str, Any], *, tool: str, mode: str, status: str, wave: str, tier: str,
     raw_bytes: int, elapsed_s: float, verified_count: int,
     emit_telemetry: bool = True, include_zero_tokens: bool = False,
+    expanded_wire_cap: int | None = None, model_id: str | None = None,
 ) -> dict[str, Any]:
+    if expanded_wire_cap is not None:
+        _enforce_expanded_wire_cap(resp, max_wire_bytes=expanded_wire_cap)
     if tool in {"read", "review"}:
         resp = trim_to_wire_budget(
             resp,
@@ -196,8 +203,13 @@ def _finalize_wave0_response(
         **({"prompt_tokens": 0, "completion_tokens": 0, "mode": mode} if include_zero_tokens else {}),
         "wave": wave, "tier": tier, **quota,
     }
+    if expanded_wire_cap is not None:
+        _enforce_expanded_wire_cap(resp, max_wire_bytes=expanded_wire_cap)
     if emit_telemetry:
-        _emit_wave0_telemetry(tool, mode=mode, status=status, elapsed_s=elapsed_s, verified_count=verified_count, quota=quota)
+        _emit_wave0_telemetry(
+            tool, mode=mode, status=status, elapsed_s=elapsed_s, verified_count=verified_count,
+            quota=quota, tier=tier, model_id=model_id,
+        )
     return resp
 
 
@@ -292,13 +304,11 @@ def _execute_wave0_read(
             **({"more": ol_res["more"]} if ol_res["more"] > 0 else {}),
             "grounding": {"verified_count": ver_cnt, "flagged_count": 0, "verified_pct": 100.0 if ver_cnt else None, "verify_ms": round(elapsed_s * 1000.0, 2)},
         }
-        resp_ol = _finalize_wave0_response(
+        return _finalize_wave0_response(
             resp_ol, tool="read", mode="outline", status="ok", wave=wave, tier="0-GPU",
             raw_bytes=int(ol_res["raw_bytes"]), elapsed_s=elapsed_s, verified_count=ver_cnt,
-            emit_telemetry=emit_telemetry, include_zero_tokens=True,
+            emit_telemetry=emit_telemetry, include_zero_tokens=True, expanded_wire_cap=wire_cap,
         )
-        _enforce_expanded_wire_cap(resp_ol, max_wire_bytes=wire_cap)
-        return resp_ol
 
     if was_expanded and eff_mode == "extract":
         wire_cap = min(MAX_DIR_EXTRACT_WIRE_BYTES, max_wire_chars) if max_wire_chars else MAX_DIR_EXTRACT_WIRE_BYTES
@@ -321,13 +331,11 @@ def _execute_wave0_read(
             **({"more": ex_res["more"]} if int(ex_res.get("more") or 0) > 0 else {}),
             "grounding": {"verified_count": ver_cnt, "flagged_count": 0, "verified_pct": 100.0 if ver_cnt else None, "verify_ms": round(elapsed_s * 1000.0, 2)},
         }
-        resp_ex = _finalize_wave0_response(
+        return _finalize_wave0_response(
             resp_ex, tool="read", mode="extract", status="ok", wave=wave, tier="0-GPU",
             raw_bytes=int(ex_res["raw_bytes"]), elapsed_s=elapsed_s, verified_count=ver_cnt,
-            emit_telemetry=emit_telemetry, include_zero_tokens=True,
+            emit_telemetry=emit_telemetry, include_zero_tokens=True, expanded_wire_cap=wire_cap,
         )
-        _enforce_expanded_wire_cap(resp_ex, max_wire_bytes=wire_cap)
-        return resp_ex
 
     if eff_mode == "slice":
         try:
@@ -520,9 +528,10 @@ def _exec_arch_c_chunk_batch(
     turn_deadline = time.monotonic() + turn_budget_s
     per_chunk_cap = ASYNC_JOB_BUDGET_S if (is_async and deep) else (75.0 if is_async else 55.0)
 
-    def _run_single_chunk(idx: int, ch: Any) -> dict[str, Any]:
+    def _run_single_chunk(idx: int, ch: Any, *, is_first: bool | None = None) -> dict[str, Any]:
+        first_exec = (idx == 0) if is_first is None else is_first
         rem_s = turn_deadline - time.monotonic()
-        if idx > 0 and rem_s < 8.0:
+        if not first_exec and rem_s < 8.0:
             return {"status": "budget_skip", "err": f"{'Async' if is_async else 'Sync'} budget ({turn_budget_s:.0f}s) reached before chunk {idx + 1}/{len(active_chunks)}."}
         ch_files = sorted({s.split("#", 1)[0] for s in ch.slices}) or [context_items[0][0].name]
         t_line = _build_chunk_target_hint(task, ch.text, ch_files)
@@ -549,7 +558,7 @@ def _exec_arch_c_chunk_batch(
             if not acquired:
                 return {"status": "busy", "owner": owner, "err": f"Local GPU gate busy ({owner}) before chunk {idx + 1}/{len(active_chunks)}."}
             rem_exec = turn_deadline - time.monotonic()
-            if idx > 0 and rem_exec < 8.0:
+            if not first_exec and rem_exec < 8.0:
                 return {"status": "budget_skip", "err": f"{'Async' if is_async else 'Sync'} budget ({turn_budget_s:.0f}s) reached after queue wait before chunk {idx + 1}/{len(active_chunks)}."}
             ch_t0 = time.perf_counter()
             req_to = max(12.0, min(per_chunk_cap, rem_exec))
@@ -600,8 +609,9 @@ def _exec_arch_c_chunk_batch(
     if use_parallel:
         gpu_wall_t0 = time.perf_counter()
         lpt_order = sorted(enumerate(active_chunks), key=lambda pair: -int(pair[1].est_tokens))
+        ranked_lpt = [(rank, pair[0], pair[1]) for rank, pair in enumerate(lpt_order)]
         with ThreadPoolExecutor(max_workers=chunk_workers, thread_name_prefix="apprentice-ch") as pool:
-            by_idx = dict(pool.map(lambda pair: (pair[0], _run_single_chunk(pair[0], pair[1])), lpt_order))
+            by_idx = dict(pool.map(lambda item: (item[1], _run_single_chunk(item[1], item[2], is_first=(item[0] == 0))), ranked_lpt))
         chunk_results = [by_idx[i] for i in range(len(active_chunks))]
         gpu_elapsed_s = round(time.perf_counter() - gpu_wall_t0, 3)
         for cr in chunk_results:
@@ -1176,9 +1186,10 @@ def _run_read_tasks_fanout(
         if raw_t.get("tasks") is not None:
             raise ValueError(f"Sub-task #{idx} cannot nest `tasks`.")
         if bool(raw_t.get("deep", False)):
-            ok_d, rej_d = check_allowed("deep", tier="0-GPU", wave=wave)
-            if not ok_d:
+            if not is_wave_enabled("4", wave=wave):
+                _, rej_d = check_allowed("deep", tier="0-GPU", wave=wave)
                 return rej_d  # type: ignore[return-value]
+            raise ValueError(f"Sub-task #{idx} cannot set deep=True inside parallel `tasks`; call apprentice_read(deep=True, async_job=True) directly.")
         sub_mode, rej_m = _validate_read_mode(str(raw_t.get("mode") or "auto"), wave=wave, sub_idx=idx)
         if rej_m is not None:
             return rej_m
@@ -1426,7 +1437,9 @@ def run_read(
     eff_mode, routed_from, route_reason = m_norm, None, f"explicit:{m_norm}"
     if m_norm == "auto":
         routed_from = "auto"
-        if was_expanded and not include_git_diff and not deep:
+        if was_expanded and not context_items:
+            eff_mode, route_reason = "outline", "in:dir_glob_empty"
+        elif was_expanded and not include_git_diff and not deep:
             eff_mode, route_reason = _resolve_dir_glob_auto_route(context_items, task=task, roots=exp.get("roots"))
         else:
             eff_mode, route_reason = _resolve_auto_route(context_items, task=task, include_git_diff=include_git_diff)
@@ -1610,8 +1623,9 @@ def _dispatch_gpu_review_1file(
     rev_max_out = review_max_out_tokens(spec, deep)
     plan = build_execution_plan(
         prof, prompt=f"Review 1-file diff for {target_rel}", context_items=[], repo_root=repo_root,
-        include_git_diff=True, precomputed_diff="\n".join(sec_lines), deep=bool(deep), single_shot=True,
-        max_output_tokens=rev_max_out, max_chunks=1,
+        include_git_diff=False,
+        preformatted_sections=[(target_rel, sec_lines, sec_bytes, Path(target_rel).suffix.lower(), True)],
+        deep=bool(deep), single_shot=True, max_output_tokens=rev_max_out, max_chunks=1,
     )
     if not plan.allowed:
         return inline_return(
@@ -1678,12 +1692,23 @@ def _dispatch_gpu_review_multifile(
     eff_slots = 1 if deep else tier_effective_slots(prof, spec.max_slots)
     rev_max_out = review_max_out_tokens(spec, deep)
     deep_in_cap = _effective_deep_input_cap(prof, spec) if deep else 0
-    for rel, _fpath, sec_lines, _sb, _chg, _cnt in risky_items:
+    for rel, _fpath, sec_lines, sec_bytes, _chg, _cnt in risky_items:
+        sec_tuple = [(rel, sec_lines, sec_bytes, Path(rel).suffix.lower(), True)]
         p_one = build_execution_plan(
             prof, prompt=f"Review 1-file diff for {rel}", context_items=[], repo_root=repo_root,
-            include_git_diff=True, precomputed_diff="\n".join(sec_lines), deep=bool(deep), single_shot=True,
+            include_git_diff=False, preformatted_sections=sec_tuple, deep=bool(deep), single_shot=True,
             multi_slot=(not deep and eff_slots > 1), max_output_tokens=rev_max_out, max_chunks=1,
         )
+        if not p_one.allowed and not deep and eff_slots > 1:
+            # Step down to single-slot if unified KV per-slot cap is exceeded while 1-slot still fits
+            p_single = build_execution_plan(
+                prof, prompt=f"Review 1-file diff for {rel}", context_items=[], repo_root=repo_root,
+                include_git_diff=False, preformatted_sections=sec_tuple, deep=False, single_shot=True,
+                multi_slot=False, max_output_tokens=rev_max_out, max_chunks=1,
+            )
+            if p_single.allowed:
+                eff_slots = 1
+                p_one = p_single
         if not p_one.allowed:
             msg = p_one.handoff_reason or f"Diff for {rel} exceeds single-shot budget."
             return inline_return(
@@ -1943,6 +1968,9 @@ def run_review(
                 cpu_override: dict[str, Any] | None = None, mode: str | None = None,
             ) -> dict[str, Any]:
                 gr_copy = dict(gpu_review)
+                if extra:
+                    for k, v in extra.items():
+                        gr_copy.setdefault(k, v)
                 if status_in in {"handoff_to_cloud", "wave_disabled"}:
                     gr_copy["status"] = "degraded"
                 return {
@@ -1987,7 +2015,12 @@ def run_review(
         if async_job:
             eff_gpu_ok = is_session_gpu_allowed(mgr.session_id, via_mcp=False) if gpu_allowed is None else bool(gpu_allowed)
             if parsed.wants_gpu and eff_gpu_ok and is_wave_enabled("2", wave=wave):
-                sub = mgr.submit_gpu_managed("review[deep+compound]" if deep else "review[compound]", lambda: _run_compound(True), max_slots=1)
+                async_slots = 1
+                if not deep and is_wave_enabled("3A", wave=wave):
+                    cached_p = discover_backend(api_url=api_url)
+                    if cached_p.state == "ONLINE_READY":
+                        async_slots = tier_effective_slots(cached_p, get_tier_profile(cached_p.tier).max_slots)
+                sub = mgr.submit_gpu_managed("review[deep+compound]" if deep else "review[compound]", lambda: _run_compound(True), max_slots=async_slots)
                 return {
                     **sub, "wave": wave, "mode": "compound", "focus": parsed.normalized_focus,
                     "sub_focuses": list(parsed.sub_focuses), **({"deep": True} if deep else {}),

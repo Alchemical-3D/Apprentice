@@ -30,6 +30,7 @@ _CORE_HOOK_EVENTS = frozenset({"PreToolUse", "SessionStart", "PreInvocation", "U
 _IDLE_RENOTIFY_S = 900.0
 _STEP_CADENCE = 80
 _COMPACT_CEILING_CTX_FLOOR = 300_000
+_COMPACT_CEILING_MIN_DELTA = 120_000
 
 # Pending extension state flags in hook_state that MUST force a full hook.py pass.
 _POST_TOOL_STATE_KEYS = ("pending_post_tool",)
@@ -225,27 +226,30 @@ def try_fast_session_start(
     from ._hook_io import atomic_write_json, is_symlink_or_junction, read_json_dict, resolve_cache_dir, safe_float
 
     conv_id = str(payload.get("conversationId") or payload.get("session_id") or "default")
-    cdir = cache_dir if cache_dir is not None else resolve_cache_dir()
-    if is_symlink_or_junction(cdir):  # type: ignore[arg-type]
+    try:
+        cdir = cache_dir if cache_dir is not None else resolve_cache_dir()
+        if is_symlink_or_junction(cdir):  # type: ignore[arg-type]
+            return {}
+        state_dir = cdir / "hook_state"  # type: ignore[operator]
+        if is_symlink_or_junction(state_dir):
+            return {}
+        state_dir.mkdir(parents=True, exist_ok=True)
+        p = state_dir / f"{safe_conv_id(conv_id)}.json"
+        if is_symlink_or_junction(p):
+            return {}
+        prev = read_json_dict(p)
+        now = now_override if now_override is not None else time.time()
+        prev_started = safe_float(prev.get("session_started_at"), 0.0)
+        updated = {
+            **prev,
+            "session_started_at": prev_started if prev_started > 0.0 else now,
+            "pending_notice": True,
+            "pending_compaction": ("session_started_at" in prev) or bool(prev.get("pending_compaction")),
+            "updated_at": now,
+        }
+        atomic_write_json(p, updated, indent=2)
+    except OSError:
         return {}
-    state_dir = cdir / "hook_state"  # type: ignore[operator]
-    if is_symlink_or_junction(state_dir):
-        return {}
-    state_dir.mkdir(parents=True, exist_ok=True)
-    p = state_dir / f"{safe_conv_id(conv_id)}.json"
-    if is_symlink_or_junction(p):
-        return {}
-    prev = read_json_dict(p)
-    now = now_override if now_override is not None else time.time()
-    prev_started = safe_float(prev.get("session_started_at"), 0.0)
-    updated = {
-        **prev,
-        "session_started_at": prev_started if prev_started > 0.0 else now,
-        "pending_notice": True,
-        "pending_compaction": ("session_started_at" in prev) or bool(prev.get("pending_compaction")),
-        "updated_at": now,
-    }
-    atomic_write_json(p, updated, indent=2)
     return {}
 
 
@@ -371,12 +375,13 @@ def try_fast_midturn_noop(
                     return None
     if not (isinstance(tr_path, str) and tr_path):
         sessions_dir = cdir / "sessions"  # type: ignore[operator]
+        ref_ts = max(ctrl_ts, safe_float(prev.get("updated_at"), 0.0))
         if not is_symlink_or_junction(sessions_dir):
             try:
                 with os.scandir(sessions_dir) as it:
                     for ent in it:
                         if ent.name != "_host_gate.json" and ent.name.endswith(".json") and ent.is_file(follow_symlinks=False):
-                            if ent.stat(follow_symlinks=False).st_mtime >= ctrl_ts:
+                            if ent.stat(follow_symlinks=False).st_mtime >= ref_ts:
                                 return None
             except OSError:
                 pass
@@ -403,8 +408,13 @@ def try_fast_midturn_noop(
         return None
     unrev = prev.get("unreviewed_code_files")
     if isinstance(unrev, list) and len(unrev) >= 2:
-        return None
-    if safe_int(prev.get("last_ctx_tokens"), 0) >= _COMPACT_CEILING_CTX_FLOOR:
+        nudged = min(safe_int(prev.get("second_eyes_nudged_count"), 0), len(unrev))
+        new_unrev = max(0, len(unrev) - nudged)
+        if new_unrev >= 2 or (len(unrev) > 8 and new_unrev >= 1):
+            return None
+    last_ctx = safe_int(prev.get("last_ctx_tokens"), 0)
+    prev_adv = safe_int(prev.get("compact_advised_at_ctx"), 0)
+    if last_ctx >= _COMPACT_CEILING_CTX_FLOOR and last_ctx >= (prev_adv + _COMPACT_CEILING_MIN_DELTA):
         return None
 
     # Require a fresh, schema-valid intra-turn backend cache hit matching saved capabilities.

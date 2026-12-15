@@ -6,7 +6,6 @@ from typing import Any
 from . import __version__
 from ._hook_io import (
     DEFAULT_ENABLED_WAVE,
-    WAVE_ALIASES as _WAVE_ALIASES,
     WAVE_RANK,
     get_active_wave as _io_get_active_wave,
     is_wave_enabled as _io_is_wave_enabled,
@@ -49,8 +48,8 @@ CAPABILITY_MATRIX: dict[str, dict[str, Any]] = {
     "review.gpu":          {"min_wave": "3A", "tiers": MEDIUM_PLUS_TIERS, "gpu": True},
     # Wave 3B — Tier M/L: Bounded 30-80L Drafts
     "draft.bounded":       {"min_wave": "3B", "tiers": MEDIUM_PLUS_TIERS, "gpu": True},
-    # Wave 4 — Tier L ONLY: Wide Fan-Out, 80-130L Draft, Map, Deep
-    "read.map":            {"min_wave": "4",  "tiers": LARGE_ONLY_TIERS,  "gpu": True},
+    # Wave 4 — Tier L ONLY: Wide Fan-Out, 80-130L Draft, Deep (read.map intentionally deferred)
+    "read.map":            {"min_wave": "4",  "tiers": LARGE_ONLY_TIERS,  "gpu": True, "deferred": True},
     "draft.large":         {"min_wave": "4",  "tiers": LARGE_ONLY_TIERS,  "gpu": True},
     "deep":                {"min_wave": "4",  "tiers": LARGE_ONLY_TIERS,  "gpu": True},
 }
@@ -104,6 +103,11 @@ def check_allowed(
         return False, {
             "status": "wave_disabled", "capability": op, "active_wave": cur_wave, "required_wave": req_wave,
             "reason": f"Capability '{op}' requires Wave {req_wave} (active: Wave {cur_wave}). Use active Wave {cur_wave} tools or handle natively.",
+        }
+    if spec.get("deferred"):
+        return False, {
+            "status": "wave_disabled", "capability": op, "active_wave": cur_wave,
+            "reason": f"Capability '{op}' is deferred and not yet activated.",
         }
     if spec["gpu"] and norm_tier not in spec["tiers"]:
         allowed = list(spec["tiers"])
@@ -324,12 +328,10 @@ def server_instructions(wave: int | str | None = None) -> str:
         return (
             f"Apprentice {ver} Wave 3B (0-GPU Python ALWAYS ON Turn 1 for all models; local GPU defaults AUTO—ON Turn 1 on Mid-Deep hosts, 0-GPU on fast hosts for Tier M/L 2-slot reads/reviews, include_git_diff, async pool & bounded 30-80L apprentice_draft)."
         )
-    if cur == "4":
-        return (
-            f"Apprentice {ver} Wave 4 (0-GPU Python ALWAYS ON Turn 1 for all models; local GPU defaults AUTO on Mid-Deep hosts for "
-            "Tier M/L multi-slot reads/reviews/drafts + Tier L exclusive async deep=True reasoning, wide <=12f review & <=130L brand-new drafts)."
-        )
-    return f"Apprentice {ver} Wave {cur} (0-GPU ALWAYS ON Turn 1; local GPU defaults AUTO on Mid-Deep hosts, override via apprentice_runtime)."
+    return (
+        f"Apprentice {ver} Wave 4 (0-GPU Python ALWAYS ON Turn 1 for all models; local GPU defaults AUTO on Mid-Deep hosts for "
+        "Tier M/L multi-slot reads/reviews/drafts + Tier L exclusive async deep=True reasoning, wide <=12f review & <=130L brand-new drafts)."
+    )
 
 
 def build_tier_routing_hint(
@@ -357,7 +359,7 @@ def build_inline_contract(
     has_gpu = (spec.max_slots > 0) and not degraded
     can_draft = check_allowed("draft.bounded", tier=norm, wave=cur, vram_regime=vram_regime)[0]
     has_w4_l = is_wave_enabled("4", wave=cur) and has_gpu and spec.allow_deep
-    eff_modes = [m for m in active_read_modes(cur, "0-GPU" if degraded else norm) if not (degraded and m in {"answer", "map"})]
+    eff_modes = [m for m in active_read_modes(cur, "0-GPU" if degraded else norm) if not (degraded and m == "answer")]
     if has_w2:
         if has_w4_l:
             rd_args = "(task,mode,files,repo,include_git_diff,tasks,async_job,deep)"
@@ -376,9 +378,9 @@ def build_inline_contract(
         r3_draft = " & passing draft.validation.smoke" if can_draft else ""
         r3_scope = "heavy/multi-file GPU" if can_mf else "heavy GPU calls"
         rules = [
-            "Call contract.tools directly with repo=<abs_path> (skip SKILL.md/.json/ls/stat). Keep task/prompt <=25w; known <4KB native, >=4KB/unknown mode='auto'.",
+            "Call contract.tools w/ repo=<abs_path> (skip SKILL.md/.json/ls/stat). Task/prompt <=25w; <4KB native, >=4KB/unknown mode='auto'.",
             tier_rule,
-            f"Never double-call one file (no outline/extract+auto) or chase omitted tails. Trust returned blocks{r3_draft} without re-reading; overlap {r3_scope} via async_job=True & collect on ready_jobs.",
+            f"Never double-call one file (outline/extract+auto). Trust blocks{r3_draft}; overlap {r3_scope} via async_job=True & collect on ready_jobs.",
         ] if has_w3a else [
             "Pass repo=<abs_path>; call tools directly from contract.tools (skip .json schema reads). Read known <4KB natively; never ls/stat/wc—auto returns <=4KB verbatim (1ms).",
             tier_rule,
@@ -408,9 +410,10 @@ def build_inline_contract(
     tools_map: dict[str, str] = {"apprentice_read": rd_sig}
     if can_draft:
         draft_lim = "<=130L" if has_w4_l else "<=80L"
-        tools_map["apprentice_draft"] = f"args=(target_file,prompt,context_files,repo,smoke_cmd,async_job,apply_on_ok); reads context_files internally; bounded {draft_lim} brand-new files"
+        tools_map["apprentice_draft"] = f"args=(target_file,prompt,context_files,repo,smoke_cmd,async_job,apply_on_ok); reads context_files internally (never pre-read); {draft_lim} new"
     tools_map["apprentice_review"] = rv_sig
-    tools_map["apprentice_runtime"] = f"action={'|'.join(active_runtime_actions(cur))}"
+    rt_sfx = "; lifecycle:user_confirmed=True" if has_w2 else ""
+    tools_map["apprentice_runtime"] = f"action={'|'.join(active_runtime_actions(cur))}{rt_sfx}"
     contract: dict[str, Any] = {
         "gpu_calls": has_w1 and has_gpu,
         "tools": tools_map,

@@ -26,12 +26,11 @@ try:
 except ImportError:  # Non-Windows
     winreg = None  # type: ignore[assignment]
 
-from ._hook_io import atomic_write_json as _io_atomic_write_json, is_symlink_or_junction, read_json_dict, resolve_cache_dir
+from ._hook_io import atomic_write_json as _io_atomic_write_json, read_json_dict, resolve_cache_dir
 from ._text_safety import redact_extended_secrets
 from .backend_probes import check_vram_weight_headroom as _bp_check_vram_headroom, detect_perf_regression as _bp_detect_perf_regression, extract_direct_timings as _bp_extract_timings, probe_openai_compat_endpoint as _bp_probe_openai_compat, probe_result as _bp_probe_result, sanitize_engine_build as _bp_sanitize_eng
 from .capabilities import TIER_PROFILES
 from .gpu_probe import MIN_GPU_VRAM_BYTES as _MIN_GPU_VRAM_BYTES, MIN_GPU_VRAM_MIB as _MIN_GPU_VRAM_MIB, find_nvidia_smi as _gp_find_nvidia_smi, make_gpu_entry as _gp_make_gpu_entry, probe_macos_gpus as _gp_probe_macos_gpus, probe_windows_gpus as _gp_probe_windows_gpus, query_xe_vram_bytes as _gp_query_xe_vram_bytes
-from .grounding import redact_secrets
 from .hook_cache import invalidate_backend_probe_cache
 from .safety import (
     SafetyFirewallError,
@@ -165,9 +164,11 @@ def get_effective_slots(profile: ModelProfile, *, deep: bool = False, now: float
     return max(1, _reconcile_effective_slots(profile, now=now))
 
 
-def tier_effective_slots(profile: ModelProfile, tier_max_slots: int | None = None, *, deep: bool = False) -> int:
+def tier_effective_slots(
+    profile: ModelProfile, tier_max_slots: int | None = None, *, deep: bool = False, now: float | None = None,
+) -> int:
     """Return effective GPU slot count clamped to the active tier's max_slots ceiling."""
-    return max(1, min(get_effective_slots(profile, deep=deep), tier_max_slots or 1))
+    return max(1, min(get_effective_slots(profile, deep=deep, now=now), tier_max_slots or 1))
 
 
 def _profiles_path() -> Path:

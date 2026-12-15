@@ -55,8 +55,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("mcp", help="Run pure-stdlib JSON-RPC 2.0 MCP stdio server.")
     sub.add_parser("hook", help="Run portable Antigravity/Claude Code lifecycle hook handler (reads stdin JSON).")
 
+    from .cli_headless import OUTPUT_FORMATS
+
     def _add_output_flags(sp: argparse.ArgumentParser) -> None:
-        sp.add_argument("--format", dest="output_format", default="json", choices=["json", "summary", "markdown"])
+        sp.add_argument("--format", dest="output_format", default="json", choices=list(OUTPUT_FORMATS))
         sp.add_argument("--output", default=None, help="Atomically write secret-redacted output to a file path.")
         sp.add_argument("--quiet", action="store_true", help="Suppress stdout output (useful with --output or exit-code checks).")
         sp.add_argument("--strict-exit", action="store_true", help="Enforce deterministic 0/1/2 headless exit codes.")

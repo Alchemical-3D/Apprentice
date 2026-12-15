@@ -62,23 +62,25 @@ def query_xe_vram_bytes(card_dir: Path, *, fcntl_mod: Any, open_fn: Any, close_f
             fcntl_mod.ioctl(fd, _XE_IOCTL_QUERY, q1, True)
             sz = struct.unpack("<QIIQ2Q", q1)[2]
             if sz < 8 or sz > 65536:
-                return None
+                continue
             buf = (ctypes.c_ubyte * sz)()
             q2 = bytearray(struct.pack("<QIIQ2Q", 0, _XE_QUERY_MEM_REGIONS, sz, ctypes.addressof(buf), 0, 0))
             fcntl_mod.ioctl(fd, _XE_IOCTL_QUERY, q2, True)
             raw = bytes(buf)
             nreg = struct.unpack_from("<II", raw, 0)[0]
             if nreg <= 0 or 8 + nreg * 88 > len(raw):
-                return None
+                continue
             tot_v = used_v = 0
             for idx in range(nreg):
                 mc, _, _, tot, used = struct.unpack_from("<HHIQQ", raw, 8 + idx * 88)
                 if mc == _XE_MEM_VRAM:
                     tot_v += tot
                     used_v += used
-            return (tot_v, used_v) if tot_v > 0 else None
+            if tot_v > 0:
+                return (tot_v, used_v)
+            continue
         except (OSError, ValueError, struct.error):
-            return None
+            continue
         finally:
             close_fn(fd)
     return None

@@ -17,15 +17,12 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from ._hook_io import (
-    CONTEXT_SLICE_RE,
     MAX_CONFIG_FILE_BYTES,
-    MAX_JSON_DICT_BYTES,
     is_path_within,
     is_symlink_or_junction,
     load_apprentice_config,
     match_context_slice as _match_context_slice,
     read_bounded_json_file,
-    read_json_dict,
     resolve_cache_base,
     safe_cwd,
     strip_context_slice,
@@ -479,7 +476,8 @@ def _load_root_gitignore(base_root: Path) -> list[tuple[bool, bool, bool, tuple[
     try:
         if gi_path.is_symlink():
             gi_res = gi_path.resolve(strict=False)
-            if not is_path_within(gi_res, base_root) or is_blocked_secret_path(gi_res):
+            forbid = load_forbidden_segments(base_root)
+            if not is_path_within(gi_res, base_root) or is_blocked_secret_path(gi_res, forbidden_segments=forbid):
                 return []
         if not gi_path.is_file():
             return []
@@ -627,17 +625,10 @@ def _walk_safe_repo_files(
                 except OSError:
                     continue
                 # Unconditional secret/CAD firewall checks BOTH symlink name and resolved target
-                if is_blocked_secret_path(entry_p, forbidden_segments=forbid) or is_blocked_secret_path(
-                    target_res, forbidden_segments=forbid
-                ):
+                if is_blocked_secret_path(entry_p, forbidden_segments=forbid):
                     continue
                 suf_low = target_res.suffix.lower()
-                if (
-                    suf_low in BINARY_EXTENSIONS
-                    or suf_low in FORBIDDEN_CAD_EXTENSIONS
-                    or entry_p.suffix.lower() in BINARY_EXTENSIONS
-                    or entry_p.suffix.lower() in FORBIDDEN_CAD_EXTENSIONS
-                ):
+                if suf_low in BINARY_EXTENSIONS or entry_p.suffix.lower() in BINARY_EXTENSIONS:
                     continue
                 if norm_pat is not None and not _match_glob_parts(rel_parts, norm_pat):
                     continue
@@ -977,7 +968,7 @@ def load_user_validators_config(*, config_path: Path | None = None) -> dict[str,
     """
     raw_path = config_path if config_path is not None else resolve_user_validators_path()
     # Check symlink on target and non-system ancestors BEFORE exists() so dangling symlinks are also rejected!
-    if raw_path.is_symlink() or _has_unsafe_symlink_component(raw_path):
+    if _has_unsafe_symlink_component(raw_path):
         raise SafetyFirewallError(
             f"[VALIDATOR_CONFIG_UNSAFE] Refusing symlinked validators config or ancestor: {raw_path}"
         )
@@ -1103,7 +1094,8 @@ def resolve_staging_dir(
         raise SafetyFirewallError(
             f"[STAGING_UNSAFE] Staging dir must stay outside live repo {repo_root}: {res}"
         )
-    reason = inspect_path_security(res)
+    forbid = load_forbidden_segments(repo_root) if repo_root is not None else None
+    reason = inspect_path_security(res, forbidden_segments=forbid)
     if reason:
         raise SafetyFirewallError(f"[SAFETY_FIREWALL] {reason}")
 

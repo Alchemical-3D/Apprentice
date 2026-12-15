@@ -541,7 +541,7 @@ def build_post_tool_digest(
     lines_cnt = int(sieve.get("lines") or 0)
     flagged_cnt = int(sieve.get("flagged_lines") or 0)
     unique_shapes = int(sieve.get("unique_shapes") or 0)
-    win_note = " head+tail window," if (tail_truncated and safe_tail) else ""
+    win_note = "head+tail window, " if (tail_truncated and safe_tail) else ""
 
     anchor_line = ""
     if file_path is not None:
@@ -551,7 +551,7 @@ def build_post_tool_digest(
     def _assemble(selected: list[str], omitted: int, shrink_pct: float) -> str:
         header = (
             f"[APPRENTICE POST-TOOL SIEVE | {status_tag}]{cmd_part}\n"
-            f"Raw: {total_bytes:,}B ({win_note.lstrip()}{lines_cnt}L, {flagged_cnt} flagged, {unique_shapes} shapes) -> "
+            f"Raw: {total_bytes:,}B ({win_note}{lines_cnt}L, {flagged_cnt} flagged, {unique_shapes} shapes) -> "
             f"sieved (-{shrink_pct:.1f}%)\n"
             f"{anchor_line}"
             f"{_FENCE_OPEN}\n"

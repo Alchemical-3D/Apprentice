@@ -245,7 +245,7 @@ def run_live_suite(*, api_url: str | None = None, output_path: Path | None = Non
             ),
             context_files=["apprentice/validators.py"],
             repo=str(repo_s2),
-            smoke_cmd=["python3", "-B", "-m", "unittest", "discover", "-s", "tests_l", "-p", "test_validators_tierl.py"],
+            smoke_cmd=[sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests_l", "-p", "test_validators_tierl.py"],
             async_job=False,
             apply_on_ok=True,
             api_url=api_url,

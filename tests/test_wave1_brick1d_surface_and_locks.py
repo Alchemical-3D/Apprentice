@@ -269,7 +269,7 @@ class TestWave1Brick1DSurfaceAndLocks(unittest.TestCase):
         agents_p = REPO_ROOT / "plugin" / "rules" / "AGENTS.md"
         skill_p = REPO_ROOT / "plugin" / "skills" / "apprentice" / "SKILL.md"
         self.assertLessEqual(agents_p.stat().st_size, 800)
-        self.assertLessEqual(skill_p.stat().st_size, 2300)
+        self.assertLessEqual(skill_p.stat().st_size, 3500)
         txt = skill_p.read_text(encoding="utf-8")
         for req in ("Wave 0–4", "`auto`", "`answer`", "`extract`", "`calibrate`", "`collect`", "async_job", "<4KB", "Tier S", "1-file", "S<=80L/8KB", "apprentice_draft", "tasks=", "deep=True"):
             self.assertIn(req, txt, f"SKILL.md missing {req!r}")

@@ -6,6 +6,7 @@ Pure Python 3.10+ stdlib; lazy-imported by `apprentice.__main__` so the
 from __future__ import annotations
 
 import math
+import re
 import secrets
 import time
 from typing import Any
@@ -60,7 +61,7 @@ def sanitize_untrusted_payload(raw_text: str) -> tuple[str, dict[str, Any]]:
 def _deterministic_0gpu_digest(sanitized: str, task: str, *, max_lines: int = 20) -> str:
     """Zero-GPU deterministic keyword/line digest for offline or `--gpu-policy off` runs."""
     lines = [ln.strip() for ln in sanitized.splitlines() if ln.strip()]
-    terms = [t.lower() for t in task.replace(",", " ").split() if len(t) >= 3]
+    terms = list(dict.fromkeys(re.findall(r"[a-z0-9_]{3,}", task.lower())))
     matched: list[str] = []
     if terms:
         for ln in lines:
@@ -184,16 +185,32 @@ def run_digest(
     )
 
     mgr = get_sprint_manager()
+    slot_cap = max(1, int(getattr(prof, "max_slots", 1) or 1))
     try:
         with mgr.track_gpu_job():
-            llm_res = chat_completion(
-                prof,
-                system_prompt=_SYSTEM_PROMPT,
-                user_prompt=user_prompt,
-                max_tokens=eff_max_tok,
-                temperature=0.1,
-                timeout_s=eff_timeout,
-            )
+            with mgr.gpu_slot(priority=0, is_deep=False, timeout_s=min(eff_timeout, 30.0), max_slots=slot_cap) as (acquired, owner):
+                if not acquired:
+                    if pol == "auto":
+                        return _zero_gpu_digest_result(
+                            sanitized, clean_task, gpu_policy=pol, sec_meta=sec_meta, t0=t0,
+                            fallback_reason=f"gpu_busy_{owner or 'busy'}",
+                        )
+                    return {
+                        "status": "unavailable",
+                        "exit_code": EXIT_ERROR,
+                        "gpu_policy": pol,
+                        "reason": f"Local GPU gate busy ({owner or 'busy'}) during --gpu-policy=require digest.",
+                        "security": sec_meta,
+                        "metrics": {"elapsed_s": round(time.perf_counter() - t0, 4)},
+                    }
+                llm_res = chat_completion(
+                    prof,
+                    system_prompt=_SYSTEM_PROMPT,
+                    user_prompt=user_prompt,
+                    max_tokens=eff_max_tok,
+                    temperature=0.1,
+                    timeout_s=eff_timeout,
+                )
     except Exception as exc:  # noqa: BLE001 — fail closed on timeout/backend failure
         if pol == "auto":
             return _zero_gpu_digest_result(

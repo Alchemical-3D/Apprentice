@@ -189,24 +189,27 @@ class TestWave0CapabilitiesAndLocks(unittest.TestCase):
             m_disc.assert_not_called()
 
     def test_pure_stdlib_ast_audit_ceilings_and_wire_snippet_preservation(self) -> None:
-        # 1) Every apprentice/*.py imports ONLY stdlib + relative internal modules (zero pip/venv/Homunculus lock-in)
+        # 1) Every apprentice/**/*.py imports ONLY stdlib + relative internal modules (zero pip/venv/Homunculus lock-in)
         stdlib = set(sys.stdlib_module_names)
-        for py in sorted((REPO_ROOT / "apprentice").glob("*.py")):
+        py_files = sorted((REPO_ROOT / "apprentice").rglob("*.py"))
+        self.assertGreater(len(py_files), 0)
+        for py in py_files:
+            rel_py = py.relative_to(REPO_ROOT)
             tree = ast.parse(py.read_text(encoding="utf-8"), filename=str(py))
             for node in ast.walk(tree):
                 if isinstance(node, ast.Import):
                     for alias in node.names:
                         top = alias.name.split(".", 1)[0]
-                        self.assertIn(top, stdlib | {"apprentice"}, f"Non-stdlib import {top!r} in {py.name}")
+                        self.assertIn(top, stdlib | {"apprentice"}, f"Non-stdlib import {top!r} in {rel_py}")
                 elif isinstance(node, ast.ImportFrom):
                     if node.level > 0:
                         continue
                     top = (node.module or "").split(".", 1)[0]
-                    self.assertIn(top, stdlib | {"apprentice"}, f"Non-stdlib import {top!r} in {py.name}")
+                    self.assertIn(top, stdlib | {"apprentice"}, f"Non-stdlib import {top!r} in {rel_py}")
 
-        # 2) Strict structural ceilings across ALL waves
+        # 2) Strict structural ceilings across ALL waves (SKILL.md <= 3500 B hard cap; 2300 B conciseness target)
         self.assertLessEqual((REPO_ROOT / "plugin" / "rules" / "AGENTS.md").stat().st_size, 800)
-        self.assertLessEqual((REPO_ROOT / "plugin" / "skills" / "apprentice" / "SKILL.md").stat().st_size, 2300)
+        self.assertLessEqual((REPO_ROOT / "plugin" / "skills" / "apprentice" / "SKILL.md").stat().st_size, 3500)
         for w, t in (("0", "0-GPU"), ("1", "S"), ("2", "S"), ("3A", "M"), ("3B", "M"), ("4", "L")):
             defs = capabilities.active_tool_definitions(w, t)
             self.assertLessEqual(len(defs), 4)

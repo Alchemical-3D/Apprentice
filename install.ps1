@@ -50,7 +50,8 @@ function Resolve-RealPython([string]$Requested) {
 }
 
 $PyExe = Resolve-RealPython -Requested $PythonBin
-$ArgsList = @("-B", (Join-Path $RepoRoot "scripts\install.py"), "--client", $Client, "--python", $PyExe)
+$ArgsList = @("-B", (Join-Path $RepoRoot "scripts\install.py"), "--client", $Client)
+if ($PythonBin) { $ArgsList += @("--python", $PyExe) }
 if ($TargetDir) { $ArgsList += @("--target", $TargetDir) }
 if ($Uninstall) { $ArgsList += "--uninstall" }
 if ($DryRun) { $ArgsList += "--dry-run" }

@@ -846,6 +846,8 @@ def _sieve_byte_lines(
         hard_total += 1
         (hard_head if len(hard_head) < head_lim else hard_tail).append(item)
 
+    in_pem = False
+    pem_skipped = 0
     for raw_ln in line_iter:
         line_cnt += 1
         if isinstance(raw_ln, (bytes, bytearray)):
@@ -858,9 +860,23 @@ def _sieve_byte_lines(
         if not s:
             ctx_left = 0
             continue
+        if PRIVKEY_BEGIN_RE.search(s):
+            in_pem = True
+            pem_skipped = 0
+            s = "[REDACTED:PRIVATE_KEY_BLOCK]"
+        elif in_pem:
+            pem_skipped += 1
+            if PRIVKEY_END_RE.search(s):
+                in_pem = False
+                continue
+            if pem_skipped <= 128:
+                continue
+            in_pem = False
+        elif PRIVKEY_END_RE.search(s):
+            s = "[REDACTED:PRIVATE_KEY_BLOCK]"
         lbl_l = f"{loc_pfx}{line_offset + line_cnt}"
         if _LOG_FLAG_RE.search(s):
-            item = redact_secrets(f"{lbl_l}: {s[:220]}")
+            item = redact_extended_secrets(f"{lbl_l}: {s[:220]}")
             if _LOG_HARD_RE.search(s):
                 _push_hard(item)
                 if _LOG_CTX_TRIG_RE.search(s):
@@ -870,17 +886,17 @@ def _sieve_byte_lines(
                 if len(warns) < 12:
                     warns.append(item)
         elif ctx_left > 0:
-            _push_hard(redact_secrets(f"{lbl_l}: {s[:220]}"))
+            _push_hard(redact_extended_secrets(f"{lbl_l}: {s[:220]}"))
             ctx_left -= 1
         elif _LOG_STEP_RE.match(s) and not s.startswith("======") and len(steps) < 16:
-            steps.append(redact_secrets(f"{lbl_l}: {s[:160]}"))
+            steps.append(redact_extended_secrets(f"{lbl_l}: {s[:160]}"))
         elif q_terms and len(q_hits) < 10 and any(t in s.lower() for t in q_terms):
-            q_hits.append(redact_secrets(f"{lbl_l}: {s[:220]}"))
+            q_hits.append(redact_extended_secrets(f"{lbl_l}: {s[:220]}"))
         if line_cnt <= max_shape_lines and len(shapes) < 4096:
             sig = _LOG_NUM_RE.sub("<N>", _LOG_HEX_RE.sub("<HEX>", _LOG_TS_RE.sub("<TS>", s[:200])))
             shapes[sig] += 1
             if sig not in samples:
-                samples[sig] = redact_secrets(f"{lbl_l}: {s[:120]}")
+                samples[sig] = redact_extended_secrets(f"{lbl_l}: {s[:120]}")
 
     flagged = hard_head + list(hard_tail)
     if len(flagged) < max_lines:
@@ -1349,7 +1365,7 @@ def extract_from_expanded_files(
                 def_lines.append(idx)
         if hit_lines:
             matched_files.append({
-                "rel": _sanitize_dir_text(rel), "path": p, "raw": raw, "lines": lines,
+                "rel": _sanitize_dir_text(rel), "path": p,
                 "pem_lines": pem_lines, "def_lines": def_lines, "hit_lines": hit_lines,
             })
 

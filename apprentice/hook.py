@@ -1,7 +1,7 @@
 """Portable, user-engaged, wave-aware lifecycle hook adapter for Apprentice."""
 from __future__ import annotations
 
-import json, os, re, stat, sys, time
+import json, os, re, stat, time
 from pathlib import Path
 from typing import Any
 
@@ -33,7 +33,6 @@ from .hook_cache import CachedBackendProfile, load_backend_probe_cache, save_bac
 from .hook_fastpath import (
     MAX_HOOK_STDIN_BYTES as _MAX_HOOK_STDIN_BYTES,
     RAW_LOOPBACK_INFERENCE_RE,
-    allow_tool as _allow_tool,
     format_hook_output as _format_hook_output,
     normalize_hook_payload as _normalize_hook_payload,
     read_hook_stdin,
@@ -946,6 +945,8 @@ def _ctx_window_state(prev: dict[str, Any], delta: dict[str, Any], *, compacted:
 
 def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, now_override: float | None = None) -> dict[str, Any]:
     """Evaluate SessionStart, PreInvocation/UserPromptSubmit, PreToolUse, PostToolUse, or extension events."""
+    if not payload:
+        return {}
     fast_ptu = try_fast_pretooluse(payload)
     if fast_ptu is not None:
         return fast_ptu
@@ -1262,10 +1263,14 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
         out_msg = compact_msg
         new_adv = cand_adv
     elif parallel_due:
-        out_msg = "[APPRENTICE PARALLEL HINT] 2+ separate `apprentice_read` calls in one turn serialize on the host MCP client — pack them into one `apprentice_read(tasks=[...])` call (or `async_job=True`) to use both GPU slots concurrently."
+        eff_slots = max(2, int(prof.max_slots if prof is not None else 2))
+        slot_phrase = "both GPU slots" if eff_slots == 2 else f"all {eff_slots} GPU slots"
+        out_msg = f"[APPRENTICE PARALLEL HINT] 2+ separate `apprentice_read` calls in one turn serialize on the host MCP client — pack them into one `apprentice_read(tasks=[...])` call (or `async_job=True`) to use {slot_phrase} concurrently."
         par_inv = 0
     elif research_sub_due:
-        out_msg = "[APPRENTICE RESEARCH HINT] Local-codebase `research` subagent detected while 2-slot Tier M/L GPU is ONLINE_READY — for known local files, pack 2-4 sub-tasks into `apprentice_read(tasks=[...], async_job=True)` (keep cloud subagents for web search, blind discovery, or >8-file synthesis)."
+        eff_slots = max(2, int(prof.max_slots if prof is not None else 2))
+        tier_lbl = prof.tier if prof is not None else "M/L"
+        out_msg = f"[APPRENTICE RESEARCH HINT] Local-codebase `research` subagent detected while {eff_slots}-slot Tier {tier_lbl} GPU is ONLINE_READY — for known local files, pack 2-{min(4, eff_slots + 1)} sub-tasks into `apprentice_read(tasks=[...], async_job=True)` (keep cloud subagents for web search, blind discovery, or >8-file synthesis)."
         par_inv = 0
 
     _save_state(conv_id, _base(

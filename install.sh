@@ -13,4 +13,4 @@ if [[ -z "${PYTHON_BIN}" ]]; then
   exit 1
 fi
 
-exec "${PYTHON_BIN}" -B "${REPO_ROOT}/scripts/install.py" --python "${PYTHON_BIN}" "$@"
+exec "${PYTHON_BIN}" -B "${REPO_ROOT}/scripts/install.py" "$@"

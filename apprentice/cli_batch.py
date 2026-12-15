@@ -275,7 +275,7 @@ def _execute_single_job(
                 res = run_runtime(action="status", api_url=api_url)
             else:
                 res = {"status": "error", "reason": f"Unsupported batch cmd '{cmd}'."}
-        except (ValueError, OSError) as exc:
+        except Exception as exc:  # noqa: BLE001 — isolate unexpected job exception identically across workers=1 and >1
             res = {"status": "error", "reason": str(exc)}
 
     rc = classify_exit_code(

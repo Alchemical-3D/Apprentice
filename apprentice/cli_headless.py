@@ -11,9 +11,11 @@ import re
 import stat
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
+from ._hook_io import is_symlink_or_junction
 from ._text_safety import redact_extended_secrets
 from .safety import DEFAULT_FORBIDDEN_DIRS
 
@@ -46,7 +48,7 @@ _WIN_RESERVED_NAMES = frozenset({
     *(f"lpt{i}" for i in range(1, 10)),
 })
 _CTRL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
-_SYSTEM_SYMLINK_DIRS = frozenset({"/tmp", "/var/tmp"})
+_SYSTEM_SYMLINK_DIRS = frozenset({"/tmp", "/var", "/var/tmp"})
 
 
 def _is_gpu_profile_ready(profile: Any) -> bool:
@@ -260,7 +262,7 @@ def format_cli_output(
     parts = [f"status={fields['status']}", f"rc={exit_code}", f"tier={fields['tier']}"]
     if fields["backend_state"]:
         parts.append(f"backend={fields['backend_state']}")
-    if isinstance(fields["elapsed_s"], (int, float)):
+    if not isinstance(fields["elapsed_s"], bool) and isinstance(fields["elapsed_s"], (int, float)):
         parts.append(f"elapsed={fields['elapsed_s']:.2f}s")
     if "all_passed" in safe_res:
         parts.append(f"all_passed={safe_res['all_passed']}")
@@ -365,7 +367,7 @@ def validate_safe_cli_path(
             lst = os.lstat(raw)
         except OSError as exc:
             return None, f"Cannot stat {label.lower()} path '{path_str}': {exc}"
-        if stat.S_ISLNK(lst.st_mode):
+        if stat.S_ISLNK(lst.st_mode) or is_symlink_or_junction(raw):
             return None, f"Refusing symlink {label.lower()} target: '{path_str}'."
         if stat.S_ISDIR(lst.st_mode):
             return None, f"{label} target is a directory: '{path_str}'."
@@ -375,14 +377,14 @@ def validate_safe_cli_path(
     parent = raw.parent if str(raw.parent) else Path(".")
     if not os.path.lexists(parent):
         return None, f"{label} parent directory does not exist: '{parent}'."
-    if parent.is_symlink() and str(parent) not in _SYSTEM_SYMLINK_DIRS:
+    if is_symlink_or_junction(parent) and str(parent) not in _SYSTEM_SYMLINK_DIRS:
         return None, f"Refusing symlink {label.lower()} parent directory: '{parent}'."
     if not parent.is_dir():
         return None, f"{label} parent is not a directory: '{parent}'."
 
     cur = parent
     while True:
-        if cur.is_symlink() and str(cur) not in _SYSTEM_SYMLINK_DIRS:
+        if is_symlink_or_junction(cur) and str(cur) not in _SYSTEM_SYMLINK_DIRS:
             return None, f"Refusing {label.lower()} path with symlink ancestor: '{cur}'."
         if cur.parent == cur:
             break
@@ -419,21 +421,34 @@ def read_cli_text_input(
         if len(raw_bytes) > max_bytes:
             return None, f"Stdin {low} exceeds {max_bytes} byte cap."
         try:
-            return raw_bytes.decode("utf-8"), None
+            return raw_bytes.decode("utf-8-sig"), None
         except UnicodeDecodeError as exc:
             return None, f"Stdin {low} is not valid UTF-8: {exc}"
 
     resolved, err = validate_safe_cli_path(path_str, must_exist=True, label=label)
     if err or resolved is None:
         return None, err or f"Invalid {low} path."
+    open_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    fd_in: int | None = None
     try:
-        with resolved.open("rb") as fh:
+        fd_in = os.open(str(resolved), open_flags)
+        st_in = os.fstat(fd_in)
+        if not stat.S_ISREG(st_in.st_mode):
+            return None, f"Refusing special/non-regular {low} target (FIFO/device/socket): '{path_str}'."
+        with os.fdopen(fd_in, "rb") as fh:
+            fd_in = None
             raw_bytes = fh.read(max_bytes + 1)
         if len(raw_bytes) > max_bytes:
             return None, f"{label} exceeds {max_bytes} byte cap."
         return raw_bytes.decode("utf-8-sig"), None
     except (OSError, UnicodeDecodeError) as exc:
         return None, f"Failed reading {low} '{path_str}': {exc}"
+    finally:
+        if fd_in is not None:
+            try:
+                os.close(fd_in)
+            except OSError:
+                pass
 
 
 def write_cli_output(output_path: str, content: str) -> tuple[bool, str | None]:
@@ -457,9 +472,17 @@ def write_cli_output(output_path: str, content: str) -> tuple[bool, str | None]:
             fh.flush()
             os.fsync(fh.fileno())
         # Re-check target immediately before replace (shrinks TOCTOU window).
-        if os.path.lexists(target) and (target.is_symlink() or target.is_dir()):
+        if os.path.lexists(target) and (is_symlink_or_junction(target) or target.is_dir()):
             raise OSError(f"Refusing to replace symlink/directory target: {target}")
-        os.replace(str(tmp_path), str(target))
+        for attempt in range(5):
+            try:
+                os.replace(str(tmp_path), str(target))
+                break
+            except PermissionError as exc:
+                if os.name == "nt" and getattr(exc, "winerror", None) in (5, 32) and attempt < 4:
+                    time.sleep(0.02 * (attempt + 1))
+                    continue
+                raise
         tmp_path = None
         return True, None
     except OSError as exc:

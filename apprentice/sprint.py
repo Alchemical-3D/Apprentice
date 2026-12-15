@@ -7,27 +7,25 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+if os.name == "nt":
+    import msvcrt  # type: ignore[import-not-found]
+else:
+    import fcntl
+
 from ._hook_io import (
     get_host_tier_gate as _io_get_host_tier_gate,
     get_session_control as _io_get_session_control,
     is_pid_alive,
     is_symlink_or_junction,
-    read_json_dict as _read_json_dict,
     read_live_active_jobs as _io_read_live_active_jobs,
     resolve_gpu_gate as _io_resolve_gpu_gate,
-    safe_session_id as _safe_session_id,
-    set_host_tier_gate as _io_set_host_tier_gate,
     set_session_control as _io_set_session_control,
 )
 from ._telemetry_core import (
-    fmt_tool_counts as _fmt_tool_counts,
-    fmt_wtok_sfx as _fmt_wtok_sfx,
     format_conv_summary_clause,
     format_conversation_ledger,
     format_ledger_status_line,
-    ledger_head_and_net as _ledger_head_and_net,
     parse_utc_iso,
-    read_telemetry_tail_lines as _read_telemetry_tail_lines,
     summarize_goal_metrics as _core_summarize_goal_metrics,
 )
 from ._text_safety import redact_extended_secrets
@@ -87,6 +85,7 @@ class SprintManager:
         self._running_gpu_jobs = 0
         self._deep_active = False
         self._proc_lock_acquiring = False
+        self._proc_lock_releasing = False
         self._gate_waiters: list[tuple[int, int, int, bool]] = []
         self._gate_seq = 0
         self._proc_lock_fd: Any = None
@@ -94,11 +93,9 @@ class SprintManager:
     @staticmethod
     def _flock_op(fh: Any, *, unlock: bool = False) -> None:
         if os.name == "nt":
-            import msvcrt  # type: ignore[import-not-found]
             fh.seek(0)
             msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK if unlock else msvcrt.LK_NBLCK, 1)
         else:
-            import fcntl
             fcntl.flock(fh.fileno(), fcntl.LOCK_UN if unlock else (fcntl.LOCK_EX | fcntl.LOCK_NB))
 
     @staticmethod
@@ -157,14 +154,17 @@ class SprintManager:
                     fh.close()
             raise
 
-    def _release_proc_lock(self) -> None:
-        fh, self._proc_lock_fd = self._proc_lock_fd, None
+    def _release_proc_lock_handle(self, fh: Any) -> None:
         if fh is not None:
             try:
                 with contextlib.suppress(OSError):
                     self._flock_op(fh, unlock=True)
             finally:
                 fh.close()
+
+    def _release_proc_lock(self) -> None:
+        fh, self._proc_lock_fd = self._proc_lock_fd, None
+        self._release_proc_lock_handle(fh)
 
     def _sync_gate_owner(self) -> None:
         self._gate_owner = "deep" if self._deep_active else ("standard" if self._active_slots > 0 else None)
@@ -216,7 +216,7 @@ class SprintManager:
 
     def _can_grant_locked(self, ticket: tuple[int, int, int, bool], max_slots: int) -> bool:
         prio, seq, req_slots, is_deep = ticket
-        if self._deep_active or self._proc_lock_acquiring:
+        if self._deep_active or self._proc_lock_acquiring or self._proc_lock_releasing:
             return False
         if is_deep:
             return self._active_slots == 0 and bool(self._gate_waiters) and self._gate_waiters[0] == ticket
@@ -257,7 +257,9 @@ class SprintManager:
                         break
                     rem = deadline - time.monotonic()
                     if rem <= 0:
-                        return False, self._gate_owner or ("external_process" if self._proc_lock_acquiring else "busy")
+                        return False, self._gate_owner or (
+                            "external_process" if (self._proc_lock_acquiring or self._proc_lock_releasing) else "busy"
+                        )
                     self._gate_cond.wait(timeout=rem)
             finally:
                 if ticket in self._gate_waiters:
@@ -282,23 +284,33 @@ class SprintManager:
         return True, None
 
     def release_gpu_batch(self, *, slots: int = 1, is_deep: bool = False) -> None:
-        release_proc = False
+        fh_to_release: Any = None
         with self._gate_cond:
-            if is_deep or self._deep_active:
+            if is_deep:
                 self._deep_active = False
             else:
                 self._active_slots = max(0, self._active_slots - max(1, int(slots)))
                 if self._active_slots == 0:
                     self._peak_slots_in_wave = 0
             self._sync_gate_owner()
-            if self._active_slots == 0 and not self._deep_active and not self._proc_lock_acquiring:
-                release_proc = True
-            if not release_proc:
+            if (
+                self._active_slots == 0
+                and not self._deep_active
+                and not self._proc_lock_acquiring
+                and not self._proc_lock_releasing
+                and self._proc_lock_fd is not None
+            ):
+                fh_to_release, self._proc_lock_fd = self._proc_lock_fd, None
+                self._proc_lock_releasing = True
+            else:
                 self._gate_cond.notify_all()
-        if release_proc:
-            self._release_proc_lock()
-            with self._gate_cond:
-                self._gate_cond.notify_all()
+        if fh_to_release is not None:
+            try:
+                self._release_proc_lock_handle(fh_to_release)
+            finally:
+                with self._gate_cond:
+                    self._proc_lock_releasing = False
+                    self._gate_cond.notify_all()
 
     def _sync_active_jobs_file(self) -> None:
         path = _active_jobs_dir() / f"{self.session_id}.json"
@@ -333,12 +345,20 @@ class SprintManager:
         def _worker() -> None:
             ctx = self.track_gpu_job() if track_gpu else contextlib.nullcontext()
             with ctx:
-                jb.status = "running"
+                with self._lock:
+                    jb.status = "running"
                 self._sync_active_jobs_file()
-                res = self._run_body(jb, fn)
-                self._sync_active_jobs_file()
+                res, final_status, final_result, final_error = self._execute_body(jb, fn)
+            # Publish result/error & complete Future BEFORE updating jb.status to done/error
+            # so pop_ready_notifications() never fires before collect(0) sees future.done() == True.
+            with self._lock:
+                jb.result = final_result
+                jb.error = final_error
             if jb.future is not None and not jb.future.done():
                 jb.future.set_result(res)
+            with self._lock:
+                jb.status = final_status
+            self._sync_active_jobs_file()
 
         pool.submit(_worker)
         return jid, q_depth
@@ -369,17 +389,23 @@ class SprintManager:
         self._sync_active_jobs_file()
         return {"status": "submitted", "job_id": jid, "kind": kind, "exclusive": False, "max_slots": 0, "cpu_instant": True}
 
-    def _run_body(self, job: SprintJob, fn: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+    def _execute_body(
+        self, job: SprintJob, fn: Callable[[], dict[str, Any]],
+    ) -> tuple[dict[str, Any], str, dict[str, Any] | None, str | None]:
         try:
             res = fn()
-            job.result = res
-            job.status = "done"
-            return res
+            return res, "done", res, None
         except Exception as exc:
             safe_err = redact_extended_secrets(str(exc))
-            job.error = safe_err
-            job.status = "error"
-            return {"status": "error", "job_id": job.job_id, "error": safe_err}
+            return {"status": "error", "job_id": job.job_id, "error": safe_err}, "error", None, safe_err
+
+    def _run_body(self, job: SprintJob, fn: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+        res, final_status, final_result, final_error = self._execute_body(job, fn)
+        with self._lock:
+            job.result = final_result
+            job.error = final_error
+            job.status = final_status
+        return res
 
     def collect(self, job_ids: list[str] | None = None, *, wait_seconds: float = 60.0) -> dict[str, Any]:
         with self._lock:
@@ -393,13 +419,17 @@ class SprintManager:
 
         completed: dict[str, Any] = {}
         pending: list[str] = []
-        for j in targets:
-            if j.future is not None and j.future.done():
-                completed[j.job_id] = j.result if j.result is not None else {"status": j.status, "error": j.error}
-                j.collected = True
-            else:
-                pending.append(j.job_id)
         with self._lock:
+            for j in targets:
+                if j.future is not None and j.future.done():
+                    if j.result is not None:
+                        completed[j.job_id] = j.result
+                    else:
+                        st_lbl = "error" if j.error is not None else j.status
+                        completed[j.job_id] = {"status": st_lbl, "error": j.error}
+                    j.collected = True
+                else:
+                    pending.append(j.job_id)
             done_ids = [jid for jid, jb in self._jobs.items() if jb.collected]
             if len(done_ids) > 64:
                 done_ids.sort(key=lambda jid: self._jobs[jid].submitted_at)
@@ -438,10 +468,6 @@ def get_sprint_manager() -> SprintManager:
     return _GLOBAL_SPRINT_MANAGER
 
 
-def _sessions_dir() -> Path:
-    return resolve_cache_dir() / "sessions"
-
-
 def get_session_control(session_id: str) -> dict[str, Any]:
     """Read atomic per-session On/Off control state (`enabled`, `forced`, `updated_at`)."""
     return _io_get_session_control(session_id, cache_dir=resolve_cache_dir())
@@ -452,18 +478,9 @@ def resolve_gpu_gate() -> str:
     return _io_resolve_gpu_gate(config_fn=load_apprentice_config)
 
 
-def _host_gate_path() -> Path:
-    return _sessions_dir() / "_host_gate.json"
-
-
 def get_host_tier_gate() -> dict[str, Any]:
     """Read latest hook host-tier GPU gate marker (`host_tier`, `gpu_allowed`, `updated_at`)."""
     return _io_get_host_tier_gate(cache_dir=resolve_cache_dir())
-
-
-def set_host_tier_gate(host_tier: str, *, gpu_allowed: bool, now: float | None = None) -> dict[str, Any]:
-    """Persist atomic hook host-tier Turn-1 cutoff marker (`0600`, RO-safe)."""
-    return _io_set_host_tier_gate(host_tier, gpu_allowed=gpu_allowed, now=now, cache_dir=resolve_cache_dir())
 
 
 def is_session_gpu_allowed(session_id: str, *, via_mcp: bool = False) -> bool:

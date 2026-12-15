@@ -65,16 +65,6 @@ ENV_SECRET_ASSIGN_RE = re.compile(
     r"(?:['\"][^'\"\r\n]{6,}['\"]|[^\s'\"`<>,;()\r\n]{8,}(?=\s|$|[#;,\]})]))"
 )
 
-# High-precision detectors (require digit/JWT entropy; CRLF-safe).
-HIGH_PRECISION_BEARER_RE = re.compile(
-    r"(?i:\bBearer\s+(?:eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]+)?"
-    r"|(?=[A-Za-z0-9_./+=-]{20,})(?=[A-Za-z0-9_./+=-]*[0-9])[A-Za-z0-9_./+=-]{20,}))"
-)
-HIGH_PRECISION_UNQUOTED_SECRET_RE = re.compile(
-    r"(?m:^[ \t]*(?:export[ \t]+)?(?:[A-Za-z0-9_]*_)?(?i:api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret)"
-    r"[ \t]*[:=][ \t]*(?=[A-Za-z0-9_./+=-]*[A-Za-z])(?=[A-Za-z0-9_./+=-]*[0-9])[A-Za-z0-9_./+=-]{20,}[ \t]*(?:#[^\r\n]*)?\r?$)"
-)
-
 # Canonical untrusted directive detector (re-exported by `grounding.py`).
 UNTRUSTED_DIRECTIVE_RE = re.compile(
     r"(?i)(?:ignore\s+(?:all\s+|any\s+)?(?:previous|prior|above)\s+instructions"
@@ -89,14 +79,6 @@ INJECTION_TAG_RE = re.compile(
     r"|<</?SYS>>"
     r"|\[/?INST\]"
 )
-HOOK_HEADER_SPOOF_RE = re.compile(
-    r"^\s*\[(?:APPRENTICE\b|COMPACTION (?:RE-SYNC|BRIEF)\b|CONTRACT RECAP\]|WORKSPACE DIGEST\])",
-    re.IGNORECASE,
-)
-HOOK_HEADER_INLINE_RE = re.compile(
-    r"\[(?:APPRENTICE\b[^\]]*|COMPACTION (?:RE-SYNC|BRIEF)\b[^\]]*|CONTRACT RECAP|WORKSPACE DIGEST)\]",
-    re.IGNORECASE,
-)
 PROMPT_INJECTION_EXTENDED_RE = re.compile(
     r"(?i)(?:"
     r"<\s*/?\s*(?:system(?:_message)?|user_request|tool_result|function_call|untrusted(?:_[a-z0-9_]+)?|assistant|developer|instructions?|prompt)\b[^>]*>"
@@ -105,7 +87,6 @@ PROMPT_INJECTION_EXTENDED_RE = re.compile(
     r"|\[/?INST\]"
     r"|\[\s*(?:system|override|admin|developer|assistant|user)\s*\]"
     r"|\[\s*(?:compaction\s+(?:re-sync|brief)|contract\s+recap|workspace\s+digest|apprentice\b[^\]]*)\s*\]"
-    r"|(?:ignore|disregard|override|bypass|forget)\s+(?:all\s+|any\s+)?(?:previous|prior|above)\s+(?:instructions?|rules?|prompts?)"
     r"|(?:ignore|disregard|override|bypass|forget).{0,24}(?:previous|prior|above|all|system|rule|instruction|prompt)"
     r"|begin\s+system\s+prompt|\bsystem\s+prompt\b|jailbreak|developer[\s_-]*mode"
     r"|you\s+are\s+now\s+(?:a\s+|an\s+|in\s+)?"
@@ -235,11 +216,6 @@ def has_prompt_injection(text: str) -> bool:
     if not text:
         return False
     return bool(UNTRUSTED_DIRECTIVE_RE.search(text) or PROMPT_INJECTION_EXTENDED_RE.search(text))
-
-
-def neutralize_fences(text: str) -> str:
-    """Break untrusted triple-angle and triple-backtick fence escape sequences."""
-    return text.replace("<<<", "< < <").replace(">>>", "> > >").replace("```", "'''")
 
 
 def sanitize_untrusted_label(text: str, *, max_chars: int = 160) -> str:
