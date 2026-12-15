@@ -31,7 +31,7 @@ from .git_diff import (
     format_diff_with_real_lines,
     git_porcelain_lines,
 )
-from .safety import detect_text_encoding
+from .safety import BINARY_EXTENSIONS, detect_text_encoding, detect_text_encoding_from_bytes
 
 __all__ = [
     "ContextChunk", "ExecutionPlan", "MAX_FILE_READ_BYTES",
@@ -97,17 +97,19 @@ def compute_effective_chunk_cap(
 def format_line_numbered_block(
     path: Path, *, repo_root: Path | None = None, line_slice: tuple[int, int] | None = None, max_file_bytes: int | None = None,
 ) -> tuple[str, list[str], int]:
-    """Read a text file (or #L slice) with `N: <line>` prefixes and per-line secret redaction."""
+    """Read a text file (or #L slice) with `N: <line>` prefixes and per-line secret redaction (single open)."""
     cap_bytes = max_file_bytes if max_file_bytes is not None else MAX_FILE_READ_BYTES
     rel_label = _rel_label(path, repo_root)
-    enc = detect_text_encoding(path)
-    if enc is None:
+    if path.suffix.lower() in BINARY_EXTENSIONS:
         raise ValueError(f"[BINARY_FILE] {rel_label} is binary and cannot be sent to the local model.")
     st_size = path.stat().st_size
     if line_slice is None and st_size > cap_bytes:
         raise ValueError(f"[FILE_TOO_LARGE] {rel_label} is {st_size:,} bytes (limit {cap_bytes:,} bytes); pass #L slices.")
 
     if line_slice is not None and st_size > cap_bytes:
+        enc = detect_text_encoding(path)
+        if enc is None:
+            raise ValueError(f"[BINARY_FILE] {rel_label} is binary and cannot be sent to the local model.")
         s_line, e_line = max(1, line_slice[0]), max(1, line_slice[1])
         selected: list[str] = []
         sel_bytes = total = 0
@@ -125,7 +127,11 @@ def format_line_numbered_block(
                 selected.append(clean)
         e_eff, tot_lbl = (s_line + len(selected) - 1 if selected else s_line), f">={total}"
     else:
-        all_lines = path.read_text(encoding=enc, errors="replace").splitlines()
+        raw_bytes = path.read_bytes()
+        enc = detect_text_encoding_from_bytes(raw_bytes, suffix=path.suffix)
+        if enc is None:
+            raise ValueError(f"[BINARY_FILE] {rel_label} is binary and cannot be sent to the local model.")
+        all_lines = raw_bytes.decode(enc, errors="replace").splitlines()
         total = len(all_lines)
         s_line = max(1, line_slice[0]) if line_slice is not None else 1
         e_eff = (min(total, line_slice[1]) if total > 0 else s_line) if line_slice is not None else total

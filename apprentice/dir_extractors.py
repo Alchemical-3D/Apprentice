@@ -28,7 +28,7 @@ from ._text_safety import (
 )
 from .extractors import (
     MARKER_QUERY_RE,
-    extract_from_file,
+    extract_from_text,
     extract_query_terms,
     read_bounded_text,
     scan_markers,
@@ -343,7 +343,8 @@ def extract_from_expanded_files(
                 def_lines.append(idx)
         if hit_lines:
             matched_files.append({
-                "rel": sanitize_dir_text(rel), "path": p,
+                "rel": sanitize_dir_text(rel), "raw_rel": rel, "path": p,
+                "raw": raw, "lines": lines, "raw_bytes": raw_bytes, "suf": p.suffix.lower(),
                 "pem_lines": pem_lines, "def_lines": def_lines, "hit_lines": hit_lines,
             })
 
@@ -365,11 +366,11 @@ def extract_from_expanded_files(
     for mf in def_files:
         if used_bytes >= def_budget:
             break
-        rel, p, pem_lines = mf["rel"], mf["path"], mf["pem_lines"]
-        try:
-            ex = extract_from_file(p, repo_root=repo_root, task=task, max_chars=per_def_cap)
-        except (ValueError, OSError):
-            continue
+        rel, pem_lines = mf["rel"], mf["pem_lines"]
+        ex = extract_from_text(
+            mf["raw"], mf["lines"], mf["raw_bytes"], mf["raw_rel"], mf["suf"],
+            task=task, max_chars=per_def_cap,
+        )
         for blk in (ex.get("blocks") or []):
             raw_blk_lines = str(blk.get("text") or "").splitlines()
             clean_blk_lines: list[str] = []

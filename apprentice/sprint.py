@@ -74,10 +74,11 @@ class SprintManager:
     def __init__(self) -> None:
         self.session_id = f"SES-{uuid.uuid4().hex[:8]}"
         self._lock = threading.Lock()
+        self._pool_lock = threading.Lock()
         self._jobs_file_lock = threading.Lock()
         self._jobs: dict[str, SprintJob] = {}
-        self._pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="apprentice-sprint")
-        self._cpu_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="apprentice-cpu")
+        self._pool_inst: ThreadPoolExecutor | None = None
+        self._cpu_pool_inst: ThreadPoolExecutor | None = None
         self._gate_cond = threading.Condition()
         self._gate_owner: str | None = None
         self._active_slots = 0
@@ -89,6 +90,20 @@ class SprintManager:
         self._gate_waiters: list[tuple[int, int, int, bool]] = []
         self._gate_seq = 0
         self._proc_lock_fd: Any = None
+
+    @property
+    def _pool(self) -> ThreadPoolExecutor:
+        with self._pool_lock:
+            if self._pool_inst is None:
+                self._pool_inst = ThreadPoolExecutor(max_workers=4, thread_name_prefix="apprentice-sprint")
+            return self._pool_inst
+
+    @property
+    def _cpu_pool(self) -> ThreadPoolExecutor:
+        with self._pool_lock:
+            if self._cpu_pool_inst is None:
+                self._cpu_pool_inst = ThreadPoolExecutor(max_workers=2, thread_name_prefix="apprentice-cpu")
+            return self._cpu_pool_inst
 
     @staticmethod
     def _flock_op(fh: Any, *, unlock: bool = False) -> None:
@@ -528,11 +543,20 @@ def record_telemetry_event(event: dict[str, Any]) -> None:
         "tier": "0-GPU",
         **event,
     }
+    line_bytes = (json.dumps(row, separators=(",", ":")) + "\n").encode("utf-8")
     try:
-        with path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(row, separators=(",", ":")) + "\n")
-        if not is_symlink_or_junction(path):
-            os.chmod(path, 0o600)
+        if os.name == "posix":
+            flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(str(path), flags, 0o600)
+            try:
+                os.write(fd, line_bytes)
+            finally:
+                os.close(fd)
+        else:
+            with path.open("a", encoding="utf-8") as fh:
+                fh.write(line_bytes.decode("utf-8"))
+            if not is_symlink_or_junction(path):
+                os.chmod(path, 0o600)
     except OSError:
         pass
 

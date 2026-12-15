@@ -37,6 +37,7 @@ from .glob_expand import expand_read_specs, glob_static_base, has_glob_pattern
 from .grounding import (
     WIRE_ENVELOPE_CAP_BYTES,
     WIRE_ENVELOPE_RESERVE_BYTES,
+    build_source_index,
     build_verbatim_diff_blocks,
     build_verbatim_hunks,
     compute_quota_metrics,
@@ -440,10 +441,19 @@ def _resolve_auto_route(
             enc = detect_text_encoding(p)
             if enc is None:
                 return "slice", "in:binary_handoff"
-            lns = p.read_text(encoding=enc, errors="replace").splitlines()
             assert sl is not None
-            s, e = max(1, sl[0]), min(len(lns), sl[1])
-            sliced_tot += sum(len(ln.encode("utf-8", errors="ignore")) + 1 for ln in lns[s - 1 : e])
+            s, e = max(1, sl[0]), max(1, sl[1])
+            with p.open("r", encoding=enc, errors="replace") as fh:
+                for idx, ln in enumerate(fh, start=1):
+                    if idx < s:
+                        continue
+                    if idx > e:
+                        break
+                    sliced_tot += len(ln.rstrip("\r\n").encode("utf-8", errors="ignore")) + 1
+                    if sliced_tot > MIN_READ_FLOOR_BYTES:
+                        break
+            if sliced_tot > MIN_READ_FLOOR_BYTES:
+                break
         if sliced_tot <= MIN_READ_FLOOR_BYTES:
             return "slice", "in:slice_small"
     if raw_tot <= MIN_READ_FLOOR_BYTES:
@@ -634,7 +644,8 @@ def _assemble_arch_c_response(
         if sl is not None:
             allowed_ranges.setdefault(_rel_label(p, repo_root), []).append(sl)
 
-    vrf = verify_grounded_items(batch["raw_items"], source_paths=source_paths, repo_root=repo_root)
+    src_index = build_source_index(source_paths, repo_root)
+    vrf = verify_grounded_items(batch["raw_items"], source_paths=source_paths, repo_root=repo_root, source_index=src_index)
     diff_blocks: list[dict[str, Any]] = []
     if diff_lines_all:
         vrf = _ground_diff_removed_fallbacks(vrf, diff_lines_all)
@@ -642,7 +653,8 @@ def _assemble_arch_c_response(
     min_b = min(2400, int(plan.raw_input_bytes * 0.55)) if plan.raw_input_bytes < 8192 else 1500
     chunks_failed, all_parsed_json = batch["chunks_failed"], batch["all_parsed_json"]
     hunks = build_verbatim_hunks(
-        vrf, source_paths=source_paths, repo_root=repo_root, raw_source_bytes=plan.raw_input_bytes,
+        vrf, source_paths=source_paths, repo_root=repo_root, source_index=src_index,
+        raw_source_bytes=plan.raw_input_bytes,
         task=task, allowed_ranges=allowed_ranges or None, diff_blocks=diff_blocks or None,
         max_ratio=(0.55 if plan.raw_input_bytes <= 16384 else 0.35),
         min_budget=min(min_b, max_hunk_budget), max_budget=max_hunk_budget,

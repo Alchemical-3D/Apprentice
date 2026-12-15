@@ -273,7 +273,7 @@ def execute_bounded_draft(
         secret_lns = _scan_secret_lines(code)
         staged_txt = "\n".join(redact_secrets(ln) for ln in code.splitlines()) + "\n" if secret_lns else code
         out_path.write_text(staged_txt, encoding="utf-8")
-        val = validate_staged_file(out_path, smoke_cmd=smoke_cmd, repo_root=repo_root, target_rel=target_file)
+        val = validate_staged_file(out_path, smoke_cmd=smoke_cmd, repo_root=repo_root, target_rel=target_file, staged_text=staged_txt)
         if secret_lns:
             val["secret_hits"] = secret_lns[:8]
         return code, val, secret_lns

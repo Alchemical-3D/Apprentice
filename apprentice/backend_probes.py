@@ -43,52 +43,67 @@ def _extract_props_fields(props: Any) -> tuple[int | None, int | None, bool | No
     return n_ctx, slots, kv_u, sanitize_engine_build(props.get("build_info"))
 
 
+def _is_http_status_err(exc: Exception) -> bool:
+    return "HTTP " in str(exc)
+
+
 def probe_openai_compat_endpoint(backend: str, root: str, v1_url: str, timeout_s: float, http_json_fn: Callable[..., dict[str, Any]]) -> dict[str, Any]:
-    """Probe llama-server (single-model & Router Mode), llama-swap, and vLLM/SGLang without JIT loads."""
+    """Probe llama-server (single-model & Router Mode), llama-swap, and vLLM/SGLang without JIT loads (fail-fast)."""
+    try:
+        models_resp = http_json_fn(f"{v1_url}/models", timeout_s=timeout_s)
+    except RuntimeError as exc:
+        return probe_result(v1_url, error=str(exc))
+
+    rows = [r for r in (models_resp.get("data") or []) if isinstance(r, dict) and r.get("id")]
+    if not rows:
+        return probe_result(v1_url, loaded=[], meta={})
+
     default_ctx, srv_slots, kv_unified_prop, engine_build, swap_running = None, None, True, "", None
+    props_supported = True
     if backend in {"llamacpp", "openai_compat"}:
         try:
             p_ctx, p_slots, p_kv, p_eng = _extract_props_fields(http_json_fn(f"{root}/props", timeout_s=timeout_s))
             default_ctx, srv_slots, engine_build = p_ctx or default_ctx, p_slots or srv_slots, p_eng or engine_build
             kv_unified_prop = kv_unified_prop if p_kv is None else p_kv
-        except RuntimeError:
-            pass
+        except RuntimeError as exc:
+            # Bare `/props` returns HTTP 404 in llama.cpp Router Mode while `/props?model=...` succeeds;
+            # only disable per-model `/props?model=...` on transport failures or after the first per-model 404.
+            if not _is_http_status_err(exc):
+                props_supported = False
         try:
             running = http_json_fn(f"{root}/running", timeout_s=timeout_s)
             if isinstance(running, dict) and isinstance(running.get("running"), list):
                 swap_running = {str(it.get("model") or it.get("id") or "").strip() for it in running["running"] if isinstance(it, dict) and str(it.get("model") or it.get("id") or "").strip()}
         except RuntimeError:
             pass
+
     loaded: list[tuple[str, int | None]] = []
     meta_by_id: dict[str, dict[str, Any]] = {}
-    try:
-        for row in (http_json_fn(f"{v1_url}/models", timeout_s=timeout_s).get("data") or []):
-            if not isinstance(row, dict) or not row.get("id"):
-                continue
-            mid, st = str(row["id"]), row.get("status")
-            if (isinstance(st, dict) and st.get("value") is not None and str(st.get("value")).strip().lower() != "loaded") or (swap_running is not None and mid not in swap_running):
-                continue
-            row_ctx, row_slots, row_kv, row_eng = default_ctx, srv_slots, kv_unified_prop, engine_build
-            if backend in {"llamacpp", "openai_compat"} and (row_ctx is None or row_slots is None or not row_eng):
-                try:
-                    mp_ctx, mp_slots, mp_kv, mp_eng = _extract_props_fields(http_json_fn(f"{root}/props?model={urllib.parse.quote(mid, safe='')}&autoload=false", timeout_s=timeout_s))
-                    row_ctx, row_slots, row_eng = row_ctx or mp_ctx, row_slots or mp_slots, row_eng or mp_eng
-                    row_kv = row_kv if mp_kv is None else mp_kv
-                except RuntimeError:
-                    pass
-            meta_obj = row.get("meta") if isinstance(row.get("meta"), dict) else {}
-            ctx = row.get("loaded_context_length") or row.get("context_length") or row.get("max_model_len") or meta_obj.get("n_ctx") or row_ctx
-            loaded.append((mid, int(ctx) if ctx else None))
-            sz = meta_obj.get("size")
-            meta_by_id[mid] = {
-                "kv_is_unified": row_kv,
-                **({"server_slots": row_slots} if row_slots else {}),
-                **({"engine_build": row_eng} if row_eng else {}),
-                **({"model_size_bytes": int(sz)} if (isinstance(sz, (int, float)) and not isinstance(sz, bool) and sz > 0) else {}),
-            }
-        return probe_result(v1_url, loaded=loaded, meta=meta_by_id)
-    except RuntimeError as exc:
-        return probe_result(v1_url, error=str(exc))
+    for row in rows:
+        mid, st = str(row["id"]), row.get("status")
+        if (isinstance(st, dict) and st.get("value") is not None and str(st.get("value")).strip().lower() != "loaded") or (swap_running is not None and mid not in swap_running):
+            continue
+        row_ctx, row_slots, row_kv, row_eng = default_ctx, srv_slots, kv_unified_prop, engine_build
+        if props_supported and backend in {"llamacpp", "openai_compat"} and (row_ctx is None or row_slots is None or not row_eng):
+            try:
+                mp_ctx, mp_slots, mp_kv, mp_eng = _extract_props_fields(http_json_fn(f"{root}/props?model={urllib.parse.quote(mid, safe='')}&autoload=false", timeout_s=timeout_s))
+                row_ctx, row_slots, row_eng = row_ctx or mp_ctx, row_slots or mp_slots, row_eng or mp_eng
+                row_kv = row_kv if mp_kv is None else mp_kv
+            except RuntimeError as exc:
+                err_s = str(exc)
+                if not _is_http_status_err(exc) or any(code in err_s for code in ("HTTP 404", "HTTP 405", "HTTP 501")):
+                    props_supported = False
+        meta_obj = row.get("meta") if isinstance(row.get("meta"), dict) else {}
+        ctx = row.get("loaded_context_length") or row.get("context_length") or row.get("max_model_len") or meta_obj.get("n_ctx") or row_ctx
+        loaded.append((mid, int(ctx) if ctx else None))
+        sz = meta_obj.get("size")
+        meta_by_id[mid] = {
+            "kv_is_unified": row_kv,
+            **({"server_slots": row_slots} if row_slots else {}),
+            **({"engine_build": row_eng} if row_eng else {}),
+            **({"model_size_bytes": int(sz)} if (isinstance(sz, (int, float)) and not isinstance(sz, bool) and sz > 0) else {}),
+        }
+    return probe_result(v1_url, loaded=loaded, meta=meta_by_id)
 
 
 def extract_direct_timings(raw: dict[str, Any], prompt_tokens: int) -> tuple[float | None, float | None]:

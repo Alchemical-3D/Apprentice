@@ -556,11 +556,20 @@ def execute_compound_review(
 
     if run_gpu_branch_fn is not None and (run_tests_fn is not None or run_validators_fn is not None):
         overlap_executed = True
-        with ThreadPoolExecutor(max_workers=2, thread_name_prefix="apprentice-compound") as pool:
-            det_fut = pool.submit(_run_deterministic_pair)
-            gpu_fut = pool.submit(_safe_gpu_branch)
-            gpu_bundle = gpu_fut.result()
-            tests_res, val_res = det_fut.result()
+        if run_tests_fn is not None and run_validators_fn is not None:
+            with ThreadPoolExecutor(max_workers=3, thread_name_prefix="apprentice-compound") as pool:
+                t_fut = pool.submit(_safe_tests)
+                v_fut = pool.submit(_safe_validators)
+                gpu_fut = pool.submit(_safe_gpu_branch)
+                gpu_bundle = gpu_fut.result()
+                tests_res = t_fut.result()
+                val_res = v_fut.result()
+        else:
+            with ThreadPoolExecutor(max_workers=2, thread_name_prefix="apprentice-compound") as pool:
+                det_fut = pool.submit(_run_deterministic_pair)
+                gpu_fut = pool.submit(_safe_gpu_branch)
+                gpu_bundle = gpu_fut.result()
+                tests_res, val_res = det_fut.result()
         cpu_checks = gpu_bundle.get("cpu_checks") if isinstance(gpu_bundle, dict) else _safe_cpu_checks()
     elif run_gpu_branch_fn is not None:
         gpu_bundle = _safe_gpu_branch()

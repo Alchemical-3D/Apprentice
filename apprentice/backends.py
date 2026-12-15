@@ -388,13 +388,13 @@ def _gpu_tag(g: dict[str, Any], *, with_pci: bool = False) -> str:
     return f"{base}@{pci}" if pci else base
 
 
-def _detect_hw_fingerprint() -> str:
+def _detect_hw_fingerprint(local_gpus: list[dict[str, Any]] | None = None) -> str:
     """Pure-stdlib HW fingerprint (memoized on single-GPU; reboot-stable active GPU on multi-GPU)."""
     global _HW_FINGERPRINT_CACHE
     if _HW_FINGERPRINT_CACHE is not None:
         return _HW_FINGERPRINT_CACHE
     parts = [platform.node() or "host", platform.machine() or "arch", str(os.cpu_count() or 1)]
-    discrete = probe_local_gpus(include_nvidia=True)
+    discrete = local_gpus if local_gpus is not None else probe_local_gpus(include_nvidia=True)
     gpu_tags = [_gpu_tag(g) for g in discrete]
     if gpu_tags:
         parts.extend(sorted(set(gpu_tags)))
@@ -416,9 +416,12 @@ def _detect_hw_fingerprint() -> str:
     return _HW_FINGERPRINT_CACHE
 
 
-def _build_runtime_sig(max_slots: int, meta: dict[str, Any] | None = None, hw_sig: str | None = None) -> str:
+def _build_runtime_sig(
+    max_slots: int, meta: dict[str, Any] | None = None, hw_sig: str | None = None,
+    *, local_gpus: list[dict[str, Any]] | None = None,
+) -> str:
     """Build hardware + server-config discriminator for cache isolation."""
-    segs = [f"hw={hw_sig or _detect_hw_fingerprint()}", f"slots={max_slots}"]
+    segs = [f"hw={hw_sig or _detect_hw_fingerprint(local_gpus)}", f"slots={max_slots}"]
     if meta:
         q = str(meta.get("quantization") or "").strip()
         if q:
@@ -486,8 +489,9 @@ def _probe_single_endpoint(backend: str, api_url: str, timeout_s: float) -> dict
                         meta_by_id[mid] = m_info
                 return _bp_probe_result(v1_url, loaded=loaded, meta=meta_by_id)
         except RuntimeError as exc:
-            if "HTTP 404" not in str(exc) and "HTTP 405" not in str(exc) and backend == "lmstudio":
-                return _bp_probe_result(v1_url, error=str(exc))
+            err_s = str(exc)
+            if "HTTP " not in err_s or ("HTTP 404" not in err_s and "HTTP 405" not in err_s and backend == "lmstudio"):
+                return _bp_probe_result(v1_url, error=err_s)
         try:
             data = http_json(f"{root}/api/v0/models", timeout_s=timeout_s)
             for row in data.get("data") or []:
@@ -498,8 +502,9 @@ def _probe_single_endpoint(backend: str, api_url: str, timeout_s: float) -> dict
                         meta_by_id[mid] = {"quantization": str(row["quantization"])}
             return _bp_probe_result(v1_url, loaded=loaded, meta=meta_by_id)
         except RuntimeError as exc:
-            if "HTTP 404" not in str(exc) and backend == "lmstudio":
-                return _bp_probe_result(v1_url, error=str(exc))
+            err_s = str(exc)
+            if "HTTP " not in err_s or ("HTTP 404" not in err_s and backend == "lmstudio"):
+                return _bp_probe_result(v1_url, error=err_s)
 
     if backend == "ollama":
         try:
@@ -610,7 +615,10 @@ def discover_backend(
     is_think = bool(sel_meta["has_reasoning"]) if has_explicit_reasoning else bool(THINKING_HINT_RE.search(selected_id))
     r_off_val = str(sel_meta["reasoning_off_value"]) if "reasoning_off_value" in sel_meta else "none"
 
-    runtime_sig = _build_runtime_sig(max_slots, sel_meta)
+    probed_gpus: list[dict[str, Any]] | None = None
+    if _HW_FINGERPRINT_CACHE is None:
+        probed_gpus = probe_local_gpus(include_nvidia=True)
+    runtime_sig = _build_runtime_sig(max_slots, sel_meta, local_gpus=probed_gpus)
     prof = ModelProfile(
         backend=chosen_backend, api_url=chosen_url, state="ONLINE_READY",
         model_id=selected_id, context_length=live_ctx, tier=tier,
@@ -651,7 +659,7 @@ def discover_backend(
         _reconcile_effective_slots(prof)
         evaluate_vram_regime(prof, all_cached=all_cached)
     if sel_meta.get("model_size_bytes") and not (prof.samples >= DEGRADED_MIN_SAMPLES and prof.vram_regime == "full_vram"):
-        local_gpus = probe_local_gpus(include_nvidia=True)
+        local_gpus = probed_gpus if probed_gpus is not None else probe_local_gpus(include_nvidia=True)
         if w_warn := _bp_check_vram_headroom(sel_meta, select_active_gpu(local_gpus), all_gpus=local_gpus):
             sel_meta["partial_vram_offload"] = True
             prof.vram_warning = w_warn
@@ -666,15 +674,15 @@ _PROFILE_CACHE_LOCK = threading.RLock()
 _SIG_SLOTS_RE = re.compile(r"(^|\|)slots=\d+(?=$|\|)")
 
 
-def _persist_profile(profile: ModelProfile, *, now: float | None = None) -> None:
+def _persist_profile(profile: ModelProfile, *, now: float | None = None, all_cached: dict[str, Any] | None = None) -> None:
     with _PROFILE_CACHE_LOCK:
         _reconcile_effective_slots(profile, now=now)
         write_sig = profile.runtime_sig
         if write_sig and _SIG_SLOTS_RE.search(write_sig):
             write_sig = _SIG_SLOTS_RE.sub(rf"\1slots={profile.max_slots}", write_sig, count=1)
         write_key = profile.cache_key(write_sig)
-        all_cached = _load_cached_profiles()
-        all_cached[write_key] = {
+        cached_map = dict(all_cached) if all_cached is not None else _load_cached_profiles()
+        cached_map[write_key] = {
             "backend": profile.backend, "model_id": profile.model_id, "context_length": profile.context_length,
             "tier": profile.tier, "runtime_sig": write_sig, "bytes_per_token": profile.bytes_per_token,
             "pp_tok_s": profile.pp_tok_s, "tg_tok_s": profile.tg_tok_s, "is_thinking_model": profile.is_thinking_model,
@@ -685,7 +693,7 @@ def _persist_profile(profile: ModelProfile, *, now: float | None = None) -> None
             "slot_stepdown_at": profile.slot_stepdown_at, "vram_regime": profile.vram_regime,
             "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         }
-        _save_cached_profiles(all_cached)
+        _save_cached_profiles(cached_map)
 
 
 def _std_chunk_bounds(profile: ModelProfile, *, workers: int = 1) -> tuple[int, int]:
@@ -940,7 +948,8 @@ def chat_completion(
     ctx_trunc = bool(lower_bound >= 2048 and p_tok > 0 and p_tok < int(lower_bound * 0.60))
     if p_tok >= 500 and sent_bytes > 0 and not ctx_trunc:
         obs_bpt = max(2.2, min(4.5, sent_bytes / p_tok))
-        profile.bytes_per_token = round(0.75 * profile.bytes_per_token + 0.25 * obs_bpt, 2)
+        with _PROFILE_CACHE_LOCK:
+            profile.bytes_per_token = round(0.75 * profile.bytes_per_token + 0.25 * obs_bpt, 2)
     if p_tok > 0 and c_tok > 0 and not ctx_trunc:
         eff_workers = max(int(workers), int(workers_fn() if callable(workers_fn) else 1))
         update_profile_ema(
@@ -1005,17 +1014,19 @@ def calibrate_profile(profile: ModelProfile) -> dict[str, Any]:
         profile.pp_tok_s, profile.samples, pf_measured = round(max(50.0, min(12000.0, measured_pp)), 1), max(profile.samples, DEGRADED_MIN_SAMPLES), True
 
     tg_floor, pp_floor = _degraded_floors()
+    cal_cached: dict[str, Any] | None = None
     if pf_error or profile.tg_tok_s < tg_floor or (pf_measured and profile.pp_tok_s < pp_floor):
         profile.vram_regime, profile.effective_slots, profile.samples = "degraded_offload", 1, max(profile.samples, DEGRADED_MIN_SAMPLES)
     elif pf_measured:
-        evaluate_vram_regime(profile, all_cached=_load_cached_profiles())
+        cal_cached = _load_cached_profiles()
+        evaluate_vram_regime(profile, all_cached=cal_cached)
     elif not pf_truncated and profile.tg_tok_s >= (tg_floor + 3.0) and profile.pp_tok_s >= (pp_floor + 50.0):
         profile.vram_regime, profile.effective_slots = "full_vram", profile.max_slots
     else:
         profile.vram_regime = prev_regime
         if prev_regime == "degraded_offload":
             profile.effective_slots = 1
-    _persist_profile(profile)
+    _persist_profile(profile, all_cached=cal_cached)
 
     return {
         "ok": True, "elapsed_s": round(float(res_dec["elapsed_s"]) + pf_elapsed_s, 3),

@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -48,8 +49,9 @@ from .diff_triage import (
 )
 from .git_diff import capture_git_diff, format_diff_with_real_lines
 from .safety import (
+    BINARY_EXTENSIONS,
     SafetyFirewallError,
-    detect_text_encoding,
+    detect_text_encoding_from_bytes,
     inspect_path_security,
     load_forbidden_segments,
 )
@@ -99,17 +101,18 @@ def run_deterministic_review_checks(
     repo_res = repo_root.resolve(strict=False)
     checked_cnt = 0
     for fp in target_files:
-        if not fp.is_file():
-            continue
-        enc = detect_text_encoding(fp)
-        if enc is None:
+        if not fp.is_file() or fp.suffix.lower() in BINARY_EXTENSIONS:
             continue
         try:
             if fp.stat().st_size > max_scan_bytes:
                 continue
-            text = fp.read_text(encoding=enc, errors="replace")
+            raw_bytes = fp.read_bytes()
         except OSError:
             continue
+        enc = detect_text_encoding_from_bytes(raw_bytes, suffix=fp.suffix)
+        if enc is None:
+            continue
+        text = raw_bytes.decode(enc, errors="replace")
         checked_cnt += 1
         rel = fp.resolve(strict=False).relative_to(repo_res).as_posix() if is_path_within(fp, repo_res) else fp.name
 
@@ -563,14 +566,12 @@ def run_user_validators(
     if unknown := [n for n in requested if n not in registry]:
         return {"ok": False, "configured": True, "error": f"Unknown validator(s): {unknown}. Registered: {sorted(registry.keys())}", "results": []}
 
-    results, all_ok = [], True
-    for name in requested:
+    def _run_one_validator(name: str) -> dict[str, Any]:
         spec = registry[name]
         exts = spec["file_extensions"]
         matched = [f for f in target_files if f.suffix.lower() in exts] if exts else list(target_files)
         if exts and not matched:
-            results.append({"name": name, "ok": True, "skipped": True, "receipt": f"SKIP [{name}]: no matching {exts} files."})
-            continue
+            return {"name": name, "ok": True, "skipped": True, "receipt": f"SKIP [{name}]: no matching {exts} files."}
         argv, t0 = _expand_validator_argv(spec["cmd"], repo_root, matched), time.perf_counter()
         try:
             proc = subprocess.run(
@@ -583,11 +584,15 @@ def run_user_validators(
             comb = (proc.stdout + "\n" + proc.stderr).strip()
             raw_b = len(comb.encode("utf-8", errors="ignore"))
             if proc.returncode == 0:
-                results.append({"name": name, "ok": True, "returncode": 0, "elapsed_ms": ms, "raw_output_bytes": raw_b, "receipt": _distill_validator_pass(name, comb, ms, spec["pass_max_bytes"])})
-            else:
-                all_ok = False
-                results.append({"name": name, "ok": False, "returncode": proc.returncode, "elapsed_ms": ms, "raw_output_bytes": raw_b, "receipt": f"FAIL [{name}] (rc={proc.returncode}, {ms:.1f}ms)", "tail": _clean_output(comb)[-1200:]})
+                return {"name": name, "ok": True, "returncode": 0, "elapsed_ms": ms, "raw_output_bytes": raw_b, "receipt": _distill_validator_pass(name, comb, ms, spec["pass_max_bytes"])}
+            return {"name": name, "ok": False, "returncode": proc.returncode, "elapsed_ms": ms, "raw_output_bytes": raw_b, "receipt": f"FAIL [{name}] (rc={proc.returncode}, {ms:.1f}ms)", "tail": _clean_output(comb)[-1200:]}
         except (subprocess.TimeoutExpired, OSError) as exc:
-            all_ok = False
-            results.append({"name": name, "ok": False, "returncode": -1, "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2), "receipt": f"FAIL [{name}]: {_clean_output(str(exc))[:200]}"})
+            return {"name": name, "ok": False, "returncode": -1, "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2), "receipt": f"FAIL [{name}]: {_clean_output(str(exc))[:200]}"}
+
+    if len(requested) > 1:
+        with ThreadPoolExecutor(max_workers=min(4, len(requested)), thread_name_prefix="apprentice-val") as pool:
+            results = list(pool.map(_run_one_validator, requested))
+    else:
+        results = [_run_one_validator(name) for name in requested]
+    all_ok = all(bool(r.get("ok")) for r in results)
     return {"ok": all_ok, "configured": True, "results": results}

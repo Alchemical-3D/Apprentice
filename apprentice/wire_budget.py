@@ -6,6 +6,7 @@ source-grounding or subprocess validation logic.
 """
 from __future__ import annotations
 
+import bisect
 import copy
 import json
 import math
@@ -282,19 +283,28 @@ def truncate_text_to_json_budget(text: str, max_json_bytes: int, suffix: str = _
         return text
     if max_json_bytes <= 2:
         return ""
-    eff_suffix = suffix if json_str_bytes(suffix) <= max_json_bytes else ""
-    if "\n" in text:
+    suf_b = json_str_bytes(suffix) if suffix else 2
+    eff_suffix = suffix if suf_b <= max_json_bytes else ""
+    eff_suf_inner = (suf_b - 2) if eff_suffix else 0
+    # Available inner JSON bytes excluding outer quotes (2B) and eff_suffix inner bytes.
+    avail_inner = max_json_bytes - 2 - eff_suf_inner
+    if "\n" in text and avail_inner >= 0:
         lines = text.split("\n")
-        if json_str_bytes(lines[0] + eff_suffix) <= max_json_bytes:
-            lo_l, hi_l = 1, len(lines)
-            while lo_l < hi_l:
-                mid_l = (lo_l + hi_l + 1) // 2
-                if json_str_bytes("\n".join(lines[:mid_l]) + eff_suffix) <= max_json_bytes:
-                    lo_l = mid_l
-                else:
-                    hi_l = mid_l - 1
-            return "\n".join(lines[:lo_l]) + eff_suffix
-    lo, hi = 0, len(text)
+        # Prefix-sum of exact JSON-encoded byte widths (line body + 2B for '\n' escape between lines).
+        cum: list[int] = []
+        acc = 0
+        for i, ln in enumerate(lines):
+            if i > 0:
+                acc += 2  # JSON escape "\\n"
+            acc += json_str_bytes(ln) - 2
+            cum.append(acc)
+            if acc > avail_inner:
+                break
+        fit_n = bisect.bisect_right(cum, avail_inner)
+        if fit_n >= 1:
+            return "\n".join(lines[:fit_n]) + eff_suffix
+    # Narrow upper bound: every character encodes to at least 1 byte in UTF-8 JSON.
+    lo, hi = 0, min(len(text), max(0, avail_inner))
     while lo < hi:
         mid = (lo + hi + 1) // 2
         if json_str_bytes(text[:mid] + eff_suffix) <= max_json_bytes:

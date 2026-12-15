@@ -42,7 +42,7 @@ from .draft_validation import (
     unlink_smoke_junctions as _unlink_smoke_junctions,
     validate_staged_file,
 )
-from .safety import detect_text_encoding
+from .safety import BINARY_EXTENSIONS, detect_text_encoding_from_bytes
 from .validators import check_text_syntax as _check_text_syntax, run_deterministic_review_checks
 from .wire_budget import (
     WIRE_ENVELOPE_CAP_BYTES,
@@ -154,12 +154,12 @@ def parse_structured_response(raw_text: str) -> dict[str, Any]:
     }
 
 
-def _build_source_index(
+def build_source_index(
     source_paths: list[Path],
     repo_root: Path | None = None,
     virtual_sources: dict[str, list[str]] | None = None,
 ) -> tuple[dict[str, tuple[str, list[str]] | None], dict[str, list[tuple[str, list[str]]]]]:
-    """Index files by POSIX path suffixes (longest match first, None on collision) and basename fallback."""
+    """Index files by POSIX path suffixes (longest match first, None on collision) and basename fallback (single open)."""
     by_suffix: dict[str, tuple[str, list[str]] | None] = {}
     by_basename: dict[str, list[tuple[str, list[str]]]] = {}
 
@@ -179,30 +179,31 @@ def _build_source_index(
         bn = parts[-1] if parts else low
         by_basename.setdefault(bn, []).append((norm, lines))
 
+    repo_res = repo_root.resolve(strict=False) if repo_root is not None else None
     seen: set[Path] = set()
     for p in source_paths:
         res = p.resolve(strict=False)
-        if res in seen or not res.is_file():
+        if res in seen or not res.is_file() or res.suffix.lower() in BINARY_EXTENSIONS:
             continue
         seen.add(res)
-        rel = (
-            res.relative_to(repo_root.resolve(strict=False)).as_posix()
-            if (repo_root is not None and is_path_within(res, repo_root))
-            else res.name
-        )
-        enc = detect_text_encoding(res)
-        if enc is None:
-            continue
+        rel = res.relative_to(repo_res).as_posix() if (repo_res is not None and is_path_within(res, repo_res)) else res.name
         try:
-            lines = [redact_secrets(ln) for ln in res.read_text(encoding=enc, errors="replace").splitlines()]
+            raw_bytes = res.read_bytes()
         except OSError:
             continue
+        enc = detect_text_encoding_from_bytes(raw_bytes, suffix=res.suffix)
+        if enc is None:
+            continue
+        lines = [redact_secrets(ln) for ln in raw_bytes.decode(enc, errors="replace").splitlines()]
         _register(rel, lines)
 
     for vname, vlines in (virtual_sources or {}).items():
         _register(vname, [redact_secrets(ln) for ln in vlines])
 
     return by_suffix, by_basename
+
+
+_build_source_index = build_source_index
 
 
 def normalize_ws(text: str) -> str:
@@ -268,11 +269,13 @@ _quote_matches_in_order = quote_matches_in_order
 
 
 def verify_grounded_items(
-    items: list[Any], *, source_paths: list[Path], repo_root: Path | None = None, virtual_sources: dict[str, list[str]] | None = None,
+    items: list[Any], *, source_paths: list[Path], repo_root: Path | None = None,
+    virtual_sources: dict[str, list[str]] | None = None,
+    source_index: tuple[dict[str, tuple[str, list[str]] | None], dict[str, list[tuple[str, list[str]]]]] | None = None,
 ) -> dict[str, Any]:
     """Deterministically verify line anchors and quotes in <1 ms pure Python (location only)."""
     t0 = time.perf_counter()
-    by_suffix, by_basename = _build_source_index(source_paths, repo_root, virtual_sources)
+    by_suffix, by_basename = source_index if source_index is not None else build_source_index(source_paths, repo_root, virtual_sources)
     verified_items: list[dict[str, Any]] = []
     verified_cnt = flagged_cnt = 0
 
@@ -905,6 +908,7 @@ def build_verbatim_hunks(
     raw_source_bytes: int = 0,
     task: str = "",
     virtual_sources: dict[str, list[str]] | None = None,
+    source_index: tuple[dict[str, tuple[str, list[str]] | None], dict[str, list[tuple[str, list[str]]]]] | None = None,
     allowed_ranges: dict[str, list[tuple[int, int]]] | None = None,
     diff_blocks: list[dict[str, Any]] | None = None,
     max_gap: int = 4,
@@ -916,7 +920,7 @@ def build_verbatim_hunks(
     auto_splice_missed: bool = False,
 ) -> dict[str, Any]:
     """Merge verified spans, slice proportional disk-verbatim hunks, and enforce fail-closed coverage."""
-    by_suffix, by_basename = _build_source_index(source_paths, repo_root, virtual_sources)
+    by_suffix, by_basename = source_index if source_index is not None else build_source_index(source_paths, repo_root, virtual_sources)
     indexed_files: dict[str, list[str]] = {}
     for cands in by_basename.values():
         for rel, lines in cands:

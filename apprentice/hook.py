@@ -226,13 +226,18 @@ def _other_conv_session_ids(conv_id: str, now: float) -> set[str]:
         return out
     try:
         with os.scandir(state_dir) as it:
-            paths = [Path(e.path) for e in it if e.name.endswith(".json") and e.is_file(follow_symlinks=False)]
+            entries = [e for e in it if e.name != own and e.name.endswith(".json") and e.is_file(follow_symlinks=False)]
     except OSError:
         return out
-    for p in paths:
-        if p.name == own:
+    for e in entries:
+        try:
+            # Skip opening stale files (allow clock skew / synthetic now_override by also reading if mtime > now)
+            st_mtime = e.stat(follow_symlinks=False).st_mtime
+            if (now - st_mtime) > 86400.0 and st_mtime <= now:
+                continue
+        except OSError:
             continue
-        obj = read_json_dict(p)
+        obj = read_json_dict(Path(e.path))
         if obj and (now - _safe_float(obj.get("updated_at"), 0.0)) <= 86400.0:
             out.update(s for s in (obj.get("session_ids") or []) if isinstance(s, str))
     return out

@@ -20,6 +20,7 @@ from .safety import inspect_path_security, is_binary_file, load_forbidden_segmen
 
 _DIFF_GIT_HDR_RE = re.compile(r"^diff --git a/(.+?) b/(.+)$")
 _GIT_FILTER_HDR_RE = re.compile(r'^\s*\[filter\s+"([^"\r\n]+)"\]', re.IGNORECASE | re.MULTILINE)
+_GIT_CFG_FILTER_CACHE: dict[str, tuple[int, int, tuple[str, ...]]] = {}
 _TIER_REVIEW_DIFF_BYTES: dict[str, int] = {
     t: s.review_diff_bytes
     for t, s in TIER_PROFILES.items()
@@ -34,9 +35,20 @@ def _git_safe_args(repo_root: Path) -> list[str]:
     try:
         st = os.lstat(cfg)
         if stat.S_ISREG(st.st_mode) and 0 < st.st_size <= 65_536:
-            raw = cfg.read_text(encoding="utf-8", errors="ignore")
-            for name in dict.fromkeys(_GIT_FILTER_HDR_RE.findall(raw)):
-                args.extend(["-c", f"filter.{name}.clean=", "-c", f"filter.{name}.smudge=", "-c", f"filter.{name}.process=", "-c", f"filter.{name}.required=false"])
+            cfg_key = str(cfg)
+            cached = _GIT_CFG_FILTER_CACHE.get(cfg_key)
+            if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+                filter_args = cached[2]
+            else:
+                raw = cfg.read_text(encoding="utf-8", errors="ignore")
+                built: list[str] = []
+                for name in dict.fromkeys(_GIT_FILTER_HDR_RE.findall(raw)):
+                    built.extend(["-c", f"filter.{name}.clean=", "-c", f"filter.{name}.smudge=", "-c", f"filter.{name}.process=", "-c", f"filter.{name}.required=false"])
+                filter_args = tuple(built)
+                if len(_GIT_CFG_FILTER_CACHE) >= 32:
+                    _GIT_CFG_FILTER_CACHE.clear()
+                _GIT_CFG_FILTER_CACHE[cfg_key] = (st.st_mtime_ns, st.st_size, filter_args)
+            args.extend(filter_args)
     except OSError:
         pass
     args.extend(["--no-optional-locks", "-C", str(repo_root)])
@@ -95,7 +107,7 @@ def _scoped_git_path_args(repo_root: Path, paths: list[Path] | None, forbid: fro
 
 
 def _run_git_diff_fallback(repo_root: Path, base_args: list[str], path_args: list[str], *, require_nonblank: bool = False) -> str:
-    """Run `git diff` across HEAD -> --cached -> working-tree fallbacks safely (unborn HEAD safe)."""
+    """Run `git diff` across HEAD -> --cached -> working-tree fallbacks safely (1 spawn on clean valid HEAD)."""
     git_base = _git_safe_args(repo_root)
     for ref in (["HEAD"], ["--cached"], []):
         try:
@@ -110,8 +122,12 @@ def _run_git_diff_fallback(repo_root: Path, base_args: list[str], path_args: lis
                 check=False,
                 **subprocess_isolation_kwargs(),
             )
-            if proc.returncode == 0 and (proc.stdout.strip() if require_nonblank else proc.stdout):
-                return proc.stdout
+            if proc.returncode == 0:
+                if proc.stdout.strip() if require_nonblank else proc.stdout:
+                    return proc.stdout
+                # When `git diff HEAD` exits 0 with empty stdout, HEAD exists and both index & worktree are clean.
+                if ref == ["HEAD"]:
+                    return ""
         except (OSError, subprocess.SubprocessError):
             continue
     return ""

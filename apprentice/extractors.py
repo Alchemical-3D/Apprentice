@@ -23,7 +23,7 @@ from ._syntax_patterns import (
     parent_header_line as _parent_header_line,
 )
 from ._text_safety import redact_secrets
-from .safety import BINARY_EXTENSIONS, detect_text_encoding, is_binary_file
+from .safety import BINARY_EXTENSIONS, detect_text_encoding, detect_text_encoding_from_bytes, is_binary_file
 
 MAX_FILE_READ_BYTES = env_int("APPRENTICE_MAX_FILE_BYTES", 4 * 1024 * 1024, minimum=65536)
 SMALL_PASSTHROUGH_BYTES = 4096
@@ -59,11 +59,14 @@ def read_bounded_text(path: Path, rel: str, *, max_file_bytes: int | None = None
     st_size = path.stat().st_size
     if st_size > cap:
         raise ValueError(f"[FILE_TOO_LARGE] {rel} ({st_size:,} bytes > {cap:,} limit).")
-    enc = detect_text_encoding(path)
+    if path.suffix.lower() in BINARY_EXTENSIONS:
+        raise ValueError(f"[BINARY_FILE] {rel} is binary and cannot be extracted as text.")
+    raw_bytes_data = path.read_bytes()
+    enc = detect_text_encoding_from_bytes(raw_bytes_data, suffix=path.suffix)
     if enc is None:
         raise ValueError(f"[BINARY_FILE] {rel} is binary and cannot be extracted as text.")
-    raw = path.read_text(encoding=enc, errors="replace")
-    return raw, raw.splitlines(), len(raw.encode("utf-8", errors="ignore"))
+    raw = raw_bytes_data.decode(enc, errors="replace")
+    return raw, raw.splitlines(), len(raw_bytes_data) if enc == "utf-8" else len(raw.encode("utf-8", errors="ignore"))
 
 
 _read_bounded_text = read_bounded_text
@@ -625,10 +628,20 @@ def _extract_json(
     flat_paths = _walk_json_paths(obj)
     term_lows = [t.lower() for t in terms]
     term_set = set(term_lows)
+    # Precompute ancestor prefixes of term-matching leaf keys in O(N) instead of O(N^2).
+    matched_parent_prefixes: set[str] = set()
+    for cp, cl, _ in flat_paths:
+        if cl.lower() in term_set:
+            cp_l = cp.lower()
+            dot_idx = cp_l.rfind(".")
+            while dot_idx > 0:
+                cp_l = cp_l[:dot_idx]
+                matched_parent_prefixes.add(cp_l)
+                dot_idx = cp_l.rfind(".")
     scope_prefixes = [
         fp.lower() for fp, lf, vl in flat_paths
         if isinstance(vl, dict) and (lf.lower() in term_set or fp.lower() in term_set)
-        and any(cp.lower().startswith(fp.lower() + ".") and cl.lower() in term_set for cp, cl, _ in flat_paths)
+        and fp.lower() in matched_parent_prefixes
     ]
     leaf_scopes = [s for s in scope_prefixes if not any(o != s and o.startswith(s + ".") for o in scope_prefixes)]
     raw_cands, seen_cands = [], set()
@@ -743,14 +756,11 @@ def _extract_toml_ini_cfg(
     return {"items": items, "blocks": blocks, "coverage": "partial" if truncated else "complete"}
 
 
-def extract_from_file(
-    path: Path, repo_root: Path | None = None, *, task: str = "",
-    line_slice: tuple[int, int] | None = None, max_file_bytes: int | None = None, max_chars: int | None = None,
+def extract_from_text(
+    raw: str, lines: list[str], raw_bytes: int, rel: str, suf: str, *, task: str = "",
+    line_slice: tuple[int, int] | None = None, max_chars: int | None = None,
 ) -> dict[str, Any]:
-    """Dispatch deterministic 0-GPU extraction by file format and query intent."""
-    rel = _rel_label(path, repo_root)
-    raw, lines, raw_bytes = _read_bounded_text(path, rel, max_file_bytes=max_file_bytes)
-    suf = path.suffix.lower()
+    """Dispatch deterministic 0-GPU extraction on already-loaded text (avoids redundant disk reads)."""
     if suf == ".py":
         res = _extract_python(raw, lines, rel, task=task, line_slice=line_slice, max_chars=max_chars or 6500)
     elif suf == ".md":
@@ -774,6 +784,16 @@ def extract_from_file(
         "items": res["items"], "blocks": res["blocks"], "coverage": res["coverage"],
         "summary": f"CPU extract of {rel} ({len(lines)}L, {raw_bytes:,}B): {len(res['blocks'])} verbatim block(s), {len(res['items'])} anchor(s).",
     }
+
+
+def extract_from_file(
+    path: Path, repo_root: Path | None = None, *, task: str = "",
+    line_slice: tuple[int, int] | None = None, max_file_bytes: int | None = None, max_chars: int | None = None,
+) -> dict[str, Any]:
+    """Dispatch deterministic 0-GPU extraction by file format and query intent."""
+    rel = _rel_label(path, repo_root)
+    raw, lines, raw_bytes = _read_bounded_text(path, rel, max_file_bytes=max_file_bytes)
+    return extract_from_text(raw, lines, raw_bytes, rel, path.suffix.lower(), task=task, line_slice=line_slice, max_chars=max_chars)
 
 
 def sieve_log_text(
