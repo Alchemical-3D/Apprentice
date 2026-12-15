@@ -80,3 +80,15 @@ def serialize_profile_view(prof: object) -> dict[str, object]:
         name: coerce_profile_field(name, kind, getattr(prof, name, default), default)
         for name, kind, _req, default in PROFILE_VIEW_FIELDS
     }
+
+
+
+def ctx_safety_margin(ctx_tokens: int) -> int:
+    """Bounded per-slot template/variance cushion (384..2048 tok); proportional slack lives in fit_bpt."""
+    return max(384, min(2048, int(max(2048, int(ctx_tokens)) * 0.06)))
+
+
+def unified_slot_cap(ctx_tokens: int, slots: int, eff_out: int, extra_overhead: int = 448) -> int:
+    """Single-source-of-truth per-slot input ceiling on unified-KV backends."""
+    slot_ctx = int(max(2048, int(ctx_tokens)) / max(1, int(slots)))
+    return max(768, slot_ctx - (int(eff_out) + ctx_safety_margin(slot_ctx) + int(extra_overhead)))

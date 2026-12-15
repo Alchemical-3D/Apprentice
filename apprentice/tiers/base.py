@@ -45,6 +45,11 @@ class TierProfileSpec:
 _ARCH_C_HEADER_WITH_SUMMARY = "You are a precision span locator. Return JSON matching the schema ONLY.\nRules:"
 _ARCH_C_HEADER_NO_SUMMARY = "You are a precision span locator. Return JSON matching the schema ONLY (items array only; no summary).\nRules:"
 
+ARCH_C_RULE_2_TABLES = (
+    "2. For any named function, class, constant, or heading, set start_line on its `def`/`class`/assignment/heading header line. "
+    "When an answer depends on module constants/enums/tables referenced by a function, include their definition lines too."
+)
+
 DEFAULT_ARCH_C_TASK_RULES = (
     "1. Cover EVERY numbered item, sub-question, and listed Required target present in this chunk (1-15 lines per span, up to 6 concise spans per chunk; never emit redundant spans for the same symbol).\n"
     "2. For any named function, class, constant, or heading, set start_line on its `def`/`class`/assignment/heading header line. "
@@ -196,8 +201,7 @@ class MultiSlotTierStrategy(BaseTierStrategy):
             "1. Cover EVERY numbered item, sub-question, and listed Required target present in this chunk (up to 8 concise, non-overlapping spans per chunk; "
             "keep each span tight—<=16 lines on the exact enforcement/guard/config/table/definition lines, preferring real logic/tables over doc/help strings; "
             "never emit whole multi-branch bodies, bare import lines, tangential helpers, or redundant sub-spans).\n"
-            "2. For any named function, class, constant, or heading, set start_line on its `def`/`class`/assignment/heading header line. "
-            "When an answer depends on module constants/enums/tables referenced by a function, include their definition lines too."
+            + ARCH_C_RULE_2_TABLES
         )
 
     def review_task_rules(self) -> str:

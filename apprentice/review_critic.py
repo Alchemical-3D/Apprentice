@@ -15,7 +15,16 @@ from typing import Any
 
 from .backends import chat_completion, record_profile_timeout
 from .capabilities import TIER_PROFILES, get_tier_profile, get_tier_strategy
-from .grounding import _quote_matches_in_order, _normalize_ws, compute_quota_metrics, parse_structured_response, redact_secrets, sanitize_untrusted_label, verify_grounded_items
+from .grounding import (
+    build_verbatim_diff_blocks,
+    compute_quota_metrics,
+    extract_diff_removed_by_anchor,
+    ground_diff_removed_fallbacks,
+    parse_structured_response,
+    redact_secrets,
+    sanitize_untrusted_label,
+    verify_grounded_items,
+)
 from .sprint import record_telemetry_event
 from .validators import compact_cpu_checks_diff, count_diff_lines
 
@@ -26,7 +35,7 @@ MAX_SKIPPED_FILES_WIRE = 20
 MAX_DIFF_CAPTURE_BYTES = TIER_PROFILES["L"].review_diff_bytes  # 327,680 B (Tier L max pre-triage capture)
 
 
-def _pack_skipped_files(skipped_files: list[dict[str, Any]] | None) -> dict[str, Any]:
+def pack_skipped_files(skipped_files: list[dict[str, Any]] | None) -> dict[str, Any]:
     """Bound skipped_files on the wire (<=20 verbatim; >20 adds skipped_files_more + reason counts)."""
     if not skipped_files:
         return {}
@@ -41,6 +50,9 @@ def _pack_skipped_files(skipped_files: list[dict[str, Any]] | None) -> dict[str,
         "skipped_files_more": len(skipped_files) - MAX_SKIPPED_FILES_WIRE,
         "skipped_summary": summary,
     }
+
+
+_pack_skipped_files = pack_skipped_files
 
 
 def _should_keep_small_diff_preview(
@@ -111,172 +123,8 @@ def filter_hunk_proximity(
     return kept, dropped_hunk, dropped_sev
 
 
-_DIFF_FILE_HDR_RE = re.compile(r"^=== FILE:\s+(.+?)(?:\s+\(git diff\))?\s+===$")
-_DIFF_REM_PFX_RE = re.compile(r"^\s*(?:-:\s*)?-\s?")
-
-
 _diff_line_counts = count_diff_lines
-
-
-def _extract_diff_removed_by_file(diff_lines: list[str]) -> dict[str, list[tuple[int, str]]]:
-    """Map each file's `-: -...` removed diff lines to their nearest new-file line anchor (<0.1 ms)."""
-    by_file: dict[str, list[tuple[int, str]]] = {}
-    cur_file = ""
-    pending: list[str] = []
-    last_ln = 1
-
-    def _flush() -> None:
-        if pending:
-            bucket = by_file.setdefault(cur_file, [])
-            for rem in pending:
-                bucket.append((last_ln, rem))
-            pending.clear()
-
-    for ln in diff_lines:
-        if (m := _DIFF_FILE_HDR_RE.match(ln)):
-            _flush()
-            cur_file = m.group(1).strip()
-            last_ln = 1
-            continue
-        if ln.startswith("# @@ "):
-            _flush()
-            continue
-        if ln.startswith("-: -"):
-            pending.append(ln[4:])
-            continue
-        if ":" in ln:
-            pfx = ln.split(":", 1)[0].strip()
-            if pfx.isdigit():
-                cur_ln = int(pfx)
-                if pending:
-                    bucket = by_file.setdefault(cur_file, [])
-                    for rem in pending:
-                        bucket.append((cur_ln, rem))
-                    pending.clear()
-                last_ln = cur_ln
-    _flush()
-    return by_file
-
-
-def _extract_diff_removed_by_anchor(diff_lines: list[str]) -> list[tuple[int, str]]:
-    """Flat list of `(anchor_line, removed_text)` across `diff_lines` (single-file helper)."""
-    return [pair for pairs in _extract_diff_removed_by_file(diff_lines).values() for pair in pairs]
-
-
-def _ground_diff_removed_fallbacks(
-    vrf: dict[str, Any], diff_lines: list[str], *, radius: int = REVIEW_HUNK_PROXIMITY_LINES,
-) -> dict[str, Any]:
-    """Deterministically verify flagged QUOTE_MISMATCH / shrunk-file OUT_OF_BOUNDS items quoting `-:` removed lines."""
-    if not vrf.get("flagged_count"):
-        return vrf
-    rem_by_file = _extract_diff_removed_by_file(diff_lines)
-    if not rem_by_file:
-        return vrf
-    ver_c, flag_c = int(vrf["verified_count"]), int(vrf["flagged_count"])
-    for it in vrf.get("items") or []:
-        note = str(it.get("verify_note") or "")
-        is_oob = note.startswith("OUT_OF_BOUNDS:")
-        if it.get("verified") or (note != "QUOTE_MISMATCH" and not is_oob):
-            continue
-        f_key = str(it.get("file") or "").strip()
-        file_rems = rem_by_file.get(f_key)
-        if file_rems is None and len(rem_by_file) == 1:
-            only_k, only_v = next(iter(rem_by_file.items()))
-            if not only_k or only_k == f_key or Path(only_k).name == Path(f_key).name:
-                file_rems = only_v
-        if not file_rems:
-            continue
-        s_ln, e_ln = int(it.get("start_line") or 0), int(it.get("end_line") or 0)
-        q_raw = str(it.get("quote") or "").strip()
-        q_stripped = "\n".join(_DIFF_REM_PFX_RE.sub("", ln, count=1) for ln in q_raw.splitlines()).strip()
-        cands = [c for c in (q_stripped, q_raw) if len(c.strip()) >= 3]
-        if not cands:
-            continue
-        oob_slack = max(radius, len(file_rems) + 2) if is_oob else radius
-        near_pairs = [
-            (anc, txt) for anc, txt in file_rems
-            if ((s_ln - radius) <= anc <= (e_ln + radius)) or (is_oob and anc <= e_ln and (s_ln - anc) <= oob_slack)
-        ]
-        if not near_pairs:
-            continue
-        hay = _normalize_ws("\n".join(txt for _, txt in near_pairs))
-        if any(_quote_matches_in_order(c, hay, normalize_quotes=True)[0] for c in cands):
-            it["verified"] = True
-            it["verify_note"] = "EXACT_DIFF_REMOVED_QUOTE"
-            if is_oob:
-                anc_ln = near_pairs[0][0]
-                it["start_line"] = anc_ln
-                it["end_line"] = anc_ln
-            ver_c += 1
-            flag_c = max(0, flag_c - 1)
-    tot = ver_c + flag_c
-    return {**vrf, "verified_count": ver_c, "flagged_count": flag_c, "verified_pct": round(100.0 * ver_c / tot, 1) if tot > 0 else None}
-
-
-def build_verbatim_diff_blocks(
-    diff_lines: list[str], vrf: dict[str, Any], *, max_bytes: int = 3200, radius: int = 15,
-) -> list[dict[str, Any]]:
-    """Extract deterministic secret-redacted verbatim diff hunks matching verified spans (<=max_bytes)."""
-    if not diff_lines:
-        return []
-    # Split diff_lines into (file, hunk_lines, line_numbers)
-    hunks: list[tuple[str, list[str], set[int]]] = []
-    cur_file = ""
-    cur_hunk: list[str] = []
-    cur_lns: set[int] = set()
-
-    def _push() -> None:
-        if cur_hunk:
-            hunks.append((cur_file, list(cur_hunk), set(cur_lns)))
-            cur_hunk.clear()
-            cur_lns.clear()
-
-    for ln in diff_lines:
-        if (m := _DIFF_FILE_HDR_RE.match(ln)):
-            _push()
-            cur_file = m.group(1).strip()
-            continue
-        if ln.startswith("# @@ "):
-            _push()
-            cur_hunk.append(ln)
-            continue
-        cur_hunk.append(ln)
-        if ":" in ln:
-            pfx = ln.split(":", 1)[0].strip()
-            if pfx.isdigit():
-                cur_lns.add(int(pfx))
-    _push()
-    if not hunks:
-        return []
-
-    ver_spans = [
-        (str(it.get("file") or "").strip(), int(it.get("start_line") or 0), int(it.get("end_line") or 0))
-        for it in (vrf.get("items") or []) if it.get("verified")
-    ]
-    selected = [
-        (f, hl) for f, hl, lns in hunks
-        if any(
-            (vf == f or Path(vf).name == Path(f).name)
-            and (not lns or any((s - radius) <= n <= (e + radius) for n in lns))
-            for vf, s, e in ver_spans
-        )
-    ] if ver_spans else []
-    chosen = selected or [(f, hl) for f, hl, _ in hunks]
-
-    out: list[dict[str, Any]] = []
-    used = 0
-    for f, hl in chosen:
-        if used >= max_bytes:
-            break
-        txt = redact_secrets("\n".join(hl))
-        raw_b = txt.encode("utf-8", errors="ignore")
-        rem = max_bytes - used
-        trunc = len(raw_b) > rem
-        if trunc:
-            txt = raw_b[: max(120, rem)].decode("utf-8", errors="ignore").rstrip() + "\n... [diff truncated]"
-        used += len(txt.encode("utf-8", errors="ignore"))
-        out.append({"file": f, "text": txt, "truncated": trunc})
-    return out
+_ground_diff_removed_fallbacks = ground_diff_removed_fallbacks
 
 
 def review_max_out_tokens(spec: Any, deep: bool = False) -> int:
@@ -365,8 +213,8 @@ def run_gpu_1file_critic(
             pass
         raw_items.append(item)
     vrf = verify_grounded_items(raw_items, source_paths=[target_path], repo_root=repo_root)
-    vrf = _ground_diff_removed_fallbacks(vrf, diff_lines)
-    del_anchors = {anc for anc, _ in _extract_diff_removed_by_anchor(diff_lines)}
+    vrf = ground_diff_removed_fallbacks(vrf, diff_lines, radius=REVIEW_HUNK_PROXIMITY_LINES)
+    del_anchors = {anc for anc, _ in extract_diff_removed_by_anchor(diff_lines)}
     kept, dropped_hunk, dropped_sev = filter_hunk_proximity(
         vrf["items"], changed_lines, error_only=eff_error_only, source_lines=src_lines, deletion_anchors=del_anchors,
     )
@@ -391,7 +239,7 @@ def run_gpu_1file_critic(
             **({"clean_files": [target_rel]} if (status == "ok" and not kept) else {}),
             "diff_stats": {target_rel: f"+{add_n}/-{rem_n}"},
             "dropped_out_of_hunk": dropped_hunk, **({"dropped_severity": dropped_sev} if dropped_sev else {}),
-            **_pack_skipped_files(skipped_files),
+            **pack_skipped_files(skipped_files),
         },
         "grounding": {
             "verified_count": ver_c, "flagged_count": flag_c,
@@ -525,7 +373,7 @@ def run_gpu_multifile_critic(
             "findings": findings, **({"clean_files": clean_files} if clean_files else {}),
             "diff_stats": diff_stats, "file_results": file_results,
             "dropped_out_of_hunk": dropped_hunk, **({"dropped_severity": dropped_sev} if dropped_sev else {}),
-            **_pack_skipped_files(skipped_files),
+            **pack_skipped_files(skipped_files),
         },
         "grounding": {
             "verified_count": ver_c, "flagged_count": flag_c,

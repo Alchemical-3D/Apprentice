@@ -1,64 +1,46 @@
-"""Dynamic %-of-context planning, line-numbered slicing, real-line git diffs, and Tier S/M/L guardrails.
+"""Dynamic %-of-context planning, line-numbered slicing, and Tier S/M/L guardrails.
 
-Every budget (max_output_tokens, single-shot input ceiling, chunk size) is
-computed dynamically from the active model's discovered `context_length` and
-rolling EMA speed — zero hardcoded single-model constants.
+Git diff capture/formatting lives in `git_diff.py` and structural-boundary chunking
+lives in `chunking.py` (re-exported cleanly here for callers).
 """
 from __future__ import annotations
 
-import ast, math, os, re, stat, subprocess, time
-from dataclasses import dataclass, field
+import time
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
-from ._fs_io import is_path_within, rel_posix_label as _rel_label
-from ._proc_utils import safe_subprocess_cwd, subprocess_isolation_kwargs
-from ._syntax_patterns import (
-    DIFF_HUNK_RE as _DIFF_HUNK_RE,
-    GENERIC_SYM_RE as _GENERIC_SYM_RE,
-    INI_SEC_RE as _INI_SEC_RE,
-    JSON_TOP_KEY_RE as _JSON_TOP_KEY_RE,
-    LINE_NUM_CONTENT_RE as _LINE_NUM_RE,
-    MD_HDR_RE as _MD_HDR_RE,
-    MD_TABLE_SEP_RE as _MD_TABLE_SEP_RE,
-    PY_HDR_RE as _PY_HDR_RE,
-    SHELL_FN_RE as _SHELL_FN_RE,
-)
+from ._fs_io import rel_posix_label as _rel_label
+from ._profile_schema import ctx_safety_margin, unified_slot_cap
 from ._text_safety import redact_secrets
-from .backends import ModelProfile, ctx_safety_margin, get_effective_slots, tier_effective_slots, unified_slot_cap
-from .capabilities import TIER_PROFILES, get_tier_profile
-from .extractors import MAX_FILE_READ_BYTES
-from .safety import (
-    detect_text_encoding,
-    inspect_path_security,
-    is_binary_file,
-    load_forbidden_segments,
+from .backends import ModelProfile, get_effective_slots, tier_effective_slots
+from .capabilities import get_tier_profile
+from .chunking import (
+    ContextChunk,
+    estimate_tokens,
+    pack_section_chunks,
+    section_fit_bpt,
+    slice_label as _slice_label,
+    split_structural_units,
+    stable_fit_bpt,
 )
+from .extractors import MAX_FILE_READ_BYTES
+from .git_diff import (
+    capture_git_diff,
+    discover_changed_files,
+    discover_diff_manifest,
+    format_diff_with_real_lines,
+    git_porcelain_lines,
+)
+from .safety import detect_text_encoding
 
 __all__ = [
     "ContextChunk", "ExecutionPlan", "MAX_FILE_READ_BYTES",
     "build_execution_plan", "capture_git_diff", "compute_context_budgets",
     "compute_effective_chunk_cap", "discover_changed_files", "discover_diff_manifest",
     "estimate_tokens", "format_diff_with_real_lines",
-    "format_line_numbered_block", "split_structural_units", "stable_fit_bpt",
+    "format_line_numbered_block", "git_porcelain_lines", "pack_section_chunks",
+    "section_fit_bpt", "split_structural_units", "stable_fit_bpt",
 ]
-
-_DIFF_GIT_HDR_RE = re.compile(r"^diff --git a/(.+?) b/(.+)$")
-_BPE_ATOM_RE = re.compile(r"[A-Za-z_]{1,8}|[0-9]|[^\sA-Za-z0-9_]|\n| {2,4}")
-_FILE_HDR_LINES_RE = re.compile(r"^(=== FILE: .+? )\(lines \d+-\d+ of ([^)]+)\)( ===)$")
-_CODE_SUFFIXES = frozenset({".py", ".js", ".ts", ".tsx", ".jsx", ".rs", ".go", ".sh", ".bash", ".zsh", ".ps1", ".c", ".cc", ".cpp", ".h", ".hpp", ".java"})
-_MD_SUFFIXES = frozenset({".md", ".mdx", ".rst"})
-_CFG_SUFFIXES = frozenset({".toml", ".ini", ".cfg", ".conf"})
-
-
-@dataclass
-class ContextChunk:
-    """One line-numbered, bounded text payload ready for a single inference call."""
-    total_chunks: int
-    text: str
-    est_tokens: int
-    raw_bytes: int
-    slices: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -74,14 +56,6 @@ class ExecutionPlan:
     chunks: list[ContextChunk]
     raw_input_bytes: int
     chunk_token_cap: int = 0
-
-
-def estimate_tokens(text: str, *, code_heavy: bool = False, bytes_per_token: float | None = None) -> int:
-    """Calibrated token estimate (optional EMA bytes_per_token; default ~2.75 B/tok code, ~3.4 B/tok prose)."""
-    if not text:
-        return 0
-    b_per_tok = float(bytes_per_token) if (bytes_per_token and bytes_per_token > 0) else (2.75 if code_heavy else 3.4)
-    return max(1, math.ceil(len(text.encode("utf-8", errors="ignore")) / b_per_tok))
 
 
 def compute_context_budgets(profile: ModelProfile, *, deep: bool, system_prompt_tokens: int = 320) -> tuple[int, int, int]:
@@ -164,474 +138,6 @@ def format_line_numbered_block(
     return rel_label, [header, *numbered], len("\n".join(redacted).encode("utf-8", errors="ignore"))
 
 
-_GIT_FILTER_HDR_RE = re.compile(r'^\s*\[filter\s+"([^"\r\n]+)"\]', re.IGNORECASE | re.MULTILINE)
-
-
-def _git_safe_args(repo_root: Path) -> list[str]:
-    """Build hardened git base args neutralizing fsmonitor, hooks, pager, and local clean/smudge filters."""
-    args = ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.pager=cat"]
-    cfg = repo_root / ".git" / "config"
-    try:
-        st = os.lstat(cfg)
-        if stat.S_ISREG(st.st_mode) and 0 < st.st_size <= 65_536:
-            raw = cfg.read_text(encoding="utf-8", errors="ignore")
-            for name in dict.fromkeys(_GIT_FILTER_HDR_RE.findall(raw)):
-                args.extend(["-c", f"filter.{name}.clean=", "-c", f"filter.{name}.smudge=", "-c", f"filter.{name}.process=", "-c", f"filter.{name}.required=false"])
-    except OSError:
-        pass
-    args.extend(["--no-optional-locks", "-C", str(repo_root)])
-    return args
-
-
-def _git_porcelain_lines(repo_root: Path) -> list[str]:
-    """Return `git status --porcelain -uall` lines safely (empty on non-git or error)."""
-    if not (repo_root / ".git").exists():
-        return []
-    try:
-        proc = subprocess.run(
-            [*_git_safe_args(repo_root), "status", "--porcelain", "-uall"],
-            cwd=safe_subprocess_cwd(repo_root), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, check=False, **subprocess_isolation_kwargs(),
-        )
-    except (OSError, subprocess.SubprocessError):
-        return []
-    return proc.stdout.splitlines() if proc.returncode == 0 else []
-
-
-_TIER_REVIEW_DIFF_BYTES: dict[str, int] = {
-    t: s.review_diff_bytes
-    for t, s in TIER_PROFILES.items()
-    if t != "0-GPU"
-}
-
-
-def discover_changed_files(repo_root: Path, *, max_files: int = 64) -> list[Path]:
-    """Discover staged, modified, and untracked repo files safely (works on unborn HEAD)."""
-    if not (lines := _git_porcelain_lines(repo_root)):
-        return []
-    forbid, out = load_forbidden_segments(repo_root), []
-    for ln in lines:
-        if len(ln) < 4 or "D" in ln[:2]:
-            continue
-        rel = ln[3:].strip().split(" -> ", 1)[-1].strip().strip('"')
-        p = (repo_root / rel).resolve(strict=False)
-        if p.is_file() and is_path_within(p, repo_root) and inspect_path_security(p, forbidden_segments=forbid) is None and not is_binary_file(p):
-            out.append(p)
-            if len(out) >= max_files:
-                break
-    return out
-
-
-def _scoped_git_path_args(repo_root: Path, paths: list[Path] | None, forbid: frozenset[str]) -> list[str] | None:
-    """Return `['--', *rels]` for security-checked paths inside repo_root, `[]` if unscoped, or `None` if all filtered."""
-    if not paths:
-        return []
-    r_res = repo_root.resolve(strict=False)
-    rels = [
-        p_res.relative_to(r_res).as_posix()
-        for p in paths
-        if is_path_within((p_res := p.resolve(strict=False)), r_res) and inspect_path_security(p_res, forbidden_segments=forbid) is None
-    ]
-    return ["--", *rels] if rels else None
-
-
-def _run_git_diff_fallback(repo_root: Path, base_args: list[str], path_args: list[str], *, require_nonblank: bool = False) -> str:
-    """Run `git diff` across HEAD -> --cached -> working-tree fallbacks safely (unborn HEAD safe)."""
-    git_base = _git_safe_args(repo_root)
-    for ref in (["HEAD"], ["--cached"], []):
-        try:
-            proc = subprocess.run(
-                [*git_base, "diff", "--no-ext-diff", "--no-textconv", *base_args, *ref, *path_args],
-                cwd=safe_subprocess_cwd(repo_root), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, check=False, **subprocess_isolation_kwargs(),
-            )
-            if proc.returncode == 0 and (proc.stdout.strip() if require_nonblank else proc.stdout):
-                return proc.stdout
-        except (OSError, subprocess.SubprocessError):
-            continue
-    return ""
-
-
-def discover_diff_manifest(
-    repo_root: Path, *, paths: list[Path] | None = None,
-) -> list[dict[str, Any]]:
-    """Fast (<3 ms) NUL-safe `git diff -z --numstat --no-renames` manifest with line counts, binary & existence flags."""
-    if not (repo_root / ".git").exists():
-        return []
-    forbid = load_forbidden_segments(repo_root)
-    r_res = repo_root.resolve(strict=False)
-    path_args = _scoped_git_path_args(repo_root, paths, forbid)
-    if path_args is None:
-        return []
-    raw = _run_git_diff_fallback(repo_root, ["-z", "--numstat", "--no-renames"], path_args)
-    if not raw:
-        return []
-    out: list[dict[str, Any]] = []
-    for rec in raw.split("\0"):
-        if not rec or "\t" not in rec:
-            continue
-        parts = rec.split("\t", 2)
-        if len(parts) != 3:
-            continue
-        add_s, del_s, rel = parts[0].strip(), parts[1].strip(), parts[2].strip()
-        if not rel:
-            continue
-        cand = (repo_root / rel).resolve(strict=False)
-        if not is_path_within(cand, r_res) or inspect_path_security(cand, forbidden_segments=forbid) is not None:
-            continue
-        is_bin = (add_s == "-" or del_s == "-")
-        chg_lines = 0 if is_bin else ((int(add_s) if add_s.isdigit() else 0) + (int(del_s) if del_s.isdigit() else 0))
-        out.append({"file": rel, "path": cand, "changed_lines": chg_lines, "is_binary": is_bin, "exists": cand.is_file()})
-    return out
-
-
-def capture_git_diff(
-    repo_root: Path, *, max_bytes: int | None = None, tier: str | None = None,
-    paths: list[Path] | None = None, context_lines: int = 3,
-) -> str:
-    """Capture tier-scaled staged + unstaged git diff (unborn HEAD safe) filtering sensitive/CAD paths."""
-    tb = _TIER_REVIEW_DIFF_BYTES.get((tier or "").upper())
-    eff_max_b = max_bytes if max_bytes is not None else (tb if tb is not None else 120_000)
-    if not (repo_root / ".git").exists():
-        return ""
-    forbid = load_forbidden_segments(repo_root)
-    path_args = _scoped_git_path_args(repo_root, paths, forbid)
-    if path_args is None:
-        return ""
-    ctx_flag = [f"-U{max(0, int(context_lines))}"] if context_lines != 3 else []
-    diff = _run_git_diff_fallback(repo_root, ctx_flag, path_args, require_nonblank=True)
-    if not diff:
-        return ""
-    kept, cur, allowed = [], [], True
-    for ln in diff.splitlines():
-        if ln.startswith("diff --git "):
-            if cur and allowed:
-                kept.append("\n".join(cur))
-            cur = [ln]
-            m = _DIFF_GIT_HDR_RE.match(ln)
-            allowed = True if not m else (is_path_within((cand := (repo_root / m.group(2).strip('"')).resolve(strict=False)), repo_root) and inspect_path_security(cand, forbidden_segments=forbid) is None)
-        else:
-            cur.append(ln)
-    if cur and allowed:
-        kept.append("\n".join(cur))
-    filtered = "\n".join(kept)
-    raw = filtered.encode("utf-8", errors="replace")
-    return raw[:eff_max_b].decode("utf-8", errors="ignore") + f"\n... [diff truncated at {eff_max_b} bytes]" if len(raw) > eff_max_b else filtered
-
-
-def format_diff_with_real_lines(diff_txt: str) -> list[tuple[str, list[str], int]]:
-    """Split unified diff into per-file sections using actual target line numbers (`@@ +new @@`)."""
-    sections, cur_file, cur_lines, new_ln = [], None, [], 0
-
-    def _flush() -> None:
-        if cur_file and cur_lines:
-            sections.append((cur_file, [f"=== FILE: {cur_file} (git diff) ===", *cur_lines], len("\n".join(cur_lines).encode("utf-8", errors="ignore"))))
-
-    for ln in diff_txt.splitlines():
-        if ln.startswith("diff --git "):
-            _flush()
-            m = _DIFF_GIT_HDR_RE.match(ln)
-            cur_file, cur_lines, new_ln = (m.group(2).strip('"') if m else "working_tree.patch"), [], 0
-        elif ln.startswith("@@ "):
-            m = re.search(r"\+(\d+)", ln)
-            new_ln = int(m.group(1)) if m else 1
-            cur_lines.append(f"# {ln}")
-        elif ln.startswith(("+++ ", "--- ", "index ", "new file ", "deleted file ", "old mode ", "new mode ", "\\ ")):
-            continue
-        elif cur_file is not None and new_ln > 0:
-            if ln.startswith("-"):
-                cur_lines.append(f"-: {redact_secrets(ln)}")
-            else:
-                cur_lines.append(f"{new_ln}: {redact_secrets(ln)}"); new_ln += 1
-    _flush()
-    return sections
-
-
-def _strip_line_prefix(ln: str) -> str:
-    return m.group(2) if (m := _LINE_NUM_RE.match(ln)) else ln
-
-
-def _line_range_bounds(part_lines: list[str]) -> tuple[int, int] | None:
-    nums = [int(m.group(1)) for ln in part_lines if (m := _LINE_NUM_RE.match(ln))]
-    return (nums[0], nums[-1]) if nums else None
-
-
-def _slice_label(label: str, part_lines: list[str]) -> str:
-    b = _line_range_bounds(part_lines)
-    return f"{label}#L{b[0]}-L{b[1]}" if b else f"{label}#L1-L{max(1, len(part_lines))}"
-
-
-def _chunk_header(header: str, part_lines: list[str]) -> str:
-    b = _line_range_bounds(part_lines)
-    m = _FILE_HDR_LINES_RE.match(header) if b else None
-    return f"{m.group(1)}(lines {b[0]}-{b[1]} of {m.group(2)}){m.group(3)}" if (b and m) else header
-
-
-def _utf8_line_bytes(lines: list[str]) -> int:
-    return sum(len(ln.encode("utf-8", errors="ignore")) + 1 for ln in lines)
-
-
-def stable_fit_bpt(profile: ModelProfile) -> float:
-    """Coarse-bucketed conservative B/tok ratio so minor EMA jitter never shifts chunk cuts or busts KV prefix caches."""
-    raw = float(getattr(profile, "bytes_per_token", 3.1) or 3.1) * 0.90
-    spec = get_tier_profile(getattr(profile, "tier", "M"))
-    if raw < float(spec.bpt_low_max):
-        return 2.30
-    if raw < float(spec.bpt_mid_max):
-        return 2.60
-    return 3.00
-
-
-def _section_fit_bpt(base_fit_bpt: float, body_lines: list[str]) -> float:
-    """Lower B/tok conservatively on BPE-dense JSON, Unicode, or digit/pipe-heavy tables."""
-    sample = "\n".join(body_lines[:200])[:16000]
-    if len(sample) < 128:
-        return base_fit_bpt
-    bpt = base_fit_bpt
-    atoms = len(_BPE_ATOM_RE.findall(sample))
-    if atoms > 0:
-        atom_bpt = len(sample.encode("utf-8", errors="ignore")) / atoms
-        if atom_bpt < 2.18:
-            bpt = min(bpt, max(1.40, atom_bpt * 0.92))
-    if (sum(1 for ch in sample if ch.isdigit() or ch == "|") / len(sample)) >= 0.16:
-        bpt = min(bpt, 2.15)
-    return bpt
-
-
-def _cuts_to_units(cuts: list[int], total: int) -> list[tuple[int, int]]:
-    pts = sorted({0, total, *(c for c in cuts if 0 < c < total)})
-    return [(pts[i], pts[i + 1]) for i in range(len(pts) - 1) if pts[i + 1] > pts[i]]
-
-
-def _python_node_cuts(raw_lines: list[str], nodes: list[ast.AST], offset: int = 0) -> list[int]:
-    cuts: list[int] = []
-    for node in nodes:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            s0 = min([node.lineno, *(d.lineno for d in node.decorator_list)]) - 1 + offset
-            floor = cuts[-1] if cuts else offset
-            while s0 > floor and raw_lines[s0 - 1].lstrip().startswith("#"):
-                s0 -= 1
-            cuts.extend((s0, (node.end_lineno or node.lineno) + offset))
-    return cuts
-
-
-def split_structural_units(body_lines: list[str], *, suffix: str = "", is_diff: bool = False) -> list[tuple[int, int]]:
-    """Partition body_lines into contiguous, non-overlapping structural units (0 lines dropped)."""
-    n = len(body_lines)
-    if n == 0:
-        return []
-    if is_diff:
-        return _cuts_to_units([i for i in range(1, n) if _DIFF_HUNK_RE.match(body_lines[i])], n)
-
-    raw_lines = [_strip_line_prefix(ln) for ln in body_lines]
-    suf = (suffix or "").lower()
-
-    if suf == ".py":
-        try:
-            tree = ast.parse("\n".join(raw_lines))
-            if (cuts := _python_node_cuts(raw_lines, list(tree.body))):
-                return _cuts_to_units(cuts, n)
-        except SyntaxError:
-            pass
-    elif suf in _MD_SUFFIXES:
-        cuts, i, in_fence = [], 0, False
-        while i < n:
-            ln = raw_lines[i]
-            if ln.strip().startswith(("```", "~~~")):
-                cuts.append(i if not in_fence else i + 1)
-                in_fence = not in_fence
-            elif not in_fence:
-                if _MD_HDR_RE.match(ln):
-                    cuts.append(i)
-                elif "|" in ln and (i + 1) < n and _MD_TABLE_SEP_RE.match(raw_lines[i + 1]):
-                    cuts.append(i)
-                    j = i + 2
-                    while j < n and "|" in raw_lines[j] and raw_lines[j].strip():
-                        j += 1
-                    cuts.append(j)
-                    i = j
-                    continue
-            i += 1
-        if cuts:
-            return _cuts_to_units(cuts, n)
-    elif suf in _CFG_SUFFIXES:
-        if (cuts := [i for i, ln in enumerate(raw_lines) if not ln.lstrip().startswith(("#", ";")) and _INI_SEC_RE.match(ln.strip())]):
-            return _cuts_to_units(cuts, n)
-    elif suf == ".json":
-        if (cuts := [i for i, ln in enumerate(raw_lines) if _JSON_TOP_KEY_RE.match(ln)]):
-            return _cuts_to_units(cuts, n)
-
-    is_shell = suf in {".sh", ".bash", ".zsh"}
-    if (sym_cuts := [i for i, ln in enumerate(raw_lines) if _GENERIC_SYM_RE.match(ln) or (is_shell and _SHELL_FN_RE.match(ln))]):
-        return _cuts_to_units(sym_cuts, n)
-    blank_cuts = [i + 1 for i in range(n - 1) if not raw_lines[i].strip() and raw_lines[i + 1].strip()]
-    return _cuts_to_units(blank_cuts, n) if blank_cuts else [(0, n)]
-
-
-def _subsplit_oversized_unit(
-    body_lines: list[str], raw_lines: list[str], s: int, e: int, *, suffix: str, cap_bytes: int,
-) -> list[tuple[int, int]]:
-    """Refine one unit exceeding cap_bytes (class->methods -> blank lines -> lines; fail-closed on giant lines)."""
-    if _utf8_line_bytes(body_lines[s:e]) <= cap_bytes:
-        return [(s, e)]
-    if suffix.lower() == ".py":
-        try:
-            tree = ast.parse("\n".join(raw_lines[s:e]))
-            if len(tree.body) == 1 and isinstance(tree.body[0], ast.ClassDef):
-                pts = sorted({s, e, *(c for c in _python_node_cuts(raw_lines, list(tree.body[0].body), offset=s) if s < c < e)})
-                if len(pts) > 2:
-                    out: list[tuple[int, int]] = []
-                    for k in range(len(pts) - 1):
-                        out.extend(_subsplit_oversized_unit(body_lines, raw_lines, pts[k], pts[k + 1], suffix="", cap_bytes=cap_bytes))
-                    return out
-        except SyntaxError:
-            pass
-
-    blank_pts = [s, *(i + 1 for i in range(s, e - 1) if not raw_lines[i].strip() and raw_lines[i + 1].strip()), e]
-    pieces = [(blank_pts[k], blank_pts[k + 1]) for k in range(len(blank_pts) - 1) if blank_pts[k + 1] > blank_pts[k]] or [(s, e)]
-    refined: list[tuple[int, int]] = []
-    sub_cap = max(512, cap_bytes // 4)
-    for ps, pe in pieces:
-        if _utf8_line_bytes(body_lines[ps:pe]) <= cap_bytes:
-            refined.append((ps, pe))
-            continue
-        cur, acc = ps, 0
-        for i in range(ps, pe):
-            lb = len(body_lines[i].encode("utf-8", errors="ignore")) + 1
-            if lb > cap_bytes:
-                raise ValueError(f"[UNSPLITTABLE_LINE] Single line exceeds chunk cap ({lb:,}B > {cap_bytes:,}B); use Wave 0 extract or handle natively.")
-            if acc + lb > sub_cap and i > cur:
-                refined.append((cur, i))
-                cur, acc = i, lb
-            else:
-                acc += lb
-        if cur < pe:
-            refined.append((cur, pe))
-    return refined
-
-
-def _enclosing_scope_banner(
-    raw_lines: list[str], eff_start: int, p_start: int, *, suffix: str, is_diff: bool = False,
-) -> str:
-    """Stateless upward scan on Chunk 2+: return non-numbered `# [in: ...]` only when primary line is mid-scope."""
-    if is_diff or eff_start <= 0 or p_start >= len(raw_lines):
-        return ""
-    probe = next((k for k in range(p_start, len(raw_lines)) if raw_lines[k].strip()), len(raw_lines))
-    if probe >= len(raw_lines):
-        return ""
-    suf = (suffix or "").lower()
-
-    if suf in _MD_SUFFIXES:
-        in_fence, last_h = False, None
-        for k in range(probe):
-            if raw_lines[k].strip().startswith(("```", "~~~")):
-                in_fence = not in_fence
-            elif not in_fence and (mh := _MD_HDR_RE.match(raw_lines[k])):
-                last_h = (k, f"{mh.group(1)} {mh.group(2).strip()[:64]}")
-        if in_fence:
-            return "# [in: code fence]"
-        parts: list[str] = []
-        if not _MD_HDR_RE.match(raw_lines[probe]):
-            if last_h and last_h[0] < eff_start:
-                parts.append(last_h[1])
-            if "|" in raw_lines[probe]:
-                t_idx = probe
-                while t_idx > 0 and "|" in raw_lines[t_idx - 1] and raw_lines[t_idx - 1].strip():
-                    t_idx -= 1
-                if t_idx < eff_start and (t_idx + 1) < len(raw_lines) and _MD_TABLE_SEP_RE.match(raw_lines[t_idx + 1]):
-                    parts.append(f"table cols: {raw_lines[t_idx].strip()[:80]}")
-        return f"# [in: {' | '.join(parts)[:130]}]" if parts else ""
-
-    if suf in _CFG_SUFFIXES:
-        if _INI_SEC_RE.match(raw_lines[probe].strip()):
-            return ""
-        for k in range(probe - 1, -1, -1):
-            if not raw_lines[k].lstrip().startswith(("#", ";")) and (ms := _INI_SEC_RE.match(raw_lines[k].strip())):
-                return f"# [in: [{ms.group(1).strip()[:120]}]]" if k < eff_start else ""
-        return ""
-
-    if suf in _CODE_SUFFIXES:
-        min_ind = len(raw_lines[probe]) - len(raw_lines[probe].lstrip(" \t"))
-        if min_ind <= 0:
-            return ""
-        hdr_re = _PY_HDR_RE if suf == ".py" else _GENERIC_SYM_RE
-        is_sh = suf in {".sh", ".bash", ".zsh"}
-        parents: list[str] = []
-        for k in range(probe - 1, -1, -1):
-            s_ln = raw_lines[k]
-            if not s_ln.strip() or s_ln.lstrip().startswith("#"):
-                continue
-            ind = len(s_ln) - len(s_ln.lstrip(" \t"))
-            if ind < min_ind and (hdr_re.match(s_ln) or (is_sh and _SHELL_FN_RE.match(s_ln))):
-                min_ind = ind
-                if k < eff_start:
-                    parents.append(s_ln.strip().rstrip(":")[:72])
-                    if len(parents) >= 2:
-                        break
-                if min_ind == 0:
-                    break
-        if parents:
-            return f"# [in: {' > '.join(reversed(parents))[:130]}]"
-    return ""
-
-
-def _pack_section_chunks(
-    label: str, header: str, body_lines: list[str], *, suffix: str, is_diff: bool,
-    chunk_tok_cap: int, fit_bpt: float, prompt_tok: int, overlap_lines: int = 6,
-) -> list[ContextChunk]:
-    """Pack one oversized section into structural chunks with same-file overlap & scope breadcrumbs."""
-    if not body_lines:
-        return []
-    raw_lines = [_strip_line_prefix(ln) for ln in body_lines]
-    cap_bytes_total = max(512, int(chunk_tok_cap * fit_bpt))
-    hdr_bytes = len(header.encode("utf-8", errors="ignore")) + 1
-    banner_reserve = 148 if not is_diff else 0
-    body_cap_bytes = max(256, cap_bytes_total - hdr_bytes - banner_reserve)
-
-    units = split_structural_units(body_lines, suffix=suffix, is_diff=is_diff)
-    flat: list[tuple[int, int]] = []
-    for s, e in units:
-        flat.extend(_subsplit_oversized_unit(body_lines, raw_lines, s, e, suffix=suffix, cap_bytes=body_cap_bytes))
-
-    out: list[ContextChunk] = []
-    idx, prev_p_start = 0, -1
-    max_ov_bytes = int(body_cap_bytes * 0.15)
-    while idx < len(flat):
-        p_start = flat[idx][0]
-        eff_start = max(prev_p_start + 1, p_start - max(0, int(overlap_lines))) if out else p_start
-        ov_bytes = _utf8_line_bytes(body_lines[eff_start:p_start])
-        while eff_start < p_start and ov_bytes > max_ov_bytes:
-            eff_start += 1
-            ov_bytes = _utf8_line_bytes(body_lines[eff_start:p_start])
-
-        banner = _enclosing_scope_banner(raw_lines, eff_start, p_start, suffix=suffix, is_diff=is_diff) if out else ""
-        ban_bytes = (len(banner.encode("utf-8", errors="ignore")) + 1) if banner else 0
-        eff_body_cap = max(256, cap_bytes_total - hdr_bytes - ban_bytes)
-
-        cur_end = flat[idx][1]
-        cur_bytes = ov_bytes + _utf8_line_bytes(body_lines[p_start:cur_end])
-        while eff_start < p_start and cur_bytes > eff_body_cap:
-            eff_start += 1
-            cur_bytes = _utf8_line_bytes(body_lines[eff_start:cur_end])
-        idx += 1
-        while idx < len(flat):
-            ns, ne = flat[idx]
-            nb = _utf8_line_bytes(body_lines[ns:ne])
-            if cur_bytes + nb <= eff_body_cap:
-                cur_end = ne
-                cur_bytes += nb
-                idx += 1
-            else:
-                break
-
-        part_body = body_lines[eff_start:cur_end]
-        c_hdr = _chunk_header(header, part_body)
-        chunk_lines = [c_hdr, *([banner] if banner else []), *part_body]
-        c_text = "\n".join(chunk_lines)
-        c_tok = prompt_tok + max(1, math.ceil(_utf8_line_bytes(chunk_lines) / fit_bpt))
-        out.append(ContextChunk(0, c_text, c_tok, _utf8_line_bytes(part_body), [_slice_label(label, part_body)]))
-        prev_p_start = p_start
-    return out
-
-
 def build_execution_plan(
     profile: ModelProfile, *, prompt: str, context_items: list[tuple[Path, tuple[int, int] | None]],
     repo_root: Path | None = None, include_git_diff: bool = False, deep: bool = False,
@@ -666,7 +172,6 @@ def build_execution_plan(
             max_out=max_out, in_b=input_budget, est_in=prompt_tok,
         )
 
-    # Each section tuple: (label, lines, raw_bytes, suffix, is_diff)
     sections: list[tuple[str, list[str], int, str, bool]] = []
     total_raw_bytes = 0
     for fpath, lslice in context_items:
@@ -699,7 +204,7 @@ def build_execution_plan(
 
     full_text = "\n\n".join("\n".join(lines) for _, lines, _, _, _ in sections)
     fit_bpt = stable_fit_bpt(profile)
-    sec_bpts = [_section_fit_bpt(fit_bpt, lns[1:]) for _, lns, _, _, _ in sections]
+    sec_bpts = [section_fit_bpt(fit_bpt, lns[1:]) for _, lns, _, _, _ in sections]
     eff_full_bpt = min(sec_bpts) if sec_bpts else fit_bpt
     est_in_tok = prompt_tok + estimate_tokens(full_text, code_heavy=True, bytes_per_token=eff_full_bpt)
     tier_slots = get_tier_profile(getattr(profile, "tier", "M")).max_slots
@@ -746,7 +251,7 @@ def build_execution_plan(
 
             _flush()
             try:
-                sec_chunks = _pack_section_chunks(
+                sec_chunks = pack_section_chunks(
                     label, header, body_lines, suffix=suf, is_diff=is_diff,
                     chunk_tok_cap=chunk_tok_cap, fit_bpt=sec_bpt, prompt_tok=prompt_tok,
                     overlap_lines=overlap_lines,

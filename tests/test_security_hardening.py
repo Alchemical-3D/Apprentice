@@ -277,12 +277,13 @@ class TestSecurityHardening(unittest.TestCase):
             # Staging dir rejects bare TMPDIR, home, inside-repo, and Windows junction fallback
             repo = root / "my_repo"
             repo.mkdir()
+            from apprentice.draft_validation import resolve_staging_dir
             with self.assertRaises(safety.SafetyFirewallError):
-                safety.resolve_staging_dir(tempfile.gettempdir())
+                resolve_staging_dir(tempfile.gettempdir())
             with self.assertRaises(safety.SafetyFirewallError):
-                safety.resolve_staging_dir(Path.home())
+                resolve_staging_dir(Path.home())
             with self.assertRaises(safety.SafetyFirewallError):
-                safety.resolve_staging_dir(repo / "sub_stage", repo_root=repo)
+                resolve_staging_dir(repo / "sub_stage", repo_root=repo)
 
             # Non-POSIX Windows USERNAME sanitization never yields "." or ".." (works on Windows where os.getuid is absent)
             with mock.patch.object(safety, "os", types.SimpleNamespace(environ={"USERNAME": ".."})):

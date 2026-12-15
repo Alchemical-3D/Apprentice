@@ -12,7 +12,7 @@ Passive VRAM Speed-Regime Guard stamps `vram_regime="degraded_offload"` and lock
 """
 from __future__ import annotations
 
-import calendar, contextlib, hashlib, json, math, os, platform, re, shutil, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request, uuid
+import contextlib, hashlib, json, math, os, platform, re, shutil, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request, uuid
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -34,11 +34,17 @@ from ._proc_utils import (
     split_cmd_tokens,
     subprocess_isolation_kwargs,
 )
+from ._profile_schema import ctx_safety_margin, unified_slot_cap
+from ._telemetry_core import parse_utc_iso as _parse_utc_iso
 from ._text_safety import redact_extended_secrets
 from .backend_probes import check_vram_weight_headroom as _bp_check_vram_headroom, detect_perf_regression as _bp_detect_perf_regression, extract_direct_timings as _bp_extract_timings, probe_openai_compat_endpoint as _bp_probe_openai_compat, probe_result as _bp_probe_result, sanitize_engine_build as _bp_sanitize_eng
 from .capabilities import TIER_PROFILES
 from .gpu_probe import MIN_GPU_VRAM_BYTES as _MIN_GPU_VRAM_BYTES, MIN_GPU_VRAM_MIB as _MIN_GPU_VRAM_MIB, find_nvidia_smi as _gp_find_nvidia_smi, make_gpu_entry as _gp_make_gpu_entry, probe_macos_gpus as _gp_probe_macos_gpus, probe_windows_gpus as _gp_probe_windows_gpus, query_xe_vram_bytes as _gp_query_xe_vram_bytes
-from .hook_cache import invalidate_backend_probe_cache
+from .lifecycle import (
+    PROFILE_NAME_RE as _PROFILE_NAME_RE,
+    run_lifecycle_action as _lc_run_lifecycle_action,
+    validate_lifecycle_request as _lc_validate_lifecycle_request,
+)
 from .safety import SafetyFirewallError, validate_loopback_url
 
 DEFAULT_ENDPOINTS: tuple[tuple[str, str], ...] = (
@@ -198,7 +204,6 @@ _LOOPBACK_OPENER = urllib.request.build_opener(
     urllib.request.ProxyHandler({}),
     _NoRedirectHandler(),
 )
-_PROFILE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
 
 
 def http_json(url: str, payload: dict[str, Any] | None = None, *, timeout_s: float = 5.0) -> dict[str, Any]:
@@ -639,11 +644,7 @@ def discover_backend(
         if cached.get("effective_slots"):
             prof.effective_slots = max(1, min(prof.max_slots, int(cached["effective_slots"])))
         if prof.vram_regime == "degraded_offload" and not bool(sel_meta.get("partial_vram_offload")):
-            upd_s = str(cached.get("updated_at") or "")
-            try:
-                upd_ts = float(calendar.timegm(time.strptime(upd_s, "%Y-%m-%dT%H:%M:%SZ"))) if upd_s else 0.0
-            except ValueError:
-                upd_ts = 0.0
+            upd_ts = _parse_utc_iso(str(cached.get("updated_at") or "")) or 0.0
             if upd_ts > 0.0 and (time.time() - upd_ts) >= 1800.0:
                 prof.vram_regime, prof.samples, prof.effective_slots = "full_vram", 0, prof.max_slots
                 prof.pp_tok_s, prof.tg_tok_s = float(seeds["pp_tok_s"]), float(seeds["tg_tok_s"])
@@ -685,17 +686,6 @@ def _persist_profile(profile: ModelProfile, *, now: float | None = None) -> None
             "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         }
         _save_cached_profiles(all_cached)
-
-
-def ctx_safety_margin(ctx_tokens: int) -> int:
-    """Bounded per-slot template/variance cushion (384..2048 tok); proportional slack lives in fit_bpt."""
-    return max(384, min(2048, int(max(2048, int(ctx_tokens)) * 0.06)))
-
-
-def unified_slot_cap(ctx_tokens: int, slots: int, eff_out: int, extra_overhead: int = 448) -> int:
-    """Single-source-of-truth per-slot input ceiling on unified-KV backends."""
-    slot_ctx = int(max(2048, int(ctx_tokens)) / max(1, int(slots)))
-    return max(768, slot_ctx - (int(eff_out) + ctx_safety_margin(slot_ctx) + int(extra_overhead)))
 
 
 def _std_chunk_bounds(profile: ModelProfile, *, workers: int = 1) -> tuple[int, int]:
@@ -982,7 +972,7 @@ def _build_prefill_probe_text(target_tokens: int) -> str:
 
 
 def calibrate_profile(profile: ModelProfile) -> dict[str, Any]:
-    """2-phase micro-calibration: (1) decode probe -> exact tg_tok_s, (2) salted prefill probe -> exact pp_tok_s + bpt."""
+    """2-phase micro-calibration: (1) salted prefill probe -> ramp GPU clocks + pp_tok_s, (2) warm-clock decode probe -> exact tg_tok_s."""
     if profile.state != "ONLINE_READY":
         return {"ok": False, "error": f"Backend is {profile.state}", "profile": asdict(profile)}
     prev_regime = profile.vram_regime
@@ -1036,40 +1026,8 @@ def calibrate_profile(profile: ModelProfile) -> dict[str, Any]:
 
 
 def validate_lifecycle_request(action: str, *, profile_name: str = "", user_confirmed: bool = False) -> tuple[list[str] | None, dict[str, Any] | None]:
-    """Validate lifecycle action, explicit confirmation, safe profile alias, and user env command."""
-    act = (action or "").strip().lower()
-    if act not in {"start", "load", "unload", "stop"}:
-        return None, {"status": "error", "ok": False, "error": f"Unsupported lifecycle action: {action}"}
-    if not user_confirmed:
-        return None, {"status": "confirmation_required", "ok": False, "confirmation_required": True, "action": act, "message": f"Lifecycle action '{act}' requires explicit user_confirmed=True."}
-    safe_prof = (profile_name or "default").strip()
-    if not _PROFILE_NAME_RE.match(safe_prof) or ".." in safe_prof:
-        return None, {"status": "error", "ok": False, "error": f"[INVALID_PROFILE] Unsafe profile name: {profile_name!r}"}
-    env_key = f"APPRENTICE_CMD_{act.upper()}"
-    cmd_env = os.environ.get(env_key, "").strip()
-    if not cmd_env:
-        return None, {"status": "not_configured", "ok": False, "action": act, "env_var": env_key, "message": f"No lifecycle command configured for '{act}'. Set {env_key} or start/load in llama.cpp/LM Studio/Ollama."}
-    try:
-        cmd_args = [tok.replace("{profile}", safe_prof) for tok in split_cmd_tokens(cmd_env)]
-    except ValueError as exc:
-        return None, {"status": "error", "ok": False, "error": redact_extended_secrets(f"Invalid lifecycle command syntax for '{act}': {exc}")}
-    return (cmd_args, None) if cmd_args else (None, {"status": "error", "ok": False, "error": f"Empty lifecycle command for '{act}'."})
+    return _lc_validate_lifecycle_request(action, profile_name=profile_name, user_confirmed=user_confirmed, split_fn=split_cmd_tokens)
 
 
 def run_lifecycle_action(action: str, *, profile_name: str = "", user_confirmed: bool = False, prevalidated_argv: list[str] | None = None) -> dict[str, Any]:
-    """Optional, user-confirmed lifecycle hook for backends with a configured CLI command."""
-    act = (action or "").strip().lower()
-    if prevalidated_argv is None:
-        cmd_args, err_res = validate_lifecycle_request(act, profile_name=profile_name, user_confirmed=user_confirmed)
-        if err_res is not None or not cmd_args:
-            return err_res or {"status": "error", "ok": False, "error": f"Invalid lifecycle request for '{act}'."}
-    else:
-        cmd_args = list(prevalidated_argv)
-    try:
-        proc = subprocess.run(cmd_args, cwd=safe_subprocess_cwd(), capture_output=True, text=True, timeout=60, check=False, **subprocess_isolation_kwargs())
-    except (subprocess.TimeoutExpired, OSError) as exc:
-        return {"status": "error", "ok": False, "action": act, "error": redact_extended_secrets(f"Lifecycle command '{act}' failed: {exc}")}
-    ok = proc.returncode == 0
-    if ok:
-        invalidate_backend_probe_cache(cache_dir=resolve_cache_dir())
-    return {"status": "ok" if ok else "error", "ok": ok, "action": act, "returncode": proc.returncode, "stdout": redact_extended_secrets(proc.stdout.strip())[-600:], "stderr": redact_extended_secrets(proc.stderr.strip())[-600:]}
+    return _lc_run_lifecycle_action(action, profile_name=profile_name, user_confirmed=user_confirmed, prevalidated_argv=prevalidated_argv, split_fn=split_cmd_tokens)

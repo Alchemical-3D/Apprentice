@@ -9,18 +9,17 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from apprentice import safety
+from apprentice import glob_expand, safety
 from apprentice.core import clear_read_cache, run_read
-from apprentice.extractors import MAX_DIR_EXTRACT_WIRE_BYTES, MAX_DIR_OUTLINE_WIRE_BYTES
-from apprentice.mcp_stdio import dispatch_tool_call
-from apprentice.safety import (
+from apprentice.dir_extractors import MAX_DIR_EXTRACT_WIRE_BYTES, MAX_DIR_OUTLINE_WIRE_BYTES
+from apprentice.glob_expand import (
     MAX_GLOB_FILES,
-    SafetyFirewallError,
     _match_glob_parts,
     _segment_matches,
     expand_read_specs,
-    is_blocked_secret_path,
 )
+from apprentice.mcp_stdio import dispatch_tool_call
+from apprentice.safety import SafetyFirewallError, is_blocked_secret_path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -389,7 +388,7 @@ class TestC08aStage2Hardening(unittest.TestCase):
 
     def test_wire_cap_invariant_across_cap_sweep_25_40_60(self) -> None:
         for cap in (25, 40, 60):
-            with mock.patch.object(safety, "MAX_GLOB_FILES", cap):
+            with mock.patch.object(glob_expand, "MAX_GLOB_FILES", cap):
                 for spec in ("apprentice/", "tests/", "."):
                     clear_read_cache()
                     resp = dispatch_tool_call(

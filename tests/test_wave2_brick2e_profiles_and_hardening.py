@@ -16,7 +16,7 @@ from unittest import mock
 import apprentice.capabilities as capabilities
 from apprentice.backends import TIER_SEED_DEFAULTS, ModelProfile
 from apprentice.core import clear_read_cache, run_read, run_runtime
-from apprentice.planner import _TIER_REVIEW_DIFF_BYTES
+from apprentice.git_diff import _TIER_REVIEW_DIFF_BYTES
 from apprentice.review_critic import MAX_DIFF_CAPTURE_BYTES
 from apprentice.sprint import SprintManager
 from apprentice.tiers import get_tier_strategy

@@ -1,25 +1,21 @@
-"""Deterministic grounding, secret redaction, and portable syntax/smoke checks.
+"""Deterministic source grounding, task-term recall, and verbatim hunk extraction.
 
-Zero Homunculus coupling: external validators live exclusively in the portable,
-user-owned `~/.config/apprentice/validators.json` registry (`apprentice/validators.py`).
+Wire budgeting lives in `wire_budget.py`, draft staging/smoke validation lives in
+`draft_validation.py`, and deterministic syntax/secret/validator checks live in
+`validators.py` (re-exported cleanly here for backwards compatibility).
 """
 from __future__ import annotations
 
-import ast, copy, json, math, os, re, shutil, subprocess, sys, tempfile, time
-from contextlib import ExitStack
+import json
+import os
+import re
+import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
 from ._fs_io import is_path_within, strip_dot_slash
-from ._proc_utils import (
-    build_scrubbed_env as _build_scrubbed_env,
-    env_int,
-    safe_subprocess_cwd,
-    sanitize_exec_path,
-    smoke_rlimits as _smoke_rlimits,
-    split_cmd_tokens,
-    subprocess_isolation_kwargs,
-)
+from ._proc_utils import split_cmd_tokens
 from ._syntax_patterns import (
     INI_SEC_RE as _INI_SEC_RE,
     MD_TABLE_SEP_RE as _MD_TABLE_SEP_RE,
@@ -34,19 +30,54 @@ from ._text_safety import (
     redact_secrets,
     sanitize_untrusted_label,
 )
-from .safety import (
-    detect_text_encoding,
-    inspect_path_security,
-    load_forbidden_segments,
+from .draft_validation import (
+    ALLOWED_PYTHON_BINS,
+    ALLOWED_SMOKE_MODULES,
+    FENCED_BLOCK_RE,
+    build_allowlisted_smoke_cmd as _dv_build_allowlisted_smoke_cmd,
+    extract_fenced_code,
+    get_win_create_junction as _get_win_create_junction,
+    populate_smoke_mirror as _dv_populate_smoke_mirror,
+    scrubbed_smoke_env as _scrubbed_smoke_env,
+    unlink_smoke_junctions as _unlink_smoke_junctions,
+    validate_staged_file,
+)
+from .safety import detect_text_encoding
+from .validators import check_text_syntax as _check_text_syntax, run_deterministic_review_checks
+from .wire_budget import (
+    WIRE_ENVELOPE_CAP_BYTES,
+    WIRE_ENVELOPE_RESERVE_BYTES,
+    compute_quota_metrics,
+    json_str_bytes,
+    measure_slim_wire_bytes,
+    serialized_utf8_bytes,
+    slim_wire_dict,
+    trim_to_wire_budget,
+    truncate_text_to_json_budget,
 )
 
-FENCED_BLOCK_RE = re.compile(r"```(?:[a-zA-Z0-9_+-]*)\r?\n(.*?)```", re.DOTALL)
 _JSON_ESCAPE_FIX_RE = re.compile(r'\\(["\\/bfnrt]|u[0-9a-fA-F]{4}|.)')
 _QUOTE_PREFIX_RE = re.compile(r"^\s*(?:\d+:\s*)?(?:[+-](?![+-])\s*)?")
 _MD_ITALIC_RE = re.compile(r"\*(?!\s)([^*\n]+?)(?<!\s)\*")
-ALLOWED_SMOKE_MODULES = frozenset({"unittest", "pytest"})
-ALLOWED_PYTHON_BINS = frozenset({"python", "python3", "python.exe", "python3.exe", "py", "py.exe", Path(sys.executable).name.lower()})
-_PY_LAUNCHER_VER_RE = re.compile(r"^-3(?:\.\d+)?(?:-\d+)?$")
+_DIFF_FILE_HDR_RE = re.compile(r"^=== FILE:\s+(.+?)(?:\s+\(git diff\))?\s+===$")
+_DIFF_REM_PFX_RE = re.compile(r"^\s*(?:-:\s*)?-\s?")
+_REF_SYM_RE = re.compile(r"\b(?:[A-Z][A-Z0-9_]{2,}|[A-Z][A-Za-z0-9]*(?:Error|Exception))\b")
+_REF_DEF_RE = re.compile(r"^(?:([A-Z][A-Z0-9_]{2,})\s*(?::[^=]+)?=|class\s+([A-Z][A-Za-z0-9]*(?:Error|Exception))\b)")
+
+
+def _build_allowlisted_smoke_cmd(staged_path: Path, smoke_cmd: list[str] | str) -> tuple[list[str] | None, str | None]:
+    return _dv_build_allowlisted_smoke_cmd(staged_path, smoke_cmd, split_fn=split_cmd_tokens)
+
+
+def _populate_smoke_mirror(
+    repo_root: Path, mroot: Path, target_rel: str, staged_path: Path,
+    *, cleanup_junctions: list[Path] | None = None, readonly_copy: bool = False,
+) -> Path | None:
+    return _dv_populate_smoke_mirror(
+        repo_root, mroot, target_rel, staged_path,
+        cleanup_junctions=cleanup_junctions, readonly_copy=readonly_copy,
+        get_junction_fn=_get_win_create_junction,
+    )
 
 
 def _fix_invalid_json_escapes(text: str) -> str:
@@ -174,7 +205,7 @@ def _build_source_index(
     return by_suffix, by_basename
 
 
-def _normalize_ws(text: str) -> str:
+def normalize_ws(text: str) -> str:
     """Normalize whitespace, escaped newlines, backticks, and PEP-8 multi-line bracket padding."""
     cleaned = (text or "").replace("\\n", " ").replace("\\t", " ")
     cleaned = re.sub(r'"\s+"|\'\s+\'', "", cleaned)
@@ -185,11 +216,14 @@ def _normalize_ws(text: str) -> str:
     return cleaned
 
 
-def _quote_matches_in_order(
+_normalize_ws = normalize_ws
+
+
+def quote_matches_in_order(
     quote: str, window_norm: str, *, strip_md_bold: bool = False, normalize_quotes: bool = False,
 ) -> tuple[bool, bool]:
     """Check exact contiguous match, or ordered verbatim match across `...` elided fragments."""
-    q_norm = _normalize_ws(_QUOTE_PREFIX_RE.sub("", quote or "").strip())
+    q_norm = normalize_ws(_QUOTE_PREFIX_RE.sub("", quote or "").strip())
     if strip_md_bold:
         q_norm = _MD_ITALIC_RE.sub(r"\1", q_norm.replace("**", ""))
         window_norm = _MD_ITALIC_RE.sub(r"\1", window_norm.replace("**", ""))
@@ -228,6 +262,9 @@ def _quote_matches_in_order(
                 pos = idx + len(frag)
             return True, True
     return False, False
+
+
+_quote_matches_in_order = quote_matches_in_order
 
 
 def verify_grounded_items(
@@ -414,7 +451,7 @@ def merge_verified_spans(verified_items: list[Any], *, max_gap: int = 4) -> list
     return merged
 
 
-def _extract_recall_terms(task: str, *, exclude_files: set[str]) -> list[str]:
+def extract_recall_terms(task: str, *, exclude_files: set[str]) -> list[str]:
     """Extract high-specificity technical literals from task (zero common prose words)."""
     if not task or not task.strip():
         return []
@@ -467,7 +504,10 @@ def _extract_recall_terms(task: str, *, exclude_files: set[str]) -> list[str]:
     return terms
 
 
-def _term_pattern(term: str) -> re.Pattern[str]:
+_extract_recall_terms = extract_recall_terms
+
+
+def term_pattern(term: str) -> re.Pattern[str]:
     esc = re.escape(term)
     if term.startswith("[") and term.endswith("]"):
         return re.compile(esc, re.IGNORECASE)
@@ -483,7 +523,10 @@ def _term_pattern(term: str) -> re.Pattern[str]:
     return re.compile(rf"(?<![A-Za-z0-9_]){esc}(?![A-Za-z0-9_])", re.IGNORECASE)
 
 
-_RECALL_CALLSITE_RE = re.compile(r"\b(?:callers?|call[- ]?sites?|references?|usages?|every\s+occurrence)\b", re.IGNORECASE)
+_term_pattern = term_pattern
+
+RECALL_CALLSITE_RE = re.compile(r"\b(?:callers?|call[- ]?sites?|references?|usages?|every\s+occurrence)\b", re.IGNORECASE)
+_RECALL_CALLSITE_RE = RECALL_CALLSITE_RE
 _RECALL_EVERY_OCC_RE = re.compile(r"\b(?:every|all)\s+occurrences?\b", re.IGNORECASE)
 _CODE_EXT_SET = frozenset({".py", ".js", ".ts", ".tsx", ".jsx", ".go", ".rs", ".c", ".cc", ".cpp", ".h", ".hpp", ".java", ".sh", ".ps1"})
 
@@ -622,27 +665,12 @@ def _resolve_indexed_entry(
     return cands[0] if len(cands) == 1 else None
 
 
-def build_verbatim_hunks(
-    verified_result: dict[str, Any],
-    *,
-    source_paths: list[Path],
-    repo_root: Path | None = None,
-    raw_source_bytes: int = 0,
-    task: str = "",
-    virtual_sources: dict[str, list[str]] | None = None,
-    allowed_ranges: dict[str, list[tuple[int, int]]] | None = None,
-    diff_blocks: list[dict[str, Any]] | None = None, max_gap: int = 4, max_ratio: float = 0.35,
-    min_budget: int = 1500, max_budget: int = 6500, chunks_failed: int = 0,
-    all_parsed_json: bool = True, auto_splice_missed: bool = False,
-) -> dict[str, Any]:
-    """Merge verified spans, slice proportional disk-verbatim hunks, and enforce fail-closed coverage."""
-    by_suffix, by_basename = _build_source_index(source_paths, repo_root, virtual_sources)
-    indexed_files: dict[str, list[str]] = {}
-    for cands in by_basename.values():
-        for rel, lines in cands:
-            indexed_files.setdefault(rel, lines)
-
-    # Index exact numbered lines already returned verbatim inside diff_blocks (fail-closed if truncated)
+def _index_diff_block_lines(
+    diff_blocks: list[dict[str, Any]] | None,
+    by_suffix: dict[str, tuple[str, list[str]] | None],
+    by_basename: dict[str, list[tuple[str, list[str]]]],
+) -> tuple[dict[str, set[int]], dict[str, list[tuple[set[int], dict[str, Any]]]]]:
+    """Index exact numbered lines already returned verbatim inside diff_blocks."""
     diff_covered_by_file: dict[str, set[int]] = {}
     diff_entries_by_file: dict[str, list[tuple[set[int], dict[str, Any]]]] = {}
     for db in diff_blocks or []:
@@ -660,6 +688,241 @@ def build_verbatim_hunks(
         if canon_f and db_lns:
             diff_covered_by_file.setdefault(canon_f, set()).update(db_lns)
             diff_entries_by_file.setdefault(canon_f, []).append((db_lns, db))
+    return diff_covered_by_file, diff_entries_by_file
+
+
+def _compute_fair_span_caps(
+    resolved_spans: list[tuple[dict[str, Any], str, int, int, list[str], str, int]],
+    primary_indices: set[int],
+    budget: int,
+) -> dict[int, int]:
+    """Fair water-filling caps preventing one verbose file/span from starving sibling files/spans."""
+    fair_caps: dict[int, int] = {}
+    if len(resolved_spans) < 2 or sum(x[6] for x in resolved_spans) <= budget:
+        return fair_caps
+    n_rep_files = len(primary_indices)
+    if n_rep_files >= 2:
+        prim_list = sorted(((i, resolved_spans[i][6]) for i in primary_indices), key=lambda p: p[1])
+        prim_total = sum(hb for _, hb in prim_list)
+        if prim_total >= budget:
+            rem_b, rem_n = budget, len(prim_list)
+            for idx, hb in prim_list:
+                share = max(180, rem_b // rem_n)
+                alloc = min(hb, share)
+                fair_caps[idx] = alloc if hb <= share else max(160, alloc - 96)
+                rem_b, rem_n = max(0, rem_b - alloc), rem_n - 1
+        else:
+            for idx, hb in prim_list:
+                fair_caps[idx] = hb
+            sec_list = sorted(
+                ((i, resolved_spans[i][6]) for i in range(len(resolved_spans)) if i not in primary_indices),
+                key=lambda p: p[1],
+            )
+            if sec_list:
+                rem_b, rem_n = max(0, budget - prim_total), len(sec_list)
+                for idx, hb in sec_list:
+                    share = max(240, rem_b // rem_n)
+                    alloc = min(hb, share)
+                    fair_caps[idx] = alloc if hb <= share else max(200, alloc - 96)
+                    rem_b, rem_n = max(0, rem_b - alloc), rem_n - 1
+    elif budget >= 2400:
+        rem_b, rem_n = budget, len(resolved_spans)
+        for idx, hb in sorted(((i, x[6]) for i, x in enumerate(resolved_spans)), key=lambda p: p[1]):
+            share = max(320, rem_b // rem_n)
+            alloc = min(hb, share)
+            fair_caps[idx] = alloc if hb <= share else max(240, alloc - 96)
+            rem_b, rem_n = max(0, rem_b - alloc), rem_n - 1
+    return fair_caps
+
+
+def _is_md_table_row(numbered_ln: str) -> bool:
+    body = numbered_ln.split(":", 1)[1].lstrip() if ":" in numbered_ln else numbered_ln.lstrip()
+    return body.startswith("|") and body.count("|") >= 2
+
+
+def _has_md_table_sep(lns_seq: list[str]) -> bool:
+    for cand in lns_seq[:6]:
+        body = cand.split(":", 1)[1].strip() if ":" in cand else cand.strip()
+        if body.startswith("|") and "---" in body.replace(":", "").replace(" ", ""):
+            return True
+    return False
+
+
+def _truncate_span_lines(
+    numbered: list[str],
+    *,
+    rel: str,
+    s_ln: int,
+    e_ln: int,
+    cap_b: int,
+    avail_budget: int,
+    used_bytes: int,
+    n_rep_files: int,
+    rem_primaries: int,
+) -> tuple[int, bool, str]:
+    """Trim a numbered span to cap_b with bounded Markdown table completion grace."""
+    src_lines = numbered
+    if len(numbered) >= 2 and numbered[0].split(":", 1)[0].isdigit() and int(numbered[0].split(":", 1)[0]) < s_ln:
+        if (len(numbered[0].encode("utf-8", errors="ignore")) + len(numbered[1].encode("utf-8", errors="ignore")) + 2) > cap_b:
+            src_lines = numbered[1:]
+    kept: list[str] = []
+    kb = 0
+    line_clipped = False
+    stop_idx = len(src_lines)
+    for li, nl in enumerate(src_lines):
+        lb = len(nl.encode("utf-8", errors="ignore")) + 1
+        if kb + lb > cap_b:
+            if not kept:
+                kept.append(nl.encode("utf-8", errors="ignore")[: max(120, cap_b - 96)].decode("utf-8", errors="ignore") + " ...")
+                line_clipped = True
+            stop_idx = li
+            break
+        kept.append(nl)
+        kb += lb
+    is_table_cut = False
+    if (not line_clipped) and stop_idx < len(src_lines) and kept and _is_md_table_row(kept[-1]) and _is_md_table_row(src_lines[stop_idx]) and _has_md_table_sep(kept):
+        is_table_cut = True
+        grace_b, grace_rows = 0, 0
+        grace_extra = 0 if (n_rep_files >= 2 and rem_primaries > 0) else 1200
+        global_headroom = max(0, (avail_budget + grace_extra) - (used_bytes + kb))
+        eff_grace_cap = min(1200, global_headroom)
+        for nl in src_lines[stop_idx:]:
+            if not _is_md_table_row(nl):
+                break
+            lb = len(nl.encode("utf-8", errors="ignore")) + 1
+            if grace_rows >= 12 or grace_b + lb > eff_grace_cap:
+                break
+            kept.append(nl)
+            kb += lb
+            grace_b += lb
+            grace_rows += 1
+    last_pfx = kept[-1].split(":", 1)[0].strip() if kept else ""
+    e_eff = max(s_ln, int(last_pfx)) if last_pfx.isdigit() else s_ln
+    was_trimmed = (e_eff < e_ln) or line_clipped
+    rem_cnt = max(0, e_ln - e_eff)
+    rem_lbl = f" ({rem_cnt} table rows)" if (is_table_cut and rem_cnt > 0) else ""
+    note = f"\n... [L{e_eff + 1}-L{e_ln} omitted{rem_lbl}; if needed: mode='slice' files=['{rel}#L{e_eff + 1}-L{e_ln}']]" if e_eff < e_ln else ""
+    return e_eff, was_trimmed, "\n".join(kept) + note
+
+
+def _splice_missed_terms(
+    missed_terms: list[dict[str, Any]],
+    blocks: list[dict[str, Any]],
+    indexed_files: dict[str, list[str]],
+    covered_by_file: dict[str, set[int]],
+    *,
+    used_bytes: int,
+    eff_max: int,
+) -> tuple[bool, int]:
+    """Auto-splice up to 8 uncovered lines for explicit task technical terms."""
+    spliced_any, splice_used, spliced_lns = False, 0, 0
+    splice_cap = min(1400, max(350, int(eff_max * 0.25)))
+    max_tot_b = eff_max + 600 if eff_max >= 4000 else eff_max
+    for mt in missed_terms:
+        rel_m = str(mt.get("file") or "")
+        lines_m = indexed_files.get(rel_m)
+        if not lines_m:
+            continue
+        cov_m = covered_by_file.setdefault(rel_m, set())
+        for ltag in (mt.get("lines") or [])[:2]:
+            if spliced_lns >= 8 or not (isinstance(ltag, str) and ltag.startswith("L") and ltag[1:].isdigit()):
+                continue
+            ln_no = int(ltag[1:])
+            if ln_no < 1 or ln_no > len(lines_m) or ln_no in cov_m:
+                continue
+            hdr_m = _parent_header_line(rel_m, lines_m, ln_no)
+            s_txt = "\n".join(([f"{hdr_m}: {lines_m[hdr_m - 1]}"] if (hdr_m and hdr_m not in cov_m) else []) + [f"{ln_no}: {lines_m[ln_no - 1]}"])
+            sb = len(s_txt.encode("utf-8", errors="ignore"))
+            if splice_used + sb > splice_cap or used_bytes + sb > max_tot_b:
+                continue
+            blocks.append({"file": rel_m, "start_line": ln_no, "end_line": ln_no, "lines": f"L{ln_no}-L{ln_no}", "labels": [f"auto-spliced: {mt.get('term', '')}"], "truncated": False, "text": s_txt})
+            cov_m.update({ln_no, hdr_m} if hdr_m else {ln_no})
+            splice_used += sb
+            used_bytes += sb
+            spliced_lns += 1
+            spliced_any = True
+    return spliced_any, used_bytes
+
+
+def _attach_referenced_py_defs(
+    blocks: list[dict[str, Any]],
+    indexed_files: dict[str, list[str]],
+    covered_by_file: dict[str, set[int]],
+    *,
+    used_bytes: int,
+    eff_max: int,
+) -> tuple[bool, int]:
+    """Attach up to 4 same-file referenced Python CONSTANT/Error definitions."""
+    ref_max_tot = eff_max + 600 if eff_max >= 4000 else eff_max
+    ref_used, ref_cnt, ref_added = 0, 0, False
+    by_f_txt: dict[str, str] = {}
+    for blk in blocks:
+        f_rel = str(blk.get("file") or "")
+        if f_rel.endswith(".py"):
+            by_f_txt[f_rel] = by_f_txt.get(f_rel, "") + "\n" + str(blk.get("text") or "")
+    for f_rel, f_txt in by_f_txt.items():
+        lines_f = indexed_files.get(f_rel)
+        if not lines_f or ref_cnt >= 4:
+            continue
+        cov_f = covered_by_file.setdefault(f_rel, set())
+        refs = set(_REF_SYM_RE.findall(f_txt))
+        if not refs:
+            continue
+        for ln_idx, ln_s in enumerate(lines_f, start=1):
+            if ref_cnt >= 4 or ln_idx in cov_f:
+                continue
+            m_def = _REF_DEF_RE.match(ln_s)
+            if not m_def:
+                continue
+            sym = m_def.group(1) or m_def.group(2)
+            if sym not in refs:
+                continue
+            refs.discard(sym)
+            end_idx = ln_idx
+            if ln_s.startswith("class "):
+                while end_idx < len(lines_f) and end_idx < ln_idx + 3 and (lines_f[end_idx].startswith((" ", "\t")) or not lines_f[end_idx].strip()):
+                    end_idx += 1
+                while end_idx > ln_idx and not lines_f[end_idx - 1].strip():
+                    end_idx -= 1
+            s_txt = "\n".join(f"{k}: {lines_f[k - 1]}" for k in range(ln_idx, end_idx + 1))
+            sb = len(s_txt.encode("utf-8", errors="ignore"))
+            if ref_used + sb > 700 or used_bytes + sb > ref_max_tot:
+                continue
+            blocks.append({"file": f_rel, "start_line": ln_idx, "end_line": end_idx, "lines": f"L{ln_idx}-L{end_idx}", "labels": [f"auto-ref: {sym}"], "truncated": False, "text": s_txt})
+            cov_f.update(range(ln_idx, end_idx + 1))
+            ref_used += sb
+            used_bytes += sb
+            ref_cnt += 1
+            ref_added = True
+    return ref_added, used_bytes
+
+
+def build_verbatim_hunks(
+    verified_result: dict[str, Any],
+    *,
+    source_paths: list[Path],
+    repo_root: Path | None = None,
+    raw_source_bytes: int = 0,
+    task: str = "",
+    virtual_sources: dict[str, list[str]] | None = None,
+    allowed_ranges: dict[str, list[tuple[int, int]]] | None = None,
+    diff_blocks: list[dict[str, Any]] | None = None,
+    max_gap: int = 4,
+    max_ratio: float = 0.35,
+    min_budget: int = 1500,
+    max_budget: int = 6500,
+    chunks_failed: int = 0,
+    all_parsed_json: bool = True,
+    auto_splice_missed: bool = False,
+) -> dict[str, Any]:
+    """Merge verified spans, slice proportional disk-verbatim hunks, and enforce fail-closed coverage."""
+    by_suffix, by_basename = _build_source_index(source_paths, repo_root, virtual_sources)
+    indexed_files: dict[str, list[str]] = {}
+    for cands in by_basename.values():
+        for rel, lines in cands:
+            indexed_files.setdefault(rel, lines)
+
+    diff_covered_by_file, diff_entries_by_file = _index_diff_block_lines(diff_blocks, by_suffix, by_basename)
 
     eff_raw = int(raw_source_bytes)
     if eff_raw <= 0:
@@ -671,7 +934,6 @@ def build_verbatim_hunks(
     raw_items = verified_result.get("items") if isinstance(verified_result, dict) else []
     merged_spans = merge_verified_spans(raw_items or [], max_gap=max_gap)
 
-    # Round-robin multi-file selection so later files never starve under tight budgets (LL-17)
     per_file: dict[str, list[dict[str, Any]]] = {}
     for sp in merged_spans:
         per_file.setdefault(sp["file"], []).append(sp)
@@ -698,8 +960,12 @@ def build_verbatim_hunks(
         for it in src_items:
             q = str(it.get("quote") or "")
             overflow_items.append({
-                "file": rel_f or str(it.get("file") or ""), "start_line": int(it["start_line"]), "end_line": int(it["end_line"]),
-                "quote": q[:max_q] if max_q else q, "finding": sanitize_untrusted_label(str(it.get("finding") or ""), max_chars=120), "verified": True,
+                "file": rel_f or str(it.get("file") or ""),
+                "start_line": int(it["start_line"]),
+                "end_line": int(it["end_line"]),
+                "quote": q[:max_q] if max_q else q,
+                "finding": sanitize_untrusted_label(str(it.get("finding") or ""), max_chars=120),
+                "verified": True,
             })
 
     resolved_spans: list[tuple[dict[str, Any], str, int, int, list[str], str, int]] = []
@@ -714,7 +980,6 @@ def build_verbatim_hunks(
             continue
         s_ln = max(1, min(len(lines), int(sp["start_line"])))
         e_ln = max(s_ln, min(len(lines), int(sp["end_line"])))
-        # Suppress duplicate verbatim block when 100% of its lines are already emitted verbatim inside a diff_block
         if rel in diff_entries_by_file:
             span_lns = set(range(s_ln, e_ln + 1))
             matched_db = next((db for db_lns, db in diff_entries_by_file[rel] if span_lns.issubset(db_lns)), None)
@@ -736,7 +1001,6 @@ def build_verbatim_hunks(
         txt = "\n".join(numbered)
         resolved_spans.append((sp, rel, s_ln, e_ln, numbered, txt, len(txt.encode("utf-8", errors="ignore"))))
 
-    # Guaranteed per-file representation floor: first resolved span per distinct file is primary.
     primary_indices: set[int] = set()
     seen_primary_files: set[str] = set()
     for i, item_span in enumerate(resolved_spans):
@@ -746,41 +1010,7 @@ def build_verbatim_hunks(
             primary_indices.add(i)
     n_rep_files = len(primary_indices)
     per_file_floor = min(512, max(180, budget // n_rep_files)) if n_rep_files >= 2 else 0
-
-    # Fair water-filling prevents one verbose file or 100L+ span from starving sibling files/spans.
-    fair_caps: dict[int, int] = {}
-    if len(resolved_spans) >= 2 and sum(x[6] for x in resolved_spans) > budget:
-        if n_rep_files >= 2:
-            prim_list = sorted(((i, resolved_spans[i][6]) for i in primary_indices), key=lambda p: p[1])
-            prim_total = sum(hb for _, hb in prim_list)
-            if prim_total >= budget:
-                rem_b, rem_n = budget, len(prim_list)
-                for idx, hb in prim_list:
-                    share = max(180, rem_b // rem_n)
-                    alloc = min(hb, share)
-                    fair_caps[idx] = alloc if hb <= share else max(160, alloc - 96)
-                    rem_b, rem_n = max(0, rem_b - alloc), rem_n - 1
-            else:
-                for idx, hb in prim_list:
-                    fair_caps[idx] = hb
-                sec_list = sorted(
-                    ((i, resolved_spans[i][6]) for i in range(len(resolved_spans)) if i not in primary_indices),
-                    key=lambda p: p[1],
-                )
-                if sec_list:
-                    rem_b, rem_n = max(0, budget - prim_total), len(sec_list)
-                    for idx, hb in sec_list:
-                        share = max(240, rem_b // rem_n)
-                        alloc = min(hb, share)
-                        fair_caps[idx] = alloc if hb <= share else max(200, alloc - 96)
-                        rem_b, rem_n = max(0, rem_b - alloc), rem_n - 1
-        elif budget >= 2400:
-            rem_b, rem_n = budget, len(resolved_spans)
-            for idx, hb in sorted(((i, x[6]) for i, x in enumerate(resolved_spans)), key=lambda p: p[1]):
-                share = max(320, rem_b // rem_n)
-                alloc = min(hb, share)
-                fair_caps[idx] = alloc if hb <= share else max(240, alloc - 96)
-                rem_b, rem_n = max(0, rem_b - alloc), rem_n - 1
+    fair_caps = _compute_fair_span_caps(resolved_spans, primary_indices, budget)
 
     for idx, (sp, rel, s_ln, e_ln, numbered, txt, h_bytes) in enumerate(resolved_spans):
         is_primary = idx in primary_indices
@@ -792,7 +1022,6 @@ def build_verbatim_hunks(
             used_bytes += h_bytes
             blocks.append({"file": rel, "start_line": s_ln, "end_line": e_ln, "lines": f"L{s_ln}-L{e_ln}", "labels": sp["labels"], "truncated": False, "text": txt})
             continue
-
         rem = avail_budget - used_bytes
         if rem >= 320 or not blocks or (is_primary and n_rep_files >= 2):
             if is_primary and n_rep_files >= 2:
@@ -801,60 +1030,11 @@ def build_verbatim_hunks(
                 cap_b = max(320, rem) if blocks else budget
             if fair_cap is not None:
                 cap_b = min(cap_b, max(160, fair_cap) if (is_primary and n_rep_files >= 2) else fair_cap)
-            src_lines = numbered
-            if len(numbered) >= 2 and numbered[0].split(":", 1)[0].isdigit() and int(numbered[0].split(":", 1)[0]) < s_ln:
-                if (len(numbered[0].encode("utf-8", errors="ignore")) + len(numbered[1].encode("utf-8", errors="ignore")) + 2) > cap_b:
-                    src_lines = numbered[1:]
-            def _is_md_table_row(numbered_ln: str) -> bool:
-                body = numbered_ln.split(":", 1)[1].lstrip() if ":" in numbered_ln else numbered_ln.lstrip()
-                return body.startswith("|") and body.count("|") >= 2
-
-            def _has_md_table_sep(lns_seq: list[str]) -> bool:
-                for cand in lns_seq[:6]:
-                    body = cand.split(":", 1)[1].strip() if ":" in cand else cand.strip()
-                    if body.startswith("|") and "---" in body.replace(":", "").replace(" ", ""):
-                        return True
-                return False
-
-            kept: list[str] = []
-            kb = 0
-            line_clipped = False
-            stop_idx = len(src_lines)
-            for li, nl in enumerate(src_lines):
-                lb = len(nl.encode("utf-8", errors="ignore")) + 1
-                if kb + lb > cap_b:
-                    if not kept:
-                        kept.append(nl.encode("utf-8", errors="ignore")[: max(120, cap_b - 96)].decode("utf-8", errors="ignore") + " ...")
-                        line_clipped = True
-                    stop_idx = li
-                    break
-                kept.append(nl)
-                kb += lb
-            # B1-F4: Bounded Markdown table completion grace (<=1200 B, <=12 rows, real table separator required)
-            is_table_cut = False
-            if (not line_clipped) and stop_idx < len(src_lines) and kept and _is_md_table_row(kept[-1]) and _is_md_table_row(src_lines[stop_idx]) and _has_md_table_sep(kept):
-                is_table_cut = True
-                grace_b, grace_rows = 0, 0
-                grace_extra = 0 if (n_rep_files >= 2 and rem_primaries > 0) else 1200
-                global_headroom = max(0, (avail_budget + grace_extra) - (used_bytes + kb))
-                eff_grace_cap = min(1200, global_headroom)
-                for nl in src_lines[stop_idx:]:
-                    if not _is_md_table_row(nl):
-                        break
-                    lb = len(nl.encode("utf-8", errors="ignore")) + 1
-                    if grace_rows >= 12 or grace_b + lb > eff_grace_cap:
-                        break
-                    kept.append(nl)
-                    kb += lb
-                    grace_b += lb
-                    grace_rows += 1
-            last_pfx = kept[-1].split(":", 1)[0].strip() if kept else ""
-            e_eff = max(s_ln, int(last_pfx)) if last_pfx.isdigit() else s_ln
-            was_trimmed = (e_eff < e_ln) or line_clipped
-            rem_cnt = max(0, e_ln - e_eff)
-            rem_lbl = f" ({rem_cnt} table rows)" if (is_table_cut and rem_cnt > 0) else ""
-            note = f"\n... [L{e_eff + 1}-L{e_ln} omitted{rem_lbl}; if needed: mode='slice' files=['{rel}#L{e_eff + 1}-L{e_ln}']]" if e_eff < e_ln else ""
-            t_txt = "\n".join(kept) + note
+            e_eff, was_trimmed, t_txt = _truncate_span_lines(
+                numbered, rel=rel, s_ln=s_ln, e_ln=e_ln, cap_b=cap_b,
+                avail_budget=avail_budget, used_bytes=used_bytes,
+                n_rep_files=n_rep_files, rem_primaries=rem_primaries,
+            )
             used_bytes += len(t_txt.encode("utf-8", errors="ignore"))
             trimmed_any = trimmed_any or was_trimmed
             blocks.append({"file": rel, "start_line": s_ln, "end_line": e_eff, "lines": f"L{s_ln}-L{e_eff}", "labels": sp["labels"], "truncated": was_trimmed, "text": t_txt})
@@ -863,7 +1043,6 @@ def build_verbatim_hunks(
 
     blocks.sort(key=lambda b: (file_order.get(b["file"], 9999), b["file"], int(b["start_line"])))
 
-    # Check whether any flagged (unverified) items lie outside the delivered verbatim blocks / diff_blocks
     covered_by_file: dict[str, set[int]] = {}
     for blk in blocks:
         covered_by_file.setdefault(blk["file"], set()).update(range(int(blk["start_line"]), int(blk["end_line"]) + 1))
@@ -874,71 +1053,13 @@ def build_verbatim_hunks(
 
     missed_terms = audit_task_term_recall(task, blocks, indexed_files=indexed_files, allowed_ranges=allowed_ranges, extra_covered=diff_covered_by_file or None) if task and task.strip() else []
     if auto_splice_missed and missed_terms:
-        spliced_any, splice_used, spliced_lns = False, 0, 0
-        splice_cap, max_tot_b = min(1400, max(350, int(eff_max * 0.25))), (eff_max + 600 if eff_max >= 4000 else eff_max)
-        for mt in missed_terms:
-            rel_m, lines_m = str(mt.get("file") or ""), indexed_files.get(str(mt.get("file") or ""))
-            if not lines_m:
-                continue
-            cov_m = covered_by_file.setdefault(rel_m, set())
-            for ltag in (mt.get("lines") or [])[:2]:
-                if spliced_lns >= 8 or not (isinstance(ltag, str) and ltag.startswith("L") and ltag[1:].isdigit()):
-                    continue
-                ln_no = int(ltag[1:])
-                if ln_no < 1 or ln_no > len(lines_m) or ln_no in cov_m:
-                    continue
-                hdr_m = _parent_header_line(rel_m, lines_m, ln_no)
-                s_txt = "\n".join(([f"{hdr_m}: {lines_m[hdr_m - 1]}"] if (hdr_m and hdr_m not in cov_m) else []) + [f"{ln_no}: {lines_m[ln_no - 1]}"])
-                sb = len(s_txt.encode("utf-8", errors="ignore"))
-                if splice_used + sb > splice_cap or used_bytes + sb > max_tot_b:
-                    continue
-                blocks.append({"file": rel_m, "start_line": ln_no, "end_line": ln_no, "lines": f"L{ln_no}-L{ln_no}", "labels": [f"auto-spliced: {mt.get('term', '')}"], "truncated": False, "text": s_txt})
-                cov_m.update({ln_no, hdr_m} if hdr_m else {ln_no})
-                splice_used += sb; used_bytes += sb; spliced_lns += 1; spliced_any = True
+        spliced_any, used_bytes = _splice_missed_terms(missed_terms, blocks, indexed_files, covered_by_file, used_bytes=used_bytes, eff_max=eff_max)
         if spliced_any:
             blocks.sort(key=lambda b: (file_order.get(b["file"], 9999), b["file"], int(b["start_line"])))
             missed_terms = audit_task_term_recall(task, blocks, indexed_files=indexed_files, allowed_ranges=allowed_ranges, extra_covered=diff_covered_by_file or None)
 
-    # 0-GPU same-file referenced symbol auto-attachment (eliminates follow-up extract round-trips for constants/errors)
     if auto_splice_missed and blocks and not (chunks_failed > 0 or not all_parsed_json):
-        ref_max_tot = eff_max + 600 if eff_max >= 4000 else eff_max
-        ref_used, ref_cnt, ref_added = 0, 0, False
-        by_f_txt: dict[str, str] = {}
-        for blk in blocks:
-            f_rel = str(blk.get("file") or "")
-            if f_rel.endswith(".py"):
-                by_f_txt[f_rel] = by_f_txt.get(f_rel, "") + "\n" + str(blk.get("text") or "")
-        for f_rel, f_txt in by_f_txt.items():
-            lines_f = indexed_files.get(f_rel)
-            if not lines_f or ref_cnt >= 4:
-                continue
-            cov_f = covered_by_file.setdefault(f_rel, set())
-            refs = set(re.findall(r"\b(?:[A-Z][A-Z0-9_]{2,}|[A-Z][A-Za-z0-9]*(?:Error|Exception))\b", f_txt))
-            if not refs:
-                continue
-            for ln_idx, ln_s in enumerate(lines_f, start=1):
-                if ref_cnt >= 4 or ln_idx in cov_f:
-                    continue
-                m_def = re.match(r"^(?:([A-Z][A-Z0-9_]{2,})\s*(?::[^=]+)?=|class\s+([A-Z][A-Za-z0-9]*(?:Error|Exception))\b)", ln_s)
-                if not m_def:
-                    continue
-                sym = m_def.group(1) or m_def.group(2)
-                if sym not in refs:
-                    continue
-                refs.discard(sym)
-                end_idx = ln_idx
-                if ln_s.startswith("class "):
-                    while end_idx < len(lines_f) and end_idx < ln_idx + 3 and (lines_f[end_idx].startswith((" ", "\t")) or not lines_f[end_idx].strip()):
-                        end_idx += 1
-                    while end_idx > ln_idx and not lines_f[end_idx - 1].strip():
-                        end_idx -= 1
-                s_txt = "\n".join(f"{k}: {lines_f[k - 1]}" for k in range(ln_idx, end_idx + 1))
-                sb = len(s_txt.encode("utf-8", errors="ignore"))
-                if ref_used + sb > 700 or used_bytes + sb > ref_max_tot:
-                    continue
-                blocks.append({"file": f_rel, "start_line": ln_idx, "end_line": end_idx, "lines": f"L{ln_idx}-L{end_idx}", "labels": [f"auto-ref: {sym}"], "truncated": False, "text": s_txt})
-                cov_f.update(range(ln_idx, end_idx + 1))
-                ref_used += sb; used_bytes += sb; ref_cnt += 1; ref_added = True
+        ref_added, used_bytes = _attach_referenced_py_defs(blocks, indexed_files, covered_by_file, used_bytes=used_bytes, eff_max=eff_max)
         if ref_added:
             blocks.sort(key=lambda b: (file_order.get(b["file"], 9999), b["file"], int(b["start_line"])))
 
@@ -962,9 +1083,12 @@ def build_verbatim_hunks(
     partial_reasons = [
         lbl for cond, lbl in (
             (int(chunks_failed) > 0, "chunks_failed"),
-            (not all_parsed_json, "unparsed_model_output"), (uncovered_flagged > 0, "uncovered_flagged_items"),
-            (trimmed_any, "budget_trimmed"), (bool(overflow_items), "budget_overflow"),
-            (unresolvable_span, "unresolvable_span"), (bool(missed_terms), "missed_task_terms"),
+            (not all_parsed_json, "unparsed_model_output"),
+            (uncovered_flagged > 0, "uncovered_flagged_items"),
+            (trimmed_any, "budget_trimmed"),
+            (bool(overflow_items), "budget_overflow"),
+            (unresolvable_span, "unresolvable_span"),
+            (bool(missed_terms), "missed_task_terms"),
             (bool(unrepresented_files), "unrepresented_files"),
         ) if cond
     ]
@@ -978,1358 +1102,161 @@ def build_verbatim_hunks(
     }
 
 
-def extract_fenced_code(raw_text: str) -> str:
-    """Extract outermost fenced block (safe for nested ``` inside Markdown) or strip unclosed fence."""
-    text = (raw_text or "").strip()
-    m_open = re.search(r"(?m)^(`{3,})[a-zA-Z0-9_+-]*[ \t]*\r?\n", text)
-    if m_open:
-        pre, ticks, body = text[:m_open.start()].strip(), m_open.group(1), text[m_open.end():]
-        closes = list(re.finditer(rf"(?m)^[ \t]*{re.escape(ticks)}[ \t]*$", body))
-        post = body[closes[-1].end():].strip() if closes else ""
-        if (pre and re.search(r"(?m)^(?:#{1,6}\s|---\s*$|[-*]\s|\d+\.\s|\|\s)", pre)) or (post and re.search(r"(?m)^(?:#{1,6}\s|---\s*$|[-*]\s|\d+\.\s|\|\s)", post)):
-            return text + "\n"
-        if closes:
-            return body[:closes[-1].start()].strip() + "\n"
-        return re.sub(rf"\r?\n?{re.escape(ticks)}\s*$", "", body).strip() + "\n"
-    m = FENCED_BLOCK_RE.search(text)
-    return (m.group(1) if m else text).strip() + "\n"
+def extract_diff_removed_by_file(diff_lines: list[str]) -> dict[str, list[tuple[int, str]]]:
+    """Map each file's `-: -...` removed diff lines to their nearest new-file line anchor (<0.1 ms)."""
+    by_file: dict[str, list[tuple[int, str]]] = {}
+    cur_file = ""
+    pending: list[str] = []
+    last_ln = 1
+
+    def _flush() -> None:
+        if pending:
+            bucket = by_file.setdefault(cur_file, [])
+            for rem in pending:
+                bucket.append((last_ln, rem))
+            pending.clear()
+
+    for ln in diff_lines:
+        if (m := _DIFF_FILE_HDR_RE.match(ln)):
+            _flush()
+            cur_file = m.group(1).strip()
+            last_ln = 1
+            continue
+        if ln.startswith("# @@ "):
+            _flush()
+            continue
+        if ln.startswith("-: -"):
+            pending.append(ln[4:])
+            continue
+        if ":" in ln:
+            pfx = ln.split(":", 1)[0].strip()
+            if pfx.isdigit():
+                cur_ln = int(pfx)
+                if pending:
+                    bucket = by_file.setdefault(cur_file, [])
+                    for rem in pending:
+                        bucket.append((cur_ln, rem))
+                    pending.clear()
+                last_ln = cur_ln
+    _flush()
+    return by_file
 
 
-def _build_allowlisted_smoke_cmd(staged_path: Path, smoke_cmd: list[str] | str) -> tuple[list[str] | None, str | None]:
-    """Allowlist smoke execution strictly to Python running staged_path or -m unittest/pytest."""
-    if staged_path.suffix.lower() != ".py":
-        return None, "[SMOKE_REJECTED] Only Python (.py) staged artifacts may run smoke_cmd."
-    try:
-        args = split_cmd_tokens(smoke_cmd) if isinstance(smoke_cmd, str) else [str(a) for a in smoke_cmd]
-    except ValueError as exc:
-        return None, f"[SMOKE_REJECTED] Invalid smoke_cmd syntax: {exc}"
-    if not args:
-        return [sys.executable, "-B", str(staged_path)], None
-
-    bin_name = Path(args[0].replace("\\", "/")).name.lower()
-    if bin_name in ALLOWED_PYTHON_BINS:
-        args = args[1:]
-        if bin_name in {"py", "py.exe"} and args and _PY_LAUNCHER_VER_RE.match(args[0]):
-            args = args[1:]
-        while args and args[0] in {"-B", "-u", "-I"}:
-            args = args[1:]
-    if not args:
-        return [sys.executable, "-B", str(staged_path)], None
-
-    if args[0] == "-m":
-        if len(args) < 2 or args[1] not in ALLOWED_SMOKE_MODULES:
-            mod = args[1] if len(args) >= 2 else ""
-            return None, f"[SMOKE_REJECTED] Disallowed python -m module {mod!r} (allowed: unittest, pytest)."
-        mod_name = args[1]
-        is_disc = mod_name == "unittest" and "discover" in args[2:]
-        extra: list[str] = []
-        take_val = False
-        for a in args[2:]:
-            if take_val:
-                extra.append(a)
-                take_val = False
-                continue
-            if is_disc:
-                if a in {"-k"}:
-                    extra.append(a)
-                    take_val = True
-                elif a in {"-v", "--verbose", "-f", "--failfast", "-c", "--catch", "-b", "--buffer", "-q", "--quiet", "--locals"} or a.startswith("-k="):
-                    extra.append(a)
-                continue
-            tok = a.replace("{file}", staged_path.name)
-            if mod_name == "pytest" and "::" in tok and Path(tok.split("::", 1)[0].replace("\\", "/")).name == staged_path.name:
-                tok = f"{staged_path.name}::{tok.split('::', 1)[1]}"
-            elif Path(tok.replace("\\", "/")).name == staged_path.name or (mod_name == "unittest" and tok.endswith(f".{staged_path.stem}")):
-                tok = staged_path.name
-            extra.append(tok)
-        has_target = any(x in {staged_path.name, str(staged_path)} or x.startswith((f"{staged_path.stem}.", f"{staged_path.name}::")) for x in extra)
-        if not has_target:
-            extra.append(staged_path.name)
-        return [sys.executable, "-B", "-m", mod_name, *extra], None
-
-    if args[0] in {"-c", "-e"}:
-        return None, "[SMOKE_REJECTED] Inline code flags (-c/-e) are forbidden in smoke_cmd."
-    if args[0] in {"{file}", str(staged_path), staged_path.name} or Path(args[0].replace("\\", "/")).name == staged_path.name:
-        return [sys.executable, "-B", str(staged_path), *[a.replace("{file}", str(staged_path)) for a in args[1:]]], None
-    if args[0].startswith("-"):
-        return [sys.executable, "-B", str(staged_path), *args], None
-    return None, f"[SMOKE_REJECTED] Arbitrary executable {args[0]!r} is forbidden in smoke_cmd."
+def extract_diff_removed_by_anchor(diff_lines: list[str]) -> list[tuple[int, str]]:
+    """Flat list of `(anchor_line, removed_text)` across `diff_lines` (single-file helper)."""
+    return [pair for pairs in extract_diff_removed_by_file(diff_lines).values() for pair in pairs]
 
 
-def _scrubbed_smoke_env(stage_dir: Path, repo_root: Path | None) -> dict[str, str]:
-    """Build a secret-free minimal environment for executing Python checks/smoke commands."""
-    return _build_scrubbed_env(repo_root, isolated_home=stage_dir, include_cache_dir=False)
-
-
-_SMOKE_MIRROR_MAX_FILE_BYTES = 2 * 1024 * 1024
-_SMOKE_MIRROR_MAX_TOTAL_BYTES = 16 * 1024 * 1024
-
-
-def _get_win_create_junction() -> Any:
-    """Return CPython's Windows _winapi.CreateJunction if available, else None."""
-    try:
-        import _winapi  # type: ignore[import-not-found]
-        return getattr(_winapi, "CreateJunction", None)
-    except ImportError:
-        return None
-
-
-def _unlink_smoke_junctions(junctions: list[Path]) -> None:
-    """Remove any created Windows directory junctions prior to TemporaryDirectory teardown."""
-    for j in reversed(junctions):
-        try:
-            os.rmdir(j)
-        except OSError:
-            try:
-                j.unlink()
-            except OSError:
-                pass
-    junctions.clear()
-
-
-_BWRAP_OK_CACHE: bool | None = None
-
-
-def _bwrap_ro_available() -> bool:
-    """Probe Linux bwrap kernel RO-bind availability once (cached; safe under nested sandboxes)."""
-    global _BWRAP_OK_CACHE
-    if _BWRAP_OK_CACHE is not None:
-        return _BWRAP_OK_CACHE
-    bw = shutil.which("bwrap") if os.name == "posix" else None
-    try:
-        _BWRAP_OK_CACHE = bool(bw and subprocess.run([bw, "--ro-bind", "/", "/", "--", "/bin/true"], capture_output=True, timeout=3, check=False, **subprocess_isolation_kwargs()).returncode == 0)
-    except (OSError, subprocess.TimeoutExpired):
-        _BWRAP_OK_CACHE = False
-    return _BWRAP_OK_CACHE
-
-
-def _copy_ro_file(src: Path, dst: Path) -> None:
-    shutil.copy2(src, dst)
-    try:
-        os.chmod(dst, 0o444)
-    except OSError:
-        pass
-
-
-def _populate_smoke_mirror(
-    repo_root: Path,
-    mroot: Path,
-    target_rel: str,
-    staged_path: Path,
-    *,
-    cleanup_junctions: list[Path] | None = None,
-    readonly_copy: bool = False,
-) -> Path | None:
-    """Build an ephemeral repo mirror at staged_path's real relative depth (never exposes .git/secrets/escapes)."""
-    raw = Path(target_rel)
-    repo_res = repo_root.resolve(strict=False)
-    try:
-        rel = raw.resolve(strict=False).relative_to(repo_res) if raw.is_absolute() else raw
-    except ValueError:
-        return None
-    if rel.is_absolute() or not rel.parts or ".." in rel.parts or any(p.lower() == ".git" for p in rel.parts) or rel.name != staged_path.name:
-        return None
-    local_junctions: list[Path] = []
-    symlink_ok = True
-    copied_bytes = 0
-    forbid = load_forbidden_segments(repo_res)
-    try:
-        cur_src, cur_dst = repo_res, mroot
-        for i, part in enumerate(rel.parts):
-            if cur_src.is_dir():
-                for idx, ent in enumerate(cur_src.iterdir()):
-                    if idx >= 512:
-                        break
-                    if ent.name == part or ent.name.lower() == ".git" or inspect_path_security(ent, forbidden_segments=forbid) is not None:
-                        continue
-                    if not is_path_within(ent.resolve(strict=False), repo_res):
-                        continue
-                    dst_ent = cur_dst / ent.name
-                    if readonly_copy:
-                        if ent.is_file() and not ent.is_symlink():
-                            sz = ent.stat().st_size
-                            if sz <= _SMOKE_MIRROR_MAX_FILE_BYTES and copied_bytes + sz <= _SMOKE_MIRROR_MAX_TOTAL_BYTES:
-                                _copy_ro_file(ent, dst_ent); copied_bytes += sz
-                            continue
-                        if ent.is_dir() and not ent.is_symlink():
-                            def _copy_ro(sd: Path, dd: Path) -> None:
-                                nonlocal copied_bytes
-                                dd.mkdir(parents=True, exist_ok=True)
-                                for ci, ch in enumerate(sd.iterdir()):
-                                    if ci >= 512 or ch.is_symlink() or ch.name in {".git", "__pycache__", ".pytest_cache"} or inspect_path_security(ch, forbidden_segments=forbid) is not None or not is_path_within(ch.resolve(strict=False), repo_res):
-                                        continue
-                                    tc = dd / ch.name
-                                    if ch.is_dir():
-                                        _copy_ro(ch, tc)
-                                    elif ch.is_file() and (csz := ch.stat().st_size) <= _SMOKE_MIRROR_MAX_FILE_BYTES and copied_bytes + csz <= _SMOKE_MIRROR_MAX_TOTAL_BYTES:
-                                        _copy_ro_file(ch, tc); copied_bytes += csz
-                            _copy_ro(ent, dst_ent)
-                            continue
-                    if symlink_ok:
-                        try:
-                            os.symlink(ent, dst_ent, target_is_directory=ent.is_dir())
-                            continue
-                        except OSError as exc:
-                            if getattr(exc, "winerror", None) != 1314:
-                                raise
-                            symlink_ok = False
-                    if ent.is_dir():
-                        create_junction = _get_win_create_junction()
-                        if create_junction is None:
-                            raise OSError("Windows CreateJunction fallback unavailable")
-                        create_junction(str(ent), str(dst_ent))
-                        local_junctions.append(dst_ent)
-                        if cleanup_junctions is not None:
-                            cleanup_junctions.append(dst_ent)
-                    elif ent.is_file():
-                        sz = ent.stat().st_size
-                        if sz <= _SMOKE_MIRROR_MAX_FILE_BYTES and copied_bytes + sz <= _SMOKE_MIRROR_MAX_TOTAL_BYTES:
-                            shutil.copy2(ent, dst_ent)
-                            copied_bytes += sz
-            if i < len(rel.parts) - 1:
-                cur_src, cur_dst = cur_src / part, cur_dst / part
-                cur_dst.mkdir(parents=True, exist_ok=True)
-        dst = cur_dst / rel.name
-        dst.write_bytes(staged_path.read_bytes())
-        return dst
-    except OSError:
-        _unlink_smoke_junctions(local_junctions)
-        if cleanup_junctions is not None:
-            cleanup_junctions.clear()
-        return None
-
-
-def _check_text_syntax(text: str, suffix: str, filename: str) -> tuple[int | None, str] | None:
-    """Return (lineno, error_msg) if `.py` or `.json` text fails deterministic syntax parsing, else None."""
-    if suffix == ".py":
-        try:
-            ast.parse(text, filename=filename)
-        except SyntaxError as exc:
-            return exc.lineno, str(exc.msg)
-    elif suffix == ".json":
-        try:
-            json.loads(text)
-        except json.JSONDecodeError as exc:
-            return exc.lineno, str(exc.msg)
-    return None
-
-
-def validate_staged_file(
-    staged_path: Path, *, smoke_cmd: list[str] | str | None = None, repo_root: Path | None = None,
-    target_rel: str | None = None, timeout_s: float = 20.0,
+def ground_diff_removed_fallbacks(
+    vrf: dict[str, Any], diff_lines: list[str], *, radius: int = 8,
 ) -> dict[str, Any]:
-    """Run deterministic syntax validation + allowlisted, env-scrubbed smoke check on a staged artifact."""
-    result: dict[str, Any] = {"syntax_ok": True, "syntax_error": None, "smoke": None}
-    suffix = staged_path.suffix.lower()
-
-    if suffix in {".py", ".json"}:
-        if (err := _check_text_syntax(staged_path.read_text(encoding="utf-8"), suffix, str(staged_path))) is not None:
-            ln, msg = err
-            return {**result, "syntax_ok": False, "syntax_error": f"Line {ln}: {msg}" if suffix == ".py" else f"{msg}: line {ln}"}
-    elif suffix == ".md":
-        md_txt = staged_path.read_text(encoding="utf-8", errors="replace")
-        if not md_txt.strip():
-            return {**result, "syntax_ok": False, "syntax_error": "Empty markdown draft"}
-        if len(re.findall(r"(?m)^[ \t]*```", md_txt)) % 2 == 1:
-            return {**result, "syntax_ok": False, "syntax_error": "Unclosed markdown code fence (possible truncation)"}
-
-    if smoke_cmd:
-        with ExitStack() as stack:
-            exec_path, mirror_root = staged_path, None
-            if target_rel and repo_root is not None and repo_root.is_dir():
-                try:
-                    td = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=staged_path.parent, prefix=".smoke_")))
-                    smoke_junctions: list[Path] = []
-                    stack.callback(_unlink_smoke_junctions, smoke_junctions)
-                    use_bwrap = _bwrap_ro_available()
-                    if (mir := _populate_smoke_mirror(repo_root, td, target_rel, staged_path, cleanup_junctions=smoke_junctions, readonly_copy=(not use_bwrap))) is not None:
-                        exec_path, mirror_root = mir, td
-                except OSError:
-                    pass
-            cmd, reject_reason = _build_allowlisted_smoke_cmd(exec_path, smoke_cmd)
-            if reject_reason or not cmd:
-                result["smoke"] = {"ran": False, "ok": False, "returncode": -1, "elapsed_s": 0.0, "stdout": "", "stderr": reject_reason or "[SMOKE_REJECTED] Disallowed smoke_cmd."}
-                return result
-            env = _scrubbed_smoke_env(staged_path.parent, repo_root)
-            if mirror_root is not None:
-                env["PYTHONPATH"] = f"{mirror_root}{os.pathsep}{env.get('PYTHONPATH', '')}".rstrip(os.pathsep)
-            is_mod_cmd = len(cmd) >= 3 and cmd[2] == "-m"
-            base_root = mirror_root or repo_root
-            run_cwd = exec_path.parent if (is_mod_cmd or base_root is None or not base_root.is_dir()) else base_root
-            t0 = time.perf_counter()
-            try:
-                eff_cmd = list(cmd)
-                if _bwrap_ro_available() and base_root is not None and base_root.is_dir():
-                    sp_dir, rb_dir = str(staged_path.parent.resolve()), (str(repo_root.resolve()) if (repo_root is not None and repo_root.is_dir()) else None)
-                    bw = [shutil.which("bwrap") or "bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--bind", sp_dir, sp_dir, "--unshare-net"]
-                    eff_cmd = bw + (["--ro-bind", rb_dir, rb_dir] if (rb_dir and rb_dir != sp_dir) else []) + ["--", *cmd]
-                proc = subprocess.run(eff_cmd, cwd=safe_subprocess_cwd(run_cwd), env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout_s, check=False, preexec_fn=_smoke_rlimits(timeout_s), **subprocess_isolation_kwargs())
-                vacuous_zero = bool(("unittest" in cmd) and re.search(r"\bRan 0 tests\b", f"{proc.stdout}\n{proc.stderr}"))
-                err_txt = redact_extended_secrets(proc.stderr.strip())[-1200:]
-                if vacuous_zero and "[VACUOUS_TEST]" not in err_txt:
-                    err_txt = (err_txt + "\n[VACUOUS_TEST] unittest ran 0 tests; define unittest.TestCase test_* methods.").strip()[-1200:]
-                result["smoke"] = {"ran": True, "ok": (proc.returncode == 0) and not vacuous_zero, "returncode": proc.returncode, "elapsed_s": round(time.perf_counter() - t0, 3), "stdout": redact_extended_secrets(proc.stdout.strip())[-1200:], "stderr": err_txt}
-            except (subprocess.TimeoutExpired, OSError) as exc:
-                is_to = isinstance(exc, subprocess.TimeoutExpired)
-                result["smoke"] = {"ran": True, "ok": False, "returncode": -1, "elapsed_s": timeout_s if is_to else round(time.perf_counter() - t0, 3), "stderr": f"Smoke command timed out after {timeout_s}s." if is_to else f"Smoke command failed: {redact_extended_secrets(str(exc))}"}
-    return result
-
-
-def run_deterministic_review_checks(
-    repo_root: Path,
-    target_files: list[Path],
-) -> dict[str, Any]:
-    """Run portable sub-second CPU checks (Python AST, JSON syntax, and secret literal scan)."""
-    t0 = time.perf_counter()
-    py_errors: list[dict[str, Any]] = []
-    json_errors: list[dict[str, Any]] = []
-    secret_hits: list[dict[str, Any]] = []
-
-    max_scan_bytes = env_int("APPRENTICE_MAX_FILE_BYTES", 4 * 1024 * 1024, minimum=65536)
-    checked_cnt = 0
-    for fp in target_files:
-        if not fp.is_file():
+    """Deterministically verify flagged QUOTE_MISMATCH / shrunk-file OUT_OF_BOUNDS items quoting `-:` removed lines."""
+    if not vrf.get("flagged_count"):
+        return vrf
+    rem_by_file = extract_diff_removed_by_file(diff_lines)
+    if not rem_by_file:
+        return vrf
+    ver_c, flag_c = int(vrf["verified_count"]), int(vrf["flagged_count"])
+    for it in vrf.get("items") or []:
+        note = str(it.get("verify_note") or "")
+        is_oob = note.startswith("OUT_OF_BOUNDS:")
+        if it.get("verified") or (note != "QUOTE_MISMATCH" and not is_oob):
             continue
-        enc = detect_text_encoding(fp)
-        if enc is None:
+        f_key = str(it.get("file") or "").strip()
+        file_rems = rem_by_file.get(f_key)
+        if file_rems is None and len(rem_by_file) == 1:
+            only_k, only_v = next(iter(rem_by_file.items()))
+            if not only_k or only_k == f_key or Path(only_k).name == Path(f_key).name:
+                file_rems = only_v
+        if not file_rems:
             continue
-        try:
-            if fp.stat().st_size > max_scan_bytes:
-                continue
-            text = fp.read_text(encoding=enc, errors="replace")
-        except OSError:
+        s_ln, e_ln = int(it.get("start_line") or 0), int(it.get("end_line") or 0)
+        q_raw = str(it.get("quote") or "").strip()
+        q_stripped = "\n".join(_DIFF_REM_PFX_RE.sub("", ln, count=1) for ln in q_raw.splitlines()).strip()
+        cands = [c for c in (q_stripped, q_raw) if len(c.strip()) >= 3]
+        if not cands:
             continue
-        checked_cnt += 1
-        rel = fp.resolve(strict=False).relative_to(repo_root.resolve(strict=False)).as_posix() if is_path_within(fp, repo_root) else fp.name
-
-        suf = fp.suffix.lower()
-        if suf in {".py", ".json"} and (err := _check_text_syntax(text, suf, rel)) is not None:
-            (py_errors if suf == ".py" else json_errors).append({"file": rel, "line": err[0], "error": err[1]})
-
-        for ln_no, ln in enumerate(text.splitlines(), start=1):
-            if SECRET_PATTERN_RE.search(ln):
-                secret_hits.append({"file": rel, "line": ln_no, "type": "POTENTIAL_SECRET_LITERAL"})
-
-    cpu_ok = not py_errors and not json_errors and not secret_hits
-    return {
-        "ok": cpu_ok,
-        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
-        "checked_files": checked_cnt,
-        "py_syntax_errors": py_errors,
-        "json_errors": json_errors,
-        "secret_hits": secret_hits,
-    }
-
-
-_WIRE_KEEP_METRIC_KEYS = frozenset({"elapsed_s", "net_tokens_saved", "cached"})
-_MIRROR_ITEM_RE = re.compile(
-    r"^(?:[^#]+#)?L\d+(?:-\d+)?: \[(?:func|method|class|const|def|literal_hit|table|alert:[A-Z]+|matched_lines)\] "
-)
-_WIRE_SKIPPED_SAMPLE_CAP = 5
-_SMOKE_UT_RAN_RE = re.compile(r"Ran\s+\d+\s+tests?\s+in\s+[\d.]+s")
-_SMOKE_UT_OK_RE = re.compile(r"(?m)^OK(?:\s*\([^)\n]{1,40}\))?$")
-_SMOKE_PYTEST_RE = re.compile(r"\b\d+\s+(?:passed|failed|skipped)\b[^\n=]*")
+        oob_slack = max(radius, len(file_rems) + 2) if is_oob else radius
+        near_pairs = [
+            (anc, txt) for anc, txt in file_rems
+            if ((s_ln - radius) <= anc <= (e_ln + radius)) or (is_oob and anc <= e_ln and (s_ln - anc) <= oob_slack)
+        ]
+        if not near_pairs:
+            continue
+        hay = normalize_ws("\n".join(txt for _, txt in near_pairs))
+        if any(quote_matches_in_order(c, hay, normalize_quotes=True)[0] for c in cands):
+            it["verified"] = True
+            it["verify_note"] = "EXACT_DIFF_REMOVED_QUOTE"
+            if is_oob:
+                anc_ln = near_pairs[0][0]
+                it["start_line"] = anc_ln
+                it["end_line"] = anc_ln
+            ver_c += 1
+            flag_c = max(0, flag_c - 1)
+    tot = ver_c + flag_c
+    return {**vrf, "verified_count": ver_c, "flagged_count": flag_c, "verified_pct": round(100.0 * ver_c / tot, 1) if tot > 0 else None}
 
 
-def _compact_smoke_summary(smoke: dict[str, Any]) -> str:
-    """Extract a redacted 1-line pass receipt (<=120 chars) from smoke stdout/stderr."""
-    comb = "\n".join(p for p in (str(smoke.get("stderr") or ""), str(smoke.get("stdout") or "")) if p).strip()
-    if m_ut := _SMOKE_UT_RAN_RE.search(comb):
-        m_ok = _SMOKE_UT_OK_RE.search(comb)
-        return redact_secrets(f"{m_ut.group(0)} {m_ok.group(0).strip()}" if m_ok else m_ut.group(0))[:120]
-    if m_pt := _SMOKE_PYTEST_RE.search(comb):
-        return redact_secrets(m_pt.group(0).strip("= "))[:120]
-    for ln in reversed(comb.splitlines()):
-        if (t := ln.strip()) and not set(t) <= {"-", "=", "."}:
-            return redact_secrets(t)[:120]
-    return ""
+def build_verbatim_diff_blocks(
+    diff_lines: list[str], vrf: dict[str, Any], *, max_bytes: int = 3200, radius: int = 15,
+) -> list[dict[str, Any]]:
+    """Extract deterministic secret-redacted verbatim diff hunks matching verified spans (<=max_bytes)."""
+    if not diff_lines:
+        return []
+    hunks: list[tuple[str, list[str], set[int]]] = []
+    cur_file = ""
+    cur_hunk: list[str] = []
+    cur_lns: set[int] = set()
 
+    def _push() -> None:
+        if cur_hunk:
+            hunks.append((cur_file, list(cur_hunk), set(cur_lns)))
+            cur_hunk.clear()
+            cur_lns.clear()
 
-def _compact_skipped_entry(item: Any) -> Any:
-    """Format a skipped-file metadata dict as a concise wire string preserving path, reason, and line count."""
-    if not isinstance(item, dict):
-        return item
-    fname = str(item.get("file") or "")
-    reason = str(item.get("reason") or "skipped").removeprefix("non_code_diff:")
-    chg = int(item.get("changed_lines") or 0)
-    return f"{fname} ({reason}, {chg}L)" if chg > 0 else f"{fname} ({reason})"
+    for ln in diff_lines:
+        if (m := _DIFF_FILE_HDR_RE.match(ln)):
+            _push()
+            cur_file = m.group(1).strip()
+            continue
+        if ln.startswith("# @@ "):
+            _push()
+            cur_hunk.append(ln)
+            continue
+        cur_hunk.append(ln)
+        if ":" in ln:
+            pfx = ln.split(":", 1)[0].strip()
+            if pfx.isdigit():
+                cur_lns.add(int(pfx))
+    _push()
+    if not hunks:
+        return []
 
+    ver_spans = [
+        (str(it.get("file") or "").strip(), int(it.get("start_line") or 0), int(it.get("end_line") or 0))
+        for it in (vrf.get("items") or []) if it.get("verified")
+    ]
+    selected = [
+        (f, hl) for f, hl, lns in hunks
+        if any(
+            (vf == f or Path(vf).name == Path(f).name)
+            and (not lns or any((s - radius) <= n <= (e + radius) for n in lns))
+            for vf, s, e in ver_spans
+        )
+    ] if ver_spans else []
+    chosen = selected or [(f, hl) for f, hl, _ in hunks]
 
-def slim_wire_dict(obj: Any) -> Any:
-    """Lossless MCP wire slimmer: removes boilerplate/tautologies while preserving all verbatim blocks, diffs, errors & fallbacks."""
-    if not isinstance(obj, dict):
-        return obj
-    out = dict(obj)
-    orig_prov = out.get("provenance")
-    is_clean_ok = out.get("status") == "ok"
-
-    if isinstance(out.get("metrics"), dict):
-        m = {k: v for k, v in out["metrics"].items() if k in _WIRE_KEEP_METRIC_KEYS}
-        if float(out["metrics"].get("gpu_elapsed_s") or 0.0) > 0.0:
-            m["gpu_elapsed_s"] = out["metrics"]["gpu_elapsed_s"]
-        out["metrics"] = m
-
-    if isinstance(out.get("grounding"), dict):
-        grd = out["grounding"]
-        flag_c = int(grd.get("flagged_count") or 0)
-        if out.get("tier") == "0-GPU" and orig_prov in {"disk_verbatim", "structural_ast"} and flag_c == 0:
-            out.pop("grounding", None)
-        elif flag_c == 0:
-            out["grounding"] = {k: v for k, v in grd.items() if k not in {"flagged_count", "verify_ms"}}
-
-    top_f = out.get("file")
-    if isinstance(out.get("blocks"), list) and out["blocks"]:
-        if isinstance(out.get("items"), list) and out["items"]:
-            kept_items = [x for x in out["items"] if not (isinstance(x, str) and _MIRROR_ITEM_RE.match(x))]
-            if kept_items:
-                out["items"] = kept_items
-            else:
-                out.pop("items", None)
-        slim_blocks = []
-        for b in out["blocks"]:
-            if not isinstance(b, dict):
-                slim_blocks.append(b)
-                continue
-            has_lines = bool(b.get("lines"))
-            slim_blocks.append({
-                k: v for k, v in b.items()
-                if not (top_f and k == "file" and v == top_f)
-                and not (has_lines and k in {"start_line", "end_line"})
-                and not (k == "truncated" and v is False)
-            })
-        out["blocks"] = slim_blocks
-
-    if isinstance(out.get("diff_blocks"), list) and out["diff_blocks"]:
-        slim_diffs = []
-        for db in out["diff_blocks"]:
-            if not isinstance(db, dict):
-                slim_diffs.append(db)
-                continue
-            slim_diffs.append({
-                k: v for k, v in db.items()
-                if not (top_f and k == "file" and v == top_f)
-                and not (k == "truncated" and v is False)
-            })
-        out["diff_blocks"] = slim_diffs
-        if out.get("blocks") == []:
-            out.pop("blocks", None)
-
-    if isinstance(out.get("slices"), list) and top_f:
-        out["slices"] = [{k: v for k, v in s.items() if not (k == "file" and v == top_f)} if isinstance(s, dict) else s for s in out["slices"]]
-
-    has_verbatim = bool(out.get("blocks") or out.get("diff_blocks") or out.get("slices"))
-    if is_clean_ok:
-        if out.get("mode") == "answer" and (out.get("blocks") or out.get("diff_blocks")):
-            out.pop("summary", None)
-        if out.get("coverage") == "complete":
-            out.pop("coverage", None)
-        if orig_prov == "disk_verbatim" and has_verbatim:
-            out.pop("provenance", None)
-        if "fallback_from" not in out:
-            out.pop("routed_from", None)
-            out.pop("route_reason", None)
-        if isinstance(out.get("validation"), dict):
-            val = dict(out["validation"])
-            if val.get("syntax_error") is None:
-                val.pop("syntax_error", None)
-            if val.get("smoke") is None:
-                val.pop("smoke", None)
-            elif isinstance(val.get("smoke"), dict) and val["smoke"].get("ok") is True:
-                s_sum = _compact_smoke_summary(val["smoke"])
-                val["smoke"] = {"ok": True, "elapsed_s": val["smoke"].get("elapsed_s", 0.0), **({"summary": s_sum} if s_sum else {})}
-            out["validation"] = val
-            if out.get("healed") is False:
-                out.pop("healed", None)
-            if out.get("written_path"):
-                out.pop("staged_path", None)
-
-    gpu_rev_st = out["gpu_review"].get("status") if isinstance(out.get("gpu_review"), dict) else None
-    if isinstance(out.get("cpu_checks"), dict):
-        cc = dict(out["cpu_checks"])
-        if cc.get("ok") is True:
-            stripped = False
-            for empty_k in ("py_syntax_errors", "json_errors", "secret_hits"):
-                if cc.get(empty_k) == []:
-                    cc.pop(empty_k, None); stripped = True
-            if stripped:
-                cc["passed"] = "ast,json,secrets"
-        if gpu_rev_st in {"ok", "skipped"} and isinstance(cc.get("git_diff"), dict):
-            cc["git_diff"] = {k: v for k, v in cc["git_diff"].items() if k not in {"sections", "truncated"}}
-        out["cpu_checks"] = cc
-
-    if isinstance(out.get("gpu_review"), dict):
-        gr = dict(out["gpu_review"])
-        if gr.get("dropped_out_of_hunk") == 0:
-            gr.pop("dropped_out_of_hunk", None)
-        if (
-            gr.get("status") == "ok"
-            and isinstance(gr.get("file_results"), list)
-            and all(isinstance(fr, dict) and fr.get("status") == "ok" for fr in gr["file_results"])
-        ):
-            gr.pop("file_results", None)
-        if isinstance(gr.get("findings"), list):
-            slim_findings = []
-            for f in gr["findings"]:
-                if not isinstance(f, dict):
-                    slim_findings.append(f)
-                    continue
-                slim_findings.append({
-                    k: v for k, v in f.items()
-                    if not (k == "verified" and v is True)
-                    and not (k == "verify_note" and v in {"", "EXACT_ANCHOR_AND_QUOTE"})
-                })
-            gr["findings"] = slim_findings
-        if isinstance(gr.get("skipped_files"), list) and gr["skipped_files"]:
-            sk_raw = gr["skipped_files"]
-            if isinstance(gr.get("skipped_summary"), dict) and len(sk_raw) > _WIRE_SKIPPED_SAMPLE_CAP:
-                total_sk = len(sk_raw) + int(gr.get("skipped_files_more") or 0)
-                gr["skipped_files"] = [_compact_skipped_entry(x) for x in sk_raw[:_WIRE_SKIPPED_SAMPLE_CAP]]
-                gr["skipped_files_more"] = max(0, total_sk - _WIRE_SKIPPED_SAMPLE_CAP)
-            else:
-                gr["skipped_files"] = [_compact_skipped_entry(x) for x in sk_raw]
-        out["gpu_review"] = gr
-
-    if out.get("mode") == "compound":
-        if isinstance(out.get("tests"), dict) and out["tests"].get("ok") is True:
-            out["tests"] = {
-                k: v for k, v in out["tests"].items()
-                if k not in {"ran", "returncode", "raw_output_bytes"}
-            }
-        if isinstance(out.get("validators"), dict) and isinstance(out["validators"].get("results"), list):
-            slim_vrows = []
-            for vr in out["validators"]["results"]:
-                if not isinstance(vr, dict):
-                    slim_vrows.append(vr)
-                    continue
-                if vr.get("ok") is True:
-                    slim_vrows.append({k: v for k, v in vr.items() if k not in {"returncode", "raw_output_bytes"}})
-                else:
-                    slim_vrows.append({k: v for k, v in vr.items() if k != "raw_output_bytes"})
-            out["validators"] = {**out["validators"], "results": slim_vrows}
-
-    if isinstance(out.get("results"), list):
-        parent_wave, parent_tier, parent_model = out.get("wave"), out.get("tier"), out.get("model_id")
-        is_tasks = out.get("mode") == "tasks"
-        slim_res = []
-        for it in out["results"]:
-            sub = slim_wire_dict(it)
-            if is_tasks and isinstance(sub, dict):
-                if parent_wave is not None and sub.get("wave") == parent_wave:
-                    sub.pop("wave", None)
-                if parent_tier is not None and sub.get("tier") == parent_tier:
-                    sub.pop("tier", None)
-                if parent_model is not None and sub.get("model_id") == parent_model:
-                    sub.pop("model_id", None)
-                if sub.get("status") == "ok":
-                    if is_clean_ok:
-                        sub.pop("status", None)
-                    sub.pop("metrics", None)
-                    sub_g = sub.get("grounding")
-                    if isinstance(sub_g, dict) and int(sub_g.get("flagged_count") or 0) == 0:
-                        sub.pop("grounding", None)
-            slim_res.append(sub)
-        out["results"] = slim_res
-    elif isinstance(out.get("results"), dict):
-        out["results"] = {k: slim_wire_dict(v) for k, v in out["results"].items()}
+    out: list[dict[str, Any]] = []
+    used = 0
+    for f, hl in chosen:
+        if used >= max_bytes:
+            break
+        txt = redact_secrets("\n".join(hl))
+        raw_b = txt.encode("utf-8", errors="ignore")
+        rem = max_bytes - used
+        trunc = len(raw_b) > rem
+        if trunc:
+            txt = raw_b[: max(120, rem)].decode("utf-8", errors="ignore").rstrip() + "\n... [diff truncated]"
+        used += len(txt.encode("utf-8", errors="ignore"))
+        out.append({"file": f, "text": txt, "truncated": trunc})
     return out
-
-
-WIRE_ENVELOPE_CAP_BYTES = 8800
-WIRE_ENVELOPE_RESERVE_BYTES = 260
-_WIRE_CAP_SUFFIX = "\n... [wire-capped]"
-
-
-def _sanitize_str_surrogates(text: str) -> str:
-    """Replace lone UTF-16 surrogates with U+FFFD (zero allocation on clean UTF-8 strings)."""
-    try:
-        text.encode("utf-8")
-        return text
-    except UnicodeEncodeError:
-        return text.encode("utf-8", errors="replace").decode("utf-8")
-
-
-def _sanitize_surrogates(obj: Any) -> Any:
-    """Recursively replace lone UTF-16 surrogates in nested JSON-like containers."""
-    if isinstance(obj, str):
-        return _sanitize_str_surrogates(obj)
-    if isinstance(obj, list):
-        return [_sanitize_surrogates(x) for x in obj]
-    if isinstance(obj, tuple):
-        return tuple(_sanitize_surrogates(x) for x in obj)
-    if isinstance(obj, dict):
-        return {
-            (_sanitize_str_surrogates(k) if isinstance(k, str) else k): _sanitize_surrogates(v)
-            for k, v in obj.items()
-        }
-    return obj
-
-
-def serialized_utf8_bytes(obj: Any) -> int:
-    """Return exact compact JSON UTF-8 byte length matching MCP wire serialization."""
-    return len(json.dumps(obj, separators=(",", ":"), ensure_ascii=False).encode("utf-8", errors="replace"))
-
-
-def json_str_bytes(text: str) -> int:
-    """Return exact UTF-8 byte length of a JSON-serialized string (including quotes & escapes)."""
-    return len(json.dumps(text, ensure_ascii=False).encode("utf-8", errors="replace"))
-
-
-def truncate_text_to_json_budget(text: str, max_json_bytes: int, suffix: str = _WIRE_CAP_SUFFIX) -> str:
-    """Truncate text to fit within max_json_bytes of UTF-8 JSON without splitting codepoints or corrupting escapes."""
-    if not text:
-        return text
-    text = _sanitize_str_surrogates(text)
-    if json_str_bytes(text) <= max_json_bytes:
-        return text
-    if max_json_bytes <= 2:
-        return ""
-    eff_suffix = suffix if json_str_bytes(suffix) <= max_json_bytes else ""
-    if "\n" in text:
-        lines = text.split("\n")
-        if json_str_bytes(lines[0] + eff_suffix) <= max_json_bytes:
-            lo_l, hi_l = 1, len(lines)
-            while lo_l < hi_l:
-                mid_l = (lo_l + hi_l + 1) // 2
-                if json_str_bytes("\n".join(lines[:mid_l]) + eff_suffix) <= max_json_bytes:
-                    lo_l = mid_l
-                else:
-                    hi_l = mid_l - 1
-            return "\n".join(lines[:lo_l]) + eff_suffix
-    lo, hi = 0, len(text)
-    while lo < hi:
-        mid = (lo + hi + 1) // 2
-        if json_str_bytes(text[:mid] + eff_suffix) <= max_json_bytes:
-            lo = mid
-        else:
-            hi = mid - 1
-    if lo == 0:
-        return eff_suffix if (eff_suffix and json_str_bytes(eff_suffix) <= max_json_bytes) else ""
-    return text[:lo] + eff_suffix
-
-
-def _wire_containers(out: dict[str, Any]) -> list[dict[str, Any]]:
-    if out.get("mode") == "tasks" and isinstance(out.get("results"), list):
-        return [r for r in out["results"] if isinstance(r, dict)]
-    return [out]
-
-
-def _is_review_container(container: dict[str, Any]) -> bool:
-    return any(
-        isinstance(container.get(k), dict)
-        for k in ("gpu_review", "cpu_checks", "tests", "validators", "compound_results")
-    )
-
-
-def _is_map_container(container: dict[str, Any]) -> bool:
-    if container.get("mode") != "map":
-        return False
-    files_v = container.get("files")
-    return isinstance(files_v, list) and any(isinstance(f, dict) for f in files_v)
-
-
-def _mark_wire_partial(container: dict[str, Any]) -> None:
-    if (not _is_review_container(container)) or ("coverage" in container):
-        container["coverage"] = "partial"
-    reasons = list(container.get("partial_reasons") or [])
-    if "wire_envelope_capped" not in reasons:
-        reasons.append("wire_envelope_capped")
-    container["partial_reasons"] = reasons
-
-
-def _trim_map_container(
-    out: dict[str, Any],
-    cont: dict[str, Any],
-    ci: int,
-    max_bytes: int,
-    measure_fn: Any,
-    modified_containers: set[int],
-) -> int:
-    """Compact a mode='map' container while preserving every file record, entrypoints, and dependency_order."""
-    omitted_inc = 0
-    if measure_fn(out) <= max_bytes:
-        return omitted_inc
-
-    # M1: Trim excess non-import (call/ref) edges down to a floor of 12 first.
-    edges = cont.get("edges")
-    imp_edges: list[Any] = []
-    other_edges: list[Any] = []
-    if isinstance(edges, list) and edges:
-        imp_edges = [e for e in edges if isinstance(e, dict) and e.get("kind") == "import"]
-        other_edges = [e for e in edges if not (isinstance(e, dict) and e.get("kind") == "import")]
-        if len(other_edges) > 12:
-            drop_n = len(other_edges) - 12
-            other_edges = other_edges[:12]
-            cont["edges"] = imp_edges + other_edges
-            cont["edges_omitted"] = int(cont.get("edges_omitted") or 0) + drop_n
-            omitted_inc += drop_n
-            modified_containers.add(ci)
-
-    # M2: Round-robin trim per-file symbols from longest list down toward >=2 per file.
-    files_list = cont.get("files")
-    if isinstance(files_list, list) and files_list and measure_fn(out) > max_bytes:
-        while measure_fn(out) > max_bytes:
-            longest_idx, longest_len = -1, 2
-            for fi, f_entry in enumerate(files_list):
-                if isinstance(f_entry, dict) and isinstance(f_entry.get("symbols"), list):
-                    slen = len(f_entry["symbols"])
-                    if slen > longest_len:
-                        longest_len = slen
-                        longest_idx = fi
-            if longest_idx == -1:
-                break
-            f_entry = files_list[longest_idx]
-            drop_n = max(1, (longest_len - 2) // 2)
-            f_entry["symbols"] = f_entry["symbols"][:-drop_n]
-            f_entry["symbols_omitted"] = int(f_entry.get("symbols_omitted") or 0) + drop_n
-            omitted_inc += drop_n
-            modified_containers.add(ci)
-
-    # M3: Compact import edge symbol lists, trim remaining call/ref edges, then optional synthesis.
-    if imp_edges and measure_fn(out) > max_bytes:
-        for ed in imp_edges:
-            if isinstance(ed, dict) and isinstance(ed.get("symbols"), list) and len(ed["symbols"]) > 3:
-                extra = len(ed["symbols"]) - 3
-                ed["symbols"] = [*ed["symbols"][:3], f"+{extra}"]
-                modified_containers.add(ci)
-    if other_edges and measure_fn(out) > max_bytes:
-        while other_edges and measure_fn(out) > max_bytes:
-            step = max(1, len(other_edges) // 2)
-            other_edges = other_edges[:-step]
-            cont["edges"] = imp_edges + other_edges
-            cont["edges_omitted"] = int(cont.get("edges_omitted") or 0) + step
-            omitted_inc += step
-            modified_containers.add(ci)
-
-    if measure_fn(out) > max_bytes and "synthesis" in cont:
-        syn = cont.get("synthesis")
-        if isinstance(syn, list):
-            while syn and measure_fn(out) > max_bytes:
-                syn.pop()
-                omitted_inc += 1
-                modified_containers.add(ci)
-        elif isinstance(syn, str) and json_str_bytes(syn) > 120:
-            over = measure_fn(out) - max_bytes
-            cur_sz = json_str_bytes(syn)
-            cont["synthesis"] = truncate_text_to_json_budget(syn, max(120, cur_sz - over - 24), suffix="...")
-            modified_containers.add(ci)
-
-    # M4: Safety valve — drop import edges then remaining symbols down to 0 (keeping all file entries).
-    if imp_edges and measure_fn(out) > max_bytes:
-        while imp_edges and measure_fn(out) > max_bytes:
-            step = max(1, len(imp_edges) // 2)
-            imp_edges = imp_edges[:-step]
-            cont["edges"] = imp_edges
-            cont["edges_omitted"] = int(cont.get("edges_omitted") or 0) + step
-            omitted_inc += step
-            modified_containers.add(ci)
-    if isinstance(files_list, list) and measure_fn(out) > max_bytes:
-        while (cur_b := measure_fn(out)) > max_bytes:
-            est_b = cur_b
-            popped_any = False
-            while est_b > max_bytes:
-                longest_idx, longest_len = -1, 0
-                for fi, f_entry in enumerate(files_list):
-                    if isinstance(f_entry, dict) and isinstance(f_entry.get("symbols"), list):
-                        slen = len(f_entry["symbols"])
-                        if slen > longest_len:
-                            longest_len = slen
-                            longest_idx = fi
-                if longest_idx == -1:
-                    break
-                f_entry = files_list[longest_idx]
-                ev = f_entry["symbols"].pop()
-                est_b -= serialized_utf8_bytes(ev) + 1
-                f_entry["symbols_omitted"] = int(f_entry.get("symbols_omitted") or 0) + 1
-                omitted_inc += 1
-                modified_containers.add(ci)
-                popped_any = True
-            if not popped_any:
-                break
-    return omitted_inc
-
-
-def _shrink_dict_str_fields(
-    targets: list[tuple[dict[str, Any], str, int]],
-    out: dict[str, Any],
-    max_bytes: int,
-    measure_fn: Any,
-) -> bool:
-    """Water-fill shrink string fields across review sub-objects while respecting per-field floors."""
-    changed = False
-    for _ in range(6):
-        cur_b = measure_fn(out)
-        if cur_b <= max_bytes:
-            break
-        over = cur_b - max_bytes
-        active: list[tuple[int, dict[str, Any], str, int]] = []
-        for obj, key, floor_b in targets:
-            val = obj.get(key)
-            if isinstance(val, str):
-                sz = json_str_bytes(val)
-                if sz > floor_b:
-                    active.append((sz, obj, key, floor_b))
-        if not active:
-            break
-        total_excess = sum(sz - fl for sz, _, _, fl in active)
-        if total_excess <= 0:
-            break
-        target_cut = min(total_excess, over + 24 * len(active))
-        step_changed = False
-        # Trim largest strings first proportionally to their excess above floor.
-        for sz, obj, key, fl in sorted(active, key=lambda x: -(x[0] - x[3])):
-            excess = sz - fl
-            cut = max(1, int(round(target_cut * (excess / total_excess))))
-            new_cap = max(fl, sz - cut)
-            new_val = truncate_text_to_json_budget(obj[key], new_cap, suffix="...")
-            if new_val != obj[key]:
-                obj[key] = new_val
-                changed = True
-                step_changed = True
-        if not step_changed:
-            break
-    return changed
-
-
-def _trim_review_container(
-    out: dict[str, Any],
-    cont: dict[str, Any],
-    ci: int,
-    max_bytes: int,
-    measure_fn: Any,
-    modified_containers: set[int],
-) -> int:
-    """Compact an apprentice_review (single-focus or compound) container while preserving verdicts & security alerts."""
-    omitted_inc = 0
-    if measure_fn(out) <= max_bytes:
-        return omitted_inc
-
-    # R1: Shrink bulky diff previews, skipped_files tails, and redundant ok file_results.
-    cc = cont.get("cpu_checks")
-    if isinstance(cc, dict):
-        gd = cc.get("git_diff")
-        if isinstance(gd, dict):
-            for dk in ("preview", "diff_preview", "diff"):
-                if isinstance(gd.get(dk), str) and json_str_bytes(gd[dk]) > 320 and measure_fn(out) > max_bytes:
-                    gd[dk] = truncate_text_to_json_budget(gd[dk], 320, suffix="\n... [wire-capped]")
-                    modified_containers.add(ci)
-            secs = gd.get("sections")
-            if isinstance(secs, list) and measure_fn(out) > max_bytes:
-                for sec in secs:
-                    if isinstance(sec, dict):
-                        for sk in ("diff", "text", "preview", "hunk"):
-                            if isinstance(sec.get(sk), str) and json_str_bytes(sec[sk]) > 200:
-                                sec[sk] = truncate_text_to_json_budget(sec[sk], 200, suffix="...")
-                                modified_containers.add(ci)
-                while len(secs) > 4 and measure_fn(out) > max_bytes:
-                    secs.pop()
-                    omitted_inc += 1
-                    modified_containers.add(ci)
-
-    gr = cont.get("gpu_review")
-    if isinstance(gr, dict) and measure_fn(out) > max_bytes:
-        sk_list = gr.get("skipped_files")
-        if isinstance(sk_list, list) and len(sk_list) > 6:
-            extra = len(sk_list) - 6
-            gr["skipped_files"] = sk_list[:6]
-            gr["skipped_files_more"] = int(gr.get("skipped_files_more") or 0) + extra
-            omitted_inc += extra
-            modified_containers.add(ci)
-        fres = gr.get("file_results")
-        if isinstance(fres, list) and measure_fn(out) > max_bytes:
-            kept_fr = [r for r in fres if not (isinstance(r, dict) and r.get("status") == "ok" and not r.get("findings"))]
-            if len(kept_fr) < len(fres):
-                gr["file_results"] = kept_fr
-                modified_containers.add(ci)
-
-    # R2: Water-fill shrink verbose test/validator/compound tails & summaries.
-    if measure_fn(out) > max_bytes:
-        str_targets: list[tuple[dict[str, Any], str, int]] = []
-        tests_obj = cont.get("tests")
-        if isinstance(tests_obj, dict):
-            for tk in ("traceback", "output_tail", "failure_excerpt", "output", "stderr_tail", "stdout_tail", "receipt"):
-                if isinstance(tests_obj.get(tk), str):
-                    str_targets.append((tests_obj, tk, 160))
-        val_obj = cont.get("validators")
-        if isinstance(val_obj, dict) and isinstance(val_obj.get("results"), list):
-            for vr in val_obj["results"]:
-                if isinstance(vr, dict):
-                    for vk in ("tail", "output_tail", "stdout_tail", "stderr_tail", "output", "excerpt", "receipt"):
-                        if isinstance(vr.get(vk), str):
-                            str_targets.append((vr, vk, 120))
-        cr = cont.get("compound_results")
-        if isinstance(cr, dict):
-            for ck in ("diff_summary", "test_summary", "validator_summary", "gpu_summary"):
-                if isinstance(cr.get(ck), str):
-                    str_targets.append((cr, ck, 120))
-        if isinstance(gr, dict) and isinstance(gr.get("summary"), str):
-            str_targets.append((gr, "summary", 120))
-        if isinstance(cc, dict) and isinstance(cc.get("git_diff"), dict):
-            for dk in ("preview", "diff_preview", "diff"):
-                if isinstance(cc["git_diff"].get(dk), str):
-                    str_targets.append((cc["git_diff"], dk, 80))
-        if str_targets and _shrink_dict_str_fields(str_targets, out, max_bytes, measure_fn):
-            modified_containers.add(ci)
-
-    # R3: Compact findings strings first, then drop lowest-severity excess findings (info -> warn -> error).
-    sev_rank = {"info": 0, "note": 0, "low": 0, "warn": 1, "warning": 1, "medium": 1, "error": 2, "high": 2, "critical": 3}
-    finding_holders: list[dict[str, Any]] = []
-    if isinstance(gr, dict) and isinstance(gr.get("findings"), list):
-        finding_holders.append(gr)
-    if isinstance(cont.get("compound_results"), dict) and isinstance(cont["compound_results"].get("findings"), list):
-        finding_holders.append(cont["compound_results"])
-
-    if finding_holders and measure_fn(out) > max_bytes:
-        f_targets: list[tuple[dict[str, Any], str, int]] = []
-        for holder in finding_holders:
-            for f_item in holder["findings"]:
-                if isinstance(f_item, dict):
-                    for fk in ("finding", "issue", "quote", "fix", "detail", "message", "snippet", "description"):
-                        if isinstance(f_item.get(fk), str):
-                            f_targets.append((f_item, fk, 120))
-        if f_targets and _shrink_dict_str_fields(f_targets, out, max_bytes, measure_fn):
-            modified_containers.add(ci)
-
-    if finding_holders and measure_fn(out) > max_bytes:
-        while (cur_b := measure_fn(out)) > max_bytes:
-            est_b = cur_b
-            dropped_one = False
-            while est_b > max_bytes:
-                step_dropped = False
-                for holder in sorted(finding_holders, key=lambda h: -len(h["findings"])):
-                    flist = holder["findings"]
-                    if not flist:
-                        continue
-                    # Drop lowest-severity finding from the tail first so errors survive longest.
-                    drop_idx = max(
-                        range(len(flist)),
-                        key=lambda idx: (
-                            -sev_rank.get(str((flist[idx] or {}).get("severity") or "warn").lower(), 1)
-                            if isinstance(flist[idx], dict) else 0,
-                            idx,
-                        ),
-                    )
-                    ev = flist.pop(drop_idx)
-                    est_b -= serialized_utf8_bytes(ev) + 1
-                    holder["findings_more"] = int(holder.get("findings_more") or 0) + 1
-                    omitted_inc += 1
-                    modified_containers.add(ci)
-                    dropped_one = True
-                    step_dropped = True
-                    if est_b <= max_bytes:
-                        break
-                if not step_dropped:
-                    break
-            if not dropped_one:
-                break
-
-    # R4: Safety valve — trim bulky cpu_checks error lists, tests.failures, and remaining validator rows.
-    if measure_fn(out) > max_bytes and isinstance(cc, dict):
-        for err_k in ("py_syntax_errors", "json_errors", "secret_hits"):
-            elist = cc.get(err_k)
-            if isinstance(elist, list) and len(elist) > 3 and measure_fn(out) > max_bytes:
-                extra = len(elist) - 3
-                cc[err_k] = elist[:3]
-                cc[f"{err_k}_more"] = int(cc.get(f"{err_k}_more") or 0) + extra
-                omitted_inc += extra
-                modified_containers.add(ci)
-    if measure_fn(out) > max_bytes and isinstance(cont.get("tests"), dict):
-        t_fails = cont["tests"].get("failures")
-        while isinstance(t_fails, list) and len(t_fails) > 1 and measure_fn(out) > max_bytes:
-            t_fails.pop()
-            omitted_inc += 1
-            modified_containers.add(ci)
-        if isinstance(t_fails, list) and len(t_fails) == 1 and isinstance(t_fails[0], str) and measure_fn(out) > max_bytes:
-            over = measure_fn(out) - max_bytes
-            cur_sz = json_str_bytes(t_fails[0])
-            if cur_sz > 120:
-                t_fails[0] = truncate_text_to_json_budget(t_fails[0], max(120, cur_sz - over - 24), suffix="...")
-                modified_containers.add(ci)
-    if measure_fn(out) > max_bytes and isinstance(cont.get("validators"), dict):
-        v_rows = cont["validators"].get("results")
-        while isinstance(v_rows, list) and len(v_rows) > 1 and measure_fn(out) > max_bytes:
-            v_rows.pop()
-            omitted_inc += 1
-            modified_containers.add(ci)
-    return omitted_inc
-
-
-def _compact_envelope_metadata(
-    target: dict[str, Any],
-    *,
-    aggressive: bool = False,
-) -> bool:
-    """Compact oversized envelope metadata (`warnings`, `warning`, `summary`, `ready_jobs`) to protect file floors."""
-    changed = False
-    max_sum = 64 if aggressive else 160
-    max_warn_str = 64 if aggressive else 140
-    max_warn_items = 0 if aggressive else 3
-
-    if isinstance(target.get("summary"), str) and json_str_bytes(target["summary"]) > max_sum:
-        target["summary"] = truncate_text_to_json_budget(target["summary"], max_sum, suffix="...")
-        changed = True
-    if aggressive:
-        for k in ("reason", "error"):
-            if isinstance(target.get(k), str) and json_str_bytes(target[k]) > 64:
-                target[k] = truncate_text_to_json_budget(target[k], 64, suffix="...")
-                changed = True
-    if isinstance(target.get("warning"), str) and json_str_bytes(target["warning"]) > max_warn_str:
-        if aggressive:
-            target.pop("warning", None)
-        else:
-            target["warning"] = truncate_text_to_json_budget(target["warning"], max_warn_str, suffix="...")
-        changed = True
-    warns = target.get("warnings")
-    if isinstance(warns, list) and warns:
-        if aggressive:
-            target.pop("warnings", None)
-            target.pop("warnings_more", None)
-            changed = True
-        else:
-            new_w: list[Any] = []
-            for w in warns[:max_warn_items]:
-                if isinstance(w, str) and json_str_bytes(w) > max_warn_str:
-                    new_w.append(truncate_text_to_json_budget(w, max_warn_str, suffix="..."))
-                    changed = True
-                elif isinstance(w, dict):
-                    wd = dict(w)
-                    for wk, wv in list(wd.items()):
-                        if isinstance(wv, str) and json_str_bytes(wv) > max_warn_str:
-                            wd[wk] = truncate_text_to_json_budget(wv, max_warn_str, suffix="...")
-                            changed = True
-                    new_w.append(wd)
-                else:
-                    new_w.append(w)
-            if len(warns) > max_warn_items:
-                target["warnings_more"] = int(target.get("warnings_more") or 0) + (len(warns) - max_warn_items)
-                changed = True
-            if changed:
-                target["warnings"] = new_w
-    elif isinstance(warns, str) and json_str_bytes(warns) > max_warn_str:
-        if aggressive:
-            target.pop("warnings", None)
-        else:
-            target["warnings"] = truncate_text_to_json_budget(warns, max_warn_str, suffix="...")
-        changed = True
-
-    rjobs = target.get("ready_jobs")
-    if isinstance(rjobs, list) and rjobs:
-        if aggressive:
-            target.pop("ready_jobs", None)
-            changed = True
-        elif serialized_utf8_bytes(rjobs) > 280:
-            compact_rj = [
-                {k: rj[k] for k in ("job_id", "kind", "status") if k in rj}
-                if isinstance(rj, dict) else rj
-                for rj in rjobs[:3]
-            ]
-            if compact_rj != rjobs:
-                target["ready_jobs"] = compact_rj
-                changed = True
-    return changed
-
-
-def trim_to_wire_budget(
-    payload: dict[str, Any],
-    *,
-    max_bytes: int = WIRE_ENVELOPE_CAP_BYTES,
-    measure_slim: bool = False,
-    envelope_overhead: int = 0,
-    extra_trimmers: Any = None,
-) -> dict[str, Any]:
-    """Enforce a hard UTF-8 serialized JSON wire-envelope cap across read, review, and map payloads."""
-    if not isinstance(payload, dict) or max_bytes <= 0:
-        return payload
-
-    def _measure_with_surrogate_check(obj: dict[str, Any]) -> tuple[int, bool]:
-        cand = slim_wire_dict(obj) if measure_slim else obj
-        raw = json.dumps(cand, separators=(",", ":"), ensure_ascii=False)
-        try:
-            return len(raw.encode("utf-8")) + envelope_overhead, False
-        except UnicodeEncodeError:
-            return len(raw.encode("utf-8", errors="replace")) + envelope_overhead, True
-
-    def _measure(obj: dict[str, Any]) -> int:
-        cand = slim_wire_dict(obj) if measure_slim else obj
-        return serialized_utf8_bytes(cand) + envelope_overhead
-
-    init_b, had_surrogates = _measure_with_surrogate_check(payload)
-    if init_b <= max_bytes and not had_surrogates:
-        return payload
-
-    out = _sanitize_surrogates(copy.deepcopy(payload)) if had_surrogates else copy.deepcopy(payload)
-    if had_surrogates and _measure(out) <= max_bytes:
-        return out
-
-    containers = _wire_containers(out)
-    omitted_blocks = int(out.get("omitted_blocks_count") or 0)
-    modified_containers: set[int] = set()
-
-    def _stamp_meta() -> None:
-        out["wire_capped"] = True
-        out["omitted_blocks_count"] = omitted_blocks
-        if out.get("mode") != "tasks":
-            _mark_wire_partial(out)
-        else:
-            for ci in modified_containers:
-                if 0 <= ci < len(containers):
-                    _mark_wire_partial(containers[ci])
-
-    _stamp_meta()
-
-    # Optional caller-supplied domain trimmers (reusable extension hook for future modes).
-    if extra_trimmers and _measure(out) > max_bytes:
-        for trimmer in extra_trimmers:
-            if _measure(out) <= max_bytes:
-                break
-            delta = trimmer(out, max_bytes)
-            if isinstance(delta, int) and delta > 0:
-                omitted_blocks += delta
-            _stamp_meta()
-
-    # Phase 1: Drop optional supplemental fields & compact oversized envelope metadata before touching file blocks.
-    if _measure(out) > max_bytes and _compact_envelope_metadata(out, aggressive=False):
-        if out.get("mode") != "tasks":
-            modified_containers.add(0)
-    for ci, cont in enumerate(containers):
-        if _measure(out) <= max_bytes:
-            break
-        if cont is not out and _compact_envelope_metadata(cont, aggressive=False):
-            modified_containers.add(ci)
-        if _measure(out) <= max_bytes:
-            break
-        if cont.get("outline_anchors"):
-            cont.pop("outline_anchors", None)
-            modified_containers.add(ci)
-        if _measure(out) <= max_bytes:
-            break
-        has_verbatim = bool(cont.get("blocks") or cont.get("slices") or cont.get("diff_blocks"))
-        if has_verbatim and isinstance(cont.get("items"), list) and cont["items"]:
-            cont.pop("items", None)
-            modified_containers.add(ci)
-        if _measure(out) <= max_bytes:
-            break
-        if has_verbatim and isinstance(cont.get("summary"), str) and json_str_bytes(cont["summary"]) > 160:
-            cont["summary"] = truncate_text_to_json_budget(cont["summary"], 160, suffix="...")
-            modified_containers.add(ci)
-    _stamp_meta()
-
-    # Phase 1B: Dedicated reusable compactors for mode='map' and apprentice_review shapes.
-    if _measure(out) > max_bytes:
-        for ci, cont in enumerate(containers):
-            if _measure(out) <= max_bytes:
-                break
-            if _is_map_container(cont):
-                omitted_blocks += _trim_map_container(out, cont, ci, max_bytes, _measure, modified_containers)
-                _stamp_meta()
-            elif _is_review_container(cont):
-                omitted_blocks += _trim_review_container(out, cont, ci, max_bytes, _measure, modified_containers)
-                _stamp_meta()
-
-    # Phase 2: Drop EXCESS (non-floor) entries from largest multi-entry (container, file) group first.
-    # Index 0 for every represented (container, file) pair is strictly floor-protected.
-    def _drop_excess_from_field(field_name: str, *, key_fn: Any) -> None:
-        nonlocal omitted_blocks
-        for _ in range(4):
-            cur_b = _measure(out)
-            if cur_b <= max_bytes:
-                return
-            groups: dict[tuple[int, str], list[tuple[int, int, int]]] = {}
-            totals: dict[tuple[int, str], int] = {}
-            for ci, cont in enumerate(containers):
-                seq = cont.get(field_name)
-                if not isinstance(seq, list):
-                    continue
-                for bi, entry in enumerate(seq):
-                    fkey = key_fn(cont, entry)
-                    if fkey is None:
-                        continue
-                    gk = (ci, fkey)
-                    sz = serialized_utf8_bytes(entry) + 1
-                    groups.setdefault(gk, []).append((ci, bi, sz))
-                    totals[gk] = totals.get(gk, 0) + sz
-            droppable_keys = [gk for gk, grp in groups.items() if len(grp) > 1]
-            if not droppable_keys:
-                return
-            est_b = cur_b
-            to_drop: dict[int, set[int]] = {}
-            while est_b > max_bytes:
-                best_gk = None
-                best_tot = -1
-                for gk in droppable_keys:
-                    if len(groups[gk]) > 1:
-                        t = totals[gk]
-                        if t > best_tot or (t == best_tot and best_gk is not None and gk < best_gk):
-                            best_tot = t
-                            best_gk = gk
-                if best_gk is None:
-                    break
-                ci_drop, bi_drop, sz_drop = groups[best_gk].pop()
-                totals[best_gk] -= sz_drop
-                est_b -= sz_drop
-                to_drop.setdefault(ci_drop, set()).add(bi_drop)
-                omitted_blocks += 1
-                modified_containers.add(ci_drop)
-            if not to_drop:
-                return
-            for ci_d, idx_set in to_drop.items():
-                containers[ci_d][field_name] = [
-                    entry for idx_i, entry in enumerate(containers[ci_d][field_name]) if idx_i not in idx_set
-                ]
-            _stamp_meta()
-
-    def _block_key(cont: dict[str, Any], entry: Any) -> str | None:
-        return str(entry.get("file") or cont.get("file") or "") if isinstance(entry, dict) else None
-
-    def _item_key(cont: dict[str, Any], it: Any) -> str:
-        if isinstance(it, str):
-            if "#" in it:
-                return it.split("#", 1)[0]
-            if " (" in it:
-                return it.split(" (", 1)[0]
-            return str(cont.get("file") or "")
-        if isinstance(it, dict):
-            return str(it.get("file") or cont.get("file") or "")
-        return str(cont.get("file") or "")
-
-    for fld in ("blocks", "slices", "diff_blocks"):
-        if _measure(out) <= max_bytes:
-            break
-        _drop_excess_from_field(fld, key_fn=_block_key)
-    if _measure(out) > max_bytes:
-        _drop_excess_from_field("items", key_fn=_item_key)
-    if _measure(out) > max_bytes:
-        for ci, cont in enumerate(containers):
-            if cont.get("markers") and _measure(out) > max_bytes:
-                cont.pop("markers", None)
-                modified_containers.add(ci)
-                _stamp_meta()
-
-    # Phase 3: Fair water-filling text shrink across remaining verbatim entries AND string items together
-    # so small files and mixed-mode tasks (e.g. GPU answer + 0-GPU outline in tasks=[3]) never starve each other.
-    if _measure(out) > max_bytes:
-        # Each slot is ("block", ci, entry_dict, None) or ("item", ci, seq_list, idx_int)
-        wf_slots: list[tuple[str, int, Any, int | None]] = []
-        for ci, cont in enumerate(containers):
-            for fld in ("blocks", "slices", "diff_blocks"):
-                seq = cont.get(fld)
-                if isinstance(seq, list):
-                    for entry in seq:
-                        if isinstance(entry, dict) and isinstance(entry.get("text"), str):
-                            wf_slots.append(("block", ci, entry, None))
-            iseq = cont.get("items")
-            if isinstance(iseq, list):
-                for ii, it in enumerate(iseq):
-                    if isinstance(it, str) and json_str_bytes(it) > 24:
-                        wf_slots.append(("item", ci, iseq, ii))
-        for pass_idx in range(8):
-            cur_b = _measure(out)
-            if cur_b <= max_bytes or not wf_slots:
-                break
-            over = cur_b - max_bytes
-            t_sizes = [
-                json_str_bytes(holder["text"] if kind == "block" else holder[idx_i])
-                for kind, _, holder, idx_i in wf_slots
-            ]
-            total_t = sum(t_sizes)
-            if total_t <= 0:
-                break
-            unmarked = sum(1 for kind, _, holder, _ in wf_slots if kind == "block" and not holder.get("truncated"))
-            pad_b = 18 * unmarked if pass_idx == 0 else 24
-            target_t = max(0, total_t - over - pad_b)
-            rem_b, rem_n = target_t, len(wf_slots)
-            caps: dict[int, int] = {}
-            for idx_e, sz in sorted(enumerate(t_sizes), key=lambda p: p[1]):
-                share = rem_b // rem_n if rem_n > 0 else 0
-                alloc = min(sz, share)
-                caps[idx_e] = alloc
-                rem_b, rem_n = max(0, rem_b - alloc), rem_n - 1
-            shrunk_any = False
-            for idx_e, (kind, ci, holder, idx_i) in enumerate(wf_slots):
-                cap_e = caps[idx_e]
-                if t_sizes[idx_e] > cap_e:
-                    if kind == "block":
-                        new_txt = truncate_text_to_json_budget(holder["text"], cap_e)
-                        if new_txt != holder["text"]:
-                            holder["text"] = new_txt
-                            holder["truncated"] = True
-                            modified_containers.add(ci)
-                            shrunk_any = True
-                    else:
-                        old_s = holder[idx_i]
-                        new_s = truncate_text_to_json_budget(old_s, max(24, cap_e), suffix="...")
-                        if new_s != old_s:
-                            holder[idx_i] = new_s
-                            modified_containers.add(ci)
-                            shrunk_any = True
-            _stamp_meta()
-            if not shrunk_any:
-                break
-
-    # Phase 5: Hard adversarial safety valve — strip oversized metadata FIRST so file floors survive,
-    # then evict round-robin from the largest container (O(N) batched, never starving sibling tasks!).
-    if _measure(out) > max_bytes:
-        _compact_envelope_metadata(out, aggressive=True)
-        for ci, cont in enumerate(containers):
-            if cont is not out and _compact_envelope_metadata(cont, aggressive=True):
-                modified_containers.add(ci)
-        _stamp_meta()
-    if _measure(out) > max_bytes:
-        evict_fields = ("blocks", "slices", "diff_blocks", "items")
-        while (cur_b := _measure(out)) > max_bytes:
-            est_b = cur_b
-            evicted_any = False
-            while est_b > max_bytes:
-                best: tuple[int, int, str] | None = None
-                best_len = 0
-                for ci, cont in enumerate(containers):
-                    for fld in evict_fields:
-                        seq = cont.get(fld)
-                        if isinstance(seq, list) and len(seq) > best_len:
-                            best_len = len(seq)
-                            best = (ci, best_len, fld)
-                if best is None:
-                    break
-                ci_ev, _, fld_ev = best
-                cont_ev = containers[ci_ev]
-                evicted = cont_ev[fld_ev].pop()
-                est_b -= serialized_utf8_bytes(evicted) + 1
-                omitted_blocks += 1
-                modified_containers.add(ci_ev)
-                evicted_any = True
-                if isinstance(evicted, dict) and fld_ev in {"blocks", "slices", "diff_blocks"}:
-                    ef = str(evicted.get("file") or "")
-                    if ef and not any(
-                        isinstance(b, dict) and str(b.get("file") or cont_ev.get("file") or "") == ef
-                        for k_f in ("blocks", "slices", "diff_blocks")
-                        for b in (cont_ev.get(k_f) or [])
-                    ):
-                        unrep = list(cont_ev.get("unrepresented_files") or [])
-                        if ef not in unrep:
-                            unrep.append(ef)
-                            cont_ev["unrepresented_files"] = sorted(unrep)
-                            est_b += json_str_bytes(ef) + 2
-                        prs = list(cont_ev.get("partial_reasons") or [])
-                        if "unrepresented_files" not in prs:
-                            prs.append("unrepresented_files")
-                            cont_ev["partial_reasons"] = prs
-            _stamp_meta()
-            if not evicted_any:
-                break
-    return out
-
-
-def measure_slim_wire_bytes(resp_wire_obj: dict[str, Any]) -> int:
-    """Measure canonical post-slim JSON wire payload bytes (+130 B MCP envelope overhead)."""
-    slim_obj = slim_wire_dict(resp_wire_obj)
-    return serialized_utf8_bytes(slim_obj) + 130
-
-
-def compute_quota_metrics(raw_bytes: int, resp_wire_obj: dict[str, Any]) -> dict[str, Any]:
-    """Compute honest post-slim wire byte & net token savings metrics (shared across read & review)."""
-    native_base = int(raw_bytes / 3.5) + 45 if raw_bytes > 0 else 0
-    wire_bytes = measure_slim_wire_bytes(resp_wire_obj)
-    net_tok = (native_base - (math.ceil(wire_bytes / 3.4) + 40)) if native_base > 0 else 0
-    return {
-        "native_baseline_tokens": native_base, "wire_bytes": wire_bytes, "net_tokens_saved": net_tok,
-        "weighted_tokens_saved": net_tok, "net_savings_pct": round(100.0 * net_tok / native_base, 1) if native_base > 0 else None,
-    }

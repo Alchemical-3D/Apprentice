@@ -11,17 +11,20 @@ from ._text_safety import redact_secrets
 from .backends import tier_effective_slots
 from .capabilities import get_tier_profile
 from .extractors import AST_OUTLINE_SUFFIXES, MAX_FILE_READ_BYTES, build_code_outline
-from .grounding import _RECALL_CALLSITE_RE, _extract_recall_terms, _term_pattern
-from .planner import (
+from .grounding import (
+    RECALL_CALLSITE_RE as _RECALL_CALLSITE_RE,
+    extract_recall_terms as _extract_recall_terms,
+    term_pattern as _term_pattern,
+)
+from .chunking import (
     ContextChunk,
-    _pack_section_chunks,
-    _section_fit_bpt,
-    compute_effective_chunk_cap,
     estimate_tokens,
-    format_diff_with_real_lines,
-    format_line_numbered_block,
+    pack_section_chunks as _pack_section_chunks,
+    section_fit_bpt as _section_fit_bpt,
     stable_fit_bpt,
 )
+from .git_diff import format_diff_with_real_lines
+from .planner import compute_effective_chunk_cap, format_line_numbered_block
 
 _ALL_CAPS_REF_RE = re.compile(r"\b([A-Z][A-Z0-9_]{3,})\b")
 _ALL_CAPS_DEF_RE = re.compile(r"^\s*\d+:\s*([A-Z][A-Z0-9_]{3,})\s*(?::[^=]+)?=(?!=)")
@@ -35,9 +38,12 @@ _SLICE_LINE_RE = re.compile(r"#L(\d+)-L?(\d+)$")
 _ANCHOR_LINE_RE = re.compile(r"^L(\d+)")
 
 
-def _is_stray_unit_prose_query(task: str, terms: list[str]) -> bool:
+def is_stray_unit_prose_query(task: str, terms: list[str]) -> bool:
     """Return True only when a >=10-word prose bag matched a single numeric-unit token (e.g. '3mm'; never acronyms like 'CAD')."""
     return len(terms) == 1 and len((task or "").split()) >= 10 and bool(_STRAY_UNIT_RE.match(terms[0]))
+
+
+_is_stray_unit_prose_query = is_stray_unit_prose_query
 
 
 def _chunk_required_targets(task: str, chunk_text: str, file_labels: list[str]) -> list[str]:
@@ -46,7 +52,7 @@ def _chunk_required_targets(task: str, chunk_text: str, file_labels: list[str]) 
     return [t for t in terms if _term_pattern(t).search(chunk_text)][:10]
 
 
-def _build_chunk_target_hint(task: str, chunk_text: str, file_labels: list[str]) -> str:
+def build_chunk_target_hint(task: str, chunk_text: str, file_labels: list[str]) -> str:
     """Build non-exclusive chunk target hint while suppressing single stray numeric units on multi-topic prose queries."""
     req_t = _chunk_required_targets(task, chunk_text, file_labels)
     if not req_t or _is_stray_unit_prose_query(task, req_t):
@@ -327,7 +333,7 @@ def _hoist_micro_chunk_consts(
             )
 
 
-def _micro_prefilter_and_repack(
+def micro_prefilter_and_repack(
     *, prof: Any, plan: Any, task: str, context_items: list[tuple[Path, tuple[int, int] | None]],
     repo_root: Path | None, exclude_names: list[str], has_targets: bool, include_git_diff: bool = False,
     diff_txt: str = "",
@@ -443,3 +449,7 @@ def build_bounded_outline_anchors(
         return sorted(picked, key=lambda x: int(m.group(1)) if (m := _ANCHOR_LINE_RE.match(x)) else 0)
     except ValueError:
         return []
+
+
+_build_chunk_target_hint = build_chunk_target_hint
+_micro_prefilter_and_repack = micro_prefilter_and_repack

@@ -97,7 +97,7 @@ class TestPhase1RedTeam(unittest.TestCase):
             (repo / "mod.py").write_text("def compute(x: int) -> int:\n    return x + 2\n", encoding="utf-8")
 
             with _isolated_cache():
-                porcelain = planner._git_porcelain_lines(repo)
+                porcelain = planner.git_porcelain_lines(repo)
                 changed = planner.discover_changed_files(repo)
                 manifest = planner.discover_diff_manifest(repo)
                 diff_txt = planner.capture_git_diff(repo)
@@ -229,7 +229,7 @@ class TestPhase1RedTeam(unittest.TestCase):
                 self.skipTest("symlinks unavailable")
             with mock.patch.object(safety, "safe_cwd", return_value=repo):
                 self.assertEqual(safety.load_apprentice_config(repo), {})
-            self.assertFalse(safety.has_untrusted_repo_validators(repo))
+            self.assertFalse(validators.has_untrusted_repo_validators(repo))
             cfg_link.unlink()
 
             # 2. Oversized 300 KB .apprentice.json rejected (>256 KB bound)
@@ -237,12 +237,12 @@ class TestPhase1RedTeam(unittest.TestCase):
             (repo / ".apprentice.json").write_text(big_payload, encoding="utf-8")
             with mock.patch.object(safety, "safe_cwd", return_value=repo):
                 self.assertEqual(safety.load_apprentice_config(repo), {})
-            self.assertFalse(safety.has_untrusted_repo_validators(repo))
+            self.assertFalse(validators.has_untrusted_repo_validators(repo))
             (repo / ".apprentice.json").unlink()
 
             # 3. Repo-local .apprentice-validators.json (even dangling symlink) flagged untrusted
             (repo / ".apprentice-validators.json").symlink_to(root / "nonexistent_target.json")
-            self.assertTrue(safety.has_untrusted_repo_validators(repo))
+            self.assertTrue(validators.has_untrusted_repo_validators(repo))
 
     def test_bl03_symlinked_cache_dir_never_mutates_target_permissions(self) -> None:
         if os.name != "posix":
@@ -512,7 +512,7 @@ class TestPhase1RedTeam(unittest.TestCase):
                 if os.name == "posix":
                     os.chmod(fp, 0o600)
                 with self.assertRaises(safety.SafetyFirewallError, msg=f"Should reject {fname}"):
-                    safety.load_user_validators_config(config_path=fp)
+                    validators.load_user_validators_config(config_path=fp)
 
     # ------------------------------------------------------------------
     # BL-06 + _text_safety isolation

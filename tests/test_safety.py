@@ -9,12 +9,12 @@ from pathlib import Path
 
 from tests._test_compat import make_dir_link, try_file_symlink, unlink_dir_link
 
+from apprentice.draft_validation import resolve_staging_dir
 from apprentice.safety import (
     SafetyFirewallError,
     inspect_path_security,
     parse_context_spec,
     resolve_context_items,
-    resolve_staging_dir,
     validate_loopback_url,
 )
 
@@ -160,9 +160,9 @@ class TestSafetyFirewalls(unittest.TestCase):
 
     def test_v5_repo_validators_blocked_and_user_validators_permissions(self) -> None:
         from unittest import mock
-        from apprentice.safety import (
+        from apprentice.safety import load_apprentice_config
+        from apprentice.validators import (
             has_untrusted_repo_validators,
-            load_apprentice_config,
             load_user_validators_config,
         )
 

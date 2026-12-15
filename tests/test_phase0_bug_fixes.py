@@ -104,8 +104,9 @@ class TestPhase0BugFixes(unittest.TestCase):
                 self.assertFalse((mirror / "topsecret_client").exists())
 
                 bad_stage = base / "topsecret_client" / "stage"
+                from apprentice.draft_validation import resolve_staging_dir
                 with self.assertRaises(safety.SafetyFirewallError):
-                    safety.resolve_staging_dir(bad_stage, repo_root=repo)
+                    resolve_staging_dir(bad_stage, repo_root=repo)
             finally:
                 os.chdir(old_cwd)
 

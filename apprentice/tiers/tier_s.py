@@ -1,7 +1,7 @@
 """Tier S (Compact 4B-8B / <=12K ctx, 1-slot) isolated strategy module."""
 from __future__ import annotations
 
-from .base import BaseTierStrategy, TierProfileSpec
+from .base import ARCH_C_RULE_2_TABLES, BaseTierStrategy, TierProfileSpec
 
 
 class TierSStrategy(BaseTierStrategy):
@@ -26,8 +26,7 @@ class TierSStrategy(BaseTierStrategy):
             "1. Cover EVERY numbered item, sub-question, and listed Required target present in this chunk (1-15 lines per span, up to 8 concise, non-overlapping spans per chunk "
             "on the exact enforcement/guard/config/table/definition lines, preferring real logic/tables over doc/help strings; "
             "never emit whole multi-branch bodies, bare import lines, tangential helpers, or redundant sub-spans).\n"
-            "2. For any named function, class, constant, or heading, set start_line on its `def`/`class`/assignment/heading header line. "
-            "When an answer depends on module constants/enums/tables referenced by a function, include their definition lines too."
+            + ARCH_C_RULE_2_TABLES
         )
 
     def build_routing_hint(self, *, wave: str, kb: int, eff_slots: int) -> str:

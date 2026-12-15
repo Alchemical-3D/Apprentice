@@ -10,7 +10,6 @@ Enforces `Accuracy & Truth > Simplicity = Portability > Efficiency > Speed`:
 """
 from __future__ import annotations
 
-import ast
 import math
 import re
 import shutil
@@ -20,22 +19,19 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ._fs_io import has_symlink_component as _has_unsafe_symlink_component, is_path_within
+from ._profile_schema import ctx_safety_margin, unified_slot_cap
 from ._text_safety import SECRET_PATTERN_RE, redact_extended_secrets, redact_secrets
-from .backends import ModelProfile, ctx_safety_margin, tier_effective_slots, unified_slot_cap
+from .backends import ModelProfile, tier_effective_slots
 from .capabilities import build_draft_system, get_tier_profile
-from .extractors import AST_OUTLINE_SUFFIXES, build_code_outline
-from .grounding import (
-    extract_fenced_code,
-    measure_slim_wire_bytes,
-    validate_staged_file,
-)
+from .draft_validation import extract_fenced_code, resolve_staging_dir, validate_staged_file
+from .extractors import AST_OUTLINE_SUFFIXES, build_code_outline, extract_failing_symbol_bodies as _extract_failing_symbol_bodies
+from .wire_budget import measure_slim_wire_bytes
 from .planner import build_execution_plan, estimate_tokens
 from .safety import (
     SafetyFirewallError,
     inspect_path_security,
     load_forbidden_segments,
     resolve_context_items,
-    resolve_staging_dir,
 )
 from .sprint import record_telemetry_event
 
@@ -210,34 +206,6 @@ def _is_external_repo_env_error(smoke_stderr: str, staged_name: str) -> bool:
     frames = re.findall(r'File "([^"]+)", line \d+', smoke_stderr)
     deepest = Path(frames[-1]).name if frames else ""
     return bool(deepest and deepest != staged_name and deepest not in {"loader.py", "__init__.py", "importlib.py", "_bootstrap.py"})
-
-
-def _extract_failing_symbol_bodies(err_detail: str, code_text: str, ctx_text: str, max_chars: int = 2400) -> str:
-    """Extract exact verbatim def/class snippets from ctx_text for symbols referenced in failing test methods."""
-    if not (err_detail and code_text and ctx_text):
-        return ""
-    failing_tests = set(re.findall(r"(?:FAIL|ERROR):\s+(test_\w+)", err_detail))
-    try:
-        tree = ast.parse(code_text)
-    except SyntaxError:
-        return ""
-    called_syms = {
-        sub.func.id if isinstance(sub.func, ast.Name) else sub.func.attr
-        for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and (not failing_tests or node.name in failing_tests)
-        for sub in ast.walk(node) if isinstance(sub, ast.Call) and isinstance(sub.func, (ast.Name, ast.Attribute))
-    }
-    if not called_syms:
-        return ""
-    ctx_lines, out_chunks, used = ctx_text.splitlines(), [], 0
-    for idx, ln in enumerate(ctx_lines):
-        m = re.match(r"^(?:\d+:\s*)?(?:def|class)\s+(\w+)\b", ln.strip())
-        if not m or m.group(1) not in called_syms:
-            continue
-        called_syms.discard(m.group(1))
-        txt = "\n".join(ctx_lines[idx : min(len(ctx_lines), idx + 22)])
-        if used + len(txt) <= max_chars:
-            out_chunks.append(txt); used += len(txt)
-    return "\n\n".join(out_chunks)
 
 
 def execute_bounded_draft(
