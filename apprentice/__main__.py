@@ -55,28 +55,42 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("mcp", help="Run pure-stdlib JSON-RPC 2.0 MCP stdio server.")
     sub.add_parser("hook", help="Run portable Antigravity/Claude Code lifecycle hook handler (reads stdin JSON).")
 
+    def _add_output_flags(sp: argparse.ArgumentParser) -> None:
+        sp.add_argument("--format", dest="output_format", default="json", choices=["json", "summary", "markdown"])
+        sp.add_argument("--output", default=None, help="Atomically write secret-redacted output to a file path.")
+        sp.add_argument("--quiet", action="store_true", help="Suppress stdout output (useful with --output or exit-code checks).")
+        sp.add_argument("--strict-exit", action="store_true", help="Enforce deterministic 0/1/2 headless exit codes.")
+
     p_on = sub.add_parser("on", help="Engage Apprentice for a session ID and return active wave contract.")
     p_on.add_argument("--session-id", default=None)
     p_on.add_argument("--confirm", action="store_true", help="Mark explicit user override (e.g. fast model).")
     p_on.add_argument("--api-url", default=None)
+    _add_output_flags(p_on)
 
     p_0g = sub.add_parser("0gpu", help="Pause local GPU for a session ID while keeping 0-GPU tools active.")
     p_0g.add_argument("--session-id", default=None)
+    _add_output_flags(p_0g)
 
     p_off = sub.add_parser("off", help="Disengage Apprentice for a session ID.")
     p_off.add_argument("--session-id", default=None)
+    _add_output_flags(p_off)
 
     p_st = sub.add_parser("status", help="Show active wave, registered validators, and goal metrics.")
     p_st.add_argument("--api-url", default=None)
+    p_st.add_argument("--check", action="store_true", help="Readiness check mode (exit 0 when ready, 2 when unavailable).")
+    p_st.add_argument("--require-gpu", action="store_true", help="With status/--check, require ONLINE_READY non-degraded local GPU.")
+    _add_output_flags(p_st)
 
     p_cal = sub.add_parser("calibrate", help="Run 2-phase salted micro-probe to calibrate live decode, prefill, and bpt (Wave 1+).")
     p_cal.add_argument("--api-url", default=None)
+    _add_output_flags(p_cal)
 
     p_lc = sub.add_parser("lifecycle", help="Run user-confirmed backend lifecycle command (start|load|unload|stop; Wave 2+).")
     p_lc.add_argument("action", choices=["start", "load", "unload", "stop"])
     p_lc.add_argument("--profile", default="")
     p_lc.add_argument("--confirm", action="store_true", help="Required explicit user confirmation.")
     p_lc.add_argument("--api-url", default=None)
+    _add_output_flags(p_lc)
 
     p_rd = sub.add_parser("read", help="Read files via 0-GPU extract/outline/sieve/slice (Wave 0) or 1-file grounded auto/answer (Wave 1+).")
     p_rd.add_argument("--task", default="")
@@ -85,7 +99,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_rd.add_argument("--repo", default=None)
     p_rd.add_argument("--include-git-diff", action="store_true")
     p_rd.add_argument("--deep", action="store_true")
+    p_rd.add_argument("--gpu-policy", default="auto", choices=["auto", "require", "off"])
     p_rd.add_argument("--api-url", default=None)
+    _add_output_flags(p_rd)
 
     p_dr = sub.add_parser("draft", help="Draft isolated scratch code/artifact with syntax + smoke check (Wave 3B+).")
     p_dr.add_argument("--target-file", required=True)
@@ -94,7 +110,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_dr.add_argument("--repo", default=None)
     p_dr.add_argument("--staging-dir", default=None)
     p_dr.add_argument("--smoke-cmd", default=None)
+    p_dr.add_argument("--gpu-policy", default="auto", choices=["auto", "require", "off"])
     p_dr.add_argument("--api-url", default=None)
+    _add_output_flags(p_dr)
 
     p_rv = sub.add_parser("review", help="Run CPU checks, distilled unittest/pytest (focus='tests'), or user validators.")
     p_rv.add_argument("--repo", required=True)
@@ -102,14 +120,26 @@ def build_parser() -> argparse.ArgumentParser:
     p_rv.add_argument("--no-git-diff", action="store_true")
     p_rv.add_argument("--focus", default="")
     p_rv.add_argument("--deep", action="store_true")
+    p_rv.add_argument("--gpu-policy", default="auto", choices=["auto", "require", "off"])
     p_rv.add_argument("--api-url", default=None)
+    _add_output_flags(p_rv)
+
+    p_bt = sub.add_parser("batch", help="Run a declarative JSON/JSONL manifest of read-only jobs with bounded concurrency.")
+    p_bt.add_argument("--manifest", required=True, help="Path to JSON/JSONL manifest file, or '-' for stdin.")
+    p_bt.add_argument("--repo", default=None, help="Default repository path for jobs that omit 'repo'.")
+    p_bt.add_argument("--gpu-policy", default="auto", choices=["auto", "require", "off"])
+    p_bt.add_argument("--max-workers", default="auto", help="Bounded worker count ('auto' or 1..8).")
+    p_bt.add_argument("--fail-fast", action="store_true", help="Run sequentially and stop on first non-zero job.")
+    p_bt.add_argument("--api-url", default=None)
+    _add_output_flags(p_bt)
 
     return p
 
 
-_DRAFT_KNOWN_FLAGS = frozenset(
-    {"--target-file", "--prompt", "--context-file", "--repo", "--staging-dir", "--api-url", "-h", "--help"}
-)
+_DRAFT_KNOWN_FLAGS = frozenset({
+    "--target-file", "--prompt", "--context-file", "--repo", "--staging-dir",
+    "--api-url", "--gpu-policy", "--format", "--output", "--quiet", "--strict-exit", "-h", "--help",
+})
 
 
 def _normalize_argv(argv: list[str]) -> list[str]:
@@ -142,59 +172,112 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "hook":
         return run_hook_cli()
 
-    import json
     from .capabilities import is_wave_enabled
+    from .cli_headless import (
+        EXIT_ERROR,
+        EXIT_OK,
+        classify_exit_code,
+        format_cli_output,
+        resolve_gpu_policy,
+        should_use_strict_exit,
+        write_cli_output,
+    )
 
-    if args.cmd == "on":
-        res = run_runtime(action="on", user_confirmed=args.confirm, api_url=args.api_url, session_id=args.session_id)
-    elif args.cmd == "0gpu":
-        res = run_runtime(action="0gpu", session_id=args.session_id)
-    elif args.cmd == "off":
-        res = run_runtime(action="off", session_id=args.session_id)
-    elif args.cmd == "status":
-        res = run_runtime(action="status", api_url=args.api_url)
-    elif args.cmd == "calibrate":
-        res = run_runtime(action="calibrate", api_url=args.api_url)
-    elif args.cmd == "lifecycle":
-        res = run_runtime(action=args.action, profile_name=args.profile, user_confirmed=args.confirm, api_url=args.api_url)
-    elif args.cmd == "read":
-        default_m = args.mode if args.mode else ("auto" if is_wave_enabled("1") else "extract")
-        res = run_read(
-            task=args.task,
-            mode=default_m,
-            files=args.files,
-            repo=args.repo,
-            include_git_diff=args.include_git_diff,
-            deep=args.deep,
-            async_job=False,
-            api_url=args.api_url,
-        )
-    elif args.cmd == "draft":
-        res = run_draft(
-            target_file=args.target_file,
-            prompt=args.prompt,
-            context_files=args.context_files,
-            repo=args.repo,
-            staging_dir=args.staging_dir,
-            smoke_cmd=args.smoke_cmd,
-            async_job=False,
-            api_url=args.api_url,
-        )
-    elif args.cmd == "review":
-        res = run_review(
-            repo=args.repo,
-            files=args.files,
-            include_git_diff=not args.no_git_diff,
-            focus=args.focus,
-            deep=args.deep,
-            async_job=False,
-            api_url=args.api_url,
-        )
-    else:
-        raise ValueError(f"Unsupported command: {args.cmd}")
+    res: dict[str, object] = {"status": "error", "reason": "unhandled"}
+    try:
+        if args.cmd == "on":
+            res = run_runtime(action="on", user_confirmed=args.confirm, api_url=args.api_url, session_id=args.session_id)
+        elif args.cmd == "0gpu":
+            res = run_runtime(action="0gpu", session_id=args.session_id)
+        elif args.cmd == "off":
+            res = run_runtime(action="off", session_id=args.session_id)
+        elif args.cmd == "status":
+            res = run_runtime(action="status", api_url=args.api_url)
+        elif args.cmd == "calibrate":
+            res = run_runtime(action="calibrate", api_url=args.api_url)
+        elif args.cmd == "lifecycle":
+            res = run_runtime(action=args.action, profile_name=args.profile, user_confirmed=args.confirm, api_url=args.api_url)
+        elif args.cmd == "read":
+            gpu_ok, pol_err = resolve_gpu_policy(args.gpu_policy, api_url=args.api_url)
+            if pol_err is not None:
+                res = pol_err
+            else:
+                default_m = args.mode if args.mode else ("auto" if is_wave_enabled("1") else "extract")
+                res = run_read(
+                    task=args.task,
+                    mode=default_m,
+                    files=args.files,
+                    repo=args.repo,
+                    include_git_diff=args.include_git_diff,
+                    deep=args.deep,
+                    async_job=False,
+                    api_url=args.api_url,
+                    gpu_allowed=gpu_ok,
+                )
+        elif args.cmd == "draft":
+            gpu_ok, pol_err = resolve_gpu_policy(args.gpu_policy, api_url=args.api_url)
+            if pol_err is not None:
+                res = pol_err
+            else:
+                res = run_draft(
+                    target_file=args.target_file,
+                    prompt=args.prompt,
+                    context_files=args.context_files,
+                    repo=args.repo,
+                    staging_dir=args.staging_dir,
+                    smoke_cmd=args.smoke_cmd,
+                    async_job=False,
+                    api_url=args.api_url,
+                    gpu_allowed=gpu_ok,
+                )
+        elif args.cmd == "review":
+            gpu_ok, pol_err = resolve_gpu_policy(args.gpu_policy, api_url=args.api_url)
+            if pol_err is not None:
+                res = pol_err
+            else:
+                res = run_review(
+                    repo=args.repo,
+                    files=args.files,
+                    include_git_diff=not args.no_git_diff,
+                    focus=args.focus,
+                    deep=args.deep,
+                    async_job=False,
+                    api_url=args.api_url,
+                    gpu_allowed=gpu_ok,
+                )
+        elif args.cmd == "batch":
+            from .cli_batch import run_batch
 
-    print(json.dumps(res, indent=2))
-    return 0
+            res = run_batch(
+                manifest_path=args.manifest,
+                gpu_policy=args.gpu_policy,
+                max_workers=args.max_workers,
+                fail_fast=args.fail_fast,
+                default_repo=args.repo,
+                api_url=args.api_url,
+            )
+        else:
+            raise ValueError(f"Unsupported command: {args.cmd}")
+    except (ValueError, OSError) as exc:
+        res = {"status": "error", "reason": str(exc)}
+
+    strict_rc = classify_exit_code(
+        args.cmd,
+        res,
+        check_mode=bool(getattr(args, "check", False)),
+        require_gpu=bool(getattr(args, "require_gpu", False)),
+    )
+    rendered = format_cli_output(args.cmd, res, fmt=getattr(args, "output_format", "json"), exit_code=strict_rc)
+
+    if getattr(args, "output", None):
+        wrote_ok, write_err = write_cli_output(args.output, rendered)
+        if not wrote_ok:
+            sys.stderr.write(f"apprentice: {write_err}\n")
+            return EXIT_ERROR
+
+    if not getattr(args, "quiet", False):
+        print(rendered)
+    return strict_rc if should_use_strict_exit(args) else EXIT_OK
 
 
 if __name__ == "__main__":

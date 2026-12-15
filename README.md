@@ -152,6 +152,7 @@ Explore all five visual dashboards, paired live cloud sessions, `33.29`-minute s
 | **[6. Tier Capability Matrix *(Tech Spec)*](TIER_CAPABILITY_MATRIX.md)** | Code-tested tier cutoffs (`0-GPU`/`S`/`M`/`L`/`degraded_offload`) and the `23`-capability gate matrix. |
 | **[7. Immutable Benchmark Suite *(Tech Spec)*](benchmarks/README.md)** | Run the SHA-256 sealed `26`-vector Tier M suite (`benchmark_suite.py` / `tier_m_benchmark.py`), the `12`-vector `8 GB` Tier S suite (`tier_s_benchmark.py`), the `10`-gate Tier L suite (`tier_l_benchmark.py`), or compare two models head-to-head. |
 | **[8. AI-Guided Update Guide (`APPRENTICE_UPDATE.md`)](APPRENTICE_UPDATE.md)** | 4-wave, compaction-safe AI-guided upgrade workflow (`--inspect`, `--sync-installed`, rollback anchors, and [`CHANGELOG.md`](CHANGELOG.md)). |
+| **[9. CLI & Headless Automation Guide](docs/CLI_and_Headless_Automation_Guide.md)** | Full CLI command reference, deterministic `0/1/2` exit codes (`--strict-exit`), `--gpu-policy`, secret-redacted atomic `--output`, `status --check`, and `apprentice batch` JSON/JSONL worker. |
 
 ---
 
