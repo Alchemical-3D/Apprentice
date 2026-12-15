@@ -33,7 +33,6 @@ from ._proc_utils import (
     smoke_rlimits as _smoke_rlimits,
     split_cmd_tokens,
     subprocess_isolation_kwargs,
-    unquote_nonposix_token as _unquote_nonposix_token,
 )
 from ._text_safety import (
     SECRET_PATTERN_RE,

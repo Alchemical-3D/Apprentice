@@ -39,8 +39,7 @@ def _mock_prof(tier: str = "L") -> ModelProfile:
     )
 
 
-def _wire_bytes(obj: dict) -> int:
-    return len(json.dumps(obj, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+from tests._test_compat import wire_bytes as _wire_bytes
 
 
 class TestS2C04HardeningAndReusability(unittest.TestCase):

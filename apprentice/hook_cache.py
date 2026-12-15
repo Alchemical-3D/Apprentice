@@ -19,8 +19,6 @@ from ._fs_io import (
     resolve_cache_dir,
     safe_float,
     stat_signature,
-    strip_context_slice as strip_context_slice_fast,
-    strip_dot_slash as strip_dot_slash_fast,
     write_versioned_cache_entries,
 )
 from ._profile_schema import (
@@ -31,10 +29,7 @@ from ._profile_schema import (
     coerce_profile_field as _coerce_field,
     serialize_profile_view,
 )
-from ._session_store import set_session_control as set_session_control_fast
 from ._telemetry_core import (
-    format_conversation_ledger as format_conversation_ledger_fast,
-    read_telemetry_tail_lines as _read_telemetry_tail_lines_fast,
     summarize_goal_metrics_cached as _summarize_goal_metrics_cached_core,
 )
 
@@ -49,11 +44,11 @@ def summarize_goal_metrics_cached(
     session_ids: set[str] | None = None, exclude_session_ids: set[str] | None = None,
     cache_dir: Path | None = None, limit: int = 500,
 ) -> tuple[dict[str, object], dict[str, object] | None]:
-    """Delegate to `_telemetry_core.summarize_goal_metrics_cached` preserving module test seams."""
+    """Delegate directly to `_telemetry_core.summarize_goal_metrics_cached`."""
     return _summarize_goal_metrics_cached_core(
         started_at=started_at, last_reported_ts=last_reported_ts, now=now,
         session_ids=session_ids, exclude_session_ids=exclude_session_ids,
-        cache_dir=cache_dir, limit=limit, tail_reader=_read_telemetry_tail_lines_fast,
+        cache_dir=cache_dir, limit=limit,
     )
 
 

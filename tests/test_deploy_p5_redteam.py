@@ -55,8 +55,7 @@ _SYN_PEM_END = "-----END " + "RSA PRIVATE KEY-----"
 _SYN_URI = "postgres://svc_admin:" + _SYN_DB_PASS + "@db.internal.local:5432/prod"
 
 
-def _wire_bytes(obj: dict) -> int:
-    return len(json.dumps(obj, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+from tests._test_compat import wire_bytes as _wire_bytes
 
 
 class TestPhase5C08aRedTeam(unittest.TestCase):

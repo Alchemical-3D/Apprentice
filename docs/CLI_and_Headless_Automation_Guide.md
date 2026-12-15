@@ -1,4 +1,14 @@
-# CLI & Headless Automation Guide
+<div align="center">
+
+# 💻 CLI & Headless Automation Guide
+
+**Run Apprentice Directly From Terminals, Git Hooks, CI Pipelines & Cron Jobs at Zero Cloud Quota**
+
+[**🏠 Main Landing Page**](../README.md) &nbsp;•&nbsp; [**🚀 Quick-Start Guide**](Quick_Start_and_Setup_Guide.md) &nbsp;•&nbsp; [**📊 Quota & Speed Charts**](Benchmarks_and_Savings_Explained.md) &nbsp;•&nbsp; [**🧩 Modularity Guide**](Modularity_and_Customization_Guide.md) &nbsp;•&nbsp; [**❓ FAQ**](FAQ.md) &nbsp;•&nbsp; [**🏗️ Technical Specs**](../ARCHITECTURE.md)
+
+</div>
+
+---
 
 Run **Apprentice** directly from terminals, Git hooks, CI pipelines, cron/`systemd` timers, or external coding agents at **zero cloud AI quota** using the built-in pure-stdlib CLI (`apprentice` / `python3 -B -m apprentice`).
 

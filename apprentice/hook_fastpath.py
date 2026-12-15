@@ -21,7 +21,6 @@ from ._hook_state import (
     format_hook_output,
     normalize_hook_payload,
     read_hook_stdin,
-    register_fast_event_handler,
     safe_conv_id,
     safe_invocation_num as _safe_invocation_num,
     safe_step_int as _safe_step_int,

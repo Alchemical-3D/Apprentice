@@ -16,7 +16,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +26,16 @@ if sys.version_info < (3, 10):
     raise SystemExit(1)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from apprentice._fs_io import (  # noqa: E402
+    has_symlink_component as _has_symlink_component,
+    is_path_within as _is_within,
+    replace_with_win_retry as _replace_with_win_retry,
+)
+
+_FALLBACK_VERSION = "1.2.0"
 MANIFEST_NAME = ".apprentice-manifest.json"
 VALID_CLIENTS = ("antigravity", "claude", "cursor", "generic", "all")
 
@@ -42,25 +51,6 @@ _WIN_SYSTEM_NAMES = frozenset({
 
 class InstallSafetyError(ValueError):
     """Raised when a target installation or uninstall directory fails safety guards."""
-
-
-def _is_within(child: Path, parent: Path) -> bool:
-    try:
-        child.resolve(strict=False).relative_to(parent.resolve(strict=False))
-        return True
-    except ValueError:
-        return False
-
-
-def _has_symlink_component(path: Path) -> bool:
-    cur = path if path.is_absolute() else (Path.cwd() / path)
-    os_roots = {Path("/"), Path("/var"), Path("/tmp"), Path("/etc")}
-    for cand in (cur, *cur.parents):
-        if cand in os_roots or cand.parent == cand:
-            break
-        if cand.is_symlink() or (hasattr(cand, "is_junction") and cand.is_junction()):
-            return True
-    return False
 
 
 def _default_target(kind: str, *, home: Path | None = None, cwd: Path | None = None) -> Path:
@@ -240,11 +230,7 @@ def build_bundle(
     """Render all plugin bundle files in memory as BOM-free UTF-8 bytes."""
     eff_os = target_os or ("windows" if os.name == "nt" else "posix")
     py_bin = (python_bin or sys.executable).strip()
-    if _is_windows_store_python_stub(py_bin):
-        raise InstallSafetyError(
-            f"[PYTHON_STUB_REJECTED] Refusing Microsoft Store Python alias stub: {py_bin}. "
-            "Use `py -3` or pass `--python <real python.exe>`."
-        )
+    _reject_python_stub(py_bin)
     if eff_os == "windows":
         py_bin = py_bin.replace("\\", "/")
     repo_posix = repo_root.resolve(strict=False).as_posix()
@@ -275,14 +261,14 @@ def build_bundle(
             plugin_dir / "claude_hooks.json.template", repo_posix=repo_posix, py_bin=py_bin, hook_cmd=hook_cmd
         )
     elif kind == "cursor":
-        ver = str(plugin_meta.get("version") or "1.1.1")
+        ver = str(plugin_meta.get("version") or _FALLBACK_VERSION)
         header = f"---\ndescription: Apprentice r{ver} local sidecar gate\nalwaysApply: true\n---\n\n"
         files["rules/apprentice.mdc"] = (header + agents_bytes.decode("utf-8")).encode("utf-8")
 
     digest = _compute_bundle_digest(files)
     manifest = {
         "installer": "apprentice",
-        "version": str(plugin_meta.get("version") or "1.1.1"),
+        "version": str(plugin_meta.get("version") or _FALLBACK_VERSION),
         "client": kind,
         "repo_root": repo_posix,
         "python_bin": py_bin,
@@ -310,21 +296,17 @@ def _is_windows_store_python_stub(py_path: str) -> bool:
     return "/microsoft/windowsapps/python" in norm
 
 
+def _reject_python_stub(py_path: str) -> None:
+    if _is_windows_store_python_stub(py_path):
+        raise InstallSafetyError(
+            f"[PYTHON_STUB_REJECTED] Refusing Microsoft Store Python alias stub: {py_path}. "
+            "Use `py -3` or pass `--python <real python.exe>`."
+        )
+
+
 def _replace_file_with_retry(src: str, dst: Path, *, max_attempts: int = 12) -> None:
     """Atomically replace dst; on Windows WinError 5/32 sharing contention, retry with backoff."""
-    if os.name != "nt":
-        os.replace(src, dst)
-        return
-    delay = 0.002
-    for attempt in range(max_attempts):
-        try:
-            os.replace(src, dst)
-            return
-        except OSError as exc:
-            if getattr(exc, "winerror", None) not in {5, 32} or attempt == max_attempts - 1:
-                raise
-            time.sleep(min(0.04, delay))
-            delay *= 1.6
+    _replace_with_win_retry(Path(src), dst, max_attempts=max_attempts, os_mod=os)
 
 
 def _bundle_matches_disk(target: Path, bundle: dict[str, bytes]) -> bool:
@@ -470,11 +452,7 @@ def _resolve_client_python(recorded: str | None, override: str | None) -> str:
     """Choose explicit --python override, else valid non-stub recorded python_bin, else current interpreter."""
     if override and override.strip():
         cand = override.strip()
-        if _is_windows_store_python_stub(cand):
-            raise InstallSafetyError(
-                f"[PYTHON_STUB_REJECTED] Refusing Microsoft Store Python alias stub: {cand}. "
-                "Use `py -3` or pass `--python <real python.exe>`."
-            )
+        _reject_python_stub(cand)
         return cand
     if recorded and recorded.strip():
         rec = recorded.strip()
@@ -487,9 +465,9 @@ def _read_repo_version(repo_root: Path = REPO_ROOT) -> str:
     try:
         meta = json.loads((repo_root / "plugin" / "plugin.json").read_text(encoding="utf-8"))
         val = str(meta.get("version") or "").strip()
-        return val or "1.2.0"
+        return val or _FALLBACK_VERSION
     except (OSError, json.JSONDecodeError, AttributeError):
-        return "1.2.0"
+        return _FALLBACK_VERSION
 
 
 def inspect_installs(

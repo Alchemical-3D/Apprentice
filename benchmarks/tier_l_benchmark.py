@@ -17,11 +17,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
-import os
-import shutil
-import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -30,45 +26,23 @@ BENCH_DIR = Path(__file__).resolve().parent
 REPO_ROOT = BENCH_DIR.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
+if str(BENCH_DIR) not in sys.path:
+    sys.path.insert(0, str(BENCH_DIR))
+
+from _tier_bench_common import collect_all_jobs, isolated_bench_env, make_isolated_git_repo, read_gpu_vram  # noqa: E402
 
 
 def _make_isolated_repo(dst: Path) -> Path:
     """Create a clean isolated git copy of `apprentice/` under `dst`."""
-    shutil.copytree(REPO_ROOT / "apprentice", dst / "apprentice")
-    subprocess.run(["git", "init", "-q"], cwd=dst, check=True)
-    subprocess.run(["git", "config", "user.email", "bench@local"], cwd=dst, check=True)
-    subprocess.run(["git", "config", "user.name", "bench"], cwd=dst, check=True)
-    subprocess.run(["git", "add", "."], cwd=dst, check=True)
-    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=dst, check=True)
-    return dst
+    return make_isolated_git_repo(dst, copy_from=REPO_ROOT / "apprentice", copy_subdir="apprentice", user_name="bench", user_email="bench@local")
 
 
 def _collect_all(core_mod: Any, job_ids: list[str], *, max_wait_s: float = 240.0) -> dict[str, Any]:
-    collected: dict[str, Any] = {}
-    deadline = time.perf_counter() + max_wait_s
-    while len(collected) < len(job_ids) and time.perf_counter() < deadline:
-        pending = [jid for jid in job_ids if jid not in collected]
-        col = core_mod.run_runtime(action="collect", job_ids=pending, wait_seconds=45.0)
-        for jid, res in (col.get("results") or {}).items():
-            collected[jid] = res
-    return collected
+    return collect_all_jobs(core_mod, job_ids, max_wait_s=max_wait_s)
 
 
 def _read_gpu_telemetry() -> dict[str, Any]:
-    from apprentice.backends import probe_local_gpus, select_active_gpu
-
-    gpus = probe_local_gpus(include_nvidia=True)
-    active = select_active_gpu(gpus)
-    if not active:
-        return {"used_gib": None, "total_gib": None, "free_gib": None, "driver": None, "card": None, "gpu_count": len(gpus)}
-    return {
-        "used_gib": active.get("used_gib"),
-        "total_gib": active.get("total_gib"),
-        "free_gib": active.get("free_gib"),
-        "driver": active.get("driver"),
-        "card": active.get("card"),
-        "gpu_count": len(gpus),
-    }
+    return read_gpu_vram(include_nvidia=True)
 
 
 def _check_autoscaling() -> dict[str, Any]:
@@ -109,19 +83,9 @@ def run_offline_check() -> dict[str, Any]:
 
 
 def run_live_suite(*, api_url: str | None = None, output_path: Path | None = None) -> dict[str, Any]:
-    iso_root = Path(tempfile.mkdtemp(prefix="tierl_bench_"))
-    prev_cache = os.environ.get("APPRENTICE_CACHE_DIR")
-    prev_tmp = os.environ.get("TMPDIR")
-    prev_wave = os.environ.get("APPRENTICE_WAVE_OVERRIDE")
-    os.environ["APPRENTICE_CACHE_DIR"] = str(iso_root / "cache")
-    os.environ["TMPDIR"] = str(iso_root / "tmp")
-    os.environ["APPRENTICE_WAVE_OVERRIDE"] = "4"
-    (iso_root / "cache").mkdir(parents=True, exist_ok=True)
-    (iso_root / "tmp").mkdir(parents=True, exist_ok=True)
-
     t_suite0 = time.perf_counter()
-    try:
-        from apprentice import backends, core, draft_engine
+    with isolated_bench_env(prefix="tierl_bench_", wave_override="4") as iso_root:
+        from apprentice import backends, core
         from apprentice.tiers import get_tier_profile
 
         core.clear_read_cache()
@@ -265,11 +229,27 @@ def run_live_suite(*, api_url: str | None = None, output_path: Path | None = Non
         }
         print(f"  L5_draft_large_120l      | passed={l5['passed']} lines={l5['lines']} healed={l5['healed']} smoke={l5['smoke_ok']} wall={l5_s}s", flush=True)
 
-        # L6: Brand-new-only anti-overwrite check
+        # L6: Brand-new-only anti-overwrite check (via public core.run_draft API)
         sentinel = repo_s2 / "tests_l" / "sentinel_existing.py"
         sentinel.write_text("PROTECTED = True\n", encoding="utf-8")
-        w_l6, skip_l6 = draft_engine._promote_brand_new_target(repo_s2, "tests_l/sentinel_existing.py", "CORRUPTED = True\n")
-        l6 = {"passed": (w_l6 is None and skip_l6 is not None and sentinel.read_text(encoding="utf-8") == "PROTECTED = True\n"), "apply_skipped": skip_l6}
+        r_l6 = core.run_draft(
+            target_file="tests_l/sentinel_existing.py",
+            prompt="Write a 10-line Python module defining CORRUPTED = True.",
+            context_files=[],
+            repo=str(repo_s2),
+            async_job=False,
+            apply_on_ok=True,
+            api_url=api_url,
+            gpu_allowed=True,
+        )
+        l6 = {
+            "passed": (
+                r_l6.get("written_path") is None
+                and bool(r_l6.get("apply_skipped"))
+                and sentinel.read_text(encoding="utf-8") == "PROTECTED = True\n"
+            ),
+            "apply_skipped": r_l6.get("apply_skipped"),
+        }
         print(f"  L6_draft_anti_overwrite  | passed={l6['passed']} skip={l6['apply_skipped']}", flush=True)
 
         # --- SECTION 3: WIDE 12-FILE GPU DIFF REVIEW ---
@@ -372,26 +352,12 @@ def run_live_suite(*, api_url: str | None = None, output_path: Path | None = Non
             output_path.write_text(json.dumps(receipt, indent=2), encoding="utf-8")
             print(f"Receipt saved -> {output_path}", flush=True)
         return receipt
-    finally:
-        if prev_cache is None:
-            os.environ.pop("APPRENTICE_CACHE_DIR", None)
-        else:
-            os.environ["APPRENTICE_CACHE_DIR"] = prev_cache
-        if prev_tmp is None:
-            os.environ.pop("TMPDIR", None)
-        else:
-            os.environ["TMPDIR"] = prev_tmp
-        if prev_wave is None:
-            os.environ.pop("APPRENTICE_WAVE_OVERRIDE", None)
-        else:
-            os.environ["APPRENTICE_WAVE_OVERRIDE"] = prev_wave
-        shutil.rmtree(iso_root, ignore_errors=True)
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Apprentice Tier L (Wave 4) Dedicated Benchmark Suite")
     ap.add_argument("--api-url", default=None, help="Explicit loopback OpenAI-compatible API URL (e.g. http://127.0.0.1:8080/v1)")
-    ap.add_argument("--output", default=None, help="Optional JSON receipt output path")
+    ap.add_argument("--output", "--out", dest="output", default=None, help="Optional JSON receipt output path")
     ap.add_argument("--offline-check", action="store_true", help="Run deterministic 0-GPU Wave 4 Tier L structural check only")
     args = ap.parse_args(argv)
 

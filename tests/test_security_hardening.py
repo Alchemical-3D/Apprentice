@@ -18,9 +18,10 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
+from apprentice._proc_utils import unquote_nonposix_token as _unquote_nonposix_token
 from apprentice.grounding import _build_allowlisted_smoke_cmd, validate_staged_file
 from apprentice.mcp_stdio import _MAX_FRAME_BYTES, serve_stdio
-from apprentice.validators import _parse_test_focus, _unquote_nonposix_token
+from apprentice.validators import _parse_test_focus
 from scripts import install as install_mod
 
 
@@ -297,7 +298,7 @@ class TestSecurityHardening(unittest.TestCase):
         # Group 1: Windows shlex(posix=False) unquoting across smoke_cmd & lifecycle commands
         def _win_split(cmd: str, *, split_fn: Any = None) -> list[str]:
             fn = split_fn or shlex.split
-            return [safety._unquote_nonposix_token(t) for t in fn(cmd, posix=False)]
+            return [_unquote_nonposix_token(t) for t in fn(cmd, posix=False)]
 
         with tempfile.TemporaryDirectory() as td:
             staged = Path(td) / "mod_smoke.py"

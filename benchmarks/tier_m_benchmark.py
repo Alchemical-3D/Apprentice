@@ -3,8 +3,8 @@
 
 Thin continuity wrapper delegating directly to the SHA-256 sealed
 `benchmarks/benchmark_suite.py` so `benchmarks/BASELINE_SEAL.json` remains
-100% immutable while providing uniform `tier_s_benchmark.py` / `tier_m_benchmark.py`
-(/ future `tier_l_benchmark.py`) naming.
+100% immutable while providing uniform `tier_s_benchmark.py`, `tier_m_benchmark.py`,
+and `tier_l_benchmark.py` naming.
 """
 from __future__ import annotations
 

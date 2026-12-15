@@ -27,7 +27,6 @@ from ._telemetry_core import (
     format_conv_summary_clause,
     format_conversation_ledger,
     format_ledger_status_line,
-    parse_utc_iso,
     summarize_goal_metrics as _core_summarize_goal_metrics,
 )
 from ._text_safety import redact_extended_secrets

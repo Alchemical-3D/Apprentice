@@ -1,6 +1,6 @@
 # Apprentice Sidecar
 
-**0-GPU ON Turn 1**. `<4KB`/edit: `read_file`. Targeted Q&A/logs/diffs/tests first (no dup `rg`/`git diff`/`unittest`/`read_file`; no `slice` pagination; no `SKILL.md`/`*.json`): `call_mcp_tool(ServerName="apprentice_sidecar")`:
+**0-GPU ON Turn 1**. `<4KB`/edit: native read. Targeted Q&A/logs/diffs/tests first (no dup `rg`/`git diff`/`unittest`/re-reads; no `slice` pagination; no `SKILL.md`/`*.json`): MCP `apprentice_sidecar`:
 - `apprentice_read`: `{files,repo,task,auto|extract|outline|sieve|slice}` (`tasks` 2+)
 - `apprentice_review`: `{repo,files,focus:""|tests:<p>|validators}`
 - `apprentice_draft`: `{repo,target_file,prompt,context_files,smoke_cmd}` (30-80L M/L; auto-reads ctx)

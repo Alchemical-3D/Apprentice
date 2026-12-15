@@ -384,9 +384,9 @@ class TestS1C03HookFastpath(unittest.TestCase):
             self.assertIn("[COMPACTION RE-SYNC]", msg_t)
 
             # External `0gpu` control update (sets declined=True under gpu_gate=auto) must disable GPU on next PreInvocation
-            from apprentice.hook_cache import set_session_control_fast
+            from apprentice._session_store import set_session_control
 
-            set_session_control_fast("SES-comp0001", enabled=True, gpu_enabled=False, forced=False, declined=True, cache_dir=self.cache)
+            set_session_control("SES-comp0001", enabled=True, gpu_enabled=False, forced=False, declined=True, cache_dir=self.cache)
             self._run_hook_subproc(
                 {"hookEventName": "PreInvocation", "conversationId": "c_comp", "modelName": "gemini-4-neon-high", "initialNumSteps": 4, "transcriptPath": str(tr)},
                 extra_env=env_extra,
@@ -421,14 +421,16 @@ class TestS1C03HookFastpath(unittest.TestCase):
         self.assertEqual(got_delta, exp_delta)
         self.assertTrue(got_sess["recent_failure"])
 
+        from apprentice._telemetry_core import format_conversation_ledger as _fmt_conv_ledger
+
         p_dict = {"state": "ONLINE_READY", "model_id": "qwen-32b", "tier": "L", "context_length": 65536, "wave": "4", "vram_regime": "full_vram"}
         self.assertEqual(
-            hook_cache.format_conversation_ledger_fast(p_dict, got_sess, got_delta),
+            _fmt_conv_ledger(p_dict, got_sess, got_delta),
             sprint.format_conversation_ledger(p_dict, exp_sess, exp_delta),
         )
 
         # Cache hit must NOT re-read telemetry.jsonl AND must recompute recent_failure across the 300s boundary!
-        with mock.patch.object(hook_cache, "_read_telemetry_tail_lines_fast", side_effect=AssertionError("should hit cache")):
+        with mock.patch("apprentice._telemetry_core.read_telemetry_tail_lines", side_effect=AssertionError("should hit cache")):
             s_in, _ = hook_cache.summarize_goal_metrics_cached(
                 started_at=900.0, last_reported_ts=1020.0, now=1399.0, session_ids={"SES-a"}, cache_dir=self.cache
             )
@@ -594,14 +596,14 @@ class TestS1C03HookFastpath(unittest.TestCase):
 
     def test_windows_and_posix_paths_and_claude_prompt_dialect(self) -> None:
         """Cross-OS path normalization and Claude Code UserPromptSubmit dialect work identically."""
-        from apprentice.hook_cache import strip_context_slice_fast, strip_dot_slash_fast
+        from apprentice._fs_io import strip_context_slice, strip_dot_slash
         from apprentice.hook_fastpath import safe_conv_id
 
-        self.assertEqual(strip_dot_slash_fast(r".\src\app\main.py"), "src/app/main.py")
-        self.assertEqual(strip_dot_slash_fast(".github/workflows/ci.yml"), ".github/workflows/ci.yml")
-        self.assertEqual(strip_context_slice_fast(r"C:\Work\repo\a.py:10-40"), r"C:\Work\repo\a.py")
-        self.assertEqual(strip_context_slice_fast("src/a.py#L5-L12"), "src/a.py")
-        self.assertEqual(strip_context_slice_fast(r"C:\Work\repo\a.py"), r"C:\Work\repo\a.py")
+        self.assertEqual(strip_dot_slash(r".\src\app\main.py"), "src/app/main.py")
+        self.assertEqual(strip_dot_slash(".github/workflows/ci.yml"), ".github/workflows/ci.yml")
+        self.assertEqual(strip_context_slice(r"C:\Work\repo\a.py:10-40"), r"C:\Work\repo\a.py")
+        self.assertEqual(strip_context_slice("src/a.py#L5-L12"), "src/a.py")
+        self.assertEqual(strip_context_slice(r"C:\Work\repo\a.py"), r"C:\Work\repo\a.py")
         self.assertNotIn("/", safe_conv_id("../../escape/conv:1"))
         self.assertNotIn("\\", safe_conv_id(r"..\..\escape\conv"))
 

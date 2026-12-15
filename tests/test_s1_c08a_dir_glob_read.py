@@ -18,8 +18,7 @@ from apprentice.safety import SafetyFirewallError, is_blocked_secret_path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
-def _wire_bytes(obj: dict) -> int:
-    return len(json.dumps(obj, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+from tests._test_compat import wire_bytes as _wire_bytes
 
 
 class TestC08aDirGlobRead(unittest.TestCase):

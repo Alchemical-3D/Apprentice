@@ -19,6 +19,7 @@ from .dir_extractors import (
     extract_from_expanded_files,
     sanitize_dir_text as _sanitize_dir_text,
 )
+from ._fs_io import strip_context_slice
 from .draft_engine import execute_bounded_draft, prepare_draft_request, validate_draft_inputs
 from .extractors import (
     AST_OUTLINE_SUFFIXES,
@@ -70,7 +71,6 @@ from .safety import (
     env_float,
     inspect_path_security,
     resolve_context_items,
-    strip_context_slice,
 )
 from .sprint import get_sprint_manager, is_session_gpu_allowed, record_telemetry_event, resolve_gpu_gate
 from .validators import run_test_distiller

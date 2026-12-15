@@ -21,12 +21,12 @@ from apprentice.backends import ModelProfile, _load_cached_profiles, _persist_pr
 from apprentice.core import clear_read_cache, run_draft, run_read, run_review, run_runtime
 from apprentice.grounding import extract_fenced_code, validate_staged_file
 from apprentice.safety import SafetyFirewallError
+from apprentice._telemetry_core import parse_utc_iso
 from apprentice.sprint import (
     SprintManager,
     _active_jobs_dir,
     format_conversation_ledger,
     format_ledger_status_line,
-    parse_utc_iso,
     read_live_active_jobs,
     record_telemetry_event,
     summarize_goal_metrics,

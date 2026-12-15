@@ -31,9 +31,9 @@ Every capability is gated fail-closed in two steps: **Wave Gate (`cur_wave >= mi
 
 | Capability | Wave | Tool / Mode | `0-GPU` | `Tier S` | `Tier M` | `Tier L` | `degraded` | Notes & Guardrails |
 | :--- | :-: | :--- | :-: | :-: | :-: | :-: | :-: | :--- |
-| `read.outline` | `0` | `apprentice_read(mode="outline")` | PASS | PASS | PASS | PASS | PASS | Deterministic AST/heading/JSON map (`0` GPU); never pair with `extract` on same file |
-| `read.extract` | `0` | `apprentice_read(mode="extract")` | PASS | PASS | PASS | PASS | PASS | Verbatim disk blocks, IDF stopword pruning, 1-call multi-file batching (`>= 4 KB`) |
-| `read.sieve` | `0` | `apprentice_read(mode="sieve")` | PASS | PASS | PASS | PASS | PASS | High-recall log/traceback distiller (`>= 4 KB`) |
+| `read.outline` | `0` | `apprentice_read(mode="outline")` | PASS | PASS | PASS | PASS | PASS | Deterministic AST/heading/JSON map & directory/glob outlines (`<= 40` files, `0` GPU); never pair with `extract` on same file |
+| `read.extract` | `0` | `apprentice_read(mode="extract")` | PASS | PASS | PASS | PASS | PASS | Verbatim disk blocks, IDF stopword pruning, 1-call multi-file & directory/glob batching (`>= 4 KB`, `<= 7,500 B` dir wire cap) |
+| `read.sieve` | `0` | `apprentice_read(mode="sieve")` | PASS | PASS | PASS | PASS | PASS | High-recall log/traceback distiller (`>= 4 KB`) + automatic `PostToolUse` noisy-output sieve (`<= 1,800 B` wire digest, `0` heavy imports) |
 | `read.slice` | `0` | `apprentice_read(mode="slice")` | PASS | PASS | PASS | PASS | PASS | Exact `#Lstart-Lend` & `<= 4 KB` verbatim passthrough (`1 ms`) |
 | `review.cpu` | `0` | `apprentice_review(focus="")` | PASS | PASS | PASS | PASS | PASS | `< 250 ms` AST/JSON syntax, secret scan, and real-line `@@ +new @@` diff preview |
 | `review.tests` | `0` | `apprentice_review(focus="tests[:...]")` | PASS | PASS | PASS | PASS | PASS | Allowlisted `unittest`/`pytest` distilled to `<= 250 B` PASS receipt or surgical tracebacks |
@@ -49,7 +49,7 @@ Every capability is gated fail-closed in two steps: **Wave Gate (`cur_wave >= mi
 | `read.tasks` | `3A` | `apprentice_read(tasks=[...])` | BLOCK | BLOCK | PASS (`<=2` slots) | PASS (`<=3` slots) | BLOCK | Multi-slot parallel fan-out; requires `>= 2` slots (`Tier M <= 80 KB`; `Tier L <= 160 KB` / `9,600 B` wire) |
 | `read.multi_file_gpu` | `3A` | `apprentice_read(files=[2+], mode="auto"\|"answer")` | BLOCK | BLOCK (`auto->extract`) | PASS | PASS | BLOCK | Semantic multi-file GPU reads (`Tier S` `auto` degrades to `0-GPU extract` in `2.5 ms`) |
 | `read.git_diff` | `3A` | `apprentice_read(include_git_diff=True)` | BLOCK | BLOCK | PASS | PASS | BLOCK | Combined file + git diff GPU reads (`Tier M`/`L` only) |
-| `review.gpu` | `3A` | `apprentice_review(focus="gpu")` *(2+ file diff)* | BLOCK | BLOCK | PASS (`<=8f`) | PASS (`<=12f` W4) | BLOCK | Multi-file diff critique (`Tier M <= 8` files, `Tier L <= 12` files in Wave `4`) |
+| `review.gpu` | `3A` | `apprentice_review(focus="gpu")` *(2+ file diff)* | BLOCK | BLOCK | PASS (`<=8f`) | PASS (`<=12f` W4) | BLOCK | Multi-file diff critique (`Tier M <= 8` files, `Tier L <= 12` files in Wave `4`); supports compound `focus="gpu+tests+validators"` in 1 parallel call (`<= 8,800 B` wire envelope) |
 | `draft.bounded` | `3B` | `apprentice_draft` *(file-grounded `30–80L`)* | BLOCK | BLOCK *(future W3B R2 lane)* | PASS (`30–60L` sweet spot; `60–80L` async) | PASS (`<=80L`) | BLOCK | Strictly file-grounded tests/fixtures/templates/tools (`ast.parse + smoke_cmd` validation; active in Wave `3B+`) |
 | `read.map` | `4` | `apprentice_read(mode="map")` | BLOCK | BLOCK | BLOCK | DEFERRED | BLOCK | Permanently deferred for Wave `4` (`0-GPU outline` + `extract` + `auto` cover structural lookups faster without full-file LLM latency); omitted from MCP enum and fails closed with `0` probes |
 | `draft.large` | `4` | `apprentice_draft` *(`<=130L`)* | BLOCK | BLOCK | BLOCK | PASS (`<=130L`) | BLOCK | Large brand-new drafts (`Tier L` Wave `4` only; `draft_max_out=4096`, `async_job=True` for `>100L`; anti-overwrite & deterministic smoke oracle enforced) |

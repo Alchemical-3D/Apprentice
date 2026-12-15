@@ -4,13 +4,13 @@
   "updated_utc": "2026-12-13T17:20:00Z",
   "git_base_sha": "68ba4c3",
   "unit_tests": {
-    "offline_count": 423,
+    "offline_count": 479,
     "status": "PASS"
   },
   "sealed_tier_m_26v": {
     "receipt": "benchmarks/results/wave2_combined_26v.json",
     "regression_gate": "PASS",
-    "payload_shrinkage_pct_range": "82.3%-99.4%",
+    "payload_shrinkage_pct_range": "86.3%-99.4%",
     "vrf_pct": 100.0,
     "review_bug_recall_pct": 100.0,
     "review_clean_fp_pct": 0.0,

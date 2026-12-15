@@ -25,7 +25,6 @@ from ._fs_io import (
     read_bounded_json_file,
     resolve_cache_base,
     safe_cwd,
-    strip_context_slice,
     strip_dot_slash,
 )
 from ._proc_utils import (
@@ -36,7 +35,6 @@ from ._proc_utils import (
     sanitize_exec_path,
     split_cmd_tokens,
     subprocess_isolation_kwargs,
-    unquote_nonposix_token as _unquote_nonposix_token,
 )
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})

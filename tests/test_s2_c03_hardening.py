@@ -357,7 +357,7 @@ class TestS2C03Hardening(unittest.TestCase):
             self.assertEqual(res["forbidden"], [], f"Heavy import leaked for {ev_payload}: {res['forbidden']}")
 
         # 2. Extension registry seam (`register_fast_event_handler`) handles future PostToolUse/Stop cleanly
-        from apprentice import hook_fastpath
+        from apprentice import _hook_state, hook_fastpath
 
         seen: list[str] = []
 
@@ -365,13 +365,13 @@ class TestS2C03Hardening(unittest.TestCase):
             seen.append(str(pl.get("hookEventName") or ""))
             return {"decision": "allow", "custom": True}
 
-        hook_fastpath.register_fast_event_handler("PostToolUse", _custom_post)
+        _hook_state.register_fast_event_handler("PostToolUse", _custom_post)
         try:
             res_ext = hook_fastpath.try_fast_extension_or_unknown({"hookEventName": "PostToolUse", "toolCall": {"name": "edit_file"}})
             self.assertEqual(res_ext, {"decision": "allow", "custom": True})
             self.assertEqual(seen, ["PostToolUse"])
         finally:
-            hook_fastpath.register_fast_event_handler("PostToolUse", None)
+            _hook_state.register_fast_event_handler("PostToolUse", None)
 
         # 3. `try_fast_midturn_noop` MUST return None (never swallow) when hook_state carries pending extension/nudge flags
         from apprentice import hook_cache
@@ -477,13 +477,13 @@ class TestS2C03Hardening(unittest.TestCase):
 
     def test_06_deduplicated_primitives_single_source_of_truth(self) -> None:
         """backends, safety, capabilities, sprint, and hook all share _hook_io and _telemetry_core primitives."""
-        from apprentice import _hook_io, _telemetry_core, backends, capabilities, hook, safety, sprint
+        from apprentice import _fs_io, _hook_io, _telemetry_core, backends, capabilities, core, hook, safety, sprint
 
         self.assertIs(backends.resolve_cache_dir, _hook_io.resolve_cache_dir)
         self.assertIs(hook.resolve_cache_dir, _hook_io.resolve_cache_dir)
         self.assertIs(safety.resolve_cache_base, _hook_io.resolve_cache_base)
         self.assertIs(safety.strip_dot_slash, _hook_io.strip_dot_slash)
-        self.assertIs(safety.strip_context_slice, _hook_io.strip_context_slice)
+        self.assertIs(core.strip_context_slice, _fs_io.strip_context_slice)
         self.assertIs(safety.load_apprentice_config, _hook_io.load_apprentice_config)
         self.assertIs(capabilities.wave0_profile_dict, _hook_io.wave0_profile_dict)
         self.assertIs(sprint.is_pid_alive, _hook_io.is_pid_alive)
@@ -491,7 +491,7 @@ class TestS2C03Hardening(unittest.TestCase):
         self.assertIs(sprint.format_conversation_ledger, _telemetry_core.format_conversation_ledger)
         self.assertIs(sprint.format_ledger_status_line, _telemetry_core.format_ledger_status_line)
         self.assertIs(sprint.format_conv_summary_clause, _telemetry_core.format_conv_summary_clause)
-        self.assertIs(sprint.parse_utc_iso, _telemetry_core.parse_utc_iso)
+        self.assertIs(backends._parse_utc_iso, _telemetry_core.parse_utc_iso)
 
 
 if __name__ == "__main__":

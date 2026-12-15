@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import re
+import sys
+import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -11,6 +13,7 @@ MANIFEST = REPO / "benchmarks" / "PUBLISHED_METRICS.json"
 TARGETS = [
     REPO / "README.md",
     REPO / "APPRENTICE_START_HERE.md",
+    REPO / "APPRENTICE_UPDATE.md",
     REPO / "APPRENTICE_GPU_OPTIMIZATION_GUIDE.md",
     REPO / "ARCHITECTURE.md",
     REPO / "TIER_CAPABILITY_MATRIX.md",
@@ -19,6 +22,8 @@ TARGETS = [
     REPO / "docs" / "Quick_Start_and_Setup_Guide.md",
     REPO / "docs" / "Modularity_and_Customization_Guide.md",
     REPO / "docs" / "Benchmarks_and_Savings_Explained.md",
+    REPO / "docs" / "CLI_and_Headless_Automation_Guide.md",
+    REPO / "plugin" / "rules" / "AGENTS.md",
     REPO / "plugin" / "skills" / "apprentice" / "SKILL.md",
     REPO / "docs" / "images" / "apprentice_hero_card.svg",
     REPO / "docs" / "images" / "chart_quota_shrinkage.svg",
@@ -74,6 +79,21 @@ def main() -> int:
             m_init = re.search(r'^_FALLBACK_VERSION\s*=\s*"([^"]+)"', init_py.read_text(encoding="utf-8"), re.M)
             if m_init and m_init.group(1) != p_ver:
                 hits.append(f"VERSION DRIFT: apprentice/__init__.py _FALLBACK_VERSION={m_init.group(1)!r} != plugin.json {p_ver!r}")
+        install_py = REPO / "scripts" / "install.py"
+        if install_py.exists():
+            m_inst = re.search(r'^_FALLBACK_VERSION\s*=\s*"([^"]+)"', install_py.read_text(encoding="utf-8"), re.M)
+            if not m_inst:
+                hits.append("VERSION DRIFT: scripts/install.py missing _FALLBACK_VERSION constant")
+            elif m_inst.group(1) != p_ver:
+                hits.append(f"VERSION DRIFT: scripts/install.py _FALLBACK_VERSION={m_inst.group(1)!r} != plugin.json {p_ver!r}")
+        changelog_md = REPO / "CHANGELOG.md"
+        if changelog_md.exists():
+            ch_txt = changelog_md.read_text(encoding="utf-8")
+            m_ch_leak = _INTERNAL_TAG_RE.search(ch_txt)
+            if m_ch_leak:
+                hits.append(f"INTERNAL TAG LEAK {m_ch_leak.group(1)!r} in CHANGELOG.md")
+            if f"r{p_ver}" not in ch_txt:
+                hits.append(f"VERSION DRIFT: CHANGELOG.md missing release heading for r{p_ver}")
         skill_md = REPO / "plugin" / "skills" / "apprentice" / "SKILL.md"
         if skill_md.exists() and f"# Apprentice r{p_ver}" not in skill_md.read_text(encoding="utf-8"):
             hits.append(f"VERSION DRIFT: SKILL.md header missing '# Apprentice r{p_ver}'")
@@ -85,6 +105,17 @@ def main() -> int:
         start_here = REPO / "APPRENTICE_START_HERE.md"
         if start_here.exists() and "Phase 0" not in start_here.read_text(encoding="utf-8"):
             hits.append("MISSING 'Phase 0' release-acquisition guard in APPRENTICE_START_HERE.md")
+
+    # Verify PUBLISHED_METRICS.json unit_tests.offline_count matches live unittest discovery
+    pub_tests = int((data.get("unit_tests") or {}).get("offline_count") or 0)
+    if str(REPO) not in sys.path:
+        sys.path.insert(0, str(REPO))
+    loader = unittest.TestLoader()
+    live_tests = loader.discover(str(REPO / "tests")).countTestCases()
+    if loader.errors:
+        hits.append(f"UNIT TEST DISCOVERY ERRORS: {len(loader.errors)} module(s) failed to import")
+    elif pub_tests != live_tests:
+        hits.append(f"UNIT TEST COUNT DRIFT: PUBLISHED_METRICS.json offline_count={pub_tests} != live discovered {live_tests}")
 
     if not (REPO / "LICENSE").exists():
         hits.append("MISSING: canonical plain LICENSE file (required for GitHub Apache-2.0 detection)")

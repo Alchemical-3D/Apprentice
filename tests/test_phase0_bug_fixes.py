@@ -164,10 +164,12 @@ class TestPhase0BugFixes(unittest.TestCase):
 
     def test_b08_tier_s_benchmark_reads_results_jid_and_isolates_env(self) -> None:
         txt = (REPO_ROOT / "benchmarks" / "tier_s_benchmark.py").read_text(encoding="utf-8")
+        common_txt = (REPO_ROOT / "benchmarks" / "_tier_bench_common.py").read_text(encoding="utf-8")
         self.assertIn('col.get("results")', txt)
         self.assertNotIn('col.get("jobs")', txt)
-        self.assertIn("APPRENTICE_CACHE_DIR", txt)
-        self.assertIn("finally:", txt)
+        self.assertIn("isolated_bench_env", txt)
+        self.assertIn("APPRENTICE_CACHE_DIR", common_txt)
+        self.assertIn("finally:", common_txt)
 
     def test_b09_lpt_rank_controls_budget_skip_not_chunk_idx(self) -> None:
         prof = _make_profile("M", slots=2)

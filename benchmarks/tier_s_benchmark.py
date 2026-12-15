@@ -15,9 +15,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
-import os
 import statistics
-import subprocess
 import sys
 import tempfile
 import time
@@ -29,6 +27,10 @@ REPO_ROOT = BENCH_DIR.parent
 FIXTURES_DIR = BENCH_DIR / "fixtures"
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
+if str(BENCH_DIR) not in sys.path:
+    sys.path.insert(0, str(BENCH_DIR))
+
+from _tier_bench_common import isolated_bench_env, make_isolated_git_repo, read_gpu_vram  # noqa: E402
 
 TIER_S_8GB_VRAM_CEILING_GIB = 6.5
 
@@ -38,19 +40,7 @@ def _median(vals: list[float]) -> float:
 
 
 def _read_gpu_vram(preferred: str | None = None) -> dict[str, Any]:
-    from apprentice.backends import probe_local_gpus, select_active_gpu
-
-    gpus = probe_local_gpus()
-    active = select_active_gpu(gpus, preferred=preferred)
-    if not active:
-        return {"used_gib": None, "total_gib": None, "free_gib": None, "driver": None, "card": None}
-    return {
-        "used_gib": active.get("used_gib"),
-        "total_gib": active.get("total_gib"),
-        "free_gib": active.get("free_gib"),
-        "driver": active.get("driver"),
-        "card": active.get("card"),
-    }
+    return read_gpu_vram(preferred=preferred, include_nvidia=True)
 
 
 def _collect_text_from_result(res: dict[str, Any]) -> str:
@@ -82,16 +72,8 @@ def _score_rubric(text: str, required_terms: list[str]) -> tuple[int, int, list[
 
 def _make_git_diff_repo(root: Path, rel_name: str, before: str, after: str) -> Path:
     repo = root / f"repo_{rel_name.replace('/', '_').replace('.', '_')}"
-    repo.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
-    subprocess.run(["git", "config", "user.email", "bench@example.local"], cwd=repo, check=True)
-    subprocess.run(["git", "config", "user.name", "TierSBench"], cwd=repo, check=True)
-    target = repo / rel_name
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(before, encoding="utf-8")
-    subprocess.run(["git", "add", rel_name], cwd=repo, check=True)
-    subprocess.run(["git", "commit", "-q", "-m", "base"], cwd=repo, check=True)
-    target.write_text(after, encoding="utf-8")
+    make_isolated_git_repo(repo, files={rel_name: before}, branch="main", user_name="TierSBench")
+    (repo / rel_name).write_text(after, encoding="utf-8")
     return repo
 
 
@@ -265,29 +247,8 @@ REVIEW_VECTORS: list[dict[str, Any]] = [
 
 
 def run_tier_s_benchmark(args: argparse.Namespace) -> dict[str, Any]:
-    old_wave = os.environ.get("APPRENTICE_WAVE_OVERRIDE")
-    old_cache = os.environ.get("APPRENTICE_CACHE_DIR")
-    old_tmpdir = os.environ.get("TMPDIR")
-    bench_tmp = tempfile.TemporaryDirectory(prefix="apprentice_tier_s_bench_")
-    os.environ["APPRENTICE_WAVE_OVERRIDE"] = "3B"
-    os.environ["APPRENTICE_CACHE_DIR"] = str(Path(bench_tmp.name) / "cache")
-    os.environ["TMPDIR"] = bench_tmp.name
-    try:
+    with isolated_bench_env(prefix="apprentice_tier_s_bench_", wave_override="3B"):
         return _run_tier_s_benchmark_inner(args)
-    finally:
-        if old_wave is None:
-            os.environ.pop("APPRENTICE_WAVE_OVERRIDE", None)
-        else:
-            os.environ["APPRENTICE_WAVE_OVERRIDE"] = old_wave
-        if old_cache is None:
-            os.environ.pop("APPRENTICE_CACHE_DIR", None)
-        else:
-            os.environ["APPRENTICE_CACHE_DIR"] = old_cache
-        if old_tmpdir is None:
-            os.environ.pop("TMPDIR", None)
-        else:
-            os.environ["TMPDIR"] = old_tmpdir
-        bench_tmp.cleanup()
 
 
 def _run_tier_s_benchmark_inner(args: argparse.Namespace) -> dict[str, Any]:
@@ -295,9 +256,10 @@ def _run_tier_s_benchmark_inner(args: argparse.Namespace) -> dict[str, Any]:
 
     t_suite_start = time.perf_counter()
     trials = 1 if args.quick else max(1, int(args.trials))
+    api_url = getattr(args, "api_url", None)
 
     print("\n=== TIER S (8 GB) SECTION 0: CALIBRATION, THROUGHPUT & VRAM CEILING ===", flush=True)
-    cal = core.run_runtime(action="calibrate")
+    cal = core.run_runtime(action="calibrate", api_url=api_url)
     prof = cal.get("profile") or {}
     vram = _read_gpu_vram()
     used_gib = vram.get("used_gib")
@@ -571,10 +533,11 @@ def _run_tier_s_benchmark_inner(args: argparse.Namespace) -> dict[str, Any]:
 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="Apprentice Tier S (8 GB / 1-Slot) Dedicated Benchmark Suite")
+    ap.add_argument("--api-url", default=None, help="Explicit loopback OpenAI-compatible API URL.")
     ap.add_argument("--trials", type=int, default=3, help="Cold trials per vector (default: 3).")
     ap.add_argument("--quick", action="store_true", help="Fast 1-trial diagnostic run.")
     ap.add_argument("--idle-vram-gib", type=float, default=None, help="Pre-load idle GPU VRAM GiB for exact delta calculation.")
-    ap.add_argument("--out", default="", help="Optional output JSON receipt path.")
+    ap.add_argument("--out", "--output", dest="out", default="", help="Optional output JSON receipt path.")
     return ap
 
 
