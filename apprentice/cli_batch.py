@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import json
 import re
-import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
@@ -18,9 +17,9 @@ from .cli_headless import (
     EXIT_OK,
     GPU_POLICIES,
     classify_exit_code,
+    read_cli_text_input,
     redact_payload,
     resolve_gpu_policy,
-    validate_safe_cli_path,
 )
 
 ALLOWED_BATCH_COMMANDS = frozenset({"read", "review", "status"})
@@ -137,12 +136,14 @@ def _validate_jobs(
             "api_url": job_api_url,
         }
 
-        if cmd == "read":
+        if cmd in {"read", "review"}:
             files = item.get("files")
             if files is None:
                 files = []
             if not isinstance(files, list) or not all(isinstance(f, str) for f in files):
-                return None, f"Job '{job_id}' (read) 'files' must be a list of strings."
+                return None, f"Job '{job_id}' ({cmd}) 'files' must be a list of strings."
+
+        if cmd == "read":
             mode = item.get("mode")
             if mode is not None and str(mode) not in {"outline", "extract", "sieve", "slice", "auto", "answer", "map"}:
                 return None, f"Job '{job_id}' (read) has invalid mode '{mode}'."
@@ -156,11 +157,6 @@ def _validate_jobs(
         elif cmd == "review":
             if not spec["repo"] or not isinstance(spec["repo"], str):
                 return None, f"Job '{job_id}' (review) requires a string 'repo'."
-            files = item.get("files")
-            if files is None:
-                files = []
-            if not isinstance(files, list) or not all(isinstance(f, str) for f in files):
-                return None, f"Job '{job_id}' (review) 'files' must be a list of strings."
             spec.update({
                 "files": list(files),
                 "include_git_diff": bool(item.get("include_git_diff", True)),
@@ -188,29 +184,14 @@ def load_batch_manifest(
     if batch_gpu_policy not in GPU_POLICIES:
         return None, f"Invalid --gpu-policy '{batch_gpu_policy}'.", "unknown"
 
-    if manifest_path == "-":
-        if stdin_text is not None:
-            raw_text = stdin_text
-        else:
-            raw_bytes = sys.stdin.buffer.read(MAX_BATCH_MANIFEST_BYTES + 1)
-            if len(raw_bytes) > MAX_BATCH_MANIFEST_BYTES:
-                return None, f"Stdin manifest exceeds {MAX_BATCH_MANIFEST_BYTES} byte cap.", "unknown"
-            try:
-                raw_text = raw_bytes.decode("utf-8")
-            except UnicodeDecodeError as exc:
-                return None, f"Stdin manifest is not valid UTF-8: {exc}", "unknown"
-    else:
-        resolved, err = validate_safe_cli_path(manifest_path, must_exist=True, label="Manifest")
-        if err or resolved is None:
-            return None, err or "Invalid manifest path.", "unknown"
-        try:
-            with resolved.open("rb") as fh:
-                raw_bytes = fh.read(MAX_BATCH_MANIFEST_BYTES + 1)
-            if len(raw_bytes) > MAX_BATCH_MANIFEST_BYTES:
-                return None, f"Manifest exceeds {MAX_BATCH_MANIFEST_BYTES} byte cap.", "unknown"
-            raw_text = raw_bytes.decode("utf-8-sig")
-        except (OSError, UnicodeDecodeError) as exc:
-            return None, f"Failed reading manifest '{manifest_path}': {exc}", "unknown"
+    raw_text, read_err = read_cli_text_input(
+        manifest_path,
+        max_bytes=MAX_BATCH_MANIFEST_BYTES,
+        label="Manifest",
+        stdin_text=stdin_text,
+    )
+    if read_err or raw_text is None:
+        return None, read_err or "Invalid manifest.", "unknown"
 
     raw_jobs, parse_err, fmt_detected = _parse_manifest_text(raw_text)
     if parse_err or raw_jobs is None:

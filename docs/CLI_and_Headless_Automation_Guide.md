@@ -14,9 +14,9 @@ Run **Apprentice** directly from terminals, Git hooks, CI pipelines, cron/`syste
 | Command | Purpose | Key Flags |
 | :--- | :--- | :--- |
 | `apprentice status` | Show active wave, backend tier, validators, and metrics; or run a readiness probe. | `--check`, `--require-gpu`, `--api-url`, `--format`, `--output`, `--quiet`, `--strict-exit` |
-| `apprentice read` | Run `0-GPU` deterministic reads (`outline`, `extract`, `sieve`, `slice`) or grounded local GPU reads (`auto`, `answer`). | `--file` *(repeatable)*, `--repo`, `--task`, `--mode`, `--include-git-diff`, `--deep`, `--gpu-policy`, `--format`, `--output`, `--quiet`, `--strict-exit` |
-| `apprentice review` | Run `<250 ms` CPU syntax/JSON/secret checks, distilled test runs (`--focus tests`), custom validators (`--focus validators`), or local GPU diff critic (`--focus gpu`). | `--repo` *(required)*, `--file`, `--no-git-diff`, `--focus`, `--deep`, `--gpu-policy`, `--format`, `--output`, `--quiet`, `--strict-exit` |
-| `apprentice draft` | Draft a bounded brand-new file with syntax, secret, and smoke checks. | `--target-file`, `--prompt`, `--context-file`, `--repo`, `--staging-dir`, `--smoke-cmd`, `--gpu-policy`, `--format`, `--output`, `--quiet`, `--strict-exit` |
+| `apprentice read` | Run `0-GPU` deterministic reads (`outline`, `extract`, `sieve`, `slice`) or grounded local GPU reads (`auto`, `answer`). | `--file` *(repeatable)*, `--repo`, `--task`, `--mode`, `--include-git-diff`, `--deep`, `--gpu-policy`, `--api-url`, `--format`, `--output`, `--quiet`, `--strict-exit` |
+| `apprentice review` | Run `<250 ms` CPU syntax/JSON/secret checks, distilled test runs (`--focus tests`), custom validators (`--focus validators`), or local GPU diff critic (`--focus gpu`). | `--repo` *(required)*, `--file`, `--no-git-diff`, `--focus`, `--deep`, `--gpu-policy`, `--api-url`, `--format`, `--output`, `--quiet`, `--strict-exit` |
+| `apprentice draft` | Draft a bounded brand-new file with syntax, secret, and smoke checks. | `--target-file`, `--prompt`, `--context-file`, `--repo`, `--staging-dir`, `--smoke-cmd`, `--gpu-policy`, `--api-url`, `--format`, `--output`, `--quiet`, `--strict-exit` |
 | `apprentice batch` | Execute a declarative JSON or JSONL manifest of read-only jobs (`read`, `review`, `status`) with bounded concurrency and deterministic ordering. | `--manifest <path\|->`, `--repo`, `--gpu-policy`, `--max-workers <auto\|1..8>`, `--fail-fast`, `--api-url`, `--format`, `--output`, `--quiet` |
 | `apprentice digest` | Safely digest, classify, or summarize an untrusted stdin/file payload (`<= 128 KiB`) via `0-GPU` or local loopback LLM with pre/post secret redaction and randomized data-only framing. | `--task` *(required)*, `--input <path\|->`, `--gpu-policy`, `--max-tokens`, `--timeout`, `--api-url`, `--format`, `--output`, `--quiet` |
 | `apprentice on \| 0gpu \| off` | Engage Apprentice, pause local GPU (`0-GPU` only), or disengage for a session ID. | `--session-id`, `--confirm` (`on`), `--api-url`, `--format`, `--output`, `--quiet`, `--strict-exit` |
@@ -50,7 +50,7 @@ Strict headless exit codes are enforced automatically whenever you run `apprenti
 ### `--format {json,summary,markdown}` & `--output <path>`
 
 - Every output format runs recursive extended secret redaction (`redact_extended_secrets`) before writing to stdout or disk.
-- `--output <path>` writes atomically (`mkstemp` + `fsync` + `os.replace`, `0600` on POSIX) and fails closed (`rc=2`) on symlink targets (existing or dangling), symlink parent/ancestor directories, directory targets, missing parent directories, Windows reserved filenames (`CON`, `NUL`, `COM1`–`9`, `LPT1`–`9`), control characters, and forbidden directory segments (`.ssh`, `.gnupg`, `.aws`, `credentials`).
+- `--output <path>` writes atomically (`mkstemp` + `fsync` + `os.replace`, `0600` on POSIX) and fails closed (`rc=2`) on symlink targets (existing or dangling), symlink parent/ancestor directories, directory or special/non-regular targets (FIFO/device/socket), missing parent directories, Windows reserved filenames (`CON`, `NUL`, `COM1–COM9`, `LPT1–LPT9`), control characters, and forbidden directory segments (`.ssh`, `.gnupg`, `.aws`, `credentials`).
 
 ---
 
@@ -59,7 +59,7 @@ Strict headless exit codes are enforced automatically whenever you run `apprenti
 `apprentice batch` runs up to `64` read-only jobs from a JSON (`{"jobs": [...]}` or `[...]`) or JSONL manifest (`<= 256 KiB`) from a file or stdin (`--manifest -`):
 
 - **Allowed job commands:** `read`, `review`, `status` only (`draft`, `lifecycle`, `mcp`, and `hook` are rejected fail-closed).
-- **Monotonic GPU policy:** Individual jobs may only restrict the batch `--gpu-policy` (e.g., `require` $\rightarrow$ `off`), never escalate (`off` $\rightarrow$ `auto`/`require` is rejected fail-closed).
+- **Monotonic GPU policy:** Individual jobs may only restrict the batch `--gpu-policy` (e.g., `require` → `off`), never escalate (`off` → `auto`/`require` is rejected fail-closed).
 - **Concurrency & ordering:** `--max-workers auto` caps at `4` workers for `0-GPU` and `2` workers for GPU (coordinating with `SprintManager`'s cross-process `gpu_gate.lock`). Results always emit in exact manifest order (`index 0..N-1`). Pass `--fail-fast` to run sequentially and mark remaining jobs `skipped` after the first non-zero job.
 
 ### Example JSONL Manifest (`daily_checks.jsonl`)

@@ -9,6 +9,7 @@ import json
 import os
 import re
 import stat
+import sys
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -398,6 +399,41 @@ def validate_safe_cli_path(
 def validate_output_path(output_path: str) -> tuple[Path | None, str | None]:
     """Validate `--output` path fail-closed against symlinks, forbidden dirs, and device names."""
     return validate_safe_cli_path(output_path, must_exist=False, label="Output")
+
+
+def read_cli_text_input(
+    path_str: str,
+    *,
+    max_bytes: int,
+    label: str = "Input",
+    stdin_text: str | None = None,
+) -> tuple[str | None, str | None]:
+    """Read bounded UTF-8 text from stdin (`-`) or a validated regular file path."""
+    low = label.lower()
+    if path_str == "-":
+        if stdin_text is not None:
+            if len(stdin_text.encode("utf-8")) > max_bytes:
+                return None, f"Stdin {low} exceeds {max_bytes} byte cap."
+            return stdin_text, None
+        raw_bytes = sys.stdin.buffer.read(max_bytes + 1)
+        if len(raw_bytes) > max_bytes:
+            return None, f"Stdin {low} exceeds {max_bytes} byte cap."
+        try:
+            return raw_bytes.decode("utf-8"), None
+        except UnicodeDecodeError as exc:
+            return None, f"Stdin {low} is not valid UTF-8: {exc}"
+
+    resolved, err = validate_safe_cli_path(path_str, must_exist=True, label=label)
+    if err or resolved is None:
+        return None, err or f"Invalid {low} path."
+    try:
+        with resolved.open("rb") as fh:
+            raw_bytes = fh.read(max_bytes + 1)
+        if len(raw_bytes) > max_bytes:
+            return None, f"{label} exceeds {max_bytes} byte cap."
+        return raw_bytes.decode("utf-8-sig"), None
+    except (OSError, UnicodeDecodeError) as exc:
+        return None, f"Failed reading {low} '{path_str}': {exc}"
 
 
 def write_cli_output(output_path: str, content: str) -> tuple[bool, str | None]:

@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import math
 import secrets
-import sys
 import time
 from typing import Any
 
@@ -22,8 +21,7 @@ from .cli_headless import (
     EXIT_ERROR,
     EXIT_OK,
     GPU_POLICIES,
-    resolve_gpu_policy,
-    validate_safe_cli_path,
+    read_cli_text_input,
 )
 
 MAX_DIGEST_INPUT_BYTES = 128 * 1024  # 128 KiB fail-closed untrusted payload cap
@@ -59,33 +57,6 @@ def sanitize_untrusted_payload(raw_text: str) -> tuple[str, dict[str, Any]]:
     return neutralized, meta
 
 
-def _load_digest_input(input_path: str, *, stdin_text: str | None = None) -> tuple[str | None, str | None]:
-    if input_path == "-":
-        if stdin_text is not None:
-            if len(stdin_text.encode("utf-8")) > MAX_DIGEST_INPUT_BYTES:
-                return None, f"Stdin payload exceeds {MAX_DIGEST_INPUT_BYTES} byte cap."
-            return stdin_text, None
-        raw_bytes = sys.stdin.buffer.read(MAX_DIGEST_INPUT_BYTES + 1)
-        if len(raw_bytes) > MAX_DIGEST_INPUT_BYTES:
-            return None, f"Stdin payload exceeds {MAX_DIGEST_INPUT_BYTES} byte cap."
-        try:
-            return raw_bytes.decode("utf-8"), None
-        except UnicodeDecodeError as exc:
-            return None, f"Stdin payload is not valid UTF-8: {exc}"
-
-    resolved, err = validate_safe_cli_path(input_path, must_exist=True, label="Input")
-    if err or resolved is None:
-        return None, err or "Invalid input path."
-    try:
-        with resolved.open("rb") as fh:
-            raw_bytes = fh.read(MAX_DIGEST_INPUT_BYTES + 1)
-        if len(raw_bytes) > MAX_DIGEST_INPUT_BYTES:
-            return None, f"Input file exceeds {MAX_DIGEST_INPUT_BYTES} byte cap."
-        return raw_bytes.decode("utf-8-sig"), None
-    except (OSError, UnicodeDecodeError) as exc:
-        return None, f"Failed reading input '{input_path}': {exc}"
-
-
 def _deterministic_0gpu_digest(sanitized: str, task: str, *, max_lines: int = 20) -> str:
     """Zero-GPU deterministic keyword/line digest for offline or `--gpu-policy off` runs."""
     lines = [ln.strip() for ln in sanitized.splitlines() if ln.strip()]
@@ -103,6 +74,29 @@ def _deterministic_0gpu_digest(sanitized: str, task: str, *, max_lines: int = 20
     if not sample:
         return header
     return header + "\n" + "\n".join(f"- {s}" for s in sample)
+
+
+def _zero_gpu_digest_result(
+    sanitized: str,
+    task: str,
+    *,
+    gpu_policy: str,
+    sec_meta: dict[str, Any],
+    t0: float,
+    fallback_reason: str | None = None,
+) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "status": "ok",
+        "exit_code": EXIT_OK,
+        "tier": "0-GPU",
+        "gpu_policy": gpu_policy,
+        "summary": _deterministic_0gpu_digest(sanitized, task),
+        "security": sec_meta,
+        "metrics": {"elapsed_s": round(time.perf_counter() - t0, 4)},
+    }
+    if fallback_reason is not None:
+        out["fallback_reason"] = fallback_reason
+    return out
 
 
 def run_digest(
@@ -139,7 +133,12 @@ def run_digest(
     eff_max_tok = max(64, min(MAX_DIGEST_MAX_TOKENS, raw_tok))
     eff_timeout = max(_MIN_DIGEST_TIMEOUT_S, min(_MAX_DIGEST_TIMEOUT_S, raw_to))
 
-    raw_text, in_err = _load_digest_input(input_path, stdin_text=stdin_text)
+    raw_text, in_err = read_cli_text_input(
+        input_path,
+        max_bytes=MAX_DIGEST_INPUT_BYTES,
+        label="Input",
+        stdin_text=stdin_text,
+    )
     if in_err or raw_text is None:
         return {"status": "error", "exit_code": EXIT_ERROR, "reason": in_err or "Failed reading input."}
     if not raw_text.strip():
@@ -148,21 +147,7 @@ def run_digest(
     sanitized, sec_meta = sanitize_untrusted_payload(raw_text)
 
     if pol == "off":
-        digest_text = _deterministic_0gpu_digest(sanitized, clean_task)
-        return {
-            "status": "ok",
-            "exit_code": EXIT_OK,
-            "tier": "0-GPU",
-            "gpu_policy": pol,
-            "summary": digest_text,
-            "security": sec_meta,
-            "metrics": {"elapsed_s": round(time.perf_counter() - t0, 4)},
-        }
-
-    if pol == "require":
-        _, pol_err = resolve_gpu_policy("require", api_url=api_url)
-        if pol_err is not None:
-            return {**pol_err, "exit_code": EXIT_ERROR, "security": sec_meta}
+        return _zero_gpu_digest_result(sanitized, clean_task, gpu_policy=pol, sec_meta=sec_meta, t0=t0)
 
     from .backends import chat_completion, discover_backend
     from .sprint import get_sprint_manager
@@ -181,21 +166,14 @@ def run_digest(
                 "gpu_policy": pol,
                 "backend_state": prof.state,
                 "vram_regime": vram,
+                "model_id": prof.model_id,
                 "reason": f"--gpu-policy=require failed: backend state={prof.state}, vram_regime={vram}.",
                 "security": sec_meta,
             }
         fb_reason = "backend_degraded_offload" if vram == "degraded_offload" else f"backend_{prof.state.lower()}"
-        digest_text = _deterministic_0gpu_digest(sanitized, clean_task)
-        return {
-            "status": "ok",
-            "exit_code": EXIT_OK,
-            "tier": "0-GPU",
-            "gpu_policy": pol,
-            "fallback_reason": fb_reason,
-            "summary": digest_text,
-            "security": sec_meta,
-            "metrics": {"elapsed_s": round(time.perf_counter() - t0, 4)},
-        }
+        return _zero_gpu_digest_result(
+            sanitized, clean_task, gpu_policy=pol, sec_meta=sec_meta, t0=t0, fallback_reason=fb_reason
+        )
 
     nonce = secrets.token_hex(6)
     user_prompt = (
@@ -218,17 +196,9 @@ def run_digest(
             )
     except Exception as exc:  # noqa: BLE001 — fail closed on timeout/backend failure
         if pol == "auto":
-            digest_text = _deterministic_0gpu_digest(sanitized, clean_task)
-            return {
-                "status": "ok",
-                "exit_code": EXIT_OK,
-                "tier": "0-GPU",
-                "gpu_policy": pol,
-                "fallback_reason": "gpu_error_fallback",
-                "summary": digest_text,
-                "security": sec_meta,
-                "metrics": {"elapsed_s": round(time.perf_counter() - t0, 4)},
-            }
+            return _zero_gpu_digest_result(
+                sanitized, clean_task, gpu_policy=pol, sec_meta=sec_meta, t0=t0, fallback_reason="gpu_error_fallback"
+            )
         return {
             "status": "error",
             "exit_code": EXIT_ERROR,
