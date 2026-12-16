@@ -374,21 +374,29 @@ def validate_staged_file(
             run_cwd = exec_path.parent if (is_mod_cmd or base_root is None or not base_root.is_dir()) else base_root
             t0 = time.perf_counter()
             try:
-                eff_cmd = list(cmd)
+                run_cmd = (
+                    [*cmd[:4], "--locals", *cmd[4:]]
+                    if (len(cmd) >= 4 and cmd[2] == "-m" and cmd[3] == "unittest" and "--locals" not in cmd)
+                    else list(cmd)
+                )
+                eff_cmd = list(run_cmd)
                 if _bwrap_ro_available() and base_root is not None and base_root.is_dir():
                     sp_dir = str(staged_path.parent.resolve())
                     rb_dir = str(repo_root.resolve()) if (repo_root is not None and repo_root.is_dir()) else None
                     bw = [shutil.which("bwrap") or "bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--bind", sp_dir, sp_dir, "--unshare-net"]
-                    eff_cmd = bw + (["--ro-bind", rb_dir, rb_dir] if (rb_dir and rb_dir != sp_dir) else []) + ["--", *cmd]
+                    eff_cmd = bw + (["--ro-bind", rb_dir, rb_dir] if (rb_dir and rb_dir != sp_dir) else []) + ["--", *run_cmd]
                 proc = subprocess.run(
                     eff_cmd, cwd=safe_subprocess_cwd(run_cwd), env=env, capture_output=True,
                     text=True, encoding="utf-8", errors="replace", timeout=timeout_s,
                     check=False, preexec_fn=_smoke_rlimits(timeout_s), **subprocess_isolation_kwargs(),
                 )
                 vacuous_zero = bool(("unittest" in cmd) and re.search(r"\bRan 0 tests\b", f"{proc.stdout}\n{proc.stderr}"))
-                err_txt = redact_extended_secrets(proc.stderr.strip())[-1200:]
+                raw_err = redact_extended_secrets(proc.stderr.strip())
+                if proc.returncode != 0 and len(raw_err) > 1600:
+                    raw_err = "\n".join((ln[:320] + "... [truncated]" if len(ln) > 320 else ln) for ln in raw_err.splitlines())
+                err_txt = raw_err[-1600:]
                 if vacuous_zero and "[VACUOUS_TEST]" not in err_txt:
-                    err_txt = (err_txt + "\n[VACUOUS_TEST] unittest ran 0 tests; define unittest.TestCase test_* methods.").strip()[-1200:]
+                    err_txt = (err_txt + "\n[VACUOUS_TEST] unittest ran 0 tests; define unittest.TestCase test_* methods.").strip()[-1600:]
                 result["smoke"] = {
                     "ran": True, "ok": (proc.returncode == 0) and not vacuous_zero,
                     "returncode": proc.returncode, "elapsed_s": round(time.perf_counter() - t0, 3),

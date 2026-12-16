@@ -39,7 +39,7 @@ from ._telemetry_core import parse_utc_iso as _parse_utc_iso
 from ._text_safety import redact_extended_secrets
 from .backend_probes import check_vram_weight_headroom as _bp_check_vram_headroom, detect_perf_regression as _bp_detect_perf_regression, extract_direct_timings as _bp_extract_timings, probe_openai_compat_endpoint as _bp_probe_openai_compat, probe_result as _bp_probe_result, sanitize_engine_build as _bp_sanitize_eng
 from .capabilities import TIER_PROFILES
-from .gpu_probe import MIN_GPU_VRAM_BYTES as _MIN_GPU_VRAM_BYTES, MIN_GPU_VRAM_MIB as _MIN_GPU_VRAM_MIB, find_nvidia_smi as _gp_find_nvidia_smi, make_gpu_entry as _gp_make_gpu_entry, probe_macos_gpus as _gp_probe_macos_gpus, probe_windows_gpus as _gp_probe_windows_gpus, query_xe_vram_bytes as _gp_query_xe_vram_bytes
+from .gpu_probe import MIN_GPU_VRAM_BYTES as _MIN_GPU_VRAM_BYTES, MIN_GPU_VRAM_MIB as _MIN_GPU_VRAM_MIB, find_nvidia_smi as _gp_find_nvidia_smi, has_unprobed_drm_gpu as _gp_has_unprobed_drm_gpu, make_gpu_entry as _gp_make_gpu_entry, probe_macos_gpus as _gp_probe_macos_gpus, probe_windows_gpus as _gp_probe_windows_gpus, query_xe_vram_bytes as _gp_query_xe_vram_bytes
 from .lifecycle import (
     PROFILE_NAME_RE as _PROFILE_NAME_RE,
     run_lifecycle_action as _lc_run_lifecycle_action,
@@ -660,7 +660,7 @@ def discover_backend(
         evaluate_vram_regime(prof, all_cached=all_cached)
     if sel_meta.get("model_size_bytes") and not (prof.samples >= DEGRADED_MIN_SAMPLES and prof.vram_regime == "full_vram"):
         local_gpus = probed_gpus if probed_gpus is not None else probe_local_gpus(include_nvidia=True)
-        if w_warn := _bp_check_vram_headroom(sel_meta, select_active_gpu(local_gpus), all_gpus=local_gpus):
+        if w_warn := _bp_check_vram_headroom(sel_meta, select_active_gpu(local_gpus), all_gpus=local_gpus, unprobed_gpu_present=_gp_has_unprobed_drm_gpu(local_gpus)):
             sel_meta["partial_vram_offload"] = True
             prof.vram_warning = w_warn
     if prof.samples < DEGRADED_MIN_SAMPLES and bool(sel_meta.get("partial_vram_offload")):

@@ -259,6 +259,241 @@ class TestWave1QuotaHardening(unittest.TestCase):
         self.assertIn("startswith('-: -')", pinned)
         self.assertNotIn("def unrelated", pinned)
 
+    def test_a5_extract_failing_symbol_bodies_pytest_truncation_and_import_priority(self) -> None:
+        code = (
+            "from apprentice.demo import target_fn\n"
+            "def helper_noise(): pass\n"
+            "class T:\n"
+            "    def test_passing(self):\n"
+            "        other_fn()\n"
+            "    def test_failing(self):\n"
+            "        helper_noise()\n"
+            "        target_fn(1)\n"
+        )
+        # Early large noise def would consume max_chars before target_fn without import priority
+        noise_def = "1: def helper_noise():\n" + "\n".join(f"{i}:     x = '{'a' * 80}'" for i in range(2, 24))
+        ctx = f"{noise_def}\n50: def other_fn(): return 0\n70: def target_fn(v):\n71:     return v + 1\n"
+
+        # 1) pytest FAILED path::Cls::test_x
+        p_pt = draft_engine._extract_failing_symbol_bodies(
+            "FAILED tests/test_x.py::T::test_failing - AssertionError: 1 != 2", code, ctx, max_chars=400,
+        )
+        self.assertIn("def target_fn", p_pt)
+        self.assertNotIn("def other_fn", p_pt)
+        self.assertNotIn("def helper_noise", p_pt)
+
+        # 2) Tail-truncated unittest traceback (FAIL: header sliced off, only `in test_failing` remains)
+        p_tr = draft_engine._extract_failing_symbol_bodies(
+            '  File "tests/test_x.py", line 8, in test_failing\nAssertionError: 1 != 2', code, ctx, max_chars=400,
+        )
+        self.assertIn("def target_fn", p_tr)
+        self.assertNotIn("def other_fn", p_tr)
+
+        # 3) Multi-line signature + >22L body (e.g. verify_grounded_items QUOTE_TOO_SHORT at L328)
+        g_lines = (Path(__file__).resolve().parent.parent / "apprentice" / "grounding.py").read_text(encoding="utf-8").splitlines()
+        g_ctx = "\n".join(f"{i}: {ln}" for i, ln in enumerate(g_lines, 1))
+        sib1_code = (
+            "from apprentice.grounding import verify_grounded_items\n"
+            "class T:\n    def test_v(self):\n        verify_grounded_items([], source_paths=[])\n"
+        )
+        p_full = draft_engine._extract_failing_symbol_bodies("FAIL: test_v (t.T)\nAssertionError: 0 != 1", sib1_code, g_ctx)
+        self.assertIn("def verify_grounded_items(", p_full)
+        self.assertIn("QUOTE_TOO_SHORT", p_full)
+        self.assertIn('"verified_count":', p_full)
+
+    def test_a5b_focused_large_file_smoke_heal_drops_redundant_context_but_keeps_for_import_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td) / "repo"
+            repo.mkdir()
+            # Build >18KB target module with a >30L function
+            filler = "\n".join(f"CONST_{i} = '{'x' * 70}'" for i in range(260))
+            mod_src = (
+                f"{filler}\n\ndef check_val(x: str) -> bool:\n"
+                "    if len(x) < 6:\n        return False\n    return True\n"
+            )
+            (repo / "bigmod.py").write_text(mod_src, encoding="utf-8")
+            stage = Path(td) / "stage"
+            stage.mkdir()
+
+            bad_assert = (
+                "```python\nimport unittest\nfrom bigmod import check_val\n"
+                "class T(unittest.TestCase):\n    def test_c(self):\n        self.assertTrue(check_val('short'))\n```\n"
+            )
+            good_assert = (
+                "```python\nimport unittest\nfrom bigmod import check_val\n"
+                "class T(unittest.TestCase):\n    def test_c(self):\n        self.assertTrue(check_val('long_enough'))\n```\n"
+            )
+            bad_import = (
+                "```python\nimport unittest\nfrom bigmod import check_val, nonexistent_sym\n"
+                "class T(unittest.TestCase):\n    def test_c(self):\n        self.assertTrue(check_val('long_enough'))\n```\n"
+            )
+
+            val = draft_engine.validate_draft_inputs(
+                target_file="tests/test_big.py", prompt="test check_val",
+                context_files=["bigmod.py"], repo_root=repo, staging_dir=str(stage),
+            )
+            prep, _ = draft_engine.prepare_draft_request(prof=_tier_m_profile(), validated=val)
+
+            # Case 1: Pure AssertionError on >16KB file -> Pass 2 drops redundant REFERENCE CONTEXT, pins check_val
+            seen_prompts: list[str] = []
+            def _mk(txt: str) -> dict[str, object]:
+                return {"content": txt, "elapsed_s": 0.01, "prompt_tokens": 100, "completion_tokens": 50, "finish_reason": "stop"}
+
+            def _chat_assert(_prof, *, system_prompt, user_prompt, **_kw):
+                seen_prompts.append(user_prompt)
+                return _mk(bad_assert if len(seen_prompts) == 1 else good_assert)
+
+            with mock.patch.dict(os.environ, {"APPRENTICE_CACHE_DIR": str(Path(td) / "c1")}):
+                r1 = draft_engine.execute_bounded_draft(
+                    prof=_tier_m_profile(), prepared=prep, wave="4",
+                    smoke_cmd=["python3", "-B", "-m", "unittest", "tests/test_big.py"],
+                    apply_on_ok=False, is_async=False, turn_budget_s=60.0,
+                    chat_fn=_chat_assert, mgr=sprint.SprintManager(), t0=time.perf_counter(),
+                )
+            self.assertEqual(r1["status"], "ok")
+            self.assertTrue(r1["healed"])
+            self.assertIn("EXACT TARGET DEFINITIONS", seen_prompts[1])
+            self.assertIn("def check_val", seen_prompts[1])
+            self.assertNotIn("REFERENCE CONTEXT:", seen_prompts[1])
+
+            # Case 2: ImportError on >16KB file -> Pass 2 MUST keep REFERENCE CONTEXT!
+            seen_imp: list[str] = []
+            def _chat_imp(_prof, *, system_prompt, user_prompt, **_kw):
+                seen_imp.append(user_prompt)
+                return _mk(bad_import if len(seen_imp) == 1 else good_assert)
+
+            with mock.patch.dict(os.environ, {"APPRENTICE_CACHE_DIR": str(Path(td) / "c2")}):
+                r2 = draft_engine.execute_bounded_draft(
+                    prof=_tier_m_profile(), prepared=prep, wave="4",
+                    smoke_cmd=["python3", "-B", "-m", "unittest", "tests/test_big.py"],
+                    apply_on_ok=False, is_async=False, turn_budget_s=60.0,
+                    chat_fn=_chat_imp, mgr=sprint.SprintManager(), t0=time.perf_counter(),
+                )
+            self.assertEqual(r2["status"], "ok")
+            self.assertIn("REFERENCE CONTEXT:", seen_imp[1])
+
+    def test_a5c_unittest_locals_redacted_bounded_and_tier_l_deep_heal(self) -> None:
+        from apprentice.draft_validation import validate_staged_file
+
+        # 1) Inline-comment header safety in _extract_block_lines
+        ctx_c = "1: def commented_fn(\n2:     x: int,\n3: ) -> int:  # trailing comment\n4:     return x + 42\n5: def next_fn(): pass\n"
+        code_c = "from m import commented_fn\nclass T:\n    def test_c(self):\n        commented_fn(1)\n"
+        pinned_c = draft_engine._extract_failing_symbol_bodies("FAIL: test_c (t.T)\nAssertionError: 0 != 1", code_c, ctx_c)
+        self.assertIn("return x + 42", pinned_c)
+        self.assertNotIn("next_fn", pinned_c)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            repo = root / "repo"
+            repo.mkdir()
+            (repo / "smallmod.py").write_text(
+                "def check_val(x: str) -> dict:\n"
+                "    return {'ok': len(x) >= 6, 'note': 'TOO_SHORT' if len(x) < 6 else 'OK'}\n",
+                encoding="utf-8",
+            )
+            stage = root / "stage"
+            stage.mkdir()
+
+            # 2) Failing unittest emits locals, caps >320B huge locals, AND redacts secret locals
+            f_sec = stage / "test_locals_sec.py"
+            f_sec.write_text(
+                "import unittest\n"
+                "class T(unittest.TestCase):\n"
+                "    def test_big_and_secret(self):\n"
+                "        huge = 'A' * 5000\n"
+                "        tok = 'AKIA' + '1' * 16\n"
+                "        detail = {'verify_note': 'QUOTE_TOO_SHORT'}\n"
+                "        self.assertEqual(len(huge), 1)\n",
+                encoding="utf-8",
+            )
+            v_sec = validate_staged_file(f_sec, smoke_cmd=["python3", "-B", "-m", "unittest", f_sec.name, "-v"])
+            sm_err = str((v_sec.get("smoke") or {}).get("stderr") or "")
+            self.assertFalse((v_sec.get("smoke") or {}).get("ok"))
+            self.assertIn("FAIL: test_big_and_secret", sm_err)
+            self.assertIn("QUOTE_TOO_SHORT", sm_err)
+            self.assertIn("... [truncated]", sm_err)
+            self.assertNotIn("AKIA" + "1" * 16, sm_err)
+            self.assertIn("REDACTED", sm_err)
+
+            # 3) Tier L thinking model enables deep=True on Pass-2 behavioral smoke heal, NOT on Tier M or ImportError
+            bad_assert = (
+                "```python\nimport unittest\nfrom smallmod import check_val\n"
+                "class T(unittest.TestCase):\n    def test_c(self):\n"
+                "        res = check_val('tiny')\n        self.assertTrue(res['ok'])\n```\n"
+            )
+            good_assert = (
+                "```python\nimport unittest\nfrom smallmod import check_val\n"
+                "class T(unittest.TestCase):\n    def test_c(self):\n"
+                "        res = check_val('long_enough')\n        self.assertTrue(res['ok'])\n```\n"
+            )
+            bad_import = (
+                "```python\nimport unittest\nfrom smallmod import check_val, missing_sym\n"
+                "class T(unittest.TestCase):\n    def test_c(self):\n        self.assertTrue(check_val('long_enough')['ok'])\n```\n"
+            )
+            tier_l = backends.ModelProfile(
+                backend="llamacpp", api_url="http://127.0.0.1:8080/v1", state="ONLINE_READY",
+                model_id="qwen3.5-35b-a3b", context_length=131072, tier="L", is_thinking_model=True,
+                pp_tok_s=1200.0, tg_tok_s=90.0, max_slots=2, allow_deep=True, effective_slots=2,
+            )
+            val = draft_engine.validate_draft_inputs(
+                target_file="tests/test_sm.py", prompt="test check_val",
+                context_files=["smallmod.py"], repo_root=repo, staging_dir=str(stage),
+            )
+            prep_l, _ = draft_engine.prepare_draft_request(prof=tier_l, validated=val)
+            prep_m, _ = draft_engine.prepare_draft_request(prof=_tier_m_profile(), validated=val)
+
+            def _mk(txt: str) -> dict[str, object]:
+                return {"content": txt, "elapsed_s": 0.01, "prompt_tokens": 100, "completion_tokens": 50, "finish_reason": "stop"}
+
+            seen_l: list[tuple[bool, str]] = []
+            def _chat_l(_p, *, system_prompt, user_prompt, deep=False, **_kw):
+                seen_l.append((bool(deep), user_prompt))
+                return _mk(bad_assert if len(seen_l) == 1 else good_assert)
+
+            with mock.patch.dict(os.environ, {"APPRENTICE_CACHE_DIR": str(root / "cl")}):
+                rl = draft_engine.execute_bounded_draft(
+                    prof=tier_l, prepared=prep_l, wave="4",
+                    smoke_cmd=["python3", "-B", "-m", "unittest", "tests/test_sm.py"],
+                    apply_on_ok=False, is_async=False, turn_budget_s=60.0,
+                    chat_fn=_chat_l, mgr=sprint.SprintManager(), t0=time.perf_counter(),
+                )
+            self.assertEqual(rl["status"], "ok")
+            self.assertEqual([d for d, _ in seen_l], [False, True])
+            self.assertIn("TOO_SHORT", seen_l[1][1])
+            self.assertIn("without weakening or inverting test assertions", seen_l[1][1])
+
+            # Tier M (allow_deep=False) stays deep=False on Pass 2
+            seen_m: list[bool] = []
+            def _chat_m(_p, *, system_prompt, user_prompt, deep=False, **_kw):
+                seen_m.append(bool(deep))
+                return _mk(bad_assert if len(seen_m) == 1 else good_assert)
+
+            with mock.patch.dict(os.environ, {"APPRENTICE_CACHE_DIR": str(root / "cm")}):
+                rm = draft_engine.execute_bounded_draft(
+                    prof=_tier_m_profile(), prepared=prep_m, wave="4",
+                    smoke_cmd=["python3", "-B", "-m", "unittest", "tests/test_sm.py"],
+                    apply_on_ok=False, is_async=False, turn_budget_s=60.0,
+                    chat_fn=_chat_m, mgr=sprint.SprintManager(), t0=time.perf_counter(),
+                )
+            self.assertEqual(rm["status"], "ok")
+            self.assertEqual(seen_m, [False, False])
+
+            # Tier L ImportError stays deep=False (not a behavioral smoke failure)
+            seen_imp: list[bool] = []
+            def _chat_imp(_p, *, system_prompt, user_prompt, deep=False, **_kw):
+                seen_imp.append(bool(deep))
+                return _mk(bad_import if len(seen_imp) == 1 else good_assert)
+
+            with mock.patch.dict(os.environ, {"APPRENTICE_CACHE_DIR": str(root / "ci")}):
+                ri = draft_engine.execute_bounded_draft(
+                    prof=tier_l, prepared=prep_l, wave="4",
+                    smoke_cmd=["python3", "-B", "-m", "unittest", "tests/test_sm.py"],
+                    apply_on_ok=False, is_async=False, turn_budget_s=60.0,
+                    chat_fn=_chat_imp, mgr=sprint.SprintManager(), t0=time.perf_counter(),
+                )
+            self.assertEqual(ri["status"], "ok")
+            self.assertEqual(seen_imp, [False, False])
+
     # --- W1.2: Partial-Read Elimination & Red-Team Vectors (B1-B3) ---
 
     def test_w12_b1_adaptive_single_file_budget_and_small_file_freeze(self) -> None:

@@ -255,20 +255,20 @@ def execute_bounded_draft(
     gpu_elapsed_s = 0.0
     prompt_tok = comp_tok = 0
 
-    def _call_gpu(u_prompt: str) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    def _call_gpu(u_prompt: str, *, use_deep: bool = False) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
         nonlocal gpu_elapsed_s, prompt_tok, comp_tok
         rem_budget = turn_budget_s - (time.perf_counter() - t0)
         if rem_budget < 8.0:
             return None, {"status": "timeout", "wave": wave, "tier": prof.tier, "model_id": prof.model_id, "error": "Draft turn budget exhausted before GPU call."}
         call_to = max(15.0, min(rem_budget, max(45.0, est_s + 15.0)))
         slot_wait_s = min(300.0, rem_budget) if is_async else min(gate_wait_s, rem_budget)
-        with mgr.gpu_slot(priority=(1 if is_async else 0), is_deep=need_excl, timeout_s=slot_wait_s, max_slots=eff_slots) as (acq, owner):
+        with mgr.gpu_slot(priority=(1 if is_async else 0), is_deep=(need_excl or use_deep), timeout_s=slot_wait_s, max_slots=eff_slots) as (acq, owner):
             if not acq:
                 return None, {"status": "busy", "wave": wave, "tier": prof.tier, "owner": owner, "reason": f"Local GPU gate busy ({owner}); retry shortly or draft natively."}
             try:
                 comp = chat_fn(
                     prof, system_prompt=sys_prompt, user_prompt=u_prompt,
-                    max_tokens=draft_max_out, deep=False, timeout_s=call_to,
+                    max_tokens=draft_max_out, deep=use_deep, timeout_s=call_to,
                     workers=max(1, mgr.active_slots()),
                     **({"workers_fn": mgr.peak_active_slots} if hasattr(mgr, "peak_active_slots") else {}),
                 )
@@ -313,7 +313,7 @@ def execute_bounded_draft(
     smoke_rejected = bool(sm and not sm.get("ran") and not sm.get("ok"))
     smoke_failed = bool(sm and sm.get("ran") and not sm.get("ok"))
 
-    healed, heal_err = False, ""
+    healed, heal_err, used_deep = False, "", False
     ext_env_fail = bool(smoke_failed and _is_external_repo_env_error(str(sm.get("stderr") or ""), safe_name))
     if ext_env_fail:
         heal_err = "external_repo_import_error"
@@ -337,6 +337,7 @@ def execute_bounded_draft(
         code_est_tok = 0 if was_trunc else estimate_tokens(code_text, code_heavy=True)
         fit_ctx = bool(ctx_text and (in_tok + code_est_tok + draft_max_out + 512) <= eff_ctx)
         ctx_ref = f"\nREFERENCE CONTEXT:\n{ctx_text}\n" if fit_ctx else "\n"
+        use_deep_heal = False
         if was_trunc:
             fix_prompt = (
                 f"Previous draft of `{safe_name}` was TRUNCATED at {len(code_text.splitlines())} lines (max_tokens={draft_max_out}). "
@@ -347,12 +348,21 @@ def execute_bounded_draft(
             prev_safe = "\n".join(redact_secrets(ln) for ln in code_text.splitlines()) if secret_lns else code_text
             pinned_defs = _extract_failing_symbol_bodies(err_detail, code_text, ctx_text) if smoke_failed else ""
             pin_ref = f"\nEXACT TARGET DEFINITIONS FOR FAILING TEST(S):\n{pinned_defs}\n" if pinned_defs else ""
+            behavioral_smoke_heal = bool(
+                smoke_failed and pinned_defs and validation["syntax_ok"] and not facade_leaks and not secret_lns
+                and not any(e in err_detail for e in ("ImportError", "ModuleNotFoundError", "AttributeError", "NameError"))
+            )
+            focus_heal = bool(behavioral_smoke_heal and len(ctx_text) > 16000)
+            use_deep_heal = bool(behavioral_smoke_heal and prof.allow_deep and prof.is_thinking_model)
+            heal_ctx_ref = "\n" if focus_heal else ctx_ref
             fix_prompt = (
                 f"Fix the failure in `{safe_name}` and return ONLY ONE complete fenced code block. "
-                f"Check EXACT TARGET DEFINITIONS carefully (input formats, return shapes, prefixes) and never emit real credential literals.\n"
-                f"ORIGINAL TASK: {prompt}\nERROR:\n{err_detail}{pin_ref}{ctx_ref}PREVIOUS CODE:\n```\n{prev_safe}\n```"
+                f"Check EXACT TARGET DEFINITIONS and failing traceback/locals carefully (input formats, length/validation guards, return shapes, prefixes). "
+                f"Fix the root cause without weakening or inverting test assertions, and never emit real credential literals.\n"
+                f"ORIGINAL TASK: {prompt}\nERROR:\n{err_detail}{pin_ref}{heal_ctx_ref}PREVIOUS CODE:\n```\n{prev_safe}\n```"
             )
-        comp2, err2 = _call_gpu(fix_prompt)
+        used_deep = use_deep_heal
+        comp2, err2 = _call_gpu(fix_prompt, use_deep=use_deep_heal)
         if comp2 is not None:
             last_comp_tok = int(comp2.get("completion_tokens") or 0)
             last_finish = str(comp2.get("finish_reason") or "")
@@ -402,7 +412,7 @@ def execute_bounded_draft(
     }
     record_telemetry_event({
         "tool": "draft", "status": resp["status"], "wave": wave, "tier": prof.tier, "model_id": prof.model_id,
-        "deep": False, "elapsed_s": elapsed_s, "gpu_elapsed_s": gpu_elapsed_s,
+        "deep": used_deep, "elapsed_s": elapsed_s, "gpu_elapsed_s": gpu_elapsed_s,
         "verified_count": 1 if draft_ok else 0, "flagged_count": 0 if draft_ok else 1,
         "healed": healed, **({"async_job": True} if is_async else {}),
         "net_tokens_saved": int(quota.get("net_tokens_saved") or 0),

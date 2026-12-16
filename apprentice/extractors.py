@@ -879,19 +879,58 @@ def slice_files(
 
 
 
-_FAILING_TEST_NAME_RE = re.compile(r"(?:FAIL|ERROR):\s+(test_\w+)")
-_DEF_OR_CLASS_LINE_RE = re.compile(r"^(?:\d+:\s*)?(?:(?:async\s+)?def|class)\s+(\w+)\b")
+_FAILING_TEST_NAME_RE = re.compile(
+    r"(?:(?:FAIL|ERROR):\s+(test_\w+)|FAILED\s+\S+::(test_\w+)|\bin\s+(test_\w+)\b)"
+)
+_DEF_OR_CLASS_LINE_RE = re.compile(r"^\s*(?:\d+:\s*)?(\s*)(?:(?:async\s+)?def|class)\s+(\w+)\b")
+_LINE_NUM_PREFIX_RE = re.compile(r"^\s*\d+:\s?")
+_HEADER_END_RE = re.compile(r":\s*(?:#.*)?$")
 
 
-def extract_failing_symbol_bodies(err_detail: str, code_text: str, ctx_text: str, max_chars: int = 2400) -> str:
-    """Extract exact verbatim def/async def/class snippets from ctx_text for symbols referenced in failing test methods."""
+def _extract_block_lines(ctx_lines: list[str], start_idx: int, max_lines: int = 120) -> str:
+    """Capture full indented def/class block handling multi-line signatures cleanly."""
+    raw0 = _LINE_NUM_PREFIX_RE.sub("", ctx_lines[start_idx])
+    base_indent = len(raw0) - len(raw0.lstrip(" \t"))
+    pdepth = raw0.count("(") + raw0.count("[") + raw0.count("{") - raw0.count(")") - raw0.count("]") - raw0.count("}")
+    in_header = not (pdepth <= 0 and bool(_HEADER_END_RE.search(raw0)))
+    end_idx = min(len(ctx_lines), start_idx + max_lines)
+    for j in range(start_idx + 1, end_idx):
+        stripped = _LINE_NUM_PREFIX_RE.sub("", ctx_lines[j])
+        if stripped.startswith("# [in: ") or stripped.startswith("==="):
+            end_idx = j
+            break
+        s_trim = stripped.strip()
+        if in_header:
+            pdepth += stripped.count("(") + stripped.count("[") + stripped.count("{") - stripped.count(")") - stripped.count("]") - stripped.count("}")
+            if pdepth <= 0 and _HEADER_END_RE.search(s_trim):
+                in_header = False
+            continue
+        if not s_trim or s_trim.startswith("#"):
+            continue
+        if (len(stripped) - len(stripped.lstrip(" \t"))) <= base_indent and not s_trim.startswith((")", "]", "}")):
+            end_idx = j
+            break
+    while end_idx > start_idx + 1 and not _LINE_NUM_PREFIX_RE.sub("", ctx_lines[end_idx - 1]).strip():
+        end_idx -= 1
+    return "\n".join(ctx_lines[start_idx:end_idx])
+
+
+def extract_failing_symbol_bodies(err_detail: str, code_text: str, ctx_text: str, max_chars: int = 7200) -> str:
+    """Extract verbatim def/async def/class bodies from ctx_text for symbols called in failing test methods."""
     if not (err_detail and code_text and ctx_text):
         return ""
-    failing_tests = set(_FAILING_TEST_NAME_RE.findall(err_detail))
+    failing_tests = {next(g for g in m if g) for m in _FAILING_TEST_NAME_RE.findall(err_detail)}
     try:
         tree = ast.parse(code_text)
     except SyntaxError:
         return ""
+    imported_syms: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                imported_syms.add(alias.name)
+                if alias.asname:
+                    imported_syms.add(alias.asname)
     called_syms = {
         sub.func.id if isinstance(sub.func, ast.Name) else sub.func.attr
         for node in ast.walk(tree)
@@ -901,14 +940,20 @@ def extract_failing_symbol_bodies(err_detail: str, code_text: str, ctx_text: str
     }
     if not called_syms:
         return ""
-    ctx_lines, out_chunks, used = ctx_text.splitlines(), [], 0
+    ctx_lines = ctx_text.splitlines()
+    defs_by_name: dict[str, int] = {}
     for idx, ln in enumerate(ctx_lines):
-        m = _DEF_OR_CLASS_LINE_RE.match(ln.strip())
-        if not m or m.group(1) not in called_syms:
-            continue
-        called_syms.discard(m.group(1))
-        txt = "\n".join(ctx_lines[idx : min(len(ctx_lines), idx + 22)])
+        m = _DEF_OR_CLASS_LINE_RE.match(ln)
+        if m and m.group(2) in called_syms and m.group(2) not in defs_by_name:
+            defs_by_name[m.group(2)] = idx
+    ordered = sorted(defs_by_name.items(), key=lambda kv: (0 if kv[0] in imported_syms else 1, kv[1]))
+    out_chunks, used = [], 0
+    for _name, idx in ordered:
+        txt = _extract_block_lines(ctx_lines, idx, max_lines=120)
         if used + len(txt) <= max_chars:
             out_chunks.append(txt)
             used += len(txt)
+        elif not out_chunks:
+            out_chunks.append(txt[:max_chars])
+            used = max_chars
     return "\n\n".join(out_chunks)

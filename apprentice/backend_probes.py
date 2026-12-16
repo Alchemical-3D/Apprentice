@@ -139,7 +139,8 @@ def _gpu_free_gib(g: dict[str, Any]) -> float | None:
 
 
 def check_vram_weight_headroom(
-    sel_meta: dict[str, Any], active_gpu: dict[str, Any] | None, *, all_gpus: list[dict[str, Any]] | None = None,
+    sel_meta: dict[str, Any], active_gpu: dict[str, Any] | None, *,
+    all_gpus: list[dict[str, Any]] | None = None, unprobed_gpu_present: bool = False,
 ) -> str | None:
     """Flag Day-1 partial-VRAM spillover or multi-GPU tight-card pressure unless live telemetry proves headroom."""
     size_f = _finite_num(sel_meta.get("model_size_bytes"))
@@ -182,6 +183,8 @@ def check_vram_weight_headroom(
         return None
     used_g, free_g = _finite_num(active_gpu.get("used_gib")), _gpu_free_gib(active_gpu)
     if used_g is not None and free_g is not None and used_g >= max(3.0, model_gib * 0.50) and free_g >= 1.0:
+        return None
+    if unprobed_gpu_present and used_g is not None and used_g < 2.0:
         return None
     return f"Model weights ({model_gib:.1f} GiB) exceed 96% of active GPU VRAM ({vram_gib:.1f} GiB) — partial RAM offload likely; use a smaller quant or lower context."
 

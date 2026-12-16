@@ -157,3 +157,36 @@ def probe_windows_gpus(*, winreg_mod: Any, skip_nvidia: bool = False) -> list[di
                     drv = {"0x1002": "amdgpu", "0x8086": "intel", "0x10de": "nvidia"}.get(ven, "wddm")
                     gpus.append(make_gpu_entry(f"win{int(sub_name)}", drv, ven, did, round(tot / (1024**3), 2)))
     return gpus
+
+
+_DISCRETE_DRM_DRIVERS = frozenset({"xe", "amdgpu", "nvidia", "nouveau"})
+
+
+def has_unprobed_drm_gpu(probed_gpus: list[dict[str, Any]], drm_root: Path | None = None) -> bool:
+    """Return True if /sys/class/drm has a discrete GPU whose VRAM could not be probed (e.g. /dev/dri blocked).
+
+    Excludes cards whose sysfs `mem_info_vram_total` was readable (e.g. <3.5 GiB iGPUs already filtered out)
+    and NVIDIA cards already accounted for via `nvidia-smi`.
+    """
+    drm = drm_root if drm_root is not None else Path("/sys/class/drm")
+    if not drm.is_dir():
+        return False
+    probed_cards = {str(g.get("card") or "") for g in probed_gpus if isinstance(g, dict)}
+    probed_drivers = {str(g.get("driver") or "").lower() for g in probed_gpus if isinstance(g, dict)}
+    for card in sorted(drm.glob("card[0-9]*")):
+        if card.name in probed_cards:
+            continue
+        dev = card / "device"
+        if not dev.is_dir():
+            continue
+        with contextlib.suppress(OSError, ValueError):
+            drv = (dev / "driver").resolve().name.lower() if (dev / "driver").exists() else ""
+            if drv not in _DISCRETE_DRM_DRIVERS:
+                continue
+            if drv == "nvidia" and "nvidia" in probed_drivers:
+                continue
+            p_tot = dev / "mem_info_vram_total"
+            if p_tot.is_file() and int(p_tot.read_text(encoding="utf-8").strip()) > 0:
+                continue
+            return True
+    return False

@@ -322,6 +322,53 @@ class TestPhase2RedTeam(unittest.TestCase):
         finally:
             backends._HW_FINGERPRINT_CACHE = old_hw
 
+    def test_02b_unprobed_drm_gpu_guards_sandbox_without_masking_igpu_or_pegged_spillover(self) -> None:
+        """Unprobed discrete DRM GPU (e.g. xe without /dev/dri) clears idle secondary card without hiding iGPU/pegged faults."""
+        from apprentice import gpu_probe
+
+        card2_idle = {"card": "card2", "driver": "amdgpu", "total_gib": 15.92, "used_gib": 0.96, "free_gib": 14.96}
+        card2_pegged = {"card": "card2", "driver": "amdgpu", "total_gib": 15.92, "used_gib": 15.65, "free_gib": 0.27}
+        gpu_unknown = {"card": "metal0", "driver": "metal", "total_gib": 16.0, "used_gib": None, "free_gib": None}
+        meta_21g = {"model_size_bytes": int(21.5 * (1024 ** 3))}
+        meta_17g = {"model_size_bytes": int(17.0 * (1024 ** 3))}
+
+        with tempfile.TemporaryDirectory(prefix="p5_drm_") as td:
+            drm = Path(td)
+            for drv in ("xe", "amdgpu", "nvidia"):
+                (drm / "drivers" / drv).mkdir(parents=True)
+
+            # A) Unprobed Intel xe card1 + probed AMD card2 -> detected as unprobed
+            (drm / "card1" / "device").mkdir(parents=True)
+            (drm / "card1" / "device" / "driver").symlink_to(drm / "drivers" / "xe")
+            (drm / "card2" / "device").mkdir(parents=True)
+            (drm / "card2" / "device" / "driver").symlink_to(drm / "drivers" / "amdgpu")
+            (drm / "card2" / "device" / "mem_info_vram_total").write_text(str(int(15.92 * (1024 ** 3))), encoding="utf-8")
+            self.assertTrue(gpu_probe.has_unprobed_drm_gpu([card2_idle], drm_root=drm))
+            self.assertFalse(gpu_probe.has_unprobed_drm_gpu([{"card": "card1", "driver": "xe"}, card2_idle], drm_root=drm))
+
+            # B) Readable <3.5 GiB AMD iGPU (card0, 512 MiB) MUST NOT count as unprobed!
+            drm_igpu = drm / "igpu_only"
+            (drm_igpu / "card0" / "device").mkdir(parents=True)
+            (drm_igpu / "card0" / "device" / "driver").symlink_to(drm / "drivers" / "amdgpu")
+            (drm_igpu / "card0" / "device" / "mem_info_vram_total").write_text(str(512 * 1024 * 1024), encoding="utf-8")
+            (drm_igpu / "card1" / "device").mkdir(parents=True)
+            (drm_igpu / "card1" / "device" / "driver").symlink_to(drm / "drivers" / "amdgpu")
+            (drm_igpu / "card1" / "device" / "mem_info_vram_total").write_text(str(int(15.92 * (1024 ** 3))), encoding="utf-8")
+            self.assertFalse(gpu_probe.has_unprobed_drm_gpu([{"card": "card1", "driver": "amdgpu"}], drm_root=drm_igpu))
+
+            # C) NVIDIA card already probed via nvidia-smi (named nvidia0) MUST NOT count as unprobed!
+            drm_nv = drm / "nv_only"
+            (drm_nv / "card0" / "device").mkdir(parents=True)
+            (drm_nv / "card0" / "device" / "driver").symlink_to(drm / "drivers" / "nvidia")
+            self.assertFalse(gpu_probe.has_unprobed_drm_gpu([{"card": "nvidia0", "driver": "nvidia"}], drm_root=drm_nv))
+            self.assertTrue(gpu_probe.has_unprobed_drm_gpu([card2_idle], drm_root=drm_nv))
+
+        # D) Headroom guard matrix
+        self.assertIsNone(backend_probes.check_vram_weight_headroom(meta_21g, card2_idle, all_gpus=[card2_idle], unprobed_gpu_present=True))
+        self.assertIsNotNone(backend_probes.check_vram_weight_headroom(meta_17g, card2_pegged, all_gpus=[card2_pegged], unprobed_gpu_present=True))
+        self.assertIsNotNone(backend_probes.check_vram_weight_headroom(meta_17g, card2_idle, all_gpus=[card2_idle], unprobed_gpu_present=False))
+        self.assertIsNotNone(backend_probes.check_vram_weight_headroom(meta_21g, gpu_unknown, all_gpus=[gpu_unknown], unprobed_gpu_present=True))
+
     # ------------------------------------------------------------------
     # 2. Hostile Cache Poisoning & Symlink Torture
     # ------------------------------------------------------------------
