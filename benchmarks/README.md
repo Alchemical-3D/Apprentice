@@ -7,7 +7,7 @@
 > **Agents and contributors MUST NOT alter prompts, rubrics, frozen fixtures, trial counts, scoring formulas, or regression thresholds without express instructions from the user for special circumstances.**
 > Before every live run, `benchmark_suite.py` verifies `BASELINE_SEAL.json` and aborts with exit code `2` if any sealed byte has changed.
 >
-> **Relative Comparison & Future Evolution:** Fixtures stay sealed *within* a benchmark generation so runs stay strictly apples-to-apples, while future benchmark generations will evolve to better match the engine as local and cloud AI capabilities advance. Treat published baselines as a relative comparison for discussion in the current state of the system (`r1.2.0`).
+> **Relative Comparison & Future Evolution:** Fixtures stay sealed *within* a benchmark generation so runs stay strictly apples-to-apples, while future benchmark generations will evolve to better match the engine as local and cloud AI capabilities advance. Treat published baselines as a relative comparison for discussion in the current state of the system (`r1.3.0`).
 
 ---
 
@@ -17,7 +17,7 @@ Apprentice enforces a clean split between offline deterministic verification and
 
 | Suite | Directory | Requires Live GPU? | Purpose & Policy |
 | --- | --- | --- | --- |
-| **Offline Unit, Security & Rollback Tests** | `tests/` | No (`0` GPU) | Runs `python3 -B -m unittest discover -s tests` (`479` tests). Verifies safety firewalls, cross-hardware/OS/backend portability, AST stdlib purity, `AGENTS.md`/`SKILL.md` byte caps, Wave `0`/`1`/`2`/`3A`/`3B` rollback locks, cache isolation, and deterministic extractors. Updated alongside production code changes. |
+| **Offline Unit, Security & Rollback Tests** | `tests/` | No (`0` GPU) | Runs `python3 -B -m unittest discover -s tests` (`488` tests). Verifies safety firewalls, cross-hardware/OS/backend portability, AST stdlib purity, `AGENTS.md`/`SKILL.md` byte caps, Wave `0`/`1`/`2`/`3A`/`3B` rollback locks, cache isolation, and deterministic extractors. Updated alongside production code changes. |
 | **Immutable Tier M/L Baseline Benchmark** | `benchmarks/benchmark_suite.py` (`tier_m_benchmark.py`) | Optional (any loopback backend, or `--tier 0-GPU`) | Runs up to `26` end-to-end vectors (`N=3` cold-cache trials on Tier M/L `2`-slot rigs; auto-adapts on `1`-slot backends, `--quick`, or `--tier 0-GPU`) against **frozen, zero-drift fixtures** across NVIDIA, Apple Silicon, AMD, Intel, and CPU-only hosts. **Sealed & immutable.** |
 | **Dedicated Tier S (`8 GB`) Benchmark** | `benchmarks/tier_s_benchmark.py` | Yes (`Tier S` `1`-slot loopback backend) | Runs `12` Tier-S-scoped vectors (`5` single-file conceptual reads vs. `0-GPU`, `6` single-file scoped code-diff reviews `<= 80L / 8 KB` incl. prompt injection, `1`-slot async overlap) plus a `<= 6.5 GiB` `8 GB` VRAM ceiling gate. Reuses frozen `benchmarks/fixtures/` read-only without touching `BASELINE_SEAL.json`. |
 | **Dedicated Tier L (`24–32+ GB` / Wave `4`) Benchmark** | `benchmarks/tier_l_benchmark.py` | Optional (`--offline-check` 0-GPU, or live `Tier L` loopback backend) | Runs `10` Wave-4 Tier L gates: cold Tier L discovery & VRAM headroom, async-only `deep=True` read/review + sync fail-closed + `28K` input ceiling, `<= 130L` brand-new draft + smoke & anti-overwrite, wide `12`-file GPU diff critic, `<= 160 KB` sync `tasks=`, and `2`-to-`3`-slot autoscaling (`BASELINE_SEAL.json` untouched). |

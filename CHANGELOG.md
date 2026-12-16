@@ -4,24 +4,26 @@ All notable releases of **Apprentice** are documented here with a structured **U
 
 ---
 
-## `Unreleased` *(Post-`r1.2.0` Core-5 Proactive & Security Hardening on `main`)*
+## `r1.3.0` — `2026-12-16` *(Public Beta — Automatic Output Filtering, Headless CLI & Batch Mode, All-in-One Reviews & Core Speed Overhaul)*
 
 | Upgrade Impact | Value |
 | :--- | :--- |
-| **Plugin Re-Sync Required** | **Yes** (`python3 -B scripts/install.py --sync-installed` activates the `PostToolUse` auto-sieve hook registration, `C03` fast-path hooks, and `.apprentice-manifest.json`) |
+| **Plugin Re-Sync Required** | **Yes** (`python3 -B scripts/install.py --sync-installed` activates automatic noisy-output filtering, faster hooks, and `r1.3.0` metadata) |
 | **GPU Recalibration Required** | **No** (optional if switching between single-GPU 2-slot and multi-GPU 3-slot backends) |
-| **Breaking Changes** | **None** (`4/4` MCP tools, `26/26` params, `AGENTS.md <= 800 B`, `SKILL.md <= 2,300 B`, and `BASELINE_SEAL.json` preserved) |
+| **Breaking Changes** | **None** (`4/4` MCP tools, `26/26` parameters, `AGENTS.md <= 800 B`, `SKILL.md <= 2,300 B`, legacy CLI exit envelopes, and `BASELINE_SEAL.json` preserved) |
 | **Migration Notes** | None — existing `validators.json`, `.apprentice.json`, env configs, and local LLM backends remain untouched. |
 
-### Added & Hardened (Core-5 Proactive Release, `b861192..68ba4c3`)
-- **Phase 1 — Baseline Security & Fail-Closed Validators (`BL-01..06`, `C07`, `apprentice/_text_safety.py`, `safety.py`, `validators.py`, `grounding.py`)**: Centralized extended secret/PEM/ANSI/BiDi redaction, git `.gitattributes` clean/smudge filter RCE guard, `PATH` sanitization in smoke/validator env scrubbing, symlinked telemetry write guard, and fail-closed `validators:<unknown>` / bare `validators:` handling.
-- **Phase 2 — Hook Fast-Path & Multi-GPU Probe Hardening (`C03`, `apprentice/_hook_io.py`, `_telemetry_core.py`, `backend_probes.py`, `backends.py`)**: Cut hook-cadence wall time (`-73.4%` Single-GPU B60 / `-74.6%` Dual-GPU, `0` heavy imports across all 4 hook routes) and hardened secondary-GPU VRAM headroom checks, multi-GPU split fingerprints, and 3-slot stepdown recovery.
-- **Phase 3 — Wire-Envelope Cap & Per-File Floor (`C04`, `apprentice/mcp_stdio.py`, `core.py`)**: Enforced `<= 8,800 B` slim wire-envelope capping with per-file fairness, preventing tool-output spills across dense `0-GPU` extracts and `3`-slot `tasks=` batches without starving multi-file coverage.
-- **Phase 4 — `PostToolUse` Auto-Sieve & Dual-Host Hook Templates (`C02`, `apprentice/hook.py`, `plugin/hooks.json.template`, `plugin/claude_hooks.json.template`)**: Automatically sieves noisy failing command/test outputs in-hook while preserving tracebacks and assertions, with chunk-straddling PEM scrubbing, ancestor-symlink guards, and binary ELF skips.
-- **Phase 5 — Directory & Glob `0-GPU` `outline`/`extract` (`C08a`, `apprentice/extractors.py`, `core.py`)**: Added deterministic directory and glob target expansion for `outline` and `extract` with iterative stack-based traversal, polyglot Rust/TS/Go/Bash symbol parsing, and distinct glob cache keys.
-- **Phase 6 — Compound `gpu+tests+validators` Review (`C05`, `apprentice/review_compound.py`, `core.py`)**: Combined GPU diff review, test execution, and user validators into a single compound `apprentice_review` call under a single-pass `<= 8,540 B` pre-MCP wire budget.
-- **Headless CLI Mode, Batch Worker & Untrusted Payload Digest (`r1.3.0` prep — `apprentice/cli_headless.py`, `apprentice/cli_batch.py`, `apprentice/cli_digest.py`, `apprentice/__main__.py`, `docs/CLI_and_Headless_Automation_Guide.md`)**: Added deterministic `0/1/2` exit codes (`--strict-exit`, `APPRENTICE_CLI_STRICT_EXIT=1`, auto-enabled on headless flags while preserving legacy `r1.2.0` `rc=0` envelopes), `--gpu-policy {auto,require,off}`, secret-redacted `--format {json,summary,markdown}` + symlink-safe atomic `--output <path>` (`0600` on POSIX), `status --check [--require-gpu]`, read-only `apprentice batch` (`JSON`/`JSONL`/stdin, `<= 256 KiB` / `<= 64` jobs, monotonic GPU policy, bounded concurrency, deterministic ordering, `--fail-fast`), and `apprentice digest` (`<= 128 KiB` untrusted stdin/file payloads with ANSI/BiDi/tag neutralization, pre/post secret redaction, randomized data-only framing, and `0-GPU` fallback) with `0` MCP param/prompt impact and `0` extra imports on `apprentice hook`.
-- **Verification**: `461` offline unit tests PASS, `[BASELINE SEAL OK]`, `0` boundary/portability violations, `N=3` sealed `26`-vector `[GATE: PASS]` and `10/10` Tier-L gates on both Single-GPU Tier L (`475.64s` / `115.94s`, `-88.0%` cold-start day-to-day wire, `-45.5%` turns) and Dual-GPU 3-slot Tier L (`382.44s` / `76.24s`, `-84.6%` cold-start day-to-day wire, `-50.0%` turns).
+### What's New
+- **Automatic Filtering of Noisy Command & Test Output**: When a terminal command or test suite dumps a wall of logs, Apprentice now trims the clutter automatically in the background—keeping only the real failures, tracebacks, and key summary lines while blocking accidental secret leaks.
+- **Folder & Wildcard Browsing on CPU (`0-GPU`)**: You can now point Apprentice at whole folders or glob patterns (like `src/**/*.py`) to map outlines or search symbols across Python, Rust, TypeScript, Go, and Bash in milliseconds—no GPU required.
+- **All-in-One Code Reviews**: Run a local GPU bug review, your unit tests, and your custom validators in a single call instead of back-to-back turns, keeping total output tightly capped (`<= 8,800 B`) so replies stay lean even on large multi-file batches.
+- **Headless CLI, Batch Runner & Safe Log/Payload Digest ([CLI Guide](docs/CLI_and_Headless_Automation_Guide.md))**: Use Apprentice directly from scripts, CI jobs, or cron tasks with standard `0/1/2` exit codes (`--strict-exit`), explicit GPU policies (`--gpu-policy auto|require|off`), clean JSON/summary/Markdown output, atomic `--output` files, `apprentice batch` (up to `64` read-only jobs from JSON/JSONL/stdin), and `apprentice digest` (safely summarize untrusted logs or text up to `128 KiB` with prompt-injection framing and secret redaction).
+
+### Faster, Smarter & More Reliable
+- **Major Under-the-Hood Cleanup & Speed Boost**: Rebuilt Apprentice's internals into a clean, modular 4-layer layout with single-pass file reading, lazy background pools, and ultra-fast hooks (`~73%–75%` faster hook turnaround with zero heavy startup imports).
+- **More Reliable Local File Drafting**: Local drafting now follows re-exported functions across modular codebases automatically, prevents accidental imports of private helper modules, and uses a smarter second-pass smoke-test recovery when a generated test fails on the first try.
+- **Stronger Security & Hardware Safeguards**: Hardened against sneaky `.gitattributes` command execution, secret/PEM/Unicode-spoof leaks, symlink escapes, and misconfigured validators (now fail-closed). Fixed false low-VRAM warnings in Linux sandboxes where `/dev/dri` is hidden, and improved multi-GPU headroom detection and 3-slot recovery.
+- **Verified**: `488/488` offline unit tests PASS, `[BASELINE SEAL OK]`, `0` portability/boundary findings, and `10/10` Wave-4 Tier-L gates + sealed `26`-vector `N=3` `[GATE: PASS]` on both Single-GPU 2-slot B60 (`434.52 s` / `100.0%` grounding, bug recall & first-pass drafts) and Dual-GPU 3-slot (`375.78 s` / `100.0%` grounding, bug recall & first-pass drafts).
 
 ---
 

@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "release": "r1.2.0",
-  "updated_utc": "2026-12-13T17:20:00Z",
-  "git_base_sha": "68ba4c3",
+  "release": "r1.3.0",
+  "updated_utc": "2026-12-16T17:25:00Z",
+  "git_base_sha": "43280bb",
   "unit_tests": {
     "offline_count": 488,
     "status": "PASS"
@@ -103,6 +103,41 @@
       "d2d_60step_hooks_delta_pct": -74.6
     }
   },
+  "r130_modular_overhaul": {
+    "commit_sha": "43280bb",
+    "single_gpu_b60_2slot": {
+      "model": "swift-qwen4-35b-a3b-gsq-rco-iq3-s",
+      "receipt": "benchmarks/results/rework_23f4f56_b60_swift_iq3s_26v_n3.json",
+      "sealed_26v_n3_gate": "PASS",
+      "sealed_26v_elapsed_s": 434.52,
+      "pp_tok_s": 1201.5,
+      "tg_tok_s": 96.14,
+      "vrf_pct": 100.0,
+      "review_bug_recall_pct": 100.0,
+      "review_clean_fp_pct": 0.0,
+      "draft_first_pass_pct": 100.0,
+      "iso01_2slot_speedup": "3.46x",
+      "iso02_prefilter_speedup": "7.55x",
+      "tier_l_10g_passed": "10/10",
+      "tier_l_10g_cold_s": 93.92,
+      "tier_l_10g_warm_s": 51.68
+    },
+    "dual_gpu_3slot": {
+      "model": "swift-qwen4-35b-a3b-dualgpu",
+      "receipt": "benchmarks/results/rework_1e92f12_dualgpu_swift_iq3s_26v_n3.json",
+      "sealed_26v_n3_gate": "PASS",
+      "sealed_26v_elapsed_s": 375.78,
+      "pp_tok_s": 1869.2,
+      "tg_tok_s": 110.62,
+      "vrf_pct": 100.0,
+      "review_bug_recall_pct": 100.0,
+      "review_clean_fp_pct": 0.0,
+      "draft_first_pass_pct": 100.0,
+      "tier_l_10g_passed": "10/10",
+      "tier_l_10g_cold_s": 140.67,
+      "tier_l_10g_warm_s": 73.56
+    }
+  },
   "workstation_telemetry": {
     "live_calls": 498,
     "net_tokens_saved": 9787197,
@@ -139,6 +174,16 @@
     "Wave-4 framework being built",
     "stay gated off until validated",
     "Stay on active Wave `3B` tools",
-    "state of the system (`r1.1.1`)"
+    "state of the system (`r1.1.1`)",
+    "state of the system (`r1.2.0`)",
+    "Release r1.2.0",
+    "Release `r1.2.0`",
+    "--branch r1.2.0",
+    "apprentice-r1.2.0",
+    "`461` offline unit tests",
+    "`479` offline unit tests",
+    "`479` tests",
+    "479 unit tests",
+    "479/479 TESTS"
   ]
 }

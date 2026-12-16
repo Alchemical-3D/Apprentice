@@ -1,7 +1,7 @@
 """Apprentice — Wave-Gated, Portable Local Engineering Sidecar."""
 from __future__ import annotations
 
-_FALLBACK_VERSION = "1.2.0"
+_FALLBACK_VERSION = "1.3.0"
 _CACHED_VERSION: str | None = None
 
 

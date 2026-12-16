@@ -35,7 +35,7 @@ from apprentice._fs_io import (  # noqa: E402
     replace_with_win_retry as _replace_with_win_retry,
 )
 
-_FALLBACK_VERSION = "1.2.0"
+_FALLBACK_VERSION = "1.3.0"
 MANIFEST_NAME = ".apprentice-manifest.json"
 VALID_CLIENTS = ("antigravity", "claude", "cursor", "generic", "all")
 

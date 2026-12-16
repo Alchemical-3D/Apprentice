@@ -6,7 +6,7 @@ description: >-
   bounded drafts, Tier L async `deep=True` & pool for Mid-Deep (`Neon`/`Carbon`/`Argon`/`Opus`/`Fable`).
 ---
 
-# Apprentice r1.2.0 (Wave 0–4)
+# Apprentice r1.3.0 (Wave 0–4)
 
 Priority: `1. Accuracy & Truth > 2. Efficiency > 3. Data Safety > 4. Simplicity = Portability`.
 

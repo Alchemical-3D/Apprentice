@@ -1,10 +1,10 @@
-# Apprentice Release `r1.2.0` — Architecture, Modular Tiers & Prompt Ceilings
+# Apprentice Release `r1.3.0` — Architecture, Modular Tiers & Prompt Ceilings
 
 ## 1. Unified Pillar Matrix (`Wave 4 Active`)
 
-Apprentice `r1.2.0` (`__version__ = "1.2.0"`) is a wave-gated, standalone, pure-Python `3.10+` stdlib local sidecar for **Mid-Deep cloud models** (`Neon`, `Carbon`, `Argon`, `Opus`, `Fable`) governed by `1. Accuracy & Truth > 2. Efficiency > 3. Data Safety > 4. Simplicity = Portability`:
+Apprentice `r1.3.0` (`__version__ = "1.3.0"`) is a wave-gated, standalone, pure-Python `3.10+` stdlib local sidecar for **Mid-Deep cloud models** (`Neon`, `Carbon`, `Argon`, `Opus`, `Fable`) governed by `1. Accuracy & Truth > 2. Efficiency > 3. Data Safety > 4. Simplicity = Portability`:
 
-| Governing Pillar | Architectural Treaty in Apprentice `r1.2.0` |
+| Governing Pillar | Architectural Treaty in Apprentice `r1.3.0` |
 | :--- | :--- |
 | **0-GPU Always-On + Mid-Deep Auto GPU** | `0-GPU` tools (`extract`, `outline`, `sieve`, `slice`, CPU `review`, `tests`, `validators`, and `mode="auto"`/`tasks=[auto]` `0-GPU` routing) are **ON from Turn 1** across all host models (`0` probes, `plugin/rules/AGENTS.md <= 800 B`). Local GPU defaults to **`auto`** (`APPRENTICE_GPU_GATE=auto\|ask\|off`): **ON Turn 1** for Mid-Deep hosts (`Neon`, `Carbon`, `Argon`, `Opus`, `Fable`) with automated Turn-1 (`_host_gate.json`) and mid-session `0-GPU` cut-off on fast/light hosts (`Hydrogen`, `Haiku`, `Sonnet`, `Flash`, `Mini`, `Orchestrator`) unless `user_confirmed=True`; auto-resumes on swap back to Mid-Deep unless explicitly paused via `action="0gpu"` (`action="off"` disables all hooks/GPU). |
 | **Wave-Gated Capability Matrix** | `ENABLED_WAVE = "4"` in `apprentice/capabilities.py` governs `23` registered capabilities across Waves `0`–`4`. Wave `0`–`4` capabilities are live (`Tier S` stays scoped to Wave-2 1-file limits; `Tier M` runs 2-slot `tasks=`, multi-file GPU reads, `include_git_diff`, `<= 8`-file diff critic, and `30–80L` `apprentice_draft`; `Tier L` adds async-only exclusive `deep=True` reads/reviews, `<= 12`-file diff critic, and `<= 130L` brand-new drafts; `read.map` is deferred and fails closed with `0` backend probes). `APPRENTICE_WAVE_OVERRIDE=0|1|2|3A|3B` provides instant rollback. |
