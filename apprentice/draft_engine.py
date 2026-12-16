@@ -322,7 +322,11 @@ def execute_bounded_draft(
     if need_heal and (turn_budget_s - (time.perf_counter() - t0)) > 12.0:
         err_parts = []
         if secret_lns:
-            err_parts.append(f"Hardcoded secret literal detected on line(s) {secret_lns[:8]}; replace with synthetic test placeholders.")
+            err_parts.append(
+                f"Hardcoded secret literal detected on line(s) {secret_lns[:8]}; never write contiguous secret-shaped literals--"
+                "assemble synthetic test fixtures dynamically at runtime "
+                "(e.g. 'AKIA' + '0' * 16, 'sk-' + 'test' * 6, or '-----BEGIN ' + 'PRIVATE KEY-----')."
+            )
         if validation.get("syntax_error"):
             err_parts.append(str(validation["syntax_error"]))
         if facade_leaks:

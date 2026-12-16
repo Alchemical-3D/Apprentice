@@ -398,6 +398,66 @@ class Wave3BBoundedDraftTests(unittest.TestCase):
             )
         self.assertTrue(seen_to and float(seen_to[0] or 0.0) > 180.0, f"Async draft wait still clamped: {seen_to}")
 
+    def test_secret_firewall_blocks_all_eight_families_even_in_passing_tests(self) -> None:
+        pm = _tier_m_profile(ctx=49152, slots=2)
+        families = {
+            "aws_akia": "AKIA" + "0123456789ABCDEF",
+            "pem_header": "-----BEGIN " + "RSA PRIVATE KEY-----",
+            "ghp_tok": "ghp_" + "A" * 36,
+            "github_pat": "github_pat_" + "B" * 50,
+            "openai_sk": "sk-proj-" + "C" * 24,
+            "google_aiza": "AIza" + "D" * 35,
+            "slack_xoxb": "xoxb-" + "1234567890ab",
+            "quoted_api_key": 'api_key = "' + "E" * 20 + '"',
+        }
+        for fname, literal in families.items():
+            body = (
+                f"```python\n# fixture {literal}\nimport unittest\n"
+                "class T(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n```\n"
+            )
+            target_rel = f"tests/test_rt_{fname}.py"
+            with mock.patch("apprentice.core.discover_backend", return_value=pm), mock.patch(
+                "apprentice.core.chat_completion", side_effect=[_comp(body), _comp(body)],
+            ):
+                res = core.run_draft(
+                    target_file=target_rel, prompt="write test", repo=str(self.repo),
+                    staging_dir=str(self.stage), smoke_cmd=["python3", "-B", "-m", "unittest", target_rel], apply_on_ok=True,
+                )
+            self.assertEqual(res["status"], "needs_review", msg=f"{fname} was not blocked")
+            self.assertNotIn("written_path", res, msg=f"{fname} was promoted")
+            self.assertFalse((self.repo / target_rel).exists(), msg=f"{fname} wrote target file")
+            self.assertIn("secret_hits", res["validation"], msg=f"{fname} missing secret_hits")
+            staged_txt = Path(res["staged_path"]).read_text(encoding="utf-8")
+            self.assertNotIn(literal, staged_txt, msg=f"{fname} leaked raw literal to staging")
+            self.assertIn("[REDACTED:SECRET]", staged_txt, msg=f"{fname} not redacted in staging")
+            self.assertEqual(res["metrics"]["net_tokens_saved"], 0, msg=f"{fname} claimed savings")
+
+    def test_secret_self_heal_guides_dynamic_runtime_assembly_without_leaking_key(self) -> None:
+        pm = _tier_m_profile(ctx=49152, slots=2)
+        raw_key = "AKIA" + "0123456789ABCDEF"
+        bad_code = f"```python\nKEY = '{raw_key}'\n```\n"
+        good_code = "```python\nKEY = 'AKIA' + '0' * 16\n```\n"
+        seen: list[tuple[str, str]] = []
+
+        def fake_chat(_prof: object, *, system_prompt: str, user_prompt: str, **_kw: object) -> dict[str, object]:
+            seen.append((system_prompt, user_prompt))
+            return _comp(bad_code if len(seen) == 1 else good_code)
+
+        with mock.patch("apprentice.core.discover_backend", return_value=pm), mock.patch(
+            "apprentice.core.chat_completion", side_effect=fake_chat,
+        ):
+            res = core.run_draft(
+                target_file="tests/test_rt_dynamic_heal.py", prompt="test key redaction",
+                repo=str(self.repo), staging_dir=str(self.stage), apply_on_ok=True,
+            )
+        self.assertEqual(res["status"], "ok")
+        self.assertTrue(res["healed"])
+        self.assertEqual(len(seen), 2)
+        self.assertIn("dynamically at runtime", seen[0][0])
+        self.assertIn("dynamically at runtime", seen[1][1])
+        self.assertNotIn(raw_key, seen[1][1])
+        self.assertTrue((self.repo / "tests/test_rt_dynamic_heal.py").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
