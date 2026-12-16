@@ -5,6 +5,7 @@ isolation, and bwrap/read-only mirror execution live in one cohesive module.
 """
 from __future__ import annotations
 
+import ast
 import os
 import re
 import shutil
@@ -401,3 +402,181 @@ def validate_staged_file(
                     "stderr": f"Smoke command timed out after {timeout_s}s." if is_to else f"Smoke command failed: {redact_extended_secrets(str(exc))}",
                 }
     return result
+
+
+_PROMPT_IDENT_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]{1,64}\b")
+
+
+def _dotted_mod(fp: Path, repo_root: Path | None) -> str:
+    if repo_root is None:
+        return fp.stem
+    try:
+        parts = list(fp.resolve(strict=False).relative_to(repo_root.resolve(strict=False)).parts)
+    except ValueError:
+        return fp.stem
+    if not parts:
+        return fp.stem
+    parts = parts[:-1] if parts[-1] == "__init__.py" else [*parts[:-1], parts[-1].removesuffix(".py")]
+    return ".".join(p for p in parts if p)
+
+
+def _resolve_rel_py(base_file: Path, level: int, module: str) -> Path | None:
+    anchor = base_file.parent
+    for _ in range(max(0, level - 1)):
+        anchor = anchor.parent
+    parts = [p for p in (module or "").split(".") if p]
+    cands = [anchor / "__init__.py"] if not parts else [anchor.joinpath(*parts[:-1], parts[-1] + ".py"), anchor.joinpath(*parts, "__init__.py")]
+    return next((c for c in cands if c.is_file()), None)
+
+
+def resolve_facade_reexports(
+    context_items: list[tuple[Path, tuple[int, int] | None]],
+    prompt: str,
+    repo_root: Path | None,
+    *,
+    max_hops: int = 2,
+    max_chars: int = 5200,
+) -> tuple[str, dict[tuple[str, str], tuple[str, str]]]:
+    """Single-pass <=2-hop AST re-export resolver returning (prompt_context_str, origin_to_facade_map)."""
+    if not context_items:
+        return "", {}
+    want = set(_PROMPT_IDENT_RE.findall(prompt or ""))
+    forbid = load_forbidden_segments(repo_root)
+    repo_res = repo_root.resolve(strict=False) if repo_root is not None else None
+    file_cache: dict[Path, tuple[list[str], ast.Module | None]] = {}
+    reexport_map: dict[tuple[str, str], tuple[str, str]] = {}
+    chunks: list[str] = []
+    used = 0
+    seen_ctx: set[tuple[str, str]] = set()
+
+    def _load(p: Path) -> tuple[list[str], ast.Module | None]:
+        if p not in file_cache:
+            try:
+                raw = p.read_text(encoding="utf-8", errors="replace")
+                file_cache[p] = (raw.splitlines(), ast.parse(raw))
+            except (OSError, SyntaxError):
+                file_cache[p] = ([], None)
+        return file_cache[p]
+
+    def _safe_origin(cand: Path | None) -> Path | None:
+        if cand is None or has_symlink_component(cand, cwd_fn=safe_cwd):
+            return None
+        res = cand.resolve(strict=False)
+        if (repo_res is not None and not is_path_within(res, repo_res)) or inspect_path_security(res, forbidden_segments=forbid):
+            return None
+        return res
+
+    def _walk(cur_fp: Path, pub_mod: str, exported: str, sym: str, hops_left: int, seen_p: set[Path], need_body: bool) -> tuple[str, Path] | None:
+        if cur_fp in seen_p:
+            return None
+        seen_p.add(cur_fp)
+        lines, tree = _load(cur_fp)
+        if tree is None:
+            return None
+        if need_body:
+            for node in tree.body:
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name == sym:
+                    end_ln = min(getattr(node, "end_lineno", None) or (node.lineno + 44), node.lineno + 44)
+                    return "\n".join(lines[node.lineno - 1 : end_ln]), cur_fp
+                if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == sym for t in node.targets):
+                    end_ln = min(getattr(node, "end_lineno", None) or node.lineno, node.lineno + 15)
+                    return "\n".join(lines[node.lineno - 1 : end_ln]), cur_fp
+        if hops_left <= 0:
+            return None
+        for node in tree.body:
+            if not isinstance(node, ast.ImportFrom) or node.level < 1 or not node.module:
+                continue
+            for alias in node.names:
+                if alias.name == "*" or (alias.asname or alias.name) != sym:
+                    continue
+                nxt = _safe_origin(_resolve_rel_py(cur_fp, node.level, node.module))
+                if nxt is None:
+                    continue
+                nxt_mod = _dotted_mod(nxt, repo_root)
+                if nxt_mod != pub_mod:
+                    reexport_map.setdefault((nxt_mod, alias.name), (pub_mod, exported))
+                if found := _walk(nxt, pub_mod, exported, alias.name, hops_left - 1, seen_p, need_body):
+                    return found
+        return None
+
+    for fp, _sl in context_items:
+        if fp.suffix.lower() != ".py" or not fp.is_file():
+            continue
+        _lines, tree = _load(fp)
+        if tree is None:
+            continue
+        defined_here = {n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
+        pub_mod = _dotted_mod(fp, repo_root)
+        for node in tree.body:
+            if not isinstance(node, ast.ImportFrom) or node.level < 1 or not node.module:
+                continue
+            nxt = _safe_origin(_resolve_rel_py(fp, node.level, node.module))
+            if nxt is None:
+                continue
+            nxt_mod = _dotted_mod(nxt, repo_root)
+            for alias in node.names:
+                if alias.name == "*":
+                    continue
+                exported = alias.asname or alias.name
+                if exported.startswith("_") or exported in defined_here:
+                    continue
+                if nxt_mod != pub_mod:
+                    reexport_map.setdefault((nxt_mod, alias.name), (pub_mod, exported))
+                need_body = (exported in want) and (max_chars > 0) and ((pub_mod, exported) not in seen_ctx)
+                found = _walk(nxt, pub_mod, exported, alias.name, max_hops - 1, {fp.resolve(strict=False)}, need_body)
+                if found and need_body:
+                    body, origin_fp = found
+                    block = f"# [PUBLIC FACADE `{pub_mod}.{exported}` — import from `{pub_mod}`, NEVER from `{_dotted_mod(origin_fp, repo_root)}`]\n{body}"
+                    if used + len(block) + 2 <= max_chars:
+                        seen_ctx.add((pub_mod, exported))
+                        chunks.append(block)
+                        used += len(block) + 2
+    return "\n\n".join(chunks), reexport_map
+
+
+def check_facade_import_leaks(
+    code_text: str,
+    *,
+    reexport_map: dict[tuple[str, str], tuple[str, str]],
+    prompt: str = "",
+) -> list[str]:
+    """Fail-closed AST gate catching drafts that bypass a public facade to import from internal origin modules."""
+    if not code_text.strip() or not reexport_map:
+        return []
+    try:
+        tree = ast.parse(code_text)
+    except SyntaxError:
+        return []
+    prompt_low = (prompt or "").lower()
+    grouped: dict[tuple[str, str], list[str]] = {}
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.ImportFrom) or not node.module:
+            continue
+        mod = node.module
+        if mod.lower() in prompt_low or mod.replace(".", "/").lower() in prompt_low:
+            continue
+        for alias in node.names:
+            if (hit := reexport_map.get((mod, alias.name))) is None:
+                continue
+            pub_mod, exported = hit
+            if any(seg.startswith("_") for seg in mod.split(".")) or pub_mod.lower() in prompt_low or pub_mod.replace(".", "/").lower() in prompt_low:
+                grouped.setdefault((mod, pub_mod), []).append(exported)
+    return [
+        f"[FACADE_IMPORT_LEAK] Imported {sorted(set(syms))} from internal module `{orig}`; import from public facade `{pub}` instead."
+        for (orig, pub), syms in sorted(grouped.items())
+    ]
+
+
+def extract_draft_import_summary(code_text: str, *, max_items: int = 4) -> list[str]:
+    """Return compact non-stdlib import summary lines for draft wire receipts."""
+    try:
+        tree = ast.parse(code_text)
+    except SyntaxError:
+        return []
+    out: list[str] = []
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom) and node.module and node.module.split(".")[0] not in sys.stdlib_module_names:
+            out.append(f"imports: from {node.module} import {', '.join((a.asname or a.name) for a in node.names[:8])}")
+        if len(out) >= max_items:
+            break
+    return out

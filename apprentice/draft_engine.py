@@ -23,7 +23,14 @@ from ._profile_schema import ctx_safety_margin, unified_slot_cap
 from ._text_safety import SECRET_PATTERN_RE, redact_extended_secrets, redact_secrets
 from .backends import ModelProfile, tier_effective_slots
 from .capabilities import build_draft_system, get_tier_profile
-from .draft_validation import extract_fenced_code, resolve_staging_dir, validate_staged_file
+from .draft_validation import (
+    check_facade_import_leaks,
+    extract_draft_import_summary,
+    extract_fenced_code,
+    resolve_facade_reexports,
+    resolve_staging_dir,
+    validate_staged_file,
+)
 from .extractors import AST_OUTLINE_SUFFIXES, build_code_outline, extract_failing_symbol_bodies as _extract_failing_symbol_bodies
 from .wire_budget import measure_slim_wire_bytes
 from .planner import build_execution_plan, estimate_tokens
@@ -177,7 +184,12 @@ def prepare_draft_request(
             **({"chunks_needed": len(plan.chunks), "max_chunks": 1} if plan.chunks else {}),
         }
 
-    in_tok = plan.chunks[0].est_tokens if plan.chunks else plan.est_input_tokens
+    base_in_tok = plan.chunks[0].est_tokens if plan.chunks else plan.est_input_tokens
+    full_avail_tok = max(0, int(prof.context_length) - base_in_tok - ctx_safety_margin(int(prof.context_length)) - 1024)
+    reexport_ctx, reexport_map = resolve_facade_reexports(
+        context_items, p_clean, repo_root, max_hops=2, max_chars=min(5200, max(0, int(full_avail_tok * 2.5))),
+    )
+    in_tok = base_in_tok + (estimate_tokens(reexport_ctx, code_heavy=True) if reexport_ctx else 0)
     need_excl = _draft_needs_exclusive(prof, in_tok)
     eff_slots = tier_effective_slots(prof, spec.max_slots)
     shared = (eff_slots > 1) and not need_excl
@@ -196,6 +208,7 @@ def prepare_draft_request(
         "repo_root": repo_root, "stage_root": validated["stage_root"], "plan": plan,
         "in_tok": in_tok, "draft_max_out": draft_max_out, "eff_ctx": eff_ctx,
         "eff_slots": eff_slots, "need_exclusive": need_excl,
+        "reexport_ctx": reexport_ctx, "reexport_map": reexport_map,
     }, None
 
 
@@ -220,7 +233,9 @@ def execute_bounded_draft(
     eff_slots, need_excl = prepared["eff_slots"], prepared["need_exclusive"]
 
     sys_prompt = build_draft_system(prof.tier)
-    ctx_text = plan.chunks[0].text if (plan.chunks and plan.chunks[0].text) else ""
+    base_ctx = plan.chunks[0].text if (plan.chunks and plan.chunks[0].text) else ""
+    reexport_ctx, reexport_map = str(prepared.get("reexport_ctx") or ""), prepared.get("reexport_map") or {}
+    ctx_text = f"{base_ctx}\n\n{reexport_ctx}" if (base_ctx and reexport_ctx) else (base_ctx or reexport_ctx)
     user_msg = f"TARGET FILE: {safe_name}\nTASK: {prompt}\n" + (f"\nREFERENCE CONTEXT:\n{ctx_text}\n" if ctx_text else "")
     stage_dir = stage_root / f"d_{uuid.uuid4().hex[:8]}"
     stage_dir.mkdir(parents=True, exist_ok=True)
@@ -276,6 +291,8 @@ def execute_bounded_draft(
         val = validate_staged_file(out_path, smoke_cmd=smoke_cmd, repo_root=repo_root, target_rel=target_file, staged_text=staged_txt)
         if secret_lns:
             val["secret_hits"] = secret_lns[:8]
+        if val.get("syntax_ok") and (leaks := check_facade_import_leaks(code, reexport_map=reexport_map, prompt=prompt)):
+            val["facade_import_leaks"] = leaks
         return code, val, secret_lns
 
     comp1, err1 = _call_gpu(user_msg)
@@ -300,13 +317,16 @@ def execute_bounded_draft(
     ext_env_fail = bool(smoke_failed and _is_external_repo_env_error(str(sm.get("stderr") or ""), safe_name))
     if ext_env_fail:
         heal_err = "external_repo_import_error"
-    need_heal = (was_trunc or not validation["syntax_ok"] or (smoke_failed and not ext_env_fail) or bool(secret_lns)) and not smoke_rejected
+    facade_leaks = list(validation.get("facade_import_leaks") or [])
+    need_heal = (was_trunc or not validation["syntax_ok"] or (smoke_failed and not ext_env_fail) or bool(secret_lns) or bool(facade_leaks)) and not smoke_rejected
     if need_heal and (turn_budget_s - (time.perf_counter() - t0)) > 12.0:
         err_parts = []
         if secret_lns:
             err_parts.append(f"Hardcoded secret literal detected on line(s) {secret_lns[:8]}; replace with synthetic test placeholders.")
         if validation.get("syntax_error"):
             err_parts.append(str(validation["syntax_error"]))
+        if facade_leaks:
+            err_parts.extend(facade_leaks)
         if smoke_failed:
             err_parts.append("\n".join(p for p in (sm.get("stderr"), sm.get("stdout")) if p)[-1800:] or "smoke failed")
         err_detail = "\n".join(err_parts) or "validation failed"
@@ -335,21 +355,22 @@ def execute_bounded_draft(
             code_text, validation, secret_lns = _stage_and_validate(str(comp2.get("content") or ""))
             was_trunc = _is_draft_truncated(last_finish, last_comp_tok, draft_max_out)
             sm = validation.get("smoke") or {}
-            healed = bool(validation["syntax_ok"] and not secret_lns and not was_trunc and (not sm or sm.get("ok")))
+            healed = bool(validation["syntax_ok"] and not secret_lns and not validation.get("facade_import_leaks") and not was_trunc and (not sm or sm.get("ok")))
         elif err2 is not None:
             heal_err = str(err2.get("error") or err2.get("reason") or err2.get("status"))
 
     elapsed_s = round(time.perf_counter() - t0, 4)
     gpu_elapsed_s = round(gpu_elapsed_s, 3)
     sm_final = validation.get("smoke") or {}
-    draft_ok = bool(validation["syntax_ok"] and not secret_lns and not was_trunc and (not sm_final or sm_final.get("ok")))
+    draft_ok = bool(validation["syntax_ok"] and not secret_lns and not validation.get("facade_import_leaks") and not was_trunc and (not sm_final or sm_final.get("ok")))
     written_path, apply_skip = _promote_brand_new_target(repo_root, target_file, code_text) if (draft_ok and apply_on_ok) else (None, None)
 
     code_bytes = len(code_text.encode("utf-8", errors="ignore"))
     outline: list[str] = []
     if draft_ok and code_bytes > 0 and out_path.suffix.lower() in AST_OUTLINE_SUFFIXES:
         try:
-            outline = list(build_code_outline(out_path, repo_root=stage_dir, include_doc=False).get("items") or [])[:12]
+            imp_lines = extract_draft_import_summary(code_text) if out_path.suffix.lower() == ".py" else []
+            outline = (imp_lines + list(build_code_outline(out_path, repo_root=stage_dir, include_doc=False).get("items") or []))[:14]
         except (ValueError, OSError):
             outline = []
 
