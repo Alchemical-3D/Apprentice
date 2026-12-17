@@ -640,7 +640,7 @@ def execute_compound_review(
     resp: dict[str, Any] = {
         "status": top_status,
         "mode": "compound",
-        "focus": parsed.normalized_focus,
+        "focus": _trim_text(parsed.normalized_focus, 280),
         "sub_focuses": list(parsed.sub_focuses),
         "wave": wave,
         "tier": gpu_tier,

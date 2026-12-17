@@ -13,6 +13,14 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ._text_safety import (
+    INJECTION_TAG_RE,
+    has_prompt_injection,
+    redact_extended_secrets,
+    strip_ansi_and_ctrl,
+    strip_bidi_and_invisible,
+    strip_private_key_blocks_bytes,
+)
 from .backends import chat_completion, record_profile_timeout
 from .capabilities import TIER_PROFILES, get_tier_profile, get_tier_strategy
 from .grounding import (
@@ -32,7 +40,47 @@ REVIEW_CRITIC_MAX_OUTPUT_TOKENS = TIER_PROFILES["M"].review_max_out
 REVIEW_HUNK_PROXIMITY_LINES = 3
 MAX_REVIEW_GPU_FILES = 8
 MAX_SKIPPED_FILES_WIRE = 20
+MAX_GPU_FOCUS_CHARS = 240
 MAX_DIFF_CAPTURE_BYTES = TIER_PROFILES["L"].review_diff_bytes  # 327,680 B (Tier L max pre-triage capture)
+_FOCUS_FENCE_RE = re.compile(r"(?:<<<|>>>|```|</?SYSTEM_MESSAGE>|\[/?UNTRUSTED[^\]]*\])", re.IGNORECASE)
+
+
+def _clean_gpu_focus(focus: str | None, *, max_chars: int = MAX_GPU_FOCUS_CHARS) -> tuple[str, bool]:
+    """Single-pass focus sanitizer returning `(clean_focus, dropped_injection)`."""
+    if not isinstance(focus, str) or not focus.strip():
+        return "", False
+    s = strip_bidi_and_invisible(strip_ansi_and_ctrl(focus, keep_newlines=True, replace_with=" "))
+    if "PRIVATE KEY-----" in s:
+        s = strip_private_key_blocks_bytes(s.encode("utf-8", errors="replace")).decode("utf-8", errors="replace")
+    s = " ".join(redact_extended_secrets(s).split())
+    if not s:
+        return "", False
+    if has_prompt_injection(s):
+        return "", True
+    s = " ".join(_FOCUS_FENCE_RE.sub("", INJECTION_TAG_RE.sub("", s)).split())
+    return (s[:max(1, int(max_chars))] if s else ""), False
+
+
+def sanitize_gpu_focus(focus: str | None, *, max_chars: int = MAX_GPU_FOCUS_CHARS) -> str:
+    """Sanitize optional `focus='gpu:<constraint>'` payload (single-line, redacted, fail-closed on injection)."""
+    return _clean_gpu_focus(focus, max_chars=max_chars)[0]
+
+
+def _resolve_gpu_focus_with_alerts(gpu_focus: str | None, alerts: list[str]) -> tuple[str, list[str]]:
+    """Return `(clean_focus, eff_alerts)` without mutating `alerts`, surfacing fail-closed injection drops."""
+    clean_focus, dropped_inj = _clean_gpu_focus(gpu_focus)
+    if dropped_inj:
+        note = "Dropped untrusted directive in gpu focus constraint."
+        return "", (alerts if note in alerts else [*alerts, note])
+    return clean_focus, alerts
+
+
+def _focus_clause(clean_focus: str) -> str:
+    return (
+        f"\nFocus constraint (report concrete violations in changed hunks only; if none, return items: []): {clean_focus}"
+        if clean_focus
+        else ""
+    )
 
 
 def pack_skipped_files(skipped_files: list[dict[str, Any]] | None) -> dict[str, Any]:
@@ -127,8 +175,161 @@ _diff_line_counts = count_diff_lines
 _ground_diff_removed_fallbacks = ground_diff_removed_fallbacks
 
 
+def _verify_file_critic_items(
+    raw_items: list[dict[str, Any]],
+    *,
+    target_path: Path,
+    repo_root: Path,
+    diff_lines: list[str],
+    changed_lines: set[int],
+    error_only: bool,
+    allow_hunk_context: bool = False,
+) -> tuple[list[dict[str, Any]], dict[str, Any], int, int]:
+    """Clamp <=4L end-line overshoot, verify quotes/deleted-line fallbacks, and filter +-3L hunk proximity for 1 file."""
+    src_lines: list[str] = []
+    if target_path.is_file():
+        try:
+            src_lines = target_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            src_lines = []
+    max_file_ln = len(src_lines)
+    clamped: list[dict[str, Any]] = []
+    for it in raw_items:
+        item = dict(it)
+        try:
+            s_ln = int(item.get("start_line") or 0)
+            e_ln = int(item.get("end_line") or s_ln)
+            if max_file_ln > 0 and 1 <= s_ln <= max_file_ln and max_file_ln < e_ln <= (max_file_ln + 4):
+                item["end_line"] = max_file_ln
+        except (TypeError, ValueError):
+            pass
+        clamped.append(item)
+    vrf = verify_grounded_items(clamped, source_paths=[target_path], repo_root=repo_root)
+    vrf = ground_diff_removed_fallbacks(vrf, diff_lines, radius=REVIEW_HUNK_PROXIMITY_LINES)
+    del_anchors = None if allow_hunk_context else {anc for anc, _ in extract_diff_removed_by_anchor(diff_lines)}
+    kept, dropped_hunk, dropped_sev = filter_hunk_proximity(
+        vrf["items"], changed_lines, error_only=error_only, source_lines=src_lines, deletion_anchors=del_anchors,
+    )
+    return kept, vrf, dropped_hunk, dropped_sev
+
+
 def review_max_out_tokens(spec: Any, deep: bool = False) -> int:
     return int((spec.deep_review_max_out or 4096) if deep else (spec.review_max_out or REVIEW_CRITIC_MAX_OUTPUT_TOKENS))
+
+
+def _invoke_critic_chat(
+    *, prof: Any, sys_p: str, user_p: str, max_out: int, response_format: dict[str, Any],
+    scope: dict[str, Any], diff_bytes: int, cpu_checks: dict[str, Any], eff_alerts: list[str],
+    wave: str, mode: str, is_async: bool, deep: bool, t0: float, timeout_s: float,
+    chat_fn: Any, mgr: Any, gate_wait_s: float, max_slots: int, workers: int, emit_telemetry: bool,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """Acquire GPU slot, execute critic chat call, and return `(res, None)` or `(None, busy/error_resp)`."""
+    _chat = chat_fn if chat_fn is not None else chat_completion
+    eff_slots = 1 if deep else max(1, int(max_slots))
+    eff_workers = 1 if deep else max(1, int(workers))
+    slot_cm = (
+        mgr.gpu_slot(priority=(1 if is_async else 0), is_deep=bool(deep), timeout_s=(300.0 if is_async else gate_wait_s), max_slots=eff_slots)
+        if mgr is not None
+        else nullcontext((True, None))
+    )
+    with slot_cm as (acquired, owner):
+        if not acquired:
+            return None, {
+                "status": "busy", "wave": wave, "tier": prof.tier, "all_passed": bool(cpu_checks.get("ok")),
+                "cpu_checks": cpu_checks, "owner": owner,
+                "gpu_review": {"status": "busy", **scope, "owner": owner, "reason": f"Local GPU gate busy ({owner}).", "findings": []},
+                "reason": f"Local GPU gate busy ({owner}); retry shortly or inspect inline cpu_checks/git_diff.",
+                **({"security_alerts": eff_alerts} if eff_alerts else {}),
+            }
+        ch_t0 = time.perf_counter()
+        try:
+            # Keep ["warn", "error"] in schema as a low-confidence outlet so weak hunches do not force-upgrade into "error".
+            return _chat(
+                prof, system_prompt=sys_p, user_prompt=user_p, max_tokens=max_out,
+                deep=bool(deep), temperature=0.1, timeout_s=timeout_s, workers=eff_workers,
+                response_format=response_format,
+            ), None
+        except RuntimeError as exc:
+            dt = round(time.perf_counter() - ch_t0, 3)
+            err_s = str(exc)
+            is_to = "timed out" in err_s.lower() or "timeout" in err_s.lower()
+            if is_to:
+                record_profile_timeout(prof, prompt_tokens=max(256, diff_bytes // 3), elapsed_s=dt, workers=eff_workers)
+            st = "timeout" if is_to else "error"
+            if emit_telemetry:
+                record_telemetry_event({
+                    "tool": "review", "mode": mode, "status": st, "wave": wave, "tier": prof.tier,
+                    "model_id": prof.model_id, "deep": bool(deep), "elapsed_s": round(time.perf_counter() - t0, 4),
+                    "gpu_elapsed_s": dt, **({"async_job": True} if is_async else {}),
+                })
+            return None, {
+                "status": st, "wave": wave, "tier": prof.tier, "model_id": prof.model_id,
+                "all_passed": bool(cpu_checks.get("ok")), "cpu_checks": cpu_checks,
+                "gpu_review": {"status": st, **scope, "error": err_s[:240], "findings": []},
+                **({"security_alerts": eff_alerts} if eff_alerts else {}),
+            }
+
+
+def _finalize_multifile_review(
+    *, prof: Any, file_rels: list[str], agg_status: str, findings: list[dict[str, Any]],
+    clean_files: list[str], diff_stats: dict[str, str], file_results: list[dict[str, Any]],
+    skipped_files: list[dict[str, Any]], cpu_checks: dict[str, Any], eff_alerts: list[str],
+    wave: str, is_async: bool, deep: bool, t0: float, gpu_elapsed_s: float, slots_used: int,
+    ver_c: int, flag_c: int, verify_ms: float, dropped_hunk: int, dropped_sev: int,
+    raw_b: int, prompt_tok: int, comp_tok: int, emit_telemetry: bool, crossfile_deep: bool = False,
+) -> dict[str, Any]:
+    """Assemble verified multi-file GPU review envelope, quota metrics, and telemetry."""
+    err_c = sum(1 for f in findings if f.get("severity") == "error")
+    clean_sfx = f"; {len(clean_files)} clean" if (clean_files and findings) else ""
+    summary_txt = (
+        f"No concrete defects found across {len(file_rels)} code file(s)."
+        if not findings
+        else f"{len(findings)} verified finding(s) across {len(file_rels)} code file(s) ({err_c} error, {len(findings) - err_c} warn{clean_sfx})."
+    )
+    all_passed = bool(cpu_checks.get("ok")) and err_c == 0
+    elapsed_s = round(time.perf_counter() - t0, 4)
+    tot_v = ver_c + flag_c
+    keep_prev = _should_keep_small_diff_preview(cpu_checks, findings=findings, dropped_sev=dropped_sev)
+    out_cpu_checks = cpu_checks if (agg_status != "ok" or keep_prev) else compact_cpu_checks_diff(cpu_checks)
+    eff_gpu_s = gpu_elapsed_s if crossfile_deep else min(gpu_elapsed_s, elapsed_s)
+    resp: dict[str, Any] = {
+        "status": agg_status, "wave": wave, "tier": prof.tier, "model_id": prof.model_id,
+        "all_passed": all_passed, "cpu_checks": out_cpu_checks,
+        "gpu_review": {
+            "status": agg_status, "files": file_rels, "summary": summary_txt,
+            "findings": findings, **({"clean_files": clean_files} if clean_files else {}),
+            "diff_stats": diff_stats, "file_results": file_results,
+            **({"crossfile_deep": True} if crossfile_deep else {}),
+            "dropped_out_of_hunk": dropped_hunk, **({"dropped_severity": dropped_sev} if dropped_sev else {}),
+            **pack_skipped_files(skipped_files),
+        },
+        "grounding": {
+            "verified_count": ver_c, "flagged_count": flag_c,
+            "verified_pct": round(100.0 * ver_c / tot_v, 1) if tot_v > 0 else None,
+            "verify_ms": round(verify_ms, 2),
+        },
+        **({"security_alerts": eff_alerts} if eff_alerts else {}),
+    }
+    quota = compute_quota_metrics(raw_b, resp) if emit_telemetry else {}
+    sk_chg_lns = sum(int(s.get("changed_lines") or 0) for s in (skipped_files or []))
+    resp["metrics"] = {
+        "elapsed_s": elapsed_s, "gpu_elapsed_s": eff_gpu_s, "slots_used": slots_used,
+        "files_reviewed": len(file_rels), "files_skipped": len(skipped_files),
+        **({"skipped_changed_lines": sk_chg_lns} if skipped_files else {}),
+        "raw_input_bytes": raw_b, "prompt_tokens": prompt_tok, "completion_tokens": comp_tok,
+        **({"deep": True} if deep else {}), **({"async_job": True} if is_async else {}), **quota,
+    }
+    if emit_telemetry:
+        record_telemetry_event({
+            "tool": "review", "mode": "gpu_multifile", "status": agg_status, "wave": wave, "tier": prof.tier,
+            "model_id": prof.model_id, "deep": bool(deep), "elapsed_s": elapsed_s, "gpu_elapsed_s": eff_gpu_s,
+            "verified_count": ver_c, "flagged_count": flag_c, "findings_count": len(findings),
+            "dropped_out_of_hunk": dropped_hunk, **({"async_job": True} if is_async else {}),
+            "net_tokens_saved": int(quota.get("net_tokens_saved") or 0),
+            "weighted_tokens_saved": int(quota.get("weighted_tokens_saved") or 0),
+            "native_baseline_tokens": int(quota.get("native_baseline_tokens") or 0),
+        })
+    return resp
 
 
 def run_gpu_1file_critic(
@@ -138,85 +339,31 @@ def run_gpu_1file_critic(
     chat_fn: Any = None, mgr: Any = None, gate_wait_s: float = 15.0,
     max_slots: int = 1, workers: int = 1, emit_telemetry: bool = True,
     skipped_files: list[dict[str, Any]] | None = None, deep: bool = False,
+    gpu_focus: str | None = None,
 ) -> dict[str, Any]:
     """Execute 1-file diff-only GPU critic (per-call GPU slot), verify quotes (<1 ms) + +-3L hunk proximity."""
     diff_payload = "\n".join(diff_lines)
     timeout_s = (180.0 if deep else 60.0) if is_async else min(45.0, sync_budget_s)
-    user_p = f"Review the following single-file git diff for `{target_rel}`:\n\n{diff_payload}"
+    clean_focus, eff_alerts = _resolve_gpu_focus_with_alerts(gpu_focus, alerts)
+    user_p = f"Review the following single-file git diff for `{target_rel}`:{_focus_clause(clean_focus)}\n\n{diff_payload}"
     strat = get_tier_strategy(prof.tier)
     spec = strat.spec
     eff_error_only = bool(error_only or spec.review_error_only)
-    sys_p = strat.build_review_1file_system()
-    max_out = review_max_out_tokens(spec, deep)
-    _chat = chat_fn if chat_fn is not None else chat_completion
-    if mgr is not None:
-        slot_cm = mgr.gpu_slot(priority=(1 if is_async else 0), is_deep=bool(deep), timeout_s=(300.0 if is_async else gate_wait_s), max_slots=(1 if deep else max(1, int(max_slots))))
-    else:
-        slot_cm = nullcontext((True, None))
-    with slot_cm as (acquired, owner):
-        if not acquired:
-            return {
-                "status": "busy", "wave": wave, "tier": prof.tier, "all_passed": bool(cpu_checks.get("ok")),
-                "cpu_checks": cpu_checks, "owner": owner,
-                "gpu_review": {"status": "busy", "file": target_rel, "owner": owner, "reason": f"Local GPU gate busy ({owner}).", "findings": []},
-                "reason": f"Local GPU gate busy ({owner}); retry shortly or inspect inline cpu_checks/git_diff.",
-                **({"security_alerts": alerts} if alerts else {}),
-            }
-        ch_t0 = time.perf_counter()
-        try:
-            # Keep ["warn", "error"] in schema as a low-confidence outlet so weak hunches do not force-upgrade into "error".
-            res = _chat(
-                prof, system_prompt=sys_p, user_prompt=user_p, max_tokens=max_out,
-                deep=bool(deep), temperature=0.1, timeout_s=timeout_s, workers=(1 if deep else max(1, int(workers))),
-                response_format=strat.build_review_1file_schema(error_only=False),
-            )
-        except RuntimeError as exc:
-            dt = round(time.perf_counter() - ch_t0, 3)
-            err_s = str(exc)
-            is_to = "timed out" in err_s.lower() or "timeout" in err_s.lower()
-            if is_to:
-                record_profile_timeout(prof, prompt_tokens=max(256, diff_bytes // 3), elapsed_s=dt, workers=max(1, int(workers)))
-            st = "timeout" if is_to else "error"
-            if emit_telemetry:
-                record_telemetry_event({
-                    "tool": "review", "mode": "gpu_1file", "status": st, "wave": wave, "tier": prof.tier,
-                    "model_id": prof.model_id, "deep": bool(deep), "elapsed_s": round(time.perf_counter() - t0, 4),
-                    "gpu_elapsed_s": dt, **({"async_job": True} if is_async else {}),
-                })
-            return {
-                "status": st, "wave": wave, "tier": prof.tier, "model_id": prof.model_id,
-                "all_passed": bool(cpu_checks.get("ok")), "cpu_checks": cpu_checks,
-                "gpu_review": {"status": st, "file": target_rel, "error": err_s[:240], "findings": []},
-                **({"security_alerts": alerts} if alerts else {}),
-            }
+    res, err_resp = _invoke_critic_chat(
+        prof=prof, sys_p=strat.build_review_1file_system(), user_p=user_p,
+        max_out=review_max_out_tokens(spec, deep), response_format=strat.build_review_1file_schema(error_only=False),
+        scope={"file": target_rel}, diff_bytes=diff_bytes, cpu_checks=cpu_checks, eff_alerts=eff_alerts,
+        wave=wave, mode="gpu_1file", is_async=is_async, deep=deep, t0=t0, timeout_s=timeout_s,
+        chat_fn=chat_fn, mgr=mgr, gate_wait_s=gate_wait_s, max_slots=max_slots, workers=workers, emit_telemetry=emit_telemetry,
+    )
+    if err_resp is not None or res is None:
+        return err_resp or {}
 
     parsed = parse_structured_response(str(res.get("content") or ""))
-    # Clamp slight end_line overshoot (<=4L) caused by deleted lines shrinking the new file
-    src_lines: list[str] = []
-    if target_path.is_file():
-        try:
-            src_lines = target_path.read_text(encoding="utf-8", errors="replace").splitlines()
-        except OSError:
-            src_lines = []
-    max_file_ln = len(src_lines)
-    raw_items: list[dict[str, Any]] = []
-    for it in (parsed.get("items") or []):
-        if not isinstance(it, dict):
-            continue
-        item = {**it, "file": target_rel}
-        try:
-            s_ln = int(item.get("start_line") or 0)
-            e_ln = int(item.get("end_line") or s_ln)
-            if max_file_ln > 0 and 1 <= s_ln <= max_file_ln and max_file_ln < e_ln <= (max_file_ln + 4):
-                item["end_line"] = max_file_ln
-        except (TypeError, ValueError):
-            pass
-        raw_items.append(item)
-    vrf = verify_grounded_items(raw_items, source_paths=[target_path], repo_root=repo_root)
-    vrf = ground_diff_removed_fallbacks(vrf, diff_lines, radius=REVIEW_HUNK_PROXIMITY_LINES)
-    del_anchors = {anc for anc, _ in extract_diff_removed_by_anchor(diff_lines)}
-    kept, dropped_hunk, dropped_sev = filter_hunk_proximity(
-        vrf["items"], changed_lines, error_only=eff_error_only, source_lines=src_lines, deletion_anchors=del_anchors,
+    raw_items = [{**it, "file": target_rel} for it in (parsed.get("items") or []) if isinstance(it, dict)]
+    kept, vrf, dropped_hunk, dropped_sev = _verify_file_critic_items(
+        raw_items, target_path=target_path, repo_root=repo_root,
+        diff_lines=diff_lines, changed_lines=changed_lines, error_only=eff_error_only,
     )
     ver_c, flag_c = int(vrf["verified_count"]), int(vrf["flagged_count"])
     truncated = bool(res.get("context_truncated_by_server"))
@@ -245,7 +392,7 @@ def run_gpu_1file_critic(
             "verified_count": ver_c, "flagged_count": flag_c,
             "verified_pct": vrf["verified_pct"], "verify_ms": vrf["elapsed_ms"],
         },
-        **({"security_alerts": alerts} if alerts else {}),
+        **({"security_alerts": eff_alerts} if eff_alerts else {}),
     }
     quota = compute_quota_metrics(raw_b, resp) if emit_telemetry else {}
     sk_chg_lns = sum(int(s.get("changed_lines") or 0) for s in (skipped_files or []))
@@ -273,10 +420,11 @@ def run_gpu_multifile_critic(
     skipped_files: list[dict[str, Any]], cpu_checks: dict[str, Any], alerts: list[str],
     wave: str, is_async: bool, t0: float, eff_slots: int = 2, sync_budget_s: float = 65.0,
     error_only: bool = False, chat_fn: Any = None, mgr: Any = None, gate_wait_s: float = 15.0, deep: bool = False,
-    emit_telemetry: bool = True,
+    emit_telemetry: bool = True, gpu_focus: str | None = None,
 ) -> dict[str, Any]:
     """Wave 3A/4 Tier M/L multi-file diff critic: fans out verified 1-file critics across `eff_slots` (serial exclusive when deep)."""
     slots = 1 if deep else max(1, min(int(eff_slots), len(risky_items)))
+    clean_focus, eff_alerts = _resolve_gpu_focus_with_alerts(gpu_focus, alerts)
     gpu_t0 = time.perf_counter()
 
     def _run_one(item: tuple[str, Path, list[str], int, set[int]]) -> dict[str, Any]:
@@ -294,10 +442,10 @@ def run_gpu_multifile_critic(
         return run_gpu_1file_critic(
             prof=prof, repo_root=repo_root, target_path=fpath, target_rel=rel,
             diff_lines=d_lines, diff_bytes=d_bytes, changed_lines=chg,
-            cpu_checks=cpu_checks, alerts=alerts, wave=wave, is_async=is_async,
+            cpu_checks=cpu_checks, alerts=eff_alerts, wave=wave, is_async=is_async,
             t0=batch_t0, sync_budget_s=rem_b, error_only=error_only,
             chat_fn=chat_fn, mgr=mgr, gate_wait_s=eff_gw,
-            max_slots=slots, workers=slots, emit_telemetry=False, deep=deep,
+            max_slots=slots, workers=slots, emit_telemetry=False, deep=deep, gpu_focus=clean_focus or None,
         )
 
     if slots > 1:
@@ -353,52 +501,106 @@ def run_gpu_multifile_critic(
     else:
         agg_status = statuses[0] if statuses else "error"
 
-    err_c = sum(1 for f in findings if f.get("severity") == "error")
-    clean_sfx = f"; {len(clean_files)} clean" if (clean_files and findings) else ""
-    summary_txt = (
-        f"No concrete defects found across {len(risky_items)} code file(s)."
-        if not findings
-        else f"{len(findings)} verified finding(s) across {len(risky_items)} code file(s) ({err_c} error, {len(findings) - err_c} warn{clean_sfx})."
+    return _finalize_multifile_review(
+        prof=prof, file_rels=[it[0] for it in risky_items], agg_status=agg_status, findings=findings,
+        clean_files=clean_files, diff_stats=diff_stats, file_results=file_results,
+        skipped_files=skipped_files, cpu_checks=cpu_checks, eff_alerts=eff_alerts,
+        wave=wave, is_async=is_async, deep=deep, t0=t0, gpu_elapsed_s=wall_gpu_s, slots_used=slots,
+        ver_c=ver_c, flag_c=flag_c, verify_ms=verify_ms, dropped_hunk=dropped_hunk, dropped_sev=dropped_sev,
+        raw_b=raw_b, prompt_tok=prompt_tok, comp_tok=comp_tok, emit_telemetry=emit_telemetry,
     )
-    all_passed = bool(cpu_checks.get("ok")) and err_c == 0
-    elapsed_s = round(time.perf_counter() - t0, 4)
-    tot_v = ver_c + flag_c
-    keep_prev = _should_keep_small_diff_preview(cpu_checks, findings=findings, dropped_sev=dropped_sev)
-    out_cpu_checks = cpu_checks if (agg_status != "ok" or keep_prev) else compact_cpu_checks_diff(cpu_checks)
-    resp: dict[str, Any] = {
-        "status": agg_status, "wave": wave, "tier": prof.tier, "model_id": prof.model_id,
-        "all_passed": all_passed, "cpu_checks": out_cpu_checks,
-        "gpu_review": {
-            "status": agg_status, "files": [it[0] for it in risky_items], "summary": summary_txt,
-            "findings": findings, **({"clean_files": clean_files} if clean_files else {}),
-            "diff_stats": diff_stats, "file_results": file_results,
-            "dropped_out_of_hunk": dropped_hunk, **({"dropped_severity": dropped_sev} if dropped_sev else {}),
-            **pack_skipped_files(skipped_files),
-        },
-        "grounding": {
-            "verified_count": ver_c, "flagged_count": flag_c,
-            "verified_pct": round(100.0 * ver_c / tot_v, 1) if tot_v > 0 else None,
-            "verify_ms": round(verify_ms, 2),
-        },
-        **({"security_alerts": alerts} if alerts else {}),
-    }
-    quota = compute_quota_metrics(raw_b, resp) if emit_telemetry else {}
-    sk_chg_lns = sum(int(s.get("changed_lines") or 0) for s in (skipped_files or []))
-    resp["metrics"] = {
-        "elapsed_s": elapsed_s, "gpu_elapsed_s": min(wall_gpu_s, elapsed_s), "slots_used": slots,
-        "files_reviewed": len(risky_items), "files_skipped": len(skipped_files),
-        **({"skipped_changed_lines": sk_chg_lns} if skipped_files else {}),
-        "raw_input_bytes": raw_b, "prompt_tokens": prompt_tok, "completion_tokens": comp_tok,
-        **({"deep": True} if deep else {}), **({"async_job": True} if is_async else {}), **quota,
-    }
-    if emit_telemetry:
-        record_telemetry_event({
-            "tool": "review", "mode": "gpu_multifile", "status": agg_status, "wave": wave, "tier": prof.tier,
-            "model_id": prof.model_id, "deep": bool(deep), "elapsed_s": elapsed_s, "gpu_elapsed_s": min(wall_gpu_s, elapsed_s),
-            "verified_count": ver_c, "flagged_count": flag_c, "findings_count": len(findings),
-            "dropped_out_of_hunk": dropped_hunk, **({"async_job": True} if is_async else {}),
-            "net_tokens_saved": int(quota.get("net_tokens_saved") or 0),
-            "weighted_tokens_saved": int(quota.get("weighted_tokens_saved") or 0),
-            "native_baseline_tokens": int(quota.get("native_baseline_tokens") or 0),
+
+
+def run_gpu_crossfile_deep_critic(
+    *, prof: Any, repo_root: Path, risky_items: list[tuple[str, Path, list[str], int, set[int]]],
+    skipped_files: list[dict[str, Any]], cpu_checks: dict[str, Any], alerts: list[str],
+    wave: str, is_async: bool, t0: float, sync_budget_s: float = 65.0,
+    error_only: bool = False, chat_fn: Any = None, mgr: Any = None, gate_wait_s: float = 15.0,
+    emit_telemetry: bool = True, gpu_focus: str | None = None,
+) -> dict[str, Any]:
+    """Wave 4 Tier-L combined cross-file deep diff critic (2..4 files in 1 exclusive pass with strict per-file grounding)."""
+    file_rels = [it[0] for it in risky_items]
+    raw_b = sum(int(it[3]) for it in risky_items)
+    diff_payload = "\n\n".join("\n".join(it[2]) for it in risky_items)
+    timeout_s = 180.0 if is_async else min(45.0, sync_budget_s)
+    clean_focus, eff_alerts = _resolve_gpu_focus_with_alerts(gpu_focus, alerts)
+    file_lbl = ", ".join(f"`{rel}`" for rel in file_rels)
+    user_p = (
+        f"Review the following combined {len(file_rels)}-file git diff ({file_lbl}) "
+        f"for concrete per-file defects AND cross-file contract, signature, or schema mismatches:{_focus_clause(clean_focus)}\n\n{diff_payload}"
+    )
+    strat = get_tier_strategy(prof.tier)
+    spec = strat.spec
+    eff_error_only = bool(error_only or spec.review_error_only)
+    res, err_resp = _invoke_critic_chat(
+        prof=prof, sys_p=strat.build_review_multifile_system(), user_p=user_p,
+        max_out=review_max_out_tokens(spec, deep=True), response_format=strat.build_review_multifile_schema(file_rels, error_only=False),
+        scope={"files": file_rels}, diff_bytes=raw_b, cpu_checks=cpu_checks, eff_alerts=eff_alerts,
+        wave=wave, mode="gpu_multifile", is_async=is_async, deep=True, t0=t0, timeout_s=timeout_s,
+        chat_fn=chat_fn, mgr=mgr, gate_wait_s=gate_wait_s, max_slots=1, workers=1, emit_telemetry=emit_telemetry,
+    )
+    if err_resp is not None or res is None:
+        return err_resp or {}
+
+    parsed = parse_structured_response(str(res.get("content") or ""))
+    by_rel: dict[str, list[dict[str, Any]]] = {rel: [] for rel in file_rels}
+    unknown_flagged = 0
+    for it in (parsed.get("items") or []):
+        if not isinstance(it, dict):
+            continue
+        f_rel = str(it.get("file") or "").strip().replace("\\", "/")
+        if f_rel.startswith("./"):
+            f_rel = f_rel[2:]
+        if f_rel in by_rel:
+            by_rel[f_rel].append({**it, "file": f_rel})
+        else:
+            unknown_flagged += 1
+
+    findings: list[dict[str, Any]] = []
+    file_results: list[dict[str, Any]] = []
+    clean_files: list[str] = []
+    diff_stats: dict[str, str] = {}
+    ver_c, flag_c = 0, unknown_flagged
+    dropped_hunk = dropped_sev = 0
+    verify_ms = 0.0
+    gpu_s = round(float(res.get("elapsed_s") or 0.0), 3)
+    per_file_gpu_s = round(gpu_s / max(1, len(risky_items)), 3)
+
+    for rel, fpath, d_lines, _db, chg in risky_items:
+        kept, vrf, dh, ds = _verify_file_critic_items(
+            by_rel[rel], target_path=fpath, repo_root=repo_root,
+            diff_lines=d_lines, changed_lines=chg, error_only=eff_error_only, allow_hunk_context=True,
+        )
+        findings.extend(kept)
+        dropped_hunk += dh
+        dropped_sev += ds
+        f_ver, f_flg = int(vrf["verified_count"]), int(vrf["flagged_count"])
+        ver_c += f_ver
+        flag_c += f_flg
+        verify_ms += float(vrf["elapsed_ms"])
+        add_n, rem_n = _diff_line_counts(d_lines)
+        diff_stats[rel] = f"+{add_n}/-{rem_n}"
+        f_st = "partial" if (f_flg > 0 and f_ver == 0) else "ok"
+        if f_st == "ok" and not kept:
+            clean_files.append(rel)
+        file_results.append({
+            "file": rel, "status": f_st, "findings_count": len(kept),
+            "added_lines": add_n, "removed_lines": rem_n, "gpu_s": per_file_gpu_s,
         })
-    return resp
+
+    findings.sort(key=lambda f: (str(f.get("file") or ""), int(f.get("start_line") or 0)))
+    is_partial = (not parsed.get("parsed_json")) or bool(res.get("context_truncated_by_server")) or (flag_c > 0 and ver_c == 0)
+    agg_status = "partial" if is_partial else "ok"
+    if agg_status != "ok":
+        clean_files = []
+        for fr in file_results:
+            fr["status"] = agg_status
+    return _finalize_multifile_review(
+        prof=prof, file_rels=file_rels, agg_status=agg_status, findings=findings,
+        clean_files=clean_files, diff_stats=diff_stats, file_results=file_results,
+        skipped_files=skipped_files, cpu_checks=cpu_checks, eff_alerts=eff_alerts,
+        wave=wave, is_async=is_async, deep=True, t0=t0, gpu_elapsed_s=gpu_s, slots_used=1,
+        ver_c=ver_c, flag_c=flag_c, verify_ms=verify_ms, dropped_hunk=dropped_hunk, dropped_sev=dropped_sev,
+        raw_b=raw_b, prompt_tok=int(res.get("prompt_tokens") or 0), comp_tok=int(res.get("completion_tokens") or 0),
+        emit_telemetry=emit_telemetry, crossfile_deep=True,
+    )

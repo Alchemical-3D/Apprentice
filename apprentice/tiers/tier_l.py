@@ -16,6 +16,7 @@ class TierLStrategy(MultiSlotTierStrategy):
         eta_guard_enabled=False, multi_file_auto_fallback=False, allow_second_eyes_nudge=True,
         draft_max_out=4096, bpt_low_max=2.25, bpt_mid_max=3.45, tasks_sync_max_bytes=160_000, tasks_wire_budget=9_600,
         deep_read_max_out=6144, deep_review_max_out=4096, deep_max_input_tokens=28_000, review_max_gpu_files=12,
+        review_crossfile_deep=True,
     )
 
     def build_routing_hint(self, *, wave: str, kb: int, eff_slots: int) -> str:

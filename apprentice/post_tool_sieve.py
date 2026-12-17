@@ -13,17 +13,22 @@ Host wire contracts (strictly schema-verified):
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import stat
+import time
 from pathlib import Path
 from typing import Any
 
 from ._fs_io import (
+    atomic_write_json,
     has_symlink_component as _fs_has_symlink_component,
     is_path_within,
     is_symlink_or_junction as _is_link_or_junction,
+    read_json_dict,
+    resolve_cache_dir,
     safe_optional_int as _coerce_int,
 )
 from ._log_sieve import sieve_log_bytes
@@ -46,8 +51,21 @@ POST_TOOL_HEAD_CAP_BYTES = 32 * 1024
 POST_TOOL_TAIL_CAP_BYTES = 64 * 1024
 POST_TOOL_STREAM_CAP_BYTES = POST_TOOL_HEAD_CAP_BYTES + POST_TOOL_TAIL_CAP_BYTES
 _POST_TOOL_SHAPE_LINE_CAP = 400
+LOOP_BREAKER_THRESHOLD = 3
+LOOP_BREAKER_TTL_S = 600.0
+LOOP_BREAKER_MAX_TRACKED = 4
 
 _STEP_IDX_RE = re.compile(r"\A[0-9]{1,9}\Z")
+_ENV_ASSIGN_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*=.*\Z")
+_VOLATILE_ERR_RE = re.compile(
+    r"(?i)(?:0x[0-9a-f]+|\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b"
+    r"|\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?"
+    r"|/(?:tmp|var/tmp|private/tmp)/[^\s'\")]+"
+    r"|\bpid[=:\s]+\d+\b"
+    r"|\bline\s+\d+\b"
+    r"|(?<=:)\d+(?=[:\s,)]|$)"
+    r"|\b\d+(?:\.\d+)?\s*(?:ms|sec|secs|seconds|s)\b)"
+)
 _PATH_SPLIT_RE = re.compile(r"[\\/]+")
 _EXIT_CODE_HEADER_RE = re.compile(
     r"^(?:Command exited with code|Exit code)\s+(-?\d+)\b",
@@ -422,6 +440,102 @@ def _wire_json_len(dialect: str, digest: str) -> int:
     return len(json.dumps(format_post_tool_output(dialect, digest)).encode("utf-8"))
 
 
+def _cmd_family_hash(cmd: str) -> str:
+    """Hash normalized command family (executable + up to 3 non-flag tokens) without persisting plaintext."""
+    toks = [t.strip("\"'") for t in (cmd or "").strip().split() if t.strip("\"'")]
+    while toks and _ENV_ASSIGN_RE.fullmatch(toks[0]):
+        toks.pop(0)
+    if not toks:
+        return ""
+    non_flags = [toks[0], *(t for t in toks[1:] if not t.startswith("-"))]
+    selected = non_flags[:4] if len(non_flags) >= 2 else toks[:3]
+    key = " ".join(selected).lower()[:100]
+    return hashlib.sha256(key.encode("utf-8", errors="replace")).hexdigest()[:12]
+
+
+def _error_shape_hash(exit_code: int | None, prioritized: list[str]) -> str:
+    """Hash exit code + top 3 error lines stripping volatile noise while preserving semantic numbers/codes."""
+    norm_lines: list[str] = []
+    for ln in prioritized[:3]:
+        s = re.sub(r"^(?:\[x\d+\]\s*)?(?:tail\+)?L\d+:\s*", "", ln)
+        s = _VOLATILE_ERR_RE.sub("<V>", s)
+        s = " ".join(s.split()).lower()[:120]
+        if s:
+            norm_lines.append(s)
+    raw = f"{exit_code}|" + "|".join(norm_lines)
+    return hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()[:12]
+
+
+def _safe_conv_id(conv_id: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", conv_id or "default")[:64] or "default"
+
+
+def _streak_state_path(conv_id: str) -> Path | None:
+    """Return symlink-safe per-conversation streak file path, or None if unsafe/missing conv_id."""
+    if not conv_id:
+        return None
+    base = resolve_cache_dir()
+    state_dir = base / "hook_state"
+    if _is_link_or_junction(base) or _is_link_or_junction(state_dir):
+        return None
+    target = state_dir / f"cmd_streaks_{_safe_conv_id(conv_id)}.json"
+    if _is_link_or_junction(target) or not is_path_within(target, state_dir):
+        return None
+    if state_dir.exists() and _has_symlink_component(target):
+        return None
+    return target
+
+
+def _clear_cmd_streak_if_present(conv_id: str, cmd: str) -> None:
+    """Zero-I/O fast check on passing commands: only reads/mutates disk if an active streak file exists."""
+    path = _streak_state_path(conv_id)
+    if path is None or not path.exists():
+        return
+    ckey = _cmd_family_hash(cmd)
+    if not ckey:
+        return
+    data = read_json_dict(path)
+    if not data or ckey not in data:
+        return
+    data.pop(ckey, None)
+    try:
+        if not data:
+            path.unlink(missing_ok=True)
+        else:
+            atomic_write_json(path, data)
+    except OSError:
+        pass
+
+
+def _record_cmd_failure_streak(
+    conv_id: str, cmd: str, exit_code: int | None, prioritized: list[str], *, now: float | None = None,
+) -> int:
+    """Record opaque failure hash streak; return count when threshold hit (x3, x6, ...), else 0."""
+    path = _streak_state_path(conv_id)
+    ckey = _cmd_family_hash(cmd)
+    if path is None or not ckey:
+        return 0
+    ts = float(now if now is not None else time.time())
+    esig = _error_shape_hash(exit_code, prioritized)
+    prev = read_json_dict(path) if path.exists() else {}
+    cleaned: dict[str, dict[str, Any]] = {}
+    for k, v in prev.items():
+        if isinstance(v, dict) and (ts - float(v.get("ts") or 0.0)) <= LOOP_BREAKER_TTL_S:
+            cleaned[str(k)] = v
+    cur = cleaned.get(ckey)
+    count = (int(cur.get("count") or 0) + 1) if (isinstance(cur, dict) and cur.get("sig") == esig) else 1
+    cleaned[ckey] = {"sig": esig, "count": count, "ts": round(ts, 2)}
+    if len(cleaned) > LOOP_BREAKER_MAX_TRACKED:
+        keep = sorted(cleaned.items(), key=lambda kv: float(kv[1].get("ts") or 0.0))[-LOOP_BREAKER_MAX_TRACKED:]
+        cleaned = dict(keep)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_json(path, cleaned)
+    except OSError:
+        return 0
+    return count if (count >= LOOP_BREAKER_THRESHOLD and count % LOOP_BREAKER_THRESHOLD == 0) else 0
+
+
 def build_post_tool_digest(
     *,
     dialect: str,
@@ -434,6 +548,7 @@ def build_post_tool_digest(
     file_path: Path | None = None,
     tail_bytes: bytes = b"",
     max_bytes: int = POST_TOOL_MAX_DIGEST_BYTES,
+    conv_id: str = "",
 ) -> str:
     """Build a compact, redacted, prompt-injection-fenced 0-GPU sieve digest with wire JSON <= max_bytes."""
     safe_head = _strip_private_key_blocks(body_bytes)
@@ -497,6 +612,12 @@ def build_post_tool_digest(
         )
 
     prioritized = _prioritize_sieve_lines(sieve, safe_head, safe_tail, failed=failed)
+    loop_count = _record_cmd_failure_streak(conv_id, cmd, exit_code, prioritized) if (failed and conv_id) else 0
+    loop_line = (
+        f"[APPRENTICE LOOP-BREAKER] Identical failure x{loop_count} — stop retrying unchanged fix; inspect root cause or diff.\n"
+        if loop_count > 0
+        else ""
+    )
 
     status_tag = (
         f"FAILED(exit={exit_code})"
@@ -517,6 +638,7 @@ def build_post_tool_digest(
 
     def _assemble(selected: list[str], omitted: int, shrink_pct: float) -> str:
         header = (
+            f"{loop_line}"
             f"[APPRENTICE POST-TOOL SIEVE | {status_tag}]{cmd_part}\n"
             f"Raw: {total_bytes:,}B ({win_note}{lines_cnt}L, {flagged_cnt} flagged, {unique_shapes} shapes) -> "
             f"sieved (-{shrink_pct:.1f}%)\n"
@@ -597,6 +719,10 @@ def evaluate_post_tool_use(payload: dict[str, Any], *, dialect: str) -> dict[str
             if out_path is None:
                 return {}
 
+        conv_id = str(payload.get("conversationId") or payload.get("session_id") or "").strip()
+        if (not failed) and conv_id and cmd:
+            _clear_cmd_streak_if_present(conv_id, cmd)
+
         if total_size <= 0 or (not head and not tail):
             return {}
 
@@ -619,6 +745,7 @@ def evaluate_post_tool_use(payload: dict[str, Any], *, dialect: str) -> dict[str
             cmd=cmd,
             file_path=out_path,
             max_bytes=POST_TOOL_MAX_DIGEST_BYTES,
+            conv_id=conv_id,
         )
         return format_post_tool_output(dialect, digest)
     except Exception:

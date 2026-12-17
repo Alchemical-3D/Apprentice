@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from ._text_safety import redact_secrets
+from ._text_safety import clean_wire_text, redact_secrets
 from .backends import (
     chat_completion as _default_chat_completion,
     discover_backend as _default_discover_backend,
@@ -40,6 +40,7 @@ from .review_critic import (
     pack_skipped_files,
     review_max_out_tokens,
     run_gpu_1file_critic,
+    run_gpu_crossfile_deep_critic,
     run_gpu_multifile_critic,
 )
 from .safety import SafetyFirewallError, detect_text_encoding, resolve_context_items
@@ -118,6 +119,7 @@ def _dispatch_gpu_review_1file(
     build_plan_fn: Callable[..., Any], chat_fn: Callable[..., Any],
     estimate_gate_wait_fn: Callable[..., float], effective_deep_input_cap_fn: Callable[..., int],
     deep: bool = False, emit_telemetry: bool = True, execute_inline_as_async: bool = False,
+    gpu_focus: str | None = None,
 ) -> dict[str, Any]:
     """Enforce 1-file critic ceilings, plan single-shot diff, and dispatch sync/async 1-file GPU critic."""
     target_rel, target_path, sec_lines, sec_bytes, chg_lines, chg_cnt = risky_item
@@ -172,7 +174,7 @@ def _dispatch_gpu_review_1file(
         "sync_budget_s": sync_turn_budget_s, "error_only": bool(spec.review_error_only),
         "chat_fn": chat_fn, "mgr": mgr, "gate_wait_s": gate_wait_s,
         "max_slots": rev_eff_slots, "skipped_files": (skipped_files or None), "deep": bool(deep),
-        "emit_telemetry": emit_telemetry,
+        "emit_telemetry": emit_telemetry, "gpu_focus": gpu_focus,
     }
     if async_job and not execute_inline_as_async:
         sub = mgr.submit_gpu_managed("review[deep]" if deep else "review", lambda: run_gpu_1file_critic(**critic_kw, is_async=True, t0=time.perf_counter()), max_slots=rev_eff_slots)
@@ -191,6 +193,7 @@ def _dispatch_gpu_review_multifile(
     build_plan_fn: Callable[..., Any], chat_fn: Callable[..., Any],
     estimate_gate_wait_fn: Callable[..., float], effective_deep_input_cap_fn: Callable[..., int],
     deep: bool = False, emit_telemetry: bool = True, execute_inline_as_async: bool = False,
+    gpu_focus: str | None = None,
 ) -> dict[str, Any]:
     """Wave 3A/4 Tier M/L multi-file diff critic: validate per-file single-shot plans & fan out across slots (serial exclusive when deep)."""
     if not ok_diff_b:
@@ -210,6 +213,30 @@ def _dispatch_gpu_review_multifile(
     eff_slots = 1 if deep else tier_effective_slots(prof, spec.max_slots)
     rev_max_out = review_max_out_tokens(spec, deep)
     deep_in_cap = effective_deep_input_cap_fn(prof, spec) if deep else 0
+    if deep and bool(getattr(spec, "review_crossfile_deep", False)) and 2 <= len(risky_items) <= 4:
+        comb_secs = [(r[0], r[2], r[3], Path(r[0]).suffix.lower(), True) for r in risky_items]
+        p_comb = build_plan_fn(
+            prof, prompt=f"Review combined {len(risky_items)}-file deep diff", context_items=[], repo_root=repo_root,
+            include_git_diff=False, preformatted_sections=comb_secs, deep=True, single_shot=True,
+            multi_slot=False, max_output_tokens=rev_max_out, max_chunks=1,
+        )
+        if p_comb.allowed and p_comb.est_input_tokens <= deep_in_cap:
+            comb_gw = estimate_gate_wait_fn(prof, max(256, risky_diff_b // 3), out_tokens=400.0)
+            cf_items = [(r[0], r[1], r[2], r[3], r[4]) for r in risky_items]
+            cf_kw: dict[str, Any] = {
+                "prof": prof, "repo_root": repo_root, "risky_items": cf_items, "skipped_files": skipped_files,
+                "cpu_checks": cpu_checks, "alerts": alerts, "wave": wave,
+                "sync_budget_s": sync_turn_budget_s, "error_only": bool(spec.review_error_only),
+                "chat_fn": chat_fn, "mgr": mgr, "gate_wait_s": comb_gw, "emit_telemetry": emit_telemetry,
+                "gpu_focus": gpu_focus,
+            }
+            if async_job and not execute_inline_as_async:
+                sub = mgr.submit_gpu_managed("review[deep]", lambda: run_gpu_crossfile_deep_critic(**cf_kw, is_async=True, t0=time.perf_counter()), max_slots=1)
+                return {**sub, "wave": wave, "tier": prof.tier, "focus": "gpu", "files": [r[0] for r in risky_items], "deep": True}
+            if execute_inline_as_async:
+                return run_gpu_crossfile_deep_critic(**cf_kw, is_async=True, t0=t0)
+            with mgr.track_gpu_job():
+                return run_gpu_crossfile_deep_critic(**cf_kw, is_async=False, t0=t0)
     for rel, _fpath, sec_lines, sec_bytes, _chg, _cnt in risky_items:
         sec_tuple = [(rel, sec_lines, sec_bytes, Path(rel).suffix.lower(), True)]
         p_one = build_plan_fn(
@@ -248,7 +275,7 @@ def _dispatch_gpu_review_multifile(
         "cpu_checks": cpu_checks, "alerts": alerts, "wave": wave, "eff_slots": eff_slots,
         "sync_budget_s": sync_turn_budget_s, "error_only": bool(spec.review_error_only),
         "chat_fn": chat_fn, "mgr": mgr, "gate_wait_s": gate_wait_s, "deep": bool(deep),
-        "emit_telemetry": emit_telemetry,
+        "emit_telemetry": emit_telemetry, "gpu_focus": gpu_focus,
     }
     if async_job and not execute_inline_as_async:
         sub = mgr.submit_gpu_managed("review[deep]" if deep else "review[gpu]", lambda: run_gpu_multifile_critic(**mf_kw, is_async=True, t0=time.perf_counter()), max_slots=eff_slots)
@@ -362,6 +389,7 @@ def _dispatch_gpu_review_items(
     build_plan_fn: Callable[..., Any], chat_fn: Callable[..., Any],
     estimate_gate_wait_fn: Callable[..., float], effective_deep_input_cap_fn: Callable[..., int],
     deep: bool = False, emit_telemetry: bool = True, execute_inline_as_async: bool = False,
+    gpu_focus: str | None = None,
 ) -> dict[str, Any]:
     """Check tier file/byte ceilings and dispatch to 1-file or multi-file GPU critic."""
     spec = get_tier_profile(prof.tier)
@@ -383,6 +411,7 @@ def _dispatch_gpu_review_items(
         "build_plan_fn": build_plan_fn, "chat_fn": chat_fn,
         "estimate_gate_wait_fn": estimate_gate_wait_fn, "effective_deep_input_cap_fn": effective_deep_input_cap_fn,
         "deep": deep, "emit_telemetry": emit_telemetry, "execute_inline_as_async": execute_inline_as_async,
+        "gpu_focus": gpu_focus,
     }
     if len(risky_items) == 1:
         return _dispatch_gpu_review_1file(risky_item=risky_items[0], **common_kw)
@@ -526,6 +555,7 @@ def execute_review(
                 build_plan_fn=build_plan_fn, chat_fn=chat_fn,
                 estimate_gate_wait_fn=estimate_gate_wait_fn, effective_deep_input_cap_fn=effective_deep_input_cap_fn,
                 deep=deep, emit_telemetry=False, execute_inline_as_async=is_async_run,
+                gpu_focus=parsed.gpu_focus,
             )
             g_met = g_res.get("metrics") or {}
             return {
@@ -553,6 +583,7 @@ def execute_review(
 
         if async_job:
             eff_gpu_ok = is_session_gpu_allowed(mgr.session_id, via_mcp=False) if gpu_allowed is None else bool(gpu_allowed)
+            safe_focus = " ".join(clean_wire_text(parsed.normalized_focus, keep_newlines=False).split())[:280]
             if parsed.wants_gpu and eff_gpu_ok and is_wave_enabled("2", wave=wave):
                 async_slots = 1
                 if not deep and is_wave_enabled("3A", wave=wave):
@@ -561,12 +592,12 @@ def execute_review(
                         async_slots = tier_effective_slots(cached_p, get_tier_profile(cached_p.tier).max_slots)
                 sub = mgr.submit_gpu_managed("review[deep+compound]" if deep else "review[compound]", lambda: _run_compound(True), max_slots=async_slots)
                 return {
-                    **sub, "wave": wave, "mode": "compound", "focus": parsed.normalized_focus,
+                    **sub, "wave": wave, "mode": "compound", "focus": safe_focus,
                     "sub_focuses": list(parsed.sub_focuses), **({"deep": True} if deep else {}),
                 }
             sub = mgr.submit_cpu("review[compound]", lambda: _run_compound(True))
             return {
-                **sub, "wave": wave, "tier": "0-GPU", "mode": "compound", "focus": parsed.normalized_focus,
+                **sub, "wave": wave, "tier": "0-GPU", "mode": "compound", "focus": safe_focus,
                 "sub_focuses": list(parsed.sub_focuses),
             }
         return _run_compound(False)
@@ -678,5 +709,5 @@ def execute_review(
         inline_return=_inline_return, sync_turn_budget_s=sync_turn_budget_s,
         build_plan_fn=build_plan_fn, chat_fn=chat_fn,
         estimate_gate_wait_fn=estimate_gate_wait_fn, effective_deep_input_cap_fn=effective_deep_input_cap_fn,
-        deep=deep,
+        deep=deep, gpu_focus=parsed.gpu_focus,
     )

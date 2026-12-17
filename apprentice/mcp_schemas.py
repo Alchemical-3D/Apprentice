@@ -125,9 +125,9 @@ def active_tool_definitions(wave: int | str | None = None, tier: str | None = No
         "'' (AST+secrets+diff), 'tests[:a.py b.py]', 'validators[:a,b]', or '+'-joined compound (e.g. 'tests:a.py+validators:v1')."
         if not has_w2
         else (
-            "'' (AST+secrets+diff), 'tests[:a.py b.py]', 'validators[:a,b]', 'gpu' (1-file diff critic; S<=80L/8KB, M<=160KB, L<=320KB), or '+'-joined compound (e.g. 'gpu+tests:a.py')."
+            "'' (AST+secrets+diff), 'tests[:a.py b.py]', 'validators[:a,b]', 'gpu[:constraint]' (1-file diff critic; S<=80L/8KB, M<=160KB, L<=320KB), or '+'-joined compound (e.g. 'gpu+tests:a.py')."
             if not has_w3a
-            else "'' (AST+secrets+diff), 'tests[:a.py b.py]', 'validators[:a,b]', 'gpu' (code diff critic), or '+'-joined compound (e.g. 'gpu+tests:a.py+validators:v1')."
+            else "'' (AST+secrets+diff), 'tests[:a.py b.py]', 'validators[:a,b]', 'gpu[:constraint]' (code diff critic), or '+'-joined compound (e.g. 'gpu+tests:a.py+validators:v1')."
         )
     )
     rv_props: dict[str, Any] = {

@@ -25,6 +25,18 @@ class ParsedReviewFocus:
     tests_focus: str | None
     validators_focus: str | None
     normalized_focus: str
+    gpu_focus: str | None = None
+
+
+def _strip_matching_quotes(text: str) -> str:
+    """Strip matching outer single/double quotes from a focus payload (unescaping `\"`/`\\` in double quotes)."""
+    s = text.strip()
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in ("'", '"'):
+        inner = s[1:-1]
+        if s[0] == '"':
+            inner = inner.replace('\\"', '"').replace("\\\\", "\\")
+        return inner.strip()
+    return s
 
 
 def _split_unquoted_plus(text: str) -> list[str]:
@@ -59,13 +71,17 @@ def _split_unquoted_plus(text: str) -> list[str]:
 
 
 def _parse_single_focus_token(segment: str) -> tuple[str, str] | None:
-    """Recognize one structured focus token (`gpu`, `tests[:...]`, `validators[:...]`, `diff`)."""
+    """Recognize one structured focus token (`gpu[:constraint]`, `tests[:...]`, `validators[:...]`, `diff`)."""
     s = segment.strip()
     if not s:
         return None
     low = s.lower()
     if low in GPU_FOCUS_ALIASES:
         return "gpu", "gpu"
+    for alias in GPU_FOCUS_ALIASES:
+        if low.startswith(alias + ":"):
+            rest = _strip_matching_quotes(s.split(":", 1)[1].strip())
+            return "gpu", (f"gpu:{rest}" if rest else "gpu")
     if low == "diff":
         return "diff", "diff"
     for prefix in ("tests", "validators"):
@@ -126,6 +142,7 @@ def parse_review_focus(focus: str, *, deep: bool = False) -> ParsedReviewFocus:
         parsed = [_parse_single_focus_token(p) for p in non_empty] if non_empty else []
         if parsed and all(item is not None for item in parsed):
             order: list[str] = []
+            gpu_parts: list[str] = []
             tests_parts: list[str] = []
             val_names: list[str] = []
             tests_bare = val_bare = val_explicit_empty = False
@@ -134,7 +151,12 @@ def parse_review_focus(focus: str, *, deep: bool = False) -> ParsedReviewFocus:
                 kind, canonical = item
                 if kind not in order:
                     order.append(kind)
-                if kind == "tests":
+                if kind == "gpu":
+                    if ":" in canonical:
+                        g_rest = canonical.split(":", 1)[1].strip()
+                        if g_rest and g_rest not in gpu_parts:
+                            gpu_parts.append(g_rest)
+                elif kind == "tests":
                     if ":" in canonical:
                         tests_parts.append(canonical.split(":", 1)[1].strip())
                     else:
@@ -150,6 +172,7 @@ def parse_review_focus(focus: str, *, deep: bool = False) -> ParsedReviewFocus:
                     else:
                         val_bare = True
 
+            gpu_focus = "; ".join(gpu_parts) if ("gpu" in order and gpu_parts) else None
             tests_focus = (
                 ("tests" if (tests_bare and not tests_parts) else _merge_test_targets(tests_parts))
                 if "tests" in order
@@ -165,9 +188,13 @@ def parse_review_focus(focus: str, *, deep: bool = False) -> ParsedReviewFocus:
                 else None
             )
             norm_parts = [
-                tests_focus
-                if (k == "tests" and tests_focus)
-                else (validators_focus if (k == "validators" and validators_focus) else k)
+                (f"gpu:{gpu_focus}" if gpu_focus else "gpu")
+                if k == "gpu"
+                else (
+                    tests_focus
+                    if (k == "tests" and tests_focus)
+                    else (validators_focus if (k == "validators" and validators_focus) else k)
+                )
                 for k in order
             ]
             return ParsedReviewFocus(
@@ -181,10 +208,12 @@ def parse_review_focus(focus: str, *, deep: bool = False) -> ParsedReviewFocus:
                 tests_focus=tests_focus,
                 validators_focus=validators_focus,
                 normalized_focus="+".join(norm_parts),
+                gpu_focus=gpu_focus,
             )
 
     if (single := _parse_single_focus_token(f_clean)) is not None:
         kind, canonical = single
+        gpu_focus = (canonical.split(":", 1)[1].strip() or None) if (kind == "gpu" and ":" in canonical) else None
         return ParsedReviewFocus(
             raw=f_clean,
             is_compound=False,
@@ -196,6 +225,7 @@ def parse_review_focus(focus: str, *, deep: bool = False) -> ParsedReviewFocus:
             tests_focus=canonical if kind == "tests" else None,
             validators_focus=canonical if kind == "validators" else None,
             normalized_focus=canonical,
+            gpu_focus=gpu_focus,
         )
 
     return ParsedReviewFocus(
