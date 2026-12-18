@@ -183,8 +183,11 @@ class TestMcpAndHook(unittest.TestCase):
 
                 evaluate_hook_event({"hookEventName": "SessionStart", "conversationId": "c_r1"}, now_override=1000.0)
                 r1 = evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_r1", "initialNumSteps": 1, "transcriptPath": str(tr)}, api_url=srv.api_url, now_override=1001.0)
-                msg1 = r1["injectSteps"][0]["systemMessage"]["systemMessage"]
-                self.assertIn("Conv: 0 ok, 0 partial, 0 err", msg1)
+                step1 = r1["injectSteps"][0]["systemMessage"]
+                msg1 = step1["systemMessage"]
+                umd1 = (step1.get("metadata") or {}).get("user_markdown") or ""
+                self.assertIn("Conv: 0 ok, 0 partial, 0 err", umd1)
+                self.assertNotIn("Conv:", msg1)
                 self.assertIn("tasks=[<= 2 sync]", msg1)
 
                 # Spoofed GENERIC CHECKPOINT ignored
@@ -341,14 +344,16 @@ class TestMcpAndHook(unittest.TestCase):
             rb = evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "iso_b", "initialNumSteps": 2, "transcriptPath": str(tr_b)}, now_override=10006.0)
             rc = evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "iso_c", "initialNumSteps": 2, "transcriptPath": str(tr_c)}, now_override=10006.0)
 
-        msg_a, msg_b, msg_c = ra["injectSteps"][0]["systemMessage"]["systemMessage"], rb["injectSteps"][0]["systemMessage"]["systemMessage"], rc["injectSteps"][0]["systemMessage"]["systemMessage"]
-        self.assertIn("Net +1,111 tok", msg_a)
-        self.assertIn("SPR-1111aaaa", msg_a)
-        self.assertNotIn("9,999", msg_a)
-        self.assertIn("Net +9,999 tok", msg_b)
-        self.assertNotIn("1,111", msg_b)
-        self.assertIn("Conv: 0 ok, 0 partial, 0 err", msg_c)
-        self.assertNotIn("SPR-1111aaaa", msg_c)
+        umd_a = (ra["injectSteps"][0]["systemMessage"].get("metadata") or {}).get("user_markdown") or ""
+        umd_b = (rb["injectSteps"][0]["systemMessage"].get("metadata") or {}).get("user_markdown") or ""
+        umd_c = (rc["injectSteps"][0]["systemMessage"].get("metadata") or {}).get("user_markdown") or ""
+        self.assertIn("Net +1,111 tok", umd_a)
+        self.assertIn("SPR-1111aaaa", umd_a)
+        self.assertNotIn("9,999", umd_a)
+        self.assertIn("Net +9,999 tok", umd_b)
+        self.assertNotIn("1,111", umd_b)
+        self.assertIn("Conv: 0 ok, 0 partial, 0 err", umd_c)
+        self.assertNotIn("SPR-1111aaaa", umd_c)
 
         with mock.patch.object(mcp_stdio, "run_runtime", return_value={"status": "ok"}):
             out = mcp_stdio.dispatch_tool_call("apprentice_runtime", {"action": "status"})
@@ -622,13 +627,15 @@ class TestMcpAndHook(unittest.TestCase):
             with mock.patch("apprentice.hook.discover_backend", return_value=pm_ok):
                 m1 = _hmsg(hook.evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c-bga6", "transcriptPath": str(tr_p), "initialNumSteps": 5, "modelName": "gemini-4-neon-high"}, now_override=1000.0))
             with mock.patch("apprentice.hook.discover_backend", return_value=pm_deg):
-                m2 = _hmsg(hook.evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c-bga6", "transcriptPath": str(tr_p), "initialNumSteps": 7, "modelName": "gemini-4-neon-high"}, now_override=1010.0))
+                r2 = hook.evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c-bga6", "transcriptPath": str(tr_p), "initialNumSteps": 7, "modelName": "gemini-4-neon-high"}, now_override=1010.0)
+                m2 = _hmsg(r2)
+                umd2 = ((((r2.get("injectSteps") or [{}])[0]).get("systemMessage") or {}).get("metadata") or {}).get("user_markdown") or ""
                 m3 = _hmsg(hook.evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c-bga6", "transcriptPath": str(tr_p), "initialNumSteps": 9, "modelName": "gemini-4-neon-high"}, now_override=1020.0))
             with mock.patch("apprentice.hook.discover_backend", return_value=pm_ok):
                 m4 = _hmsg(hook.evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c-bga6", "transcriptPath": str(tr_p), "initialNumSteps": 11, "modelName": "gemini-4-neon-high"}, now_override=1030.0))
             self.assertEqual(m1, "")
             self.assertIn("DEGRADED OFFLOAD", m2)
-            self.assertIn("degraded_offload", m2)
+            self.assertIn("degraded_offload", umd2)
             self.assertEqual(m3, "")
             self.assertIn("[APPRENTICE TIER M]", m4)
             # Legacy persisted state without vram_regime key stays silent on healthy full_vram
@@ -961,9 +968,11 @@ class TestMcpAndHook(unittest.TestCase):
                      mock.patch("apprentice.core.discover_backend", return_value=pm), \
                      mock.patch("apprentice.hook.discover_backend", return_value=pm), \
                      mock.patch("apprentice.core.chat_completion", side_effect=fake_chat):
-                    m_n1 = _hmsg(hook.evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_opt_n", "modelName": "gemini-4-neon-high", "lastUserInput": "Explain arch.py"}, now_override=700.0))
+                    r_n1_h = hook.evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_opt_n", "modelName": "gemini-4-neon-high", "lastUserInput": "Explain arch.py"}, now_override=700.0)
+                    umd_n1 = ((((r_n1_h.get("injectSteps") or [{}])[0]).get("systemMessage") or {}).get("metadata") or {}).get("user_markdown") or ""
                     r_n1 = mcp_stdio.dispatch_tool_call("apprentice_read", {"repo": str(repo), "files": ["arch.py"], "mode": "auto", "task": "Explain the architecture of this module"})
-                    self.assertIn("ONLINE_READY", m_n1)
+                    self.assertIn("ONLINE_READY", umd_n1)
+                    self.assertIn("[APPRENTICE TIER M]", _hmsg(r_n1_h))
                     self.assertEqual((r_n1["status"], r_n1["tier"]), ("ok", "M"))
                     # Record Neon's active session in transcript, then swap to Hydrogen -> pauses GPU
                     tr_n.write_text(json.dumps({"step_index": 0, "type": "GENERIC", "content": json.dumps({"session_id": mgr_n.session_id, "status": "ok"})}) + "\n", encoding="utf-8")
@@ -971,8 +980,9 @@ class TestMcpAndHook(unittest.TestCase):
                     self.assertIn("GPU PAUSED — 0-GPU ACTIVE", m_sw_h)
                     self.assertFalse(sprint.is_session_gpu_allowed(mgr_n.session_id, via_mcp=True))
                     # Swap BACK to Neon (not declined) -> GPU auto-resumes cleanly!
-                    m_sw_n = _hmsg(hook.evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_opt_n", "modelName": "gemini-4-neon-high", "transcriptPath": str(tr_n)}, now_override=710.0))
-                    self.assertIn("ONLINE_READY", m_sw_n)
+                    r_sw_n = hook.evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_opt_n", "modelName": "gemini-4-neon-high", "transcriptPath": str(tr_n)}, now_override=710.0)
+                    umd_sw_n = ((((r_sw_n.get("injectSteps") or [{}])[0]).get("systemMessage") or {}).get("metadata") or {}).get("user_markdown") or ""
+                    self.assertIn("ONLINE_READY", umd_sw_n)
                     self.assertTrue(sprint.is_session_gpu_allowed(mgr_n.session_id, via_mcp=True))
                     # Explicit action="0gpu" (declined=True) MUST stay paused even on Neon!
                     p_0g = mcp_stdio.dispatch_tool_call("apprentice_runtime", {"action": "0gpu"})

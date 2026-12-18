@@ -183,10 +183,13 @@ class TestPhase2RedTeam(unittest.TestCase):
                 {"hookEventName": "PreInvocation", "conversationId": "c_dg", "modelName": "gemini-4-neon-high", "initialNumSteps": 0, "transcriptPath": str(tr)},
                 extra_env=env_extra,
             )
-            msg0 = (((r0.get("injectSteps") or [{}])[0]).get("systemMessage") or {}).get("systemMessage") or ""
-            self.assertIn("qwen4-35b-a3b-65k", msg0)
-            self.assertIn("ctx=65536", msg0)
+            step0 = ((r0.get("injectSteps") or [{}])[0]).get("systemMessage") or {}
+            msg0 = step0.get("systemMessage") or ""
+            umd0 = (step0.get("metadata") or {}).get("user_markdown") or ""
+            self.assertIn("qwen4-35b-a3b-65k", umd0)
+            self.assertIn("ctx=65536", umd0)
             self.assertIn("2 slots", msg0)
+            self.assertNotIn("Conv:", msg0)
             self.assertEqual(_DualGpuStubHandler.probe_count, 1)
 
             # Warm mid-turn hits cache (0 extra probes)
@@ -213,9 +216,11 @@ class TestPhase2RedTeam(unittest.TestCase):
                 {"hookEventName": "PreInvocation", "conversationId": "c_dg", "modelName": "gemini-4-neon-high", "initialNumSteps": 2, "transcriptPath": str(tr)},
                 extra_env=env_extra,
             )
-            msg1 = (((r1.get("injectSteps") or [{}])[0]).get("systemMessage") or {}).get("systemMessage") or ""
-            self.assertIn("qwen4-35b-a3b-dualgpu", msg1)
-            self.assertIn("ctx=262144", msg1)
+            step1 = ((r1.get("injectSteps") or [{}])[0]).get("systemMessage") or {}
+            msg1 = step1.get("systemMessage") or ""
+            umd1 = (step1.get("metadata") or {}).get("user_markdown") or ""
+            self.assertIn("qwen4-35b-a3b-dualgpu", umd1)
+            self.assertIn("ctx=262144", umd1)
             self.assertIn("3 slots", msg1)
             self.assertEqual(_DualGpuStubHandler.probe_count, 2)
 

@@ -229,6 +229,8 @@ def try_fast_midturn_noop(
 
     if safe_int(prev.get("missed_reads"), 0) >= 3 or safe_int(prev.get("missed_tests"), 0) >= 2:
         return None
+    if norm.get("inv_num") == 0 and safe_int(prev.get("turn_read_calls"), 0) > 0:
+        return None
     unrev = prev.get("unreviewed_code_files")
     if isinstance(unrev, list) and len(unrev) >= 2:
         nudged = min(safe_int(prev.get("second_eyes_nudged_count"), 0), len(unrev))

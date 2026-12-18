@@ -306,12 +306,55 @@ def format_conv_summary_clause(conv_metrics: dict[str, object]) -> str:
     )
 
 
+def compute_cloud_wtok5x_billed(cloud_usage: dict[str, object] | None) -> int:
+    """Compute billed 5x-output weighted cloud tokens (input + 0.1*cache_read + 5*output)."""
+    if not isinstance(cloud_usage, dict):
+        return 0
+    inp = max(0, safe_int(cloud_usage.get("input_tokens"), 0))
+    cache_r = max(0, safe_int(cloud_usage.get("cache_read_tokens"), 0))
+    out_t = max(0, safe_int(cloud_usage.get("output_tokens"), 0))
+    return int(round(inp + 0.1 * cache_r + 5.0 * out_t))
+
+
+def format_cloud_roi_clause(
+    conv_metrics: dict[str, object], cloud_usage: dict[str, object] | None
+) -> str:
+    """Format honest cloud-side spend & mirage flag alongside local avoided-read savings."""
+    if not isinstance(cloud_usage, dict):
+        return ""
+    turns = max(0, safe_int(cloud_usage.get("turns"), 0))
+    if turns <= 0:
+        return ""
+    out_t = max(0, safe_int(cloud_usage.get("output_tokens"), 0))
+    wtok5x = compute_cloud_wtok5x_billed(cloud_usage)
+    raw_think = cloud_usage.get("thinking_tokens")
+    think_s = (
+        f" ({int(raw_think):,} think)"
+        if (isinstance(raw_think, int) and not isinstance(raw_think, bool) and raw_think > 0)
+        else ""
+    )
+    calls = max(0, safe_int(conv_metrics.get("calls"), 0))
+    local_net = safe_int(conv_metrics.get("net_tokens_saved"), 0)
+    out_wtok = 5 * out_t
+    high_burn = calls > 0 and turns >= 4 and (
+        out_wtok > max(local_net, 0)
+        or (out_wtok >= 60_000 and wtok5x > 0 and (out_wtok / wtok5x) >= 0.45)
+    )
+    warn_s = " [HIGH 5x OUTPUT BURN]" if high_burn else ""
+    return f" | Cloud: {turns}t · Out {out_t:,}{think_s} · {wtok5x:,} WTok5x{warn_s}"
+
+
 def format_conversation_ledger(
-    profile_dict: dict[str, object], conv_metrics: dict[str, object], delta_metrics: dict[str, object] | None = None,
+    profile_dict: dict[str, object],
+    conv_metrics: dict[str, object],
+    delta_metrics: dict[str, object] | None = None,
+    *,
+    cloud_usage: dict[str, object] | None = None,
 ) -> str:
     """Honest 2-line conversation-wide + since-last-report Ledger summary."""
     head, _net, _wtok = ledger_head_and_net(profile_dict, conv_metrics)
-    line1 = f"{head} | {format_conv_summary_clause(conv_metrics)}"
+    cloud_sfx = format_cloud_roi_clause(conv_metrics, cloud_usage)
+    line1 = f"{head} | {format_conv_summary_clause(conv_metrics)}{cloud_sfx}"
     if delta_metrics is None:
         return line1
     if safe_int(delta_metrics.get("calls"), 0) == 0:

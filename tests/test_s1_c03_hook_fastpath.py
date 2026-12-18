@@ -216,9 +216,10 @@ class TestS1C03HookFastpath(unittest.TestCase):
                 },
                 extra_env=env_extra,
             )
-            msg0 = (((r0.get("injectSteps") or [{}])[0]).get("systemMessage") or {}).get("systemMessage") or ""
-            self.assertIn("ONLINE_READY", msg0)
-            self.assertIn("qwen-stub-32b", msg0)
+            step0 = ((r0.get("injectSteps") or [{}])[0]).get("systemMessage") or {}
+            umd0 = (step0.get("metadata") or {}).get("user_markdown") or ""
+            self.assertIn("ONLINE_READY", umd0)
+            self.assertIn("qwen-stub-32b", umd0)
             self.assertEqual(_StubOpenAIHandler.probe_count, 1)
 
             # Turn 1 mid-turn: hits fast-path + intra-turn backend cache -> ZERO new HTTP probes!
@@ -248,8 +249,9 @@ class TestS1C03HookFastpath(unittest.TestCase):
                 },
                 extra_env=env_extra,
             )
-            msg2 = (((r2.get("injectSteps") or [{}])[0]).get("systemMessage") or {}).get("systemMessage") or ""
-            self.assertIn("qwen-stub-70b-v2", msg2)
+            step2 = ((r2.get("injectSteps") or [{}])[0]).get("systemMessage") or {}
+            umd2 = (step2.get("metadata") or {}).get("user_markdown") or ""
+            self.assertIn("qwen-stub-70b-v2", umd2)
             self.assertEqual(_StubOpenAIHandler.probe_count, 2)
 
             # Verify mid-turn fast-path does NOT import hook.py/backends.py when steady!
@@ -664,8 +666,9 @@ class TestS1C03HookFastpath(unittest.TestCase):
                 {"hookEventName": "PreInvocation", "conversationId": "c_rt", "modelName": "gemini-4-neon-high", "initialNumSteps": 2, "transcriptPath": str(tr)},
                 extra_env=env_extra,
             )
-            msg_sw = (((r_sw.get("injectSteps") or [{}])[0]).get("systemMessage") or {}).get("systemMessage") or ""
-            self.assertIn("qwen-rt-v2", msg_sw)
+            step_sw = ((r_sw.get("injectSteps") or [{}])[0]).get("systemMessage") or {}
+            umd_sw = (step_sw.get("metadata") or {}).get("user_markdown") or ""
+            self.assertIn("qwen-rt-v2", umd_sw)
             self.assertEqual(_StubOpenAIHandler.probe_count, 2)
 
             # Malformed initialNumSteps string fails safe without crashing

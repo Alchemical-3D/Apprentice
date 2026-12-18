@@ -16,9 +16,16 @@ class Tier0GpuStrategy(BaseTierStrategy):
     )
 
     def build_routing_hint(self, *, wave: str, kb: int, eff_slots: int) -> str:
+        if wave in {"3B", "4"}:
+            gpu_ban = "; GPU tools disabled — do NOT call `apprentice_draft`, `mode='answer'`, or `focus='gpu'` (write new files natively)"
+        elif wave != "0":
+            gpu_ban = "; GPU tools disabled — do NOT call `mode='answer'` or `focus='gpu'`"
+        else:
+            gpu_ban = ""
         return (
-            f"[APPRENTICE WAVE {wave} — 0-GPU] Keep ALL <4KB single files native. For >=4KB files/logs/batches, use 1-call OR-matched "
-            "`apprentice_read(mode='extract'|'outline'|'sieve'|'slice')` (never pair outline+extract). Use `apprentice_review(repo, focus='tests:<a.py b.py>'|'validators:<a,b>')` for 1-call checks+receipts."
+            f"[APPRENTICE WAVE {wave} — 0-GPU] Keep ALL <4KB single files native{gpu_ban}. "
+            "For >=4KB files/logs/batches, use 1-call OR-matched `apprentice_read(mode='extract'|'outline'|'sieve'|'slice')` (never pair outline+extract). "
+            "Use `apprentice_review(repo, focus=''|'tests:<a.py b.py>'|'validators:<a,b>')` for 1-call checks+receipts."
         )
 
     def build_contract_rule(self, *, wave: str) -> str:

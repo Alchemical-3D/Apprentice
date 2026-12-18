@@ -216,8 +216,9 @@ class TestS2C03Hardening(unittest.TestCase):
                 {"hookEventName": "PreInvocation", "conversationId": "c_crash", "modelName": "gemini-4-neon-high", "initialNumSteps": 0, "transcriptPath": str(tr)},
                 extra_env=env_extra,
             )
-            msg0 = (((r0.get("injectSteps") or [{}])[0]).get("systemMessage") or {}).get("systemMessage") or ""
-            self.assertIn("qwen-tier-l-64k", msg0)
+            step0 = ((r0.get("injectSteps") or [{}])[0]).get("systemMessage") or {}
+            umd0 = (step0.get("metadata") or {}).get("user_markdown") or ""
+            self.assertIn("qwen-tier-l-64k", umd0)
             self.assertEqual(_HardeningStubHandler.probe_count, 1)
 
             # Rapid profiles.json swap Tier L -> Tier M invalidates immediately even under 60s TTL!
@@ -229,8 +230,9 @@ class TestS2C03Hardening(unittest.TestCase):
                 {"hookEventName": "PreInvocation", "conversationId": "c_crash", "modelName": "gemini-4-neon-high", "initialNumSteps": 1, "transcriptPath": str(tr)},
                 extra_env=env_extra,
             )
-            msg1 = (((r1.get("injectSteps") or [{}])[0]).get("systemMessage") or {}).get("systemMessage") or ""
-            self.assertIn("qwen-tier-m-32k", msg1)
+            step1 = ((r1.get("injectSteps") or [{}])[0]).get("systemMessage") or {}
+            umd1 = (step1.get("metadata") or {}).get("user_markdown") or ""
+            self.assertIn("qwen-tier-m-32k", umd1)
             self.assertEqual(_HardeningStubHandler.probe_count, 2)
 
             # Rapid server crash (503) + profiles.json touch -> immediately reports OFFLINE/UNLOADED
@@ -256,9 +258,10 @@ class TestS2C03Hardening(unittest.TestCase):
                 {"hookEventName": "PreInvocation", "conversationId": "c_crash", "modelName": "gemini-4-neon-high", "initialNumSteps": 3, "transcriptPath": str(tr)},
                 extra_env=env_extra,
             )
-            msg3 = (((r3.get("injectSteps") or [{}])[0]).get("systemMessage") or {}).get("systemMessage") or ""
-            self.assertIn("ONLINE_READY", msg3)
-            self.assertIn("qwen-tier-l-restored", msg3)
+            step3 = ((r3.get("injectSteps") or [{}])[0]).get("systemMessage") or {}
+            umd3 = (step3.get("metadata") or {}).get("user_markdown") or ""
+            self.assertIn("ONLINE_READY", umd3)
+            self.assertIn("qwen-tier-l-restored", umd3)
         finally:
             srv.shutdown()
             srv.server_close()

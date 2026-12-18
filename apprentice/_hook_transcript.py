@@ -363,19 +363,34 @@ def _safe_pos_int(val: Any) -> int:
         return 0
 
 
-def _extract_transcript_ctx_tokens(obj: dict[str, Any]) -> int:
+def _extract_transcript_usage(obj: dict[str, Any]) -> dict[str, int | None] | None:
+    """Extract per-invocation cloud token usage from Antigravity or Claude Code transcript records."""
     tp = str(obj.get("type") or "")
     if tp == "PLANNER_RESPONSE":
-        return _safe_pos_int(obj.get("input_tokens")) + _safe_pos_int(obj.get("cache_read_tokens"))
+        inp = _safe_pos_int(obj.get("input_tokens"))
+        cache_r = _safe_pos_int(obj.get("cache_read_tokens"))
+        out_t = _safe_pos_int(obj.get("output_tokens"))
+        raw_think = obj.get("thinking_tokens") if "thinking_tokens" in obj else obj.get("reasoning_tokens")
+        think_t = _safe_pos_int(raw_think) if (isinstance(raw_think, int) and not isinstance(raw_think, bool)) else None
+        if inp or cache_r or out_t:
+            return {"input_tokens": inp, "cache_read_tokens": cache_r, "output_tokens": out_t, "thinking_tokens": think_t}
+        return None
     if tp == "assistant" and isinstance(obj.get("message"), dict):
         u = obj["message"].get("usage")
         if isinstance(u, dict):
-            return (
-                _safe_pos_int(u.get("input_tokens"))
-                + _safe_pos_int(u.get("cache_read_input_tokens"))
-                + _safe_pos_int(u.get("cache_creation_input_tokens"))
-            )
-    return 0
+            inp = _safe_pos_int(u.get("input_tokens")) + _safe_pos_int(u.get("cache_creation_input_tokens"))
+            cache_r = _safe_pos_int(u.get("cache_read_input_tokens"))
+            out_t = _safe_pos_int(u.get("output_tokens"))
+            raw_think = u.get("thinking_tokens") if "thinking_tokens" in u else u.get("reasoning_tokens")
+            think_t = _safe_pos_int(raw_think) if (isinstance(raw_think, int) and not isinstance(raw_think, bool)) else None
+            if inp or cache_r or out_t:
+                return {"input_tokens": inp, "cache_read_tokens": cache_r, "output_tokens": out_t, "thinking_tokens": think_t}
+    return None
+
+
+def _extract_transcript_ctx_tokens(obj: dict[str, Any]) -> int:
+    usage = _extract_transcript_usage(obj)
+    return (int(usage["input_tokens"] or 0) + int(usage["cache_read_tokens"] or 0)) if usage else 0
 
 
 def _iter_transcript_tool_results(obj: dict[str, Any]) -> list[tuple[str, Any]]:
@@ -596,6 +611,8 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
         "test_review_used": False, "draft_used": False,
         "session_ids": [], "owned_job_ids": [], "latest_host_model": None, "on_contract_seen": False,
         "latest_ctx_tokens": 0, "serial_multi_reads": 0, "native_test_runs": 0, "local_research_subagents": 0,
+        "user_input_seen": False, "apprentice_read_calls": 0, "apprentice_read_rounds": 0,
+        "cloud_usage": {"turns": 0, "input_tokens": 0, "cache_read_tokens": 0, "output_tokens": 0, "thinking_tokens": None},
     }
     if not transcript_path:
         return out
@@ -628,6 +645,7 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
                     break
                 new_offset = fh.tell()
                 is_comp = (b"CHECKPOINT" in raw) or (b"compact_boundary" in raw)
+                is_user_inp = b'"USER_INPUT"' in raw
                 is_pr = (b'"PLANNER_RESPONSE"' in raw) or (b'"assistant"' in raw)
                 is_mcp = (b"SES-" in raw) or (b"SPR-" in raw)
                 is_rev_res = (
@@ -637,7 +655,7 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
                     or (b"handoff_to_cloud" in raw)
                     or (b"wave_disabled" in raw)
                 )
-                if not (is_comp or is_pr or is_mcp or is_rev_res):
+                if not (is_comp or is_user_inp or is_pr or is_mcp or is_rev_res):
                     continue
                 try:
                     obj = json.loads(raw.decode("utf-8", errors="replace"))
@@ -646,6 +664,10 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
                 if not isinstance(obj, dict):
                     continue
                 tp = obj.get("type")
+                if tp == "USER_INPUT":
+                    out["user_input_seen"] = True
+                    out["apprentice_read_calls"] = 0
+                    out["apprentice_read_rounds"] = 0
                 if tp in COMPACTION_TYPES or obj.get("subtype") == "compact_boundary":
                     out["compacted"] = True
                 if is_mcp and tp not in {"USER_INPUT", "PLANNER_RESPONSE", "SYSTEM_MESSAGE", "CHECKPOINT", "compact_boundary"}:
@@ -654,16 +676,28 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
                     out["session_ids"].extend(s_found)
                     out["owned_job_ids"].extend(j_found)
                     out["on_contract_seen"] = out["on_contract_seen"] or on_c
-                ctx_t = _extract_transcript_ctx_tokens(obj)
-                if ctx_t > 0:
-                    out["latest_ctx_tokens"] = ctx_t
+                usage = _extract_transcript_usage(obj)
+                if usage is not None:
+                    cu = out["cloud_usage"]
+                    cu["turns"] += 1
+                    cu["input_tokens"] += int(usage["input_tokens"] or 0)
+                    cu["cache_read_tokens"] += int(usage["cache_read_tokens"] or 0)
+                    cu["output_tokens"] += int(usage["output_tokens"] or 0)
+                    if usage["thinking_tokens"] is not None:
+                        cu["thinking_tokens"] = int(cu["thinking_tokens"] or 0) + int(usage["thinking_tokens"])
+                    ctx_t = int(usage["input_tokens"] or 0) + int(usage["cache_read_tokens"] or 0)
+                    if ctx_t > 0:
+                        out["latest_ctx_tokens"] = ctx_t
                 host_m, calls = _iter_transcript_tool_calls(obj)
                 if host_m and host_m.lower() != "auto":
                     out["latest_host_model"] = host_m
                 sync_reads_turn = 0
+                reads_in_msg = 0
                 for name, args, call_id in calls:
                     tname = clean_arg(args.get("ToolName")) if name == "call_mcp_tool" else name
                     if "apprentice_" in tname:
+                        if "apprentice_read" in tname:
+                            reads_in_msg += 1
                         sync_reads_turn += _process_apprentice_call(tname, name, args, call_id, out, review_recs, timeline)
                     elif name in READ_TOOLS:
                         fp = clean_arg(args.get("Path") or args.get("file_path"))
@@ -696,6 +730,9 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
                             out["precommit_seen"] = True
                         if is_native_test_cmd(cmd):
                             out["native_test_runs"] += 1
+                if reads_in_msg > 0:
+                    out["apprentice_read_calls"] += reads_in_msg
+                    out["apprentice_read_rounds"] += 1
                 if sync_reads_turn >= 2:
                     out["serial_multi_reads"] += 1
                 if (is_mcp or is_rev_res) and review_recs:

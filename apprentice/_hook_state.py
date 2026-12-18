@@ -96,7 +96,11 @@ def allow_tool(dialect: str) -> dict[str, object]:
 
 
 def format_hook_output(
-    dialect: str, *, msg: str | None = None, deny_reason: str | None = None
+    dialect: str,
+    *,
+    msg: str | None = None,
+    user_markdown: str | None = None,
+    deny_reason: str | None = None,
 ) -> dict[str, object]:
     if deny_reason is not None:
         if dialect == "claude":
@@ -108,11 +112,15 @@ def format_hook_output(
                 "systemMessage": deny_reason,
             }
         return {"decision": "deny", "reason": deny_reason}
-    if not msg:
+    if not msg and not user_markdown:
         return {}
     if dialect == "claude":
-        return {"systemMessage": msg}
-    return {"injectSteps": [{"systemMessage": {"systemMessage": msg}}]}
+        combined = "\n".join(p for p in (user_markdown, msg) if p)
+        return {"systemMessage": combined} if combined else {}
+    step: dict[str, object] = {"systemMessage": msg or ""}
+    if user_markdown:
+        step["metadata"] = {"user_markdown": user_markdown}
+    return {"injectSteps": [{"systemMessage": step}]}
 
 
 def safe_conv_id(conv_id: str) -> str:

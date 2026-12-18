@@ -83,9 +83,10 @@ NUDGE_BASE_COOLDOWN = 10
 SECOND_EYES_IMMEDIATE_FILES = 4
 SECOND_EYES_MAX_BATCH_FILES = 8
 NATIVE_TEST_NUDGE_THRESHOLD = 2
+PAGINATION_BREAKER_THRESHOLD = 3
 
 _DEFAULT_MID_DEEP_TOKENS = ("neon", "carbon", "argon", "opus", "fable")
-_DEFAULT_LIGHT_TOKENS = ("hydrogen", "haiku", "sonnet", "flash", "mini", "nano", "spark", "lite")
+_DEFAULT_LIGHT_TOKENS = ("helium", "hydrogen", "haiku", "sonnet", "flash", "mini", "nano", "spark", "lite")
 _OFFER_WORK_RE = re.compile(r"\b(?:audit|refactor|review|debug|implement|test|tests|suite|log|logs|trace|diff|schema|codebase|multi[- ]?file|entire|all files|files?)\b", re.IGNORECASE)
 _OFFER_CODE_FILE_RE = re.compile(r"\b[A-Za-z0-9_.-]+\.(?:py|ts|tsx|js|rs|go|c|cpp|h|json|toml|cfg|ini|log|jsonl|sh)\b", re.IGNORECASE)
 _OFFER_CODE_VERB_RE = re.compile(r"\b(?:fix|bug|summarize|architecture|benchmark|extract|inspect|check|verify|outline|triage)\b", re.IGNORECASE)
@@ -367,6 +368,51 @@ def _ctx_window_state(prev: dict[str, Any], delta: dict[str, Any], *, compacted:
     return (delta["latest_ctx_tokens"] or _safe_int(prev.get("last_ctx_tokens"), 0)), _safe_int(prev.get("compact_advised_at_ctx"), 0)
 
 
+def _merge_cloud_usage(prev: dict[str, Any], delta: dict[str, Any]) -> dict[str, Any]:
+    """Accumulate conversation-wide cloud token usage from transcript deltas (never wiped on compaction)."""
+    p = prev.get("cloud_usage") if isinstance(prev.get("cloud_usage"), dict) else {}
+    d = delta.get("cloud_usage") if isinstance(delta.get("cloud_usage"), dict) else {}
+    p_think = p.get("thinking_tokens")
+    d_think = d.get("thinking_tokens")
+    has_p = isinstance(p_think, int) and not isinstance(p_think, bool)
+    has_d = isinstance(d_think, int) and not isinstance(d_think, bool)
+    merged_think = ((int(p_think) if has_p else 0) + (int(d_think) if has_d else 0)) if (has_p or has_d) else None
+    return {
+        "turns": max(0, _safe_int(p.get("turns"), 0)) + max(0, _safe_int(d.get("turns"), 0)),
+        "input_tokens": max(0, _safe_int(p.get("input_tokens"), 0)) + max(0, _safe_int(d.get("input_tokens"), 0)),
+        "cache_read_tokens": max(0, _safe_int(p.get("cache_read_tokens"), 0)) + max(0, _safe_int(d.get("cache_read_tokens"), 0)),
+        "output_tokens": max(0, _safe_int(p.get("output_tokens"), 0)) + max(0, _safe_int(d.get("output_tokens"), 0)),
+        "thinking_tokens": merged_think,
+    }
+
+
+def _update_pagination_state(
+    prev: dict[str, Any], delta: dict[str, Any], *, inv_num: int | None
+) -> tuple[int, int, bool]:
+    """Track per-turn sequential `apprentice_read` counts; reset on new user turn."""
+    d_calls = max(0, _safe_int(delta.get("apprentice_read_calls"), 0))
+    d_rounds = max(0, _safe_int(delta.get("apprentice_read_rounds"), 0))
+    if inv_num == 0 or bool(delta.get("user_input_seen")):
+        return d_calls, d_rounds, False
+    return (
+        max(0, _safe_int(prev.get("turn_read_calls"), 0)) + d_calls,
+        max(0, _safe_int(prev.get("turn_read_rounds"), 0)) + d_rounds,
+        bool(prev.get("pagination_breaker_fired", False)),
+    )
+
+
+def _format_pagination_breaker(read_calls: int, *, zero_gpu: bool) -> str:
+    if zero_gpu:
+        return (
+            f"[APPRENTICE PAGINATION BREAKER] {read_calls} sequential `apprentice_read` calls in one turn: "
+            "STOP micro-paginating. Batch remaining symbols/paths into ONE `apprentice_read(files=[...], task='a b c')` call or use native `read_file` directly."
+        )
+    return (
+        f"[APPRENTICE PAGINATION BREAKER] {read_calls} sequential `apprentice_read` calls in one turn: "
+        "STOP paginating. Pack remaining reads into ONE `apprentice_read(tasks=[...])` or `files=[...]` call, or use native `read_file` directly."
+    )
+
+
 def _apply_host_tier_policy(
     *, host_tier: str, host_model: str, gpu_gate: str, gpu_enabled: bool,
     forced: bool, declined: bool, prev_gpu_enabled: bool, ctrl_ts: float,
@@ -382,12 +428,17 @@ def _apply_host_tier_policy(
             if prev_gpu_enabled or bool(bound_sids):
                 msg_p = (
                     f"[APPRENTICE GPU PAUSED — 0-GPU ACTIVE] Host switched to {host_tier} model ({host_model}). "
-                    "Local GPU paused; 0-GPU extract/outline/sieve/slice & CPU review remain active "
+                    "Local GPU paused: do NOT call `apprentice_draft`, `mode='answer'`, or `focus='gpu'` (write new files natively); "
+                    "0-GPU `extract`|`outline`|`sieve`|`slice` & CPU review (`focus=''`|`tests:<path>`) remain active "
                     "(call `apprentice_runtime(action='on', user_confirmed=True)` to override)."
                 )
                 return False, False, ctrl_ts, {"gpu_enabled": False, "forced": False, "offered": False, "state": None, "pending_notice": True}, msg_p
             if gpu_gate == "auto" and not prev.get("auto_light_warned"):
-                msg_a = f"[APPRENTICE 0-GPU ONLY] Host is {host_tier} ({host_model}) under APPRENTICE_GPU_GATE=auto: use 0-GPU modes (`extract`|`outline`|`sieve`|`slice`) or call `apprentice_runtime(action='0gpu')`."
+                msg_a = (
+                    f"[APPRENTICE 0-GPU ONLY] Host is {host_tier} ({host_model}) under APPRENTICE_GPU_GATE=auto: "
+                    "GPU tools disabled — do NOT call `apprentice_draft`, `mode='answer'`, or `focus='gpu'` (write new files natively); "
+                    "use 0-GPU `apprentice_read(mode='extract'|'outline'|'sieve'|'slice')` and `apprentice_review(focus=''|'tests:<path>')`."
+                )
                 return False, False, ctrl_ts, {"gpu_enabled": False, "forced": False, "auto_light_warned": True, "state": None, "pending_notice": True}, msg_a
             return False, False, ctrl_ts, {"gpu_enabled": False, "forced": False, "state": None, "pending_notice": True}, None
     elif host_tier == "unknown" and gpu_gate == "auto" and not forced and not prev_gpu_enabled and ctrl_ts <= 0.0:
@@ -429,6 +480,7 @@ def _evaluate_zero_gpu_turn(
     norm: dict[str, Any], bound_sids: list[str], owned_jids: list[str],
     tr_path: str, host_tier: str, host_model: str, gpu_gate: str,
     offered: bool, declined: bool, compacted: bool, wave: str, now: float,
+    turn_read_calls: int = 0, pagination_breaker_fired: bool = False,
     base_fn: Any,
 ) -> dict[str, Any]:
     mapped_files, missed_reads, ignored_nudges, inv_nudge = _update_read_tracking(prev, delta)
@@ -442,6 +494,9 @@ def _evaluate_zero_gpu_turn(
         done_txt = ", ".join(f"{j['job_id']} ({j['kind']}:{j['status']})" for j in newly_done[:4])
         msg = f"[APPRENTICE READY] Uncollected sprint job(s) finished: {done_txt}. Call `apprentice_runtime(action='collect')` to retrieve."
         announced_done.update(j["job_id"] for j in newly_done if j.get("job_id"))
+    elif not pagination_breaker_fired and turn_read_calls >= PAGINATION_BREAKER_THRESHOLD:
+        msg = _format_pagination_breaker(turn_read_calls, zero_gpu=True)
+        pagination_breaker_fired = True
     elif host_tier == "mid_deep" and not offered and not declined and wave != "0" and gpu_gate == "ask" and _should_offer_apprentice(norm["prompt"], delta):
         offered = True
         msg = (
@@ -470,6 +525,7 @@ def _evaluate_zero_gpu_turn(
             offered=offered, used_any=used_any, state=None, pending_notice=True,
             missed_reads=missed_reads, missed_tests=missed_tests_0, ignored_nudges=ignored_nudges,
             invocations_since_nudge=inv_nudge, last_ctx_tokens=eff_ctx_0, compact_advised_at_ctx=new_adv_0,
+            pagination_breaker_fired=pagination_breaker_fired,
             mapped_files=sorted(mapped_files)[-32:], announced_done_jobs=sorted(announced_done)[-32:],
         ),
     )
@@ -566,6 +622,8 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
     enabled, gpu_enabled, forced, declined, ctrl_ts = _sync_session_control(prev, bound_sids, gpu_gate=gpu_gate)
     offered, compacted, wave = bool(prev.get("offered", False)), delta["compacted"] or bool(prev.get("pending_compaction")), get_active_wave()
     prev_gpu_enabled = bool(prev.get("gpu_enabled", False))
+    cloud_usage = _merge_cloud_usage(prev, delta)
+    turn_read_calls, turn_read_rounds, pag_fired = _update_pagination_state(prev, delta, inv_num=norm.get("inv_num"))
 
     def _base(**extra: Any) -> dict[str, Any]:
         return {
@@ -574,6 +632,8 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
             "offered": offered, "control_updated_at": ctrl_ts, "host_model": host_model,
             "host_tier": host_tier, "pending_compaction": False, "session_ids": bound_sids,
             "owned_job_ids": owned_jids, "transcript_offset": delta["new_offset"], "updated_at": now,
+            "cloud_usage": cloud_usage, "turn_read_calls": turn_read_calls,
+            "turn_read_rounds": turn_read_rounds, "pagination_breaker_fired": pag_fired,
             **extra,
         }
 
@@ -602,7 +662,8 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
             bound_sids=bound_sids, owned_jids=owned_jids, tr_path=tr_path,
             host_tier=host_tier, host_model=host_model, gpu_gate=gpu_gate,
             offered=offered, declined=declined, compacted=compacted, wave=wave,
-            now=now, base_fn=_base,
+            now=now, turn_read_calls=turn_read_calls, pagination_breaker_fired=pag_fired,
+            base_fn=_base,
         )
 
     # Always check live sprint jobs first (os.scandir, never TTL-cached) so ready_jobs is never missed.
@@ -647,7 +708,7 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
 
     def _get_ledger_line() -> str:
         s_m, d_m = _get_metrics()
-        return _format_conversation_ledger(p_dict, s_m, d_m)
+        return _format_conversation_ledger(p_dict, s_m, d_m, cloud_usage=cloud_usage)
 
     mapped_files, missed_reads, ignored_nudges, inv_nudge = _update_read_tracking(prev, delta)
     eff_tier = prof.tier if (prof is not None and prof.state == "ONLINE_READY") else "0-GPU"
@@ -717,29 +778,39 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
     parallel_due = can_parallel and int(delta.get("serial_multi_reads") or 0) >= 1 and par_inv >= 10
     research_sub_due = can_parallel and int(delta.get("local_research_subagents") or 0) >= 1 and par_inv >= 10
 
+    pagination_due = (not pag_fired) and (turn_read_rounds >= PAGINATION_BREAKER_THRESHOLD) and (not parallel_due)
     out_msg: str | None = None
+    out_user_md: str | None = None
     if just_delivered_on:
         last_notified_at, last_reported_ts, inv_since = now, now, 0
         if cur_step is not None:
             last_step = int(cur_step)
-    elif first_or_pending or cap_changed or compacted or newly_done or drift_due or nudge_due:
+    elif first_or_pending or cap_changed or compacted or newly_done or pagination_due or drift_due or nudge_due:
         job_sfx = (" | Uncollected sprint jobs: " + ", ".join(f"{j['job_id']} ({j['kind']}:{j['status']})" for j in live_jobs[:4])) if live_jobs else ""
         emitted_notice = emitted_conv_ledger = False
         if not state_ready and prof is not None:
             out_msg, emitted_notice = f"APPRENTICE={prof.state} ({prof.backend} at {prof.api_url}). Wave 0 0-GPU tools remain active; start/load model for GPU waves.", True
         elif compacted:
-            out_msg, emitted_notice, emitted_conv_ledger = f"APPRENTICE={_get_ledger_line()}{job_sfx}\n[COMPACTION RE-SYNC] {_build_compaction_recap(prof, wave=wave)}", True, True
+            out_user_md = f"APPRENTICE={_get_ledger_line()}{job_sfx}"
+            out_msg, emitted_notice, emitted_conv_ledger = f"[COMPACTION RE-SYNC] {_build_compaction_recap(prof, wave=wave)}{job_sfx}", True, True
         elif first_or_pending or cap_changed:
             ex_sfx = (
                 " [EXHAUSTIVE AUDIT: use native `read_file` directly — do not run exploratory `apprentice_read` first.]"
                 if (first_or_pending and wave != "0" and _is_exhaustive_multifile_audit(norm.get("prompt") or ""))
                 else ""
             )
-            out_msg, emitted_notice, emitted_conv_ledger = f"APPRENTICE={_get_ledger_line()}{job_sfx}\n{_build_routing_hint(prof, wave=wave)}{ex_sfx}", True, True
+            out_user_md = f"APPRENTICE={_get_ledger_line()}{job_sfx}"
+            out_msg, emitted_notice, emitted_conv_ledger = f"{_build_routing_hint(prof, wave=wave)}{ex_sfx}{job_sfx}", True, True
         elif newly_done:
             done_txt = ", ".join(f"{j['job_id']} ({j['kind']}:{j['status']})" for j in newly_done[:4])
             emitted_notice = emitted_conv_ledger = drift_due
-            out_msg = f"{f'APPRENTICE={_get_ledger_line()}\n' if drift_due else ''}[APPRENTICE READY] Uncollected sprint job(s) finished: {done_txt}. Call `apprentice_runtime(action='collect')` to retrieve."
+            out_user_md = f"APPRENTICE={_get_ledger_line()}" if drift_due else None
+            out_msg = f"[APPRENTICE READY] Uncollected sprint job(s) finished: {done_txt}. Call `apprentice_runtime(action='collect')` to retrieve."
+        elif pagination_due:
+            emitted_notice = emitted_conv_ledger = drift_due
+            out_user_md = f"APPRENTICE={_get_ledger_line()}{job_sfx}" if drift_due else None
+            out_msg = _format_pagination_breaker(turn_read_calls, zero_gpu=False)
+            pag_fired = True
         elif nudge_due and not drift_due:
             if second_eyes_due:
                 split_sfx = f" (split into <={se_max_files}-file batches via `files=[...]`)" if len(code_files) > se_max_files else ""
@@ -754,7 +825,10 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
                 ignored_nudges += 1
                 inv_nudge = 0
         else:
-            out_msg, emitted_notice, emitted_conv_ledger = f"APPRENTICE={_get_ledger_line()}{job_sfx}\n{_build_routing_hint(prof, wave=wave)}", True, True
+            # Routine drift_due: emit ledger via user_markdown only (0 model tokens unless uncollected jobs exist).
+            out_user_md = f"APPRENTICE={_get_ledger_line()}{job_sfx}"
+            out_msg = f"[APPRENTICE JOBS]{job_sfx}" if job_sfx else None
+            emitted_notice = emitted_conv_ledger = True
         if state_ready and newly_done:
             announced_done.update(j["job_id"] for j in newly_done if j.get("job_id"))
         if emitted_notice:
@@ -786,11 +860,12 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
             invocations_since_nudge=inv_nudge, missed_reads=missed_reads, missed_drafts=missed_drafts,
             missed_tests=missed_tests, ignored_nudges=ignored_nudges, last_ctx_tokens=eff_ctx,
             compact_advised_at_ctx=new_adv, invocations_since_parallel_hint=par_inv,
-            second_eyes_nudged_count=nudged_count, unreviewed_code_files=sorted(code_files)[-32:],
+            second_eyes_nudged_count=nudged_count, pagination_breaker_fired=pag_fired,
+            unreviewed_code_files=sorted(code_files)[-32:],
             mapped_files=sorted(mapped_files)[-32:], announced_done_jobs=sorted(announced_done)[-32:],
         ),
     )
-    return _format_hook_output(dialect, msg=out_msg)
+    return _format_hook_output(dialect, msg=out_msg, user_markdown=out_user_md)
 
 
 def run_hook_cli() -> int:

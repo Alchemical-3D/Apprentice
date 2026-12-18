@@ -99,7 +99,7 @@ REVIEW_MULTIFILE_MANDATORY_RULES = (
 _DRAFT_HEADER = "You are a precision bounded code & fixture drafter. Return ONLY ONE complete fenced code block for the target file (zero prose outside the fence).\nRules:"
 DEFAULT_DRAFT_TASK_RULES = (
     "1. Ground every import, symbol name, argument signature, and assertion strictly in the provided REFERENCE CONTEXT; always import requested symbols from the public context module (never from internal `._*` re-export origin modules) and never invent APIs or third-party packages.\n"
-    "2. Keep the drafted file self-contained, runnable cleanly, and matched to the task's requested test count and approximate line/coverage scope (avoid verbose filler docstrings or dead boilerplate)."
+    "2. Keep the drafted file self-contained and runnable cleanly. If the TASK specifies an explicit line-count range (e.g. '60-95 lines'), treat both the minimum and maximum line count as hard bounds and target the middle of the range using real edge-case assertions/helpers (never under-shoot the minimum, and never pad with filler docstrings or dead boilerplate); otherwise match the requested test count and coverage scope concisely."
 )
 # Non-overridable security & grounding firewall appended by sealed BaseTierStrategy.build_draft_system().
 DRAFT_MANDATORY_RULES = (
