@@ -29,8 +29,10 @@ from ._text_safety import (
 )
 from .grounding import (
     WIRE_ENVELOPE_CAP_BYTES,
+    WIRE_ENVELOPE_COMPOUND_MAX_BYTES,
     WIRE_ENVELOPE_RESERVE_BYTES,
     compute_quota_metrics,
+    effective_wire_cap_bytes,
     measure_slim_wire_bytes,
     serialized_utf8_bytes,
     slim_wire_dict,
@@ -41,7 +43,7 @@ from .validators import compact_cpu_checks_diff
 
 _DEGRADED_GPU_STATUSES = frozenset({"degraded", "handoff_to_cloud", "wave_disabled"})
 
-MAX_COMPOUND_WIRE_BYTES = 8800
+MAX_COMPOUND_WIRE_BYTES = WIRE_ENVELOPE_COMPOUND_MAX_BYTES
 MAX_COMPOUND_FINDINGS_WIRE = 16
 MAX_COMPOUND_SUMMARY_CHARS = 220
 MAX_COMPOUND_TEST_FAILURES_BYTES = 1800
@@ -499,7 +501,7 @@ def execute_compound_review(
     run_gpu_branch_fn: Callable[[], dict[str, Any]] | None,
 ) -> dict[str, Any]:
     """Run compound review sub-focuses (overlapping CPU tests/validators with GPU critic) and build compact response."""
-    from .grounding import WIRE_ENVELOPE_CAP_BYTES, WIRE_ENVELOPE_RESERVE_BYTES, compute_quota_metrics
+    from .grounding import WIRE_ENVELOPE_RESERVE_BYTES, compute_quota_metrics, effective_wire_cap_bytes
     from .sprint import record_telemetry_event
 
     t0 = time.perf_counter()
@@ -670,7 +672,7 @@ def execute_compound_review(
         **quota,
     }
     resp = enforce_compound_wire_budget(
-        resp, max_bytes=max(1024, WIRE_ENVELOPE_CAP_BYTES - WIRE_ENVELOPE_RESERVE_BYTES),
+        resp, max_bytes=max(1024, effective_wire_cap_bytes(resp) - WIRE_ENVELOPE_RESERVE_BYTES),
     )
     quota = compute_quota_metrics(raw_b, resp)
     if isinstance(resp.get("metrics"), dict):

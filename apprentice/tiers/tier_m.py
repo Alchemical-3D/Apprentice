@@ -14,7 +14,7 @@ class TierMStrategy(MultiSlotTierStrategy):
         review_1file_max_lines=0, review_1file_max_bytes=163_840, review_max_out=768, review_error_only=True, review_prompt_delta="",
         schema_include_summary=False, arch_c_max_items=8,
         eta_guard_enabled=False, multi_file_auto_fallback=False, allow_second_eyes_nudge=True,
-        draft_max_out=2560,
+        draft_max_out=2560, tasks_wire_budget=14_000,
     )
 
 

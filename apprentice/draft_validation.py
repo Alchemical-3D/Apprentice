@@ -575,7 +575,7 @@ def check_facade_import_leaks(
     ]
 
 
-def extract_draft_import_summary(code_text: str, *, max_items: int = 4) -> list[str]:
+def extract_draft_import_summary(code_text: str, *, max_items: int = 8) -> list[str]:
     """Return compact non-stdlib import summary lines for draft wire receipts."""
     try:
         tree = ast.parse(code_text)
@@ -584,7 +584,50 @@ def extract_draft_import_summary(code_text: str, *, max_items: int = 4) -> list[
     out: list[str] = []
     for node in tree.body:
         if isinstance(node, ast.ImportFrom) and node.module and node.module.split(".")[0] not in sys.stdlib_module_names:
-            out.append(f"imports: from {node.module} import {', '.join((a.asname or a.name) for a in node.names[:8])}")
+            out.append(f"imports: from {node.module} import {', '.join((a.asname or a.name) for a in node.names[:16])}")
         if len(out) >= max_items:
             break
     return out
+
+
+def extract_draft_receipt_details(code_text: str) -> dict[str, Any]:
+    """Single-pass AST receipt extractor for Python drafts (imports, test_methods, private_imports)."""
+    try:
+        tree = ast.parse(code_text)
+    except SyntaxError:
+        return {"imports": [], "test_methods": [], "private_imports": []}
+    imports: list[str] = []
+    private_imports: list[str] = []
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            names = [f"{a.name} as {a.asname}" if a.asname else a.name for a in node.names[:12]]
+            if len(imports) < 16:
+                imports.append(f"import {', '.join(names)}")
+            for a in node.names:
+                if any(seg.startswith("_") for seg in a.name.split(".") if seg):
+                    private_imports.append(a.name)
+        elif isinstance(node, ast.ImportFrom):
+            mod = ("." * node.level) + (node.module or "")
+            names = [f"{a.name} as {a.asname}" if a.asname else a.name for a in node.names[:16]]
+            if len(imports) < 16:
+                imports.append(f"from {mod} import {', '.join(names)}")
+            if node.module and any(seg.startswith("_") for seg in node.module.split(".") if seg):
+                private_imports.append(node.module)
+    tests_found: list[tuple[int, str]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_"):
+            tests_found.append((int(getattr(node, "lineno", 0)), node.name))
+    tests_found.sort(key=lambda pair: (pair[0], pair[1]))
+    seen_t: set[str] = set()
+    test_methods: list[str] = []
+    for _, nm in tests_found:
+        if nm not in seen_t:
+            seen_t.add(nm)
+            test_methods.append(nm)
+            if len(test_methods) >= 64:
+                break
+    return {
+        "imports": imports,
+        "test_methods": test_methods,
+        "private_imports": sorted(set(private_imports)),
+    }

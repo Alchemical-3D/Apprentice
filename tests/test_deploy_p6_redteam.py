@@ -360,20 +360,23 @@ class TestDeployP6RedTeam(unittest.TestCase):
         self.assertTrue(gpu_3slot_reached.is_set(), f"Dual-GPU 3-slot fan-out not reached (peak={gpu_peak_slots})!")
         self.assertEqual(gpu_peak_slots, 3)
 
-        # Assertions: Single-pass C04 wire reserve (<= 8,540 B pre-MCP, ZERO double-trimming, <= 8,800 B final MCP!)
+        # Assertions: Single-pass dynamic wire reserve (<= eff_cap - 260 B pre-MCP, ZERO double-trimming, <= eff_cap final MCP!)
+        eff_cap = grounding.effective_wire_cap_bytes(final_mcp)
+        eff_reserve = eff_cap - grounding.WIRE_ENVELOPE_RESERVE_BYTES
+        self.assertEqual(eff_cap, grounding.WIRE_ENVELOPE_COMPOUND_MAX_BYTES)
         self.assertEqual(len(pre_mcp_meta), 1)
         raw_pre_b, slim_pre_b, overlap_exec = pre_mcp_meta[0]
         self.assertTrue(overlap_exec, "Expected metrics.overlap_executed=True on compound CPU+GPU run!")
-        self.assertLessEqual(raw_pre_b, 8540, f"Pre-MCP raw compound payload exceeded 8,540 B reserve: {raw_pre_b} B")
-        self.assertLessEqual(slim_pre_b, 8540, f"Pre-MCP slim compound payload exceeded 8,540 B reserve: {slim_pre_b} B")
+        self.assertLessEqual(raw_pre_b, eff_reserve, f"Pre-MCP raw compound payload exceeded {eff_reserve} B reserve: {raw_pre_b} B")
+        self.assertLessEqual(slim_pre_b, eff_reserve, f"Pre-MCP slim compound payload exceeded {eff_reserve} B reserve: {slim_pre_b} B")
 
         self.assertEqual(len(trim_audit), 1)
         mcp_in_b, zero_double_trim = trim_audit[0]
-        self.assertLessEqual(mcp_in_b, 8800, f"MCP pre-trim payload exceeded 8,800 B: {mcp_in_b} B")
+        self.assertLessEqual(mcp_in_b, eff_cap, f"MCP pre-trim payload exceeded {eff_cap} B: {mcp_in_b} B")
         self.assertTrue(zero_double_trim, "Double-trimming occurred inside mcp_stdio._trim_to_wire_budget!")
 
         final_mcp_bytes = _utf8_json_bytes(final_mcp)
-        self.assertLessEqual(final_mcp_bytes, 8800, f"Final MCP UTF-8 JSON exceeded 8,800 B: {final_mcp_bytes} B")
+        self.assertLessEqual(final_mcp_bytes, eff_cap, f"Final MCP UTF-8 JSON exceeded {eff_cap} B: {final_mcp_bytes} B")
 
         # Assertions: Mandatory truth fields preserved verbatim
         self.assertEqual(final_mcp["mode"], "compound")
@@ -384,7 +387,7 @@ class TestDeployP6RedTeam(unittest.TestCase):
         self.assertTrue(final_mcp.get("wire_capped"))
         self.assertFalse(final_mcp["tests"]["ok"])
         self.assertFalse(final_mcp["validators"]["ok"])
-        self.assertGreaterEqual(int(final_mcp["gpu_review"].get("findings_omitted") or 0), 1)
+        self.assertTrue(final_mcp["gpu_review"].get("findings"))
         self.assertEqual(mgr.active_slots(), 0)
 
     # ------------------------------------------------------------------

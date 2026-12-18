@@ -123,9 +123,9 @@ class TestTrackATierLFoundation(unittest.TestCase):
         self.assertEqual(TIER_PROFILES["S"].tasks_sync_max_bytes, 80_000)
         self.assertEqual(TIER_PROFILES["S"].tasks_wire_budget, 7_000)
         self.assertEqual(TIER_PROFILES["M"].tasks_sync_max_bytes, 80_000)
-        self.assertEqual(TIER_PROFILES["M"].tasks_wire_budget, 7_000)
+        self.assertEqual(TIER_PROFILES["M"].tasks_wire_budget, 14_000)
         self.assertEqual(TIER_PROFILES["L"].tasks_sync_max_bytes, 160_000)
-        self.assertEqual(TIER_PROFILES["L"].tasks_wire_budget, 9_600)
+        self.assertEqual(TIER_PROFILES["L"].tasks_wire_budget, 18_000)
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -150,8 +150,8 @@ class TestTrackATierLFoundation(unittest.TestCase):
                 rl = core.run_read(tasks=tasks, repo=td, gpu_allowed=True)
                 self.assertEqual(rl["status"], "ok")
                 self.assertEqual(m_exec.call_count, 2)
-                # Verify Tier L gpu_wire = 9600 // 2 = 4800
-                self.assertEqual(m_exec.call_args.kwargs["max_hunk_budget"], 4800)
+                # Verify Tier L gpu_wire = 18000 // 2 = 9000
+                self.assertEqual(m_exec.call_args.kwargs["max_hunk_budget"], 9000)
 
             # 175 KB sync batch rejected on Tier L (>160KB)
             f1.write_text("# " + ("x" * 90_000) + "\n", encoding="utf-8")

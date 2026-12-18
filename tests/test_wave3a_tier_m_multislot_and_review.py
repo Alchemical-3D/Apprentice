@@ -1560,17 +1560,18 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
             body = "\n".join(f"    v_{j} = {idx} * {j} + len('payload_padding_string_for_wire_cap_test_{j:03d}')" for j in range(55))
             fp.write_text(f"def target_func_{idx}(x: int) -> int:\n{body}\n    return x\n" * 3, encoding="utf-8")
 
+        from apprentice.grounding import effective_wire_cap_bytes
         r_sl = mcp_mod.dispatch_tool_call("apprentice_read", {"mode": "slice", "repo": str(self.root), "files": ["wire_a.py#L1-L160", "wire_b.py#L1-L160"]})
-        self.assertLess(len(json.dumps(r_sl, separators=(",", ":")).encode("utf-8")), 9500)
+        self.assertLessEqual(len(json.dumps(r_sl, separators=(",", ":")).encode("utf-8")), effective_wire_cap_bytes(r_sl))
 
         r_ex = mcp_mod.dispatch_tool_call("apprentice_read", {"mode": "extract", "repo": str(self.root), "files": ["wire_a.py", "wire_b.py", "wire_c.py"], "task": "target_func_1 target_func_2 target_func_3"})
-        self.assertLess(len(json.dumps(r_ex, separators=(",", ":")).encode("utf-8")), 9500)
+        self.assertLessEqual(len(json.dumps(r_ex, separators=(",", ":")).encode("utf-8")), effective_wire_cap_bytes(r_ex))
 
         r_tk = mcp_mod.dispatch_tool_call("apprentice_read", {"repo": str(self.root), "tasks": [
             {"mode": "extract", "files": ["wire_a.py"], "task": "target_func_1"},
             {"mode": "extract", "files": ["wire_b.py"], "task": "target_func_2"},
         ]})
-        self.assertLess(len(json.dumps(r_tk, separators=(",", ":")).encode("utf-8")), 9500)
+        self.assertLessEqual(len(json.dumps(r_tk, separators=(",", ":")).encode("utf-8")), effective_wire_cap_bytes(r_tk))
         self.assertEqual(r_tk["ok_count"], 2)
 
         # 2) Tier M/L 8-span prompt alignment + anti-chasing & smoke-trust contract stays <=1180B
@@ -1861,8 +1862,9 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
             self.assertEqual(r_miss.get("route_reason"), "gpu_busy_zero_loss_fallback")
             self.assertEqual((r_ans.get("status"), r_ans.get("mode")), ("busy", "answer"))
             self.assertEqual((r_t2.get("status"), r_t2.get("ok_count")), ("ok", 2))
-            self.assertEqual(seen_mw, [3500, 3500])
-            self.assertLess(len(json.dumps(r_t2, separators=(",", ":")).encode("utf-8")), 9500)
+            self.assertEqual(seen_mw, [7000, 7000])
+            from apprentice.grounding import effective_wire_cap_bytes as _eff_cap
+            self.assertLessEqual(len(json.dumps(r_t2, separators=(",", ":")).encode("utf-8")), _eff_cap(r_t2))
 
             # RT-15: 2 sibling <=80KB tasks on idle 2-slot GPU BOTH run as GPU answer (no sibling fastpath bounce)
             (self.root / "sm_a.py").write_text("def alpha_fn():\n    return 1\n" * 220, encoding="utf-8")

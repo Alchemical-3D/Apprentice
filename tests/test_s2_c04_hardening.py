@@ -117,7 +117,8 @@ class TestS2C04HardeningAndReusability(unittest.TestCase):
                 })
 
             self.assertEqual(res["status"], "ok")
-            self.assertLessEqual(_wire_bytes(res), grounding.WIRE_ENVELOPE_CAP_BYTES)
+            self.assertLessEqual(_wire_bytes(res), grounding.effective_wire_cap_bytes(res))
+            self.assertEqual(grounding.effective_wire_cap_bytes(res), grounding.WIRE_ENVELOPE_MAX_CAP_BYTES)
             rep_files = {b.get("file") for b in res.get("blocks", [])}
             self.assertEqual(rep_files, set(all_files))
             self.assertFalse(res.get("unrepresented_files"))
@@ -237,7 +238,8 @@ class TestS2C04HardeningAndReusability(unittest.TestCase):
                     "task": "Find mega_fn and TOKEN_02..TOKEN_07",
                 })
 
-            self.assertLessEqual(_wire_bytes(res), grounding.WIRE_ENVELOPE_CAP_BYTES)
+            self.assertLessEqual(_wire_bytes(res), grounding.effective_wire_cap_bytes(res))
+            self.assertEqual(grounding.effective_wire_cap_bytes(res), grounding.WIRE_ENVELOPE_MAX_CAP_BYTES)
             rep_files = {b["file"] for b in res.get("blocks", [])}
             self.assertEqual(rep_files, {"mega_01.py", *present_leaves})
             self.assertNotIn("genuinely_absent.md", rep_files)

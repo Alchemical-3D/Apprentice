@@ -157,8 +157,8 @@ class TestDeployP3RedTeam(unittest.TestCase):
             self.assertEqual(res["status"], "ok")
             self.assertEqual(res["task_count"], 3)
             self.assertEqual(res["ok_count"], 3)
-            self.assertLessEqual(_strict_wire_bytes(res), grounding.WIRE_ENVELOPE_CAP_BYTES)
-            self.assertTrue(res.get("wire_capped"))
+            self.assertLessEqual(_strict_wire_bytes(res), grounding.effective_wire_cap_bytes(res))
+            self.assertEqual(grounding.effective_wire_cap_bytes(res), 18_000)
 
             expected_files = ["alpha_pipe.py", "beta_router.py", "gamma_sink.py"]
             for idx, fname in enumerate(expected_files):
@@ -515,7 +515,8 @@ class TestDeployP3RedTeam(unittest.TestCase):
                     "task": "Inspect all 12 service_entry handlers",
                 })
             self.assertEqual(res_12["status"], "ok")
-            self.assertLessEqual(_strict_wire_bytes(res_12), grounding.WIRE_ENVELOPE_CAP_BYTES)
+            self.assertLessEqual(_strict_wire_bytes(res_12), grounding.effective_wire_cap_bytes(res_12))
+            self.assertEqual(grounding.effective_wire_cap_bytes(res_12), grounding.WIRE_ENVELOPE_MAX_CAP_BYTES)
             self.assertEqual({b["file"] for b in res_12.get("blocks", [])}, set(fnames))
             self.assertFalse(res_12.get("unrepresented_files"))
 
@@ -537,8 +538,8 @@ class TestDeployP3RedTeam(unittest.TestCase):
                 for i, fn in enumerate(all_80)
             ],
         }
-        capped_80 = grounding.trim_to_wire_budget(extreme_80, max_bytes=grounding.WIRE_ENVELOPE_CAP_BYTES)
-        self.assertLessEqual(_strict_wire_bytes(capped_80), grounding.WIRE_ENVELOPE_CAP_BYTES)
+        capped_80 = grounding.trim_to_wire_budget(extreme_80, max_bytes=8800)
+        self.assertLessEqual(_strict_wire_bytes(capped_80), 8800)
         kept_80 = {b["file"] for b in capped_80.get("blocks", [])}
         unrep_80 = set(capped_80.get("unrepresented_files") or [])
         self.assertEqual(kept_80 | unrep_80, set(all_80))

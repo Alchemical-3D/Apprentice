@@ -156,12 +156,12 @@ class TestC04WireEnvelopeAndSpillExemption(unittest.TestCase):
                 })
 
             raw_json = json.dumps(res, separators=(",", ":"), ensure_ascii=False)
-            self.assertLessEqual(len(raw_json.encode("utf-8")), grounding.WIRE_ENVELOPE_CAP_BYTES)
+            eff_cap = grounding.effective_wire_cap_bytes(res)
+            self.assertLessEqual(len(raw_json.encode("utf-8")), eff_cap)
             self.assertEqual(res["status"], "ok")
             self.assertEqual(res["task_count"], 2)
-            self.assertTrue(res.get("wire_capped"))
-            self.assertIsInstance(res.get("omitted_blocks_count"), int)
-            self.assertGreaterEqual(res["omitted_blocks_count"], 1)
+            # Dynamic multi-file cap (18,000 B across 3 distinct files) fits cleanly without unnecessary wire_capped truncation!
+            self.assertEqual(eff_cap, 18_000)
 
             t0, t1 = res["results"][0], res["results"][1]
             t0_files = {b.get("file") for b in t0.get("blocks", [])}
@@ -307,9 +307,8 @@ class TestC04WireEnvelopeAndSpillExemption(unittest.TestCase):
                 "repo": str(root), "mode": "outline", "files": fnames,
             })
             self.assertEqual(res["status"], "ok")
-            self.assertLessEqual(_wire_bytes(res), grounding.WIRE_ENVELOPE_CAP_BYTES)
-            self.assertTrue(res.get("wire_capped"))
-            self.assertGreater(res.get("omitted_blocks_count", 0), 0)
+            self.assertLessEqual(_wire_bytes(res), grounding.effective_wire_cap_bytes(res))
+            self.assertEqual(grounding.effective_wire_cap_bytes(res), grounding.WIRE_ENVELOPE_MAX_CAP_BYTES)
             # Every file retains at least 1 outline item (per-file floor fairness!)
             represented_prefixes = {str(it).split("#", 1)[0] for it in res.get("items", [])}
             self.assertEqual(represented_prefixes, set(fnames))
@@ -477,6 +476,21 @@ class TestC04WireEnvelopeAndSpillExemption(unittest.TestCase):
                 )
             injected = json.dumps(ev_nudge)
             self.assertIn("[APPRENTICE NUDGE]", injected)
+
+    def test_dynamic_wire_cap_scaling_by_scope(self) -> None:
+        """Dynamic wire envelope scales 12KB (1f) -> 15/18/21KB (2/3/4f) -> 24KB (>=5f); compound reviews 12-16KB."""
+        eff = grounding.effective_wire_cap_bytes
+        self.assertEqual(eff({"mode": "answer", "file": "a.py"}), 12_000)
+        self.assertEqual(eff({"mode": "answer", "files": ["a.py", "b.py"]}), 15_000)
+        self.assertEqual(eff({"mode": "answer", "files": ["a.py", "b.py", "c.py"]}), 18_000)
+        self.assertEqual(eff({"mode": "answer", "files": ["a.py", "b.py", "c.py", "d.py"]}), 21_000)
+        self.assertEqual(eff({"mode": "answer", "files": [f"f{i}.py" for i in range(5)]}), 24_000)
+        self.assertEqual(eff({"mode": "answer", "files": [f"f{i}.py" for i in range(80)]}), 24_000)
+        self.assertEqual(eff({"mode": "tasks", "task_count": 2, "results": [{"file": "a.py"}, {"file": "b.py"}]}), 15_000)
+        self.assertEqual(eff({"mode": "tasks", "task_count": 3, "results": [{"file": "a.py"}, {"file": "b.py"}, {"file": "c.py"}]}), 18_000)
+        self.assertEqual(eff({"mode": "compound", "cpu_checks": {"ok": True}, "sub_focuses": ["gpu", "tests"]}), 14_000)
+        self.assertEqual(eff({"mode": "compound", "cpu_checks": {"ok": True}, "sub_focuses": ["gpu", "tests", "validators"]}), 16_000)
+        self.assertEqual(eff({"cpu_checks": {"ok": True}, "gpu_review": {"status": "ok"}}), 12_000)
 
 
 if __name__ == "__main__":

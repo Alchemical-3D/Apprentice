@@ -34,8 +34,8 @@ from .extractors import (
     scan_markers,
 )
 
-MAX_DIR_OUTLINE_WIRE_BYTES = 7_500
-MAX_DIR_EXTRACT_WIRE_BYTES = 7_500
+MAX_DIR_OUTLINE_WIRE_BYTES = 12_000
+MAX_DIR_EXTRACT_WIRE_BYTES = 12_000
 _PY_TOP_SYM_RE = re.compile(r"^(?:async\s+def|def|(class))\s+([A-Za-z_][A-Za-z0-9_]*)", re.M)
 DIR_STRUCTURAL_STOP = frozenset({
     "modules", "directory", "directories", "dir", "dirs", "folder", "folders",

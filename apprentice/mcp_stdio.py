@@ -30,6 +30,7 @@ from .capabilities import (
 from .core import run_draft, run_read, run_review, run_runtime
 from .grounding import (
     WIRE_ENVELOPE_CAP_BYTES as _WIRE_ENVELOPE_CAP_BYTES,
+    effective_wire_cap_bytes as _effective_wire_cap_bytes,
     slim_wire_dict as _slim_wire_dict,
     trim_to_wire_budget as _trim_to_wire_budget,
 )
@@ -133,7 +134,7 @@ def dispatch_tool_call(name: str, arguments: dict[str, Any] | None) -> dict[str,
         out["ready_jobs"] = ready_jobs
     final_out = {"session_id": sid, **out} if "session_id" not in out else out
     if name in {"apprentice_read", "apprentice_review"}:
-        final_out = _trim_to_wire_budget(final_out, max_bytes=_WIRE_ENVELOPE_CAP_BYTES)
+        final_out = _trim_to_wire_budget(final_out, max_bytes=_effective_wire_cap_bytes(final_out))
     return final_out
 
 

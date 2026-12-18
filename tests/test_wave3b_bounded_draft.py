@@ -174,24 +174,36 @@ class Wave3BBoundedDraftTests(unittest.TestCase):
         self.assertTrue(any("TestCalc" in item for item in r1["outline"]))
         self.assertGreater(r1["metrics"]["weighted_tokens_saved"], 0)
 
-        # Clean-ok MCP wire slimmer removes boilerplate while preserving written_path & 1-line smoke pass receipt
+        # Clean-ok MCP wire slimmer removes boilerplate while preserving high-confidence draft receipt fields
         sl1 = slim_wire_dict(r1)
         self.assertNotIn("healed", sl1)
         self.assertNotIn("staged_path", sl1)
         self.assertEqual(sl1["written_path"], r1["written_path"])
+        self.assertEqual(sl1["line_count"], sl1["lines"])
+        self.assertEqual(sl1["test_count"], 2)
+        self.assertEqual(sl1["test_methods"], ["test_div", "test_zero"])
+        self.assertIn("from calc import safe_div", sl1["imports"])
+        self.assertEqual(sl1["validation"]["private_import_leaks"], 0)
+        self.assertEqual(sl1["validation"]["secret_hits_count"], 0)
+        self.assertIn("Receipt is authoritative", sl1.get("receipt_note", ""))
         self.assertNotIn("syntax_error", sl1["validation"])
-        self.assertEqual(set(sl1["validation"]["smoke"].keys()), {"ok", "elapsed_s", "summary"})
+        self.assertEqual(set(sl1["validation"]["smoke"].keys()), {"ok", "elapsed_s", "test_count", "summary", "output_tail"})
+        self.assertEqual(sl1["validation"]["smoke"]["test_count"], 2)
         self.assertIn("Ran 2 tests", sl1["validation"]["smoke"]["summary"])
         self.assertIn("OK", sl1["validation"]["smoke"]["summary"])
+        self.assertIn("Ran 2 tests", sl1["validation"]["smoke"]["output_tail"])
 
-        # Compact smoke summary edge cases: silent exit 0 omits summary; pytest & secret redaction stay <=120c
+        # Compact smoke summary edge cases: silent exit 0 omits summary/tail; pytest & secret redaction stay clean
         sl_silent = slim_wire_dict({"status": "ok", "validation": {"syntax_ok": True, "smoke": {"ok": True, "elapsed_s": 0.01, "stdout": "", "stderr": ""}}})
         self.assertEqual(set(sl_silent["validation"]["smoke"].keys()), {"ok", "elapsed_s"})
         sl_pt = slim_wire_dict({"status": "ok", "validation": {"syntax_ok": True, "smoke": {"ok": True, "elapsed_s": 0.05, "stdout": "=== 5 passed in 0.03s ===", "stderr": ""}}})
         self.assertEqual(sl_pt["validation"]["smoke"]["summary"], "5 passed in 0.03s")
+        self.assertEqual(sl_pt["validation"]["smoke"]["test_count"], 5)
         sl_sec = slim_wire_dict({"status": "ok", "validation": {"syntax_ok": True, "smoke": {"ok": True, "elapsed_s": 0.01, "stdout": "OK token=ghp_" + ("a" * 36), "stderr": ""}}})
         self.assertNotIn("ghp_", sl_sec["validation"]["smoke"]["summary"])
+        self.assertNotIn("ghp_", sl_sec["validation"]["smoke"]["output_tail"])
         self.assertIn("[REDACTED:SECRET]", sl_sec["validation"]["smoke"]["summary"])
+        self.assertIn("[REDACTED:SECRET]", sl_sec["validation"]["smoke"]["output_tail"])
         # D1 calm compact Wave-3B contract stays lean (<=1180B)
         self.assertLessEqual(len(json.dumps(caps.build_inline_contract("3B", "M"), separators=(",", ":"))), 1180)
 

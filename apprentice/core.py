@@ -42,6 +42,7 @@ from .grounding import (
     build_verbatim_diff_blocks,
     build_verbatim_hunks,
     compute_quota_metrics,
+    effective_wire_cap_bytes,
     extract_recall_terms as _extract_recall_terms,
     ground_diff_removed_fallbacks as _ground_diff_removed_fallbacks,
     parse_structured_response,
@@ -150,7 +151,7 @@ def _finalize_wave0_response(
     if tool in {"read", "review"}:
         resp = trim_to_wire_budget(
             resp,
-            max_bytes=WIRE_ENVELOPE_CAP_BYTES,
+            max_bytes=effective_wire_cap_bytes(resp),
             measure_slim=True,
             envelope_overhead=WIRE_ENVELOPE_RESERVE_BYTES,
         )
@@ -295,17 +296,20 @@ def _execute_wave0_read(
         )
 
     if eff_mode == "slice":
+        slice_cap = max_wire_chars or min(21_000, 10_400 + 2_600 * max(0, len(context_items) - 1))
         try:
-            sl_res = slice_files(context_items, repo_root=repo_root, max_total_chars=max_wire_chars or 7400)
+            sl_res = slice_files(context_items, repo_root=repo_root, max_total_chars=slice_cap)
         except ValueError as exc:
             if "[FILE_TOO_LARGE]" in str(exc) or "[BINARY_FILE]" in str(exc):
                 return {"status": "handoff_to_cloud", "reason": str(exc), "wave": wave, "tier": "0-GPU"}
             raise
         elapsed_s, s_list = round(time.perf_counter() - t0, 4), sl_res["slices"]
-        single_file = s_list[0]["file"] if len({x["file"] for x in s_list}) == 1 else None
+        uniq_files = sorted({x["file"] for x in s_list})
+        single_file = uniq_files[0] if len(uniq_files) == 1 else None
         resp: dict[str, Any] = {
             "status": "ok", "mode": "slice", "wave": wave, "tier": "0-GPU", "provenance": "disk_verbatim",
-            "coverage": sl_res["coverage"], "summary": sl_res["summary"], **({"file": single_file} if single_file else {}),
+            "coverage": sl_res["coverage"], "summary": sl_res["summary"],
+            **({"file": single_file} if single_file else ({"files": uniq_files} if len(uniq_files) > 1 else {})),
             "slices": s_list,
             **({"expanded_files_count": exp_count, "truncated_file_count": trunc_count} if was_expanded else {}),
             "grounding": {"verified_count": len(s_list), "flagged_count": 0, "verified_pct": 100.0 if s_list else None, "verify_ms": round(elapsed_s * 1000.0, 2)},
@@ -317,7 +321,11 @@ def _execute_wave0_read(
         )
 
     items_out, blocks_out, summaries, seen_files, total_raw, total_more, any_partial = [], [], [], [], 0, 0, False
-    per_ex = max(1800, (max_wire_chars or 7000) // len(context_items)) if (eff_mode == "extract" and (max_wire_chars or len(context_items) > 1)) else None
+    if eff_mode == "extract" and (max_wire_chars or len(context_items) > 1):
+        tot_ex_cap = max_wire_chars if max_wire_chars else min(21_000, 10_000 + 2_600 * (len(context_items) - 1))
+        per_ex: int | None = max(1800 if max_wire_chars else 2400, tot_ex_cap // len(context_items))
+    else:
+        per_ex = None
     for p, lslice in context_items:
         try:
             if eff_mode == "outline":
@@ -342,13 +350,15 @@ def _execute_wave0_read(
             blocks_out.extend(res["blocks"])
 
     markers = scan_markers(context_items, repo_root=repo_root, task=task) if (eff_mode == "extract" and _MARKER_QUERY_RE.search(task or "")) else []
-    single_file = seen_files[0] if len(set(seen_files)) == 1 else None
+    uniq_seen = sorted(set(seen_files))
+    single_file = uniq_seen[0] if len(uniq_seen) == 1 else None
     elapsed_s, ver_cnt = round(time.perf_counter() - t0, 4), len(items_out) + len(blocks_out) + len(markers)
     resp = {
         "status": "ok", "mode": eff_mode, "wave": wave, "tier": "0-GPU",
         "provenance": "disk_verbatim" if (eff_mode in {"extract", "sieve"} or blocks_out) else "structural_ast",
         "coverage": "partial" if (any_partial or total_more > 0 or trunc_count > 0) else "complete",
-        "summary": " ".join(summaries).strip(), **({"file": single_file} if single_file else {}),
+        "summary": " ".join(summaries).strip(),
+        **({"file": single_file} if single_file else ({"files": uniq_seen} if len(uniq_seen) > 1 else {})),
         "items": items_out, **({"blocks": blocks_out} if blocks_out else {}),
         **({"markers": markers} if markers else {}), **({"more": total_more} if total_more > 0 else {}),
         **({"expanded_files_count": exp_count, "truncated_file_count": trunc_count} if was_expanded else {}),
@@ -665,7 +675,7 @@ def _assemble_arch_c_response(
         missed_ctx = [(p, sl) for p, sl in context_items if _rel_label(p, repo_root) in missed_set]
         if missed_ctx:
             used_b = int(hunks.get("used_bytes") or 0)
-            bs_cap = max(0, min(3200, (max_hunk_budget + 2400) - used_b))
+            bs_cap = max(0, min(4800, (max_hunk_budget + 3200) - used_b))
             if bs_cap >= 400:
                 fb_r = _execute_wave0_read(
                     eff_mode="extract", task=task, context_items=missed_ctx,
@@ -778,7 +788,7 @@ def _assemble_arch_c_response(
     }
     resp = trim_to_wire_budget(
         resp,
-        max_bytes=WIRE_ENVELOPE_CAP_BYTES,
+        max_bytes=effective_wire_cap_bytes(resp),
         measure_slim=True,
         envelope_overhead=WIRE_ENVELOPE_RESERVE_BYTES,
     )
@@ -839,7 +849,7 @@ def _run_arch_c_chunks(
         if deep or routed_from != "auto" or diff_lines_all:
             return None
         fb_m = "extract" if has_targets else "outline"
-        fb_w = max_hunk_budget if max_hunk_budget < 4800 else None
+        fb_w = max_hunk_budget if (in_tasks_batch or max_hunk_budget < 4800) else None
         fb_r = _execute_wave0_read(eff_mode=fb_m, task=("" if fb_m == "outline" else task), context_items=context_items, repo_root=repo_root, emit_telemetry=emit_telemetry, max_wire_chars=fb_w)
         if fb_r.get("status") != "ok":
             return None
@@ -871,10 +881,10 @@ def _run_arch_c_chunks(
     if in_tasks_batch:
         eff_hunk_budget = max_hunk_budget
     elif len(context_items) > 1 and max_hunk_budget >= 4000:
-        eff_hunk_budget = min(7_600, max_hunk_budget + 1_200 * (len(context_items) - 1))
+        eff_hunk_budget = min(21_600, max(max_hunk_budget, 6_400) + 3_200 * (len(context_items) - 1))
     elif len(context_items) == 1 and max_hunk_budget >= 4000 and plan.raw_input_bytes > 20_480:
-        extra_b = int(((plan.raw_input_bytes - 20_480) / 16_384.0) * 1_200)
-        eff_hunk_budget = min(7_400, max_hunk_budget + extra_b)
+        extra_b = int(((plan.raw_input_bytes - 20_480) / 16_384.0) * 1_600)
+        eff_hunk_budget = min(10_400, max(max_hunk_budget, 5_600) + extra_b)
     else:
         eff_hunk_budget = max_hunk_budget
     return _assemble_arch_c_response(
@@ -1102,7 +1112,7 @@ def _execute_wave1_arch_c_read(
         }
 
     if (not async_job) and (not is_async_context) and routed_from == "auto" and (not include_git_diff) and has_targets and mgr.open_slots(slot_cap or eff_slots) == 0:
-        fp_w = max_hunk_budget if max_hunk_budget < 4800 else None
+        fp_w = max_hunk_budget if (in_tasks_batch or multi_slot_hint or max_hunk_budget < 4800) else None
         fp_resp = _execute_wave0_read(eff_mode="extract", task=task, context_items=context_items, repo_root=repo_root, emit_telemetry=emit_telemetry, max_wire_chars=fp_w)
         if fp_resp.get("status") == "ok" and fp_resp.get("blocks"):
             return {**fp_resp, "routed_from": "auto", "fallback_from": "answer", "route_reason": "gpu_busy_0gpu_fastpath", "tier_attempted": spec.tier}
@@ -1222,7 +1232,7 @@ def _run_read_tasks_fanout(
             for gi in gpu_indices for p_f, sl in prepared[gi]["context_items"] if p_f.is_file()
         )
         tasks_sync_cap = int(spec.tasks_sync_max_bytes or 80_000)
-        tasks_wire_cap = int(spec.tasks_wire_budget or 7_000)
+        tasks_wire_cap = int(spec.tasks_wire_budget or 14_000)
         if not async_job and len(gpu_indices) >= 2 and tot_gpu_b > tasks_sync_cap:
             return {
                 "status": "handoff_to_cloud", "capability": "read.tasks", "mode": "tasks", "wave": wave, "tier": prof.tier,
@@ -1236,7 +1246,7 @@ def _run_read_tasks_fanout(
         batch_tier, batch_model = prof.tier, prof.model_id
     else:
         eff_slots, batch_tier, batch_model = 0, "0-GPU", "0-gpu-python"
-        tasks_sync_cap, tasks_wire_cap = 80_000, 7_000
+        tasks_sync_cap, tasks_wire_cap = 80_000, 14_000
 
     def _run_batch(run_t0: float, *, as_async: bool) -> dict[str, Any]:
         results: list[dict[str, Any] | None] = [{"status": "error", "mode": "error", "wave": wave, "tier": "0-GPU", "error": p["error"]} if p["eff_mode"] == "error" else None for p in prepared]
@@ -1329,7 +1339,7 @@ def _run_read_tasks_fanout(
         }
         out_resp = trim_to_wire_budget(
             out_resp,
-            max_bytes=WIRE_ENVELOPE_CAP_BYTES,
+            max_bytes=effective_wire_cap_bytes(out_resp),
             measure_slim=True,
             envelope_overhead=WIRE_ENVELOPE_RESERVE_BYTES,
         )

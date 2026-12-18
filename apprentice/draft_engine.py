@@ -26,13 +26,14 @@ from .capabilities import build_draft_system, get_tier_profile
 from .draft_validation import (
     check_facade_import_leaks,
     extract_draft_import_summary,
+    extract_draft_receipt_details,
     extract_fenced_code,
     resolve_facade_reexports,
     resolve_staging_dir,
     validate_staged_file,
 )
 from .extractors import AST_OUTLINE_SUFFIXES, build_code_outline, extract_failing_symbol_bodies as _extract_failing_symbol_bodies
-from .wire_budget import measure_slim_wire_bytes
+from .wire_budget import _compact_smoke_summary, _extract_smoke_test_count, measure_slim_wire_bytes
 from .planner import build_execution_plan, estimate_tokens
 from .safety import (
     SafetyFirewallError,
@@ -380,13 +381,37 @@ def execute_bounded_draft(
     written_path, apply_skip = _promote_brand_new_target(repo_root, target_file, code_text) if (draft_ok and apply_on_ok) else (None, None)
 
     code_bytes = len(code_text.encode("utf-8", errors="ignore"))
+    line_count = len(code_text.splitlines())
     outline: list[str] = []
+    receipt_details: dict[str, Any] = {"imports": [], "test_methods": [], "private_imports": []}
     if draft_ok and code_bytes > 0 and out_path.suffix.lower() in AST_OUTLINE_SUFFIXES:
         try:
-            imp_lines = extract_draft_import_summary(code_text) if out_path.suffix.lower() == ".py" else []
-            outline = (imp_lines + list(build_code_outline(out_path, repo_root=stage_dir, include_doc=False).get("items") or []))[:14]
+            if out_path.suffix.lower() == ".py":
+                receipt_details = extract_draft_receipt_details(code_text)
+                imp_lines = extract_draft_import_summary(code_text)
+            else:
+                imp_lines = []
+            outline = (imp_lines + list(build_code_outline(out_path, repo_root=stage_dir, include_doc=False).get("items") or []))[:28]
         except (ValueError, OSError):
             outline = []
+
+    facade_leak_list = list(validation.get("facade_import_leaks") or [])
+    priv_leak_count = len(facade_leak_list) if facade_leak_list else len(receipt_details.get("private_imports") or [])
+    validation["private_import_leaks"] = priv_leak_count
+    validation["secret_hits_count"] = len(secret_lns)
+    smoke_test_count = _extract_smoke_test_count(sm_final) if (isinstance(sm_final, dict) and sm_final.get("ok") is True) else None
+    test_methods = list(receipt_details.get("test_methods") or [])
+    test_count = smoke_test_count if smoke_test_count is not None else (len(test_methods) if test_methods else None)
+    receipt_note: str | None = None
+    if draft_ok and written_path:
+        smoke_clause = ""
+        if isinstance(sm_final, dict) and sm_final.get("ok") is True:
+            sm_sum = _compact_smoke_summary(sm_final)
+            smoke_clause = f", smoke passed ({sm_sum})" if sm_sum else ", smoke passed"
+        receipt_note = (
+            f"Verified & written to {target_file} ({line_count}L, 0 secret hits, {priv_leak_count} private import leak(s){smoke_clause}). "
+            "Receipt is authoritative; do not re-read the written file or re-run the same smoke_cmd unless modifying it."
+        )
 
     resp: dict[str, Any] = {
         "status": "ok" if draft_ok else "needs_review",
@@ -394,9 +419,13 @@ def execute_bounded_draft(
         "target_file": target_file, "staged_path": str(out_path),
         **({"written_path": written_path} if written_path else {}),
         **({"apply_skipped": apply_skip} if apply_skip else {}),
-        "bytes": code_bytes, "lines": len(code_text.splitlines()),
+        "bytes": code_bytes, "lines": line_count, "line_count": line_count,
         "healed": healed, "validation": validation,
+        **({"imports": receipt_details["imports"]} if receipt_details["imports"] else {}),
+        **({"test_count": test_count} if test_count is not None else {}),
+        **({"test_methods": test_methods} if test_methods else {}),
         **({"outline": outline} if outline else {}),
+        **({"receipt_note": receipt_note} if receipt_note else {}),
         **({"output_truncated": True} if was_trunc else {}),
         **({"heal_error": heal_err} if heal_err else {}),
     }

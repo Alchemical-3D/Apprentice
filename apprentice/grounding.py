@@ -46,8 +46,12 @@ from .safety import BINARY_EXTENSIONS, detect_text_encoding_from_bytes
 from .validators import check_text_syntax as _check_text_syntax, run_deterministic_review_checks
 from .wire_budget import (
     WIRE_ENVELOPE_CAP_BYTES,
+    WIRE_ENVELOPE_COMPOUND_MAX_BYTES,
+    WIRE_ENVELOPE_MAX_CAP_BYTES,
+    WIRE_ENVELOPE_MULTIFILE_STEP_BYTES,
     WIRE_ENVELOPE_RESERVE_BYTES,
     compute_quota_metrics,
+    effective_wire_cap_bytes,
     json_str_bytes,
     measure_slim_wire_bytes,
     serialized_utf8_bytes,

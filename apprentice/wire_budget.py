@@ -13,9 +13,12 @@ import math
 import re
 from typing import Any
 
-from ._text_safety import redact_secrets
+from ._text_safety import redact_extended_secrets, redact_secrets
 
-WIRE_ENVELOPE_CAP_BYTES = 8800
+WIRE_ENVELOPE_CAP_BYTES = 12_000
+WIRE_ENVELOPE_MULTIFILE_STEP_BYTES = 3_000
+WIRE_ENVELOPE_MAX_CAP_BYTES = 24_000
+WIRE_ENVELOPE_COMPOUND_MAX_BYTES = 16_000
 WIRE_ENVELOPE_RESERVE_BYTES = 260
 _WIRE_CAP_SUFFIX = "\n... [wire-capped]"
 _WIRE_KEEP_METRIC_KEYS = frozenset({"elapsed_s", "net_tokens_saved", "cached"})
@@ -23,9 +26,10 @@ _MIRROR_ITEM_RE = re.compile(
     r"^(?:[^#]+#)?L\d+(?:-\d+)?: \[(?:func|method|class|const|def|literal_hit|table|alert:[A-Z]+|matched_lines)\] "
 )
 _WIRE_SKIPPED_SAMPLE_CAP = 5
-_SMOKE_UT_RAN_RE = re.compile(r"Ran\s+\d+\s+tests?\s+in\s+[\d.]+s")
+_SMOKE_UT_RAN_RE = re.compile(r"Ran\s+(\d+)\s+tests?\s+in\s+[\d.]+s")
 _SMOKE_UT_OK_RE = re.compile(r"(?m)^OK(?:\s*\([^)\n]{1,40}\))?$")
-_SMOKE_PYTEST_RE = re.compile(r"\b\d+\s+(?:passed|failed|skipped)\b[^\n=]*")
+_SMOKE_PYTEST_RE = re.compile(r"\b(\d+)\s+(?:passed|failed|skipped)\b[^\n=]*")
+_SMOKE_OUTPUT_TAIL_MAX_BYTES = 400
 
 
 def _compact_smoke_summary(smoke: dict[str, Any]) -> str:
@@ -33,13 +37,79 @@ def _compact_smoke_summary(smoke: dict[str, Any]) -> str:
     comb = "\n".join(p for p in (str(smoke.get("stderr") or ""), str(smoke.get("stdout") or "")) if p).strip()
     if m_ut := _SMOKE_UT_RAN_RE.search(comb):
         m_ok = _SMOKE_UT_OK_RE.search(comb)
-        return redact_secrets(f"{m_ut.group(0)} {m_ok.group(0).strip()}" if m_ok else m_ut.group(0))[:120]
+        return redact_extended_secrets(f"{m_ut.group(0)} {m_ok.group(0).strip()}" if m_ok else m_ut.group(0))[:120]
     if m_pt := _SMOKE_PYTEST_RE.search(comb):
-        return redact_secrets(m_pt.group(0).strip("= "))[:120]
+        return redact_extended_secrets(m_pt.group(0).strip("= "))[:120]
     for ln in reversed(comb.splitlines()):
         if (t := ln.strip()) and not set(t) <= {"-", "=", "."}:
-            return redact_secrets(t)[:120]
+            return redact_extended_secrets(t)[:120]
     return ""
+
+
+def _extract_smoke_test_count(smoke: dict[str, Any]) -> int | None:
+    """Extract executed test count from unittest/pytest smoke output when present."""
+    comb = "\n".join(p for p in (str(smoke.get("stderr") or ""), str(smoke.get("stdout") or "")) if p).strip()
+    if m_ut := _SMOKE_UT_RAN_RE.search(comb):
+        return int(m_ut.group(1))
+    if m_pt := re.search(r"\b(\d+)\s+passed\b", comb):
+        return int(m_pt.group(1))
+    return None
+
+
+def _compact_smoke_output_tail(smoke: dict[str, Any], *, max_bytes: int = _SMOKE_OUTPUT_TAIL_MAX_BYTES) -> str:
+    """Return redacted last <=max_bytes of combined smoke stderr/stdout for high-confidence pass receipts."""
+    comb = "\n".join(p for p in (str(smoke.get("stderr") or ""), str(smoke.get("stdout") or "")) if p).strip()
+    if not comb:
+        return ""
+    clean = redact_extended_secrets(comb)
+    raw = clean.encode("utf-8", errors="ignore")
+    if len(raw) <= max_bytes:
+        return clean
+    tail = raw[-max(64, max_bytes - 4):].decode("utf-8", errors="ignore").lstrip("\n")
+    return "...\n" + tail
+
+
+def effective_wire_cap_bytes(payload: Any) -> int:
+    """Scale wire envelope cap by workload scope (12 KB single-file -> up to 24 KB multi-file/tasks; 12-16 KB review)."""
+    if not isinstance(payload, dict):
+        return WIRE_ENVELOPE_CAP_BYTES
+    if _is_review_container(payload):
+        if payload.get("mode") == "compound":
+            subs = payload.get("sub_focuses")
+            n_sub = len(subs) if isinstance(subs, list) and subs else 1
+            return min(WIRE_ENVELOPE_COMPOUND_MAX_BYTES, WIRE_ENVELOPE_CAP_BYTES + 2_000 * max(0, n_sub - 1))
+        return WIRE_ENVELOPE_CAP_BYTES
+
+    n_scope = 1
+    if payload.get("mode") == "tasks" and isinstance(payload.get("results"), list):
+        n_tasks = max(len(payload["results"]), int(payload.get("task_count") or 0))
+        sub_files: set[str] = set()
+        for r in payload["results"]:
+            if not isinstance(r, dict):
+                continue
+            if isinstance(r.get("file"), str) and r["file"]:
+                sub_files.add(r["file"])
+            if isinstance(r.get("files"), list):
+                sub_files.update(str(f) for f in r["files"] if f)
+        n_scope = max(1, n_tasks, len(sub_files))
+    else:
+        files_v = payload.get("files")
+        n_files = len(files_v) if isinstance(files_v, list) and files_v else 0
+        blk_files: set[str] = set()
+        for fld in ("blocks", "slices", "diff_blocks"):
+            seq = payload.get(fld)
+            if isinstance(seq, list):
+                for entry in seq:
+                    if isinstance(entry, dict) and entry.get("file"):
+                        blk_files.add(str(entry["file"]))
+        exp_cnt = int(payload.get("expanded_files_count") or 0)
+        n_exp = min(3, exp_cnt) if exp_cnt > 1 else 0
+        n_scope = max(1, n_files, len(blk_files), n_exp)
+
+    return min(
+        WIRE_ENVELOPE_MAX_CAP_BYTES,
+        WIRE_ENVELOPE_CAP_BYTES + WIRE_ENVELOPE_MULTIFILE_STEP_BYTES * max(0, n_scope - 1),
+    )
 
 
 def _compact_skipped_entry(item: Any) -> Any:
@@ -136,10 +206,14 @@ def slim_wire_dict(obj: Any) -> Any:
                 val.pop("smoke", None)
             elif isinstance(val.get("smoke"), dict) and val["smoke"].get("ok") is True:
                 s_sum = _compact_smoke_summary(val["smoke"])
+                s_cnt = _extract_smoke_test_count(val["smoke"])
+                s_tail = _compact_smoke_output_tail(val["smoke"])
                 val["smoke"] = {
                     "ok": True,
                     "elapsed_s": val["smoke"].get("elapsed_s", 0.0),
+                    **({"test_count": s_cnt} if s_cnt is not None else {}),
                     **({"summary": s_sum} if s_sum else {}),
+                    **({"output_tail": s_tail} if s_tail else {}),
                 }
             out["validation"] = val
             if out.get("healed") is False:

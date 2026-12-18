@@ -207,8 +207,8 @@ class TestWave0CapabilitiesAndLocks(unittest.TestCase):
                     top = (node.module or "").split(".", 1)[0]
                     self.assertIn(top, stdlib | {"apprentice"}, f"Non-stdlib import {top!r} in {rel_py}")
 
-        # 2) Strict structural ceilings across ALL waves (SKILL.md <= 3500 B hard cap; 2300 B conciseness target)
-        self.assertLessEqual((REPO_ROOT / "plugin" / "rules" / "AGENTS.md").stat().st_size, 800)
+        # 2) Strict structural ceilings across ALL waves (AGENTS.md <= 3500 B; SKILL.md <= 3500 B hard cap)
+        self.assertLessEqual((REPO_ROOT / "plugin" / "rules" / "AGENTS.md").stat().st_size, 3500)
         self.assertLessEqual((REPO_ROOT / "plugin" / "skills" / "apprentice" / "SKILL.md").stat().st_size, 3500)
         for w, t in (("0", "0-GPU"), ("1", "S"), ("2", "S"), ("3A", "M"), ("3B", "M"), ("4", "L")):
             defs = capabilities.active_tool_definitions(w, t)

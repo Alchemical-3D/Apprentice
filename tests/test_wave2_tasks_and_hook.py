@@ -54,7 +54,7 @@ class TestWave21TasksHardening(unittest.TestCase):
 
         prof = _fake_tier_m_profile()
         with mock.patch.object(core, "discover_backend", return_value=prof), mock.patch.object(core, "_execute_wave1_arch_c_read", side_effect=fake_arch_c):
-            # 1) Mixed 2CPU + 2GPU -> GPU tasks get 3500 B (not 1800 B!)
+            # 1) Mixed 2CPU + 2GPU -> GPU tasks get 7000 B (14_000 // 2 on Tier M, not 1800 B!)
             seen_budgets.clear()
             r_mix2 = core.run_read(
                 tasks=[
@@ -66,7 +66,7 @@ class TestWave21TasksHardening(unittest.TestCase):
                 repo=str(self.repo), async_job=False, gpu_allowed=True,
             )
             self.assertEqual(r_mix2["status"], "ok")
-            self.assertEqual(sorted(seen_budgets), [3500, 3500])
+            self.assertEqual(sorted(seen_budgets), [7000, 7000])
 
             # 2) Mixed 3CPU + 1GPU -> single GPU task gets 4800 B!
             seen_budgets.clear()
@@ -82,7 +82,7 @@ class TestWave21TasksHardening(unittest.TestCase):
             self.assertEqual(r_mix1["status"], "ok")
             self.assertEqual(seen_budgets, [4800])
 
-            # 3) 4-GPU async -> GPU tasks get 2400 B floor (not 1800 B!)
+            # 3) 4-GPU async -> GPU tasks get 3500 B (14_000 // 4 on Tier M, above 2400 B floor!)
             seen_budgets.clear()
             sub4 = core.run_read(
                 tasks=[{"files": [f], "mode": "answer", "task": f"Explain {f}"} for f in ("a.py", "b.py", "c.py", "d.py")],
@@ -90,7 +90,7 @@ class TestWave21TasksHardening(unittest.TestCase):
             )
             col4 = core.get_sprint_manager().collect([sub4["job_id"]], wait_seconds=10.0)
             self.assertEqual(col4["results"][sub4["job_id"]]["status"], "ok")
-            self.assertEqual(seen_budgets, [2400, 2400, 2400, 2400])
+            self.assertEqual(seen_budgets, [3500, 3500, 3500, 3500])
 
     def test_l2_budget_scoped_gpu_cache_key_prevents_cross_budget_poisoning(self) -> None:
         keys_seen: list[str] = []

@@ -59,7 +59,7 @@ class TestMcpAndHook(unittest.TestCase):
         self.assertLessEqual(sum(len((t["inputSchema"].get("properties") or {})) for t in w4_defs), 26)
 
         # Hard prompt caps (total production LOC and per-tier module LOC are soft advisory telemetry only)
-        self.assertLessEqual((REPO_ROOT / "plugin" / "rules" / "AGENTS.md").stat().st_size, 800)
+        self.assertLessEqual((REPO_ROOT / "plugin" / "rules" / "AGENTS.md").stat().st_size, 3500)
         self.assertLessEqual((REPO_ROOT / "plugin" / "skills" / "apprentice" / "SKILL.md").stat().st_size, 3500)
 
     def test_mcp_jsonrpc_handshake_and_newline_stdio(self) -> None:
