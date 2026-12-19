@@ -4,7 +4,7 @@
   "updated_utc": "2026-12-16T17:25:00Z",
   "git_base_sha": "43280bb",
   "unit_tests": {
-    "offline_count": 539,
+    "offline_count": 544,
     "status": "PASS"
   },
   "sealed_tier_m_26v": {

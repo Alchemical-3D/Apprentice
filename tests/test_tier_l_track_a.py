@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from apprentice import backend_probes, backends, core, planner
+from apprentice import backends, core, planner
 from apprentice.capabilities import TIER_PROFILES, get_tier_strategy
 
 
@@ -47,30 +47,30 @@ class TestTrackATierLFoundation(unittest.TestCase):
 
         # 1) Windows/macOS unknown free_gib -> keeps strict 96% spillover warning
         gpu_unknown_free = {"total_gib": 23.91, "used_gib": None, "free_gib": None}
-        self.assertIsNotNone(backend_probes.check_vram_weight_headroom(meta_30g, gpu_unknown_free))
+        self.assertIsNotNone(backends.check_vram_weight_headroom(meta_30g, gpu_unknown_free))
 
         # 2) Genuine single-GPU spillover (pegged VRAM, free < 1.0 GiB) -> MUST still warn
         gpu_pegged = {"total_gib": 15.92, "used_gib": 15.65, "free_gib": 0.27}
-        self.assertIsNotNone(backend_probes.check_vram_weight_headroom(meta_17g, gpu_pegged))
+        self.assertIsNotNone(backends.check_vram_weight_headroom(meta_17g, gpu_pegged))
 
         # 2b) Desktop-only GPU (used < 50% of model weights; model not resident on this GPU) -> MUST still warn
         gpu_desktop_only = {"total_gib": 15.92, "used_gib": 0.91, "free_gib": 15.01}
-        self.assertIsNotNone(backend_probes.check_vram_weight_headroom(meta_17g, gpu_desktop_only))
+        self.assertIsNotNone(backends.check_vram_weight_headroom(meta_17g, gpu_desktop_only))
 
         # 3) Genuine Tier M spillover WITH idle second GPU -> MUST NOT be silenced
         gpu_idle_2nd = {"total_gib": 23.91, "used_gib": 0.40, "free_gib": 23.51}
         self.assertIsNotNone(
-            backend_probes.check_vram_weight_headroom(meta_17g, gpu_pegged, all_gpus=[gpu_pegged, gpu_idle_2nd])
+            backends.check_vram_weight_headroom(meta_17g, gpu_pegged, all_gpus=[gpu_pegged, gpu_idle_2nd])
         )
 
         # 4) CPU-PLE model (Qwen4 29.8 GiB GGUF on B60 23.91 GiB with 1.95 GiB live free) -> cleared
         gpu_ple = {"total_gib": 23.91, "used_gib": 21.96, "free_gib": 1.95}
-        self.assertIsNone(backend_probes.check_vram_weight_headroom(meta_30g, gpu_ple))
+        self.assertIsNone(backends.check_vram_weight_headroom(meta_30g, gpu_ple))
 
         # 5) Active multi-GPU tensor split (>=2 GPUs with >=3.0 GiB used each, combined fits) -> cleared
         g_a = {"total_gib": 23.91, "used_gib": 23.40, "free_gib": 0.51}
         g_b = {"total_gib": 15.92, "used_gib": 10.50, "free_gib": 5.42}
-        self.assertIsNone(backend_probes.check_vram_weight_headroom(meta_30g, g_a, all_gpus=[g_a, g_b]))
+        self.assertIsNone(backends.check_vram_weight_headroom(meta_30g, g_a, all_gpus=[g_a, g_b]))
 
     def test_a2_calibrated_full_vram_clears_stale_warning(self) -> None:
         probe_res = {
@@ -137,11 +137,12 @@ class TestTrackATierLFoundation(unittest.TestCase):
                 {"files": ["a.py"], "repo": td, "mode": "answer", "task": "Inspect a"},
                 {"files": ["b.py"], "repo": td, "mode": "answer", "task": "Inspect b"},
             ]
-            # 110 KB sync batch rejected on Tier M (>80KB)
+            # 110 KB sync batch rejected on Tier M (exceeds dynamic ETA + KV budget)
             with mock.patch("apprentice.core.discover_backend", return_value=_make_profile("M", ctx=49152)):
                 rm = core.run_read(tasks=tasks, repo=td, gpu_allowed=True)
                 self.assertEqual(rm["status"], "handoff_to_cloud")
-                self.assertIn("80KB", rm["reason"])
+                self.assertIn("pred ETA", rm["reason"])
+                self.assertGreater(float(rm["pred_eta_s"]), float(rm["eta_limit_s"]))
 
             # 110 KB sync batch accepted on Tier L (<=160KB)
             fake_ok = {"status": "ok", "mode": "answer", "blocks": [], "grounding": {"verified_count": 0}}
@@ -153,13 +154,14 @@ class TestTrackATierLFoundation(unittest.TestCase):
                 # Verify Tier L gpu_wire = 18000 // 2 = 9000
                 self.assertEqual(m_exec.call_args.kwargs["max_hunk_budget"], 9000)
 
-            # 175 KB sync batch rejected on Tier L (>160KB)
+            # 180 KB sync batch rejected on Tier L (exceeds dynamic ETA + KV budget)
             f1.write_text("# " + ("x" * 90_000) + "\n", encoding="utf-8")
             f2.write_text("# " + ("y" * 90_000) + "\n", encoding="utf-8")
             with mock.patch("apprentice.core.discover_backend", return_value=_make_profile("L", ctx=65536)):
                 rl_big = core.run_read(tasks=tasks, repo=td, gpu_allowed=True)
                 self.assertEqual(rl_big["status"], "handoff_to_cloud")
-                self.assertIn("160KB", rl_big["reason"])
+                self.assertIn("pred ETA", rl_big["reason"])
+                self.assertGreater(float(rl_big["pred_eta_s"]), float(rl_big["eta_limit_s"]))
 
     def test_a5_raw_json_prompt_delta_on_tier_m_and_l_only(self) -> None:
         sys_l = get_tier_strategy("L").build_arch_c_system()

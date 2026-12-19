@@ -1,21 +1,35 @@
-"""Multi-backend discovery, EMA speed calibration, VRAM speed-regime guard, and Tier S/M/L governance.
+"""Unified backend discovery, probing, EMA self-calibration, VRAM speed-regime guard, and lifecycle hooks.
 
 100%-VRAM-resident local model scope ONLY:
+  - llama.cpp (`llamacpp`, :8080, `/props` + `/v1/models`, single-model & Router Mode + llama-swap)
   - LM Studio (`lmstudio`, :1234, `/api/v1/models` -> `/api/v0/models`)
   - Ollama (`ollama`, :11434, `/api/ps`)
-  - llama.cpp (`llamacpp`, :8080, `/props` + `/v1/models`)
   - Generic OpenAI-compatible (`openai_compat`, `/v1/models`)
 
-Zero hardcoded model/GPU tables, zero legacy CPU-layer-offloaded MoE curve fits.
-Passive VRAM Speed-Regime Guard stamps `vram_regime="degraded_offload"` and locks
-`effective_slots=1` if live EMA detects slow offload (`tg < 25 tok/s` or `pp < 400 tok/s`).
+Absorbs `backend_probes.py` and `lifecycle.py`, delegates cross-OS GPU telemetry to `gpu_probe.py`,
+and shares the zero-heavy-import profile schema in `foundation.py`.
 """
 from __future__ import annotations
 
-import contextlib, hashlib, json, math, os, platform, re, shutil, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request, uuid
+import contextlib
+import hashlib
+import json
+import math
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 try:
     import fcntl
@@ -26,27 +40,36 @@ try:
 except ImportError:  # Non-Windows
     winreg = None  # type: ignore[assignment]
 
-from ._profile_schema import ctx_safety_margin, unified_slot_cap
 from ._telemetry_core import parse_utc_iso as _parse_utc_iso
-from .backend_probes import check_vram_weight_headroom as _bp_check_vram_headroom, detect_perf_regression as _bp_detect_perf_regression, extract_direct_timings as _bp_extract_timings, probe_openai_compat_endpoint as _bp_probe_openai_compat, probe_result as _bp_probe_result, sanitize_engine_build as _bp_sanitize_eng
-from .capabilities import TIER_PROFILES
 from .foundation import (
+    PROFILE_VIEW_FIELDS,
     atomic_write_json as _io_atomic_write_json,
+    ctx_safety_margin,
     env_float,
     env_int,
     read_json_dict,
     resolve_cache_dir,
     safe_subprocess_cwd,
+    serialize_profile_view,
     split_cmd_tokens,
     subprocess_isolation_kwargs,
+    unified_slot_cap,
 )
-from .gpu_probe import MIN_GPU_VRAM_BYTES as _MIN_GPU_VRAM_BYTES, MIN_GPU_VRAM_MIB as _MIN_GPU_VRAM_MIB, find_nvidia_smi as _gp_find_nvidia_smi, has_unprobed_drm_gpu as _gp_has_unprobed_drm_gpu, make_gpu_entry as _gp_make_gpu_entry, probe_macos_gpus as _gp_probe_macos_gpus, probe_windows_gpus as _gp_probe_windows_gpus, query_xe_vram_bytes as _gp_query_xe_vram_bytes
-from .lifecycle import (
-    PROFILE_NAME_RE as _PROFILE_NAME_RE,
-    run_lifecycle_action as _lc_run_lifecycle_action,
-    validate_lifecycle_request as _lc_validate_lifecycle_request,
+from .gpu_probe import (
+    MIN_GPU_VRAM_BYTES as _MIN_GPU_VRAM_BYTES,
+    MIN_GPU_VRAM_MIB as _MIN_GPU_VRAM_MIB,
+    find_nvidia_smi as _gp_find_nvidia_smi,
+    gpu_tag as _gpu_tag,
+    has_unprobed_drm_gpu as _gp_has_unprobed_drm_gpu,
+    probe_local_gpus as _gp_probe_local_gpus,
+    probe_macos_gpus as _gp_probe_macos_gpus,
+    probe_windows_gpus as _gp_probe_windows_gpus,
+    query_xe_vram_bytes as _gp_query_xe_vram_bytes,
+    select_active_gpu,
 )
+from .hook_cache import invalidate_backend_probe_cache
 from .safety import SafetyFirewallError, redact_extended_secrets, validate_loopback_url
+from .tiers import TIER_PROFILES
 
 DEFAULT_ENDPOINTS: tuple[tuple[str, str], ...] = (
     ("llamacpp", "http://127.0.0.1:8080/v1"),
@@ -66,6 +89,15 @@ DEGRADED_PP_FLOOR = 400.0
 DEGRADED_MIN_SAMPLES = 2
 DEGRADED_VRAM_PCT_FLOOR = 85.0
 
+# Empirically calibrated timeout backoff & recovery constants (Sub-Phase 3.3 Soft Target 3)
+STEPDOWN_COOLDOWN_S = 600.0         # 10 min expiry for slot step-down & timeout ceiling (unified w/ conc window)
+CONC_TIMEOUT_WINDOW_S = 600.0       # Sliding window for concurrent multi-slot timeout detection
+CONC_SIBLING_DEBOUNCE_S = 2.0       # Sibling concurrent timeout debounce to prevent double step-down
+POST_TIMEOUT_DRAIN_WINDOW_S = 60.0  # Suppress post-timeout zombie-drain EMA poisoning
+FAST_STREAK_RECOVERY = 5            # Consecutive fast calls to heal stepped-down slots & timeout ceiling
+DEGRADED_RECOVERY_TTL_S = 1800.0    # Re-probe heuristic degraded_offload after 30 min idle
+_DUAL_GPU_MIN_FREE_GIB = 0.50
+
 PARAM_SIZE_RE = re.compile(r"(?:^|[-_/:@])(e)?(\d+(?:\.\d+)?)b(?=$|[-_/:@.]|[-_]a\d)", re.IGNORECASE)
 ACTIVE_PARAM_RE = re.compile(r"(?:^|[-_/:@])a(\d+(?:\.\d+)?)b(?=$|[-_/:@.])", re.IGNORECASE)
 THINKING_HINT_RE = re.compile(
@@ -77,6 +109,9 @@ _THINK_BLOCK_RE = re.compile(
     r"<\|channel\|>analysis<\|message\|>.*?(?:<\|end\|>(?:<\|start\|>assistant)?)?<\|channel\|>final<\|message\|>",
     re.DOTALL,
 )
+_ENG_SANITIZE_RE = re.compile(r"[^A-Za-z0-9._-]+")
+_HW_SEG_RE = re.compile(r"(?:^|\|)(hw=[A-Za-z0-9_-]+)(?:$|\|)")
+PROFILE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
 
 
 @dataclass
@@ -121,6 +156,216 @@ class ModelProfile:
         return f"{base}|{sig}" if sig else base
 
 
+# ---------------------------------------------------------------------------
+# Section 1: OpenAI-Compat / Router Mode Probes, Timings & VRAM Headroom
+# ---------------------------------------------------------------------------
+
+def sanitize_engine_build(raw: Any) -> str:
+    txt = str(raw or "").strip()
+    return _ENG_SANITIZE_RE.sub("-", txt).strip("-")[:32] if txt else ""
+
+
+def probe_result(
+    api_url: str,
+    *,
+    loaded: list[tuple[str, int | None]] | None = None,
+    meta: dict[str, dict[str, Any]] | None = None,
+    error: str | None = None,
+) -> dict[str, Any]:
+    """Build canonical endpoint probe response dict (reachable when error is None)."""
+    ok = error is None
+    return {
+        "reachable": ok,
+        "loaded": list(loaded) if (ok and loaded) else [],
+        "meta": dict(meta) if (ok and meta) else {},
+        "api_url": api_url,
+        "error": error,
+    }
+
+
+def _extract_props_fields(props: Any) -> tuple[int | None, int | None, bool | None, str]:
+    if not isinstance(props, dict):
+        return None, None, None, ""
+    dgs = props.get("default_generation_settings") or {}
+    n_ctx = int(dgs["n_ctx"]) if (isinstance(dgs, dict) and dgs.get("n_ctx")) else None
+    ts = props.get("total_slots")
+    slots = int(ts) if (isinstance(ts, int) and not isinstance(ts, bool) and ts > 0) else None
+    kv_u = props["kv_unified"] if isinstance(props.get("kv_unified"), bool) else (dgs["kv_unified"] if (isinstance(dgs, dict) and isinstance(dgs.get("kv_unified"), bool)) else None)
+    return n_ctx, slots, kv_u, sanitize_engine_build(props.get("build_info"))
+
+
+def probe_openai_compat_endpoint(
+    backend: str, root: str, v1_url: str, timeout_s: float, http_json_fn: Callable[..., dict[str, Any]],
+) -> dict[str, Any]:
+    """Probe llama-server (single-model & Router Mode), llama-swap, and vLLM/SGLang without JIT loads (fail-fast)."""
+    try:
+        models_resp = http_json_fn(f"{v1_url}/models", timeout_s=timeout_s)
+    except RuntimeError as exc:
+        return probe_result(v1_url, error=str(exc))
+
+    rows = [r for r in (models_resp.get("data") or []) if isinstance(r, dict) and r.get("id")]
+    if not rows:
+        return probe_result(v1_url, loaded=[], meta={})
+
+    default_ctx, srv_slots, kv_unified_prop, engine_build, swap_running = None, None, True, "", None
+    props_supported = True
+    if backend in {"llamacpp", "openai_compat"}:
+        try:
+            p_ctx, p_slots, p_kv, p_eng = _extract_props_fields(http_json_fn(f"{root}/props", timeout_s=timeout_s))
+            default_ctx, srv_slots, engine_build = p_ctx or default_ctx, p_slots or srv_slots, p_eng or engine_build
+            kv_unified_prop = kv_unified_prop if p_kv is None else p_kv
+        except RuntimeError as exc:
+            if "HTTP " not in str(exc):
+                props_supported = False
+        try:
+            running = http_json_fn(f"{root}/running", timeout_s=timeout_s)
+            if isinstance(running, dict) and isinstance(running.get("running"), list):
+                swap_running = {
+                    str(it.get("model") or it.get("id") or "").strip()
+                    for it in running["running"]
+                    if isinstance(it, dict) and str(it.get("model") or it.get("id") or "").strip()
+                }
+        except RuntimeError:
+            pass
+
+    loaded: list[tuple[str, int | None]] = []
+    meta_by_id: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        mid, st = str(row["id"]), row.get("status")
+        if (isinstance(st, dict) and st.get("value") is not None and str(st.get("value")).strip().lower() != "loaded") or (swap_running is not None and mid not in swap_running):
+            continue
+        row_ctx, row_slots, row_kv, row_eng = default_ctx, srv_slots, kv_unified_prop, engine_build
+        if props_supported and backend in {"llamacpp", "openai_compat"} and (row_ctx is None or row_slots is None or not row_eng):
+            try:
+                mp_ctx, mp_slots, mp_kv, mp_eng = _extract_props_fields(
+                    http_json_fn(f"{root}/props?model={urllib.parse.quote(mid, safe='')}&autoload=false", timeout_s=timeout_s)
+                )
+                row_ctx, row_slots, row_eng = row_ctx or mp_ctx, row_slots or mp_slots, row_eng or mp_eng
+                row_kv = row_kv if mp_kv is None else mp_kv
+            except RuntimeError as exc:
+                err_s = str(exc)
+                if "HTTP " not in err_s or any(code in err_s for code in ("HTTP 404", "HTTP 405", "HTTP 501")):
+                    props_supported = False
+        meta_obj = row.get("meta") if isinstance(row.get("meta"), dict) else {}
+        ctx = row.get("loaded_context_length") or row.get("context_length") or row.get("max_model_len") or meta_obj.get("n_ctx") or row_ctx
+        loaded.append((mid, int(ctx) if ctx else None))
+        sz = meta_obj.get("size")
+        meta_by_id[mid] = {
+            "kv_is_unified": row_kv,
+            **({"server_slots": row_slots} if row_slots else {}),
+            **({"engine_build": row_eng} if row_eng else {}),
+            **({"model_size_bytes": int(sz)} if (isinstance(sz, (int, float)) and not isinstance(sz, bool) and sz > 0) else {}),
+        }
+    return probe_result(v1_url, loaded=loaded, meta=meta_by_id)
+
+
+def extract_direct_timings(raw: dict[str, Any], prompt_tokens: int) -> tuple[float | None, float | None]:
+    """Extract (obs_pp_direct, obs_tg_direct) from backend timings; return 0.0 pp sentinel on KV-cache hits."""
+    t = raw.get("timings") if isinstance(raw.get("timings"), dict) else {}
+    s = raw.get("stats") if isinstance(raw.get("stats"), dict) else {}
+    u = raw.get("usage") if isinstance(raw.get("usage"), dict) else {}
+    p_det = u.get("prompt_tokens_details") if isinstance(u.get("prompt_tokens_details"), dict) else {}
+    cached_n = t.get("cache_n") if isinstance(t.get("cache_n"), (int, float)) else p_det.get("cached_tokens")
+    prompt_n = t.get("prompt_n") if isinstance(t.get("prompt_n"), (int, float)) else None
+    uncached = int(prompt_n) if prompt_n is not None else (max(0, prompt_tokens - int(cached_n)) if isinstance(cached_n, (int, float)) else prompt_tokens)
+    kv_hit = bool((isinstance(cached_n, (int, float)) and cached_n > 0 and uncached < 512) or (prompt_n is not None and uncached < 512 and prompt_tokens >= 512))
+    raw_pp, raw_tg, pred_n = t.get("prompt_per_second"), t.get("predicted_per_second"), t.get("predicted_n")
+    obs_pp: float | None = 0.0 if kv_hit else (float(raw_pp) if (isinstance(raw_pp, (int, float)) and raw_pp > 0 and uncached >= 512) else None)
+    obs_tg: float | None = (
+        float(raw_tg)
+        if (isinstance(raw_tg, (int, float)) and raw_tg > 0 and (pred_n is None or (isinstance(pred_n, (int, float)) and pred_n >= 16)))
+        else (float(s["tokens_per_second"]) if (isinstance(s.get("tokens_per_second"), (int, float)) and s["tokens_per_second"] > 0) else None)
+    )
+    return obs_pp, obs_tg
+
+
+def _finite_num(val: Any) -> float | None:
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        f = float(val)
+        return f if math.isfinite(f) else None
+    return None
+
+
+def _gpu_free_gib(g: dict[str, Any]) -> float | None:
+    fg = _finite_num(g.get("free_gib"))
+    if fg is not None:
+        return fg
+    tg, ug = _finite_num(g.get("total_gib")), _finite_num(g.get("used_gib"))
+    return max(0.0, tg - ug) if (tg is not None and ug is not None) else None
+
+
+def check_vram_weight_headroom(
+    sel_meta: dict[str, Any], active_gpu: dict[str, Any] | None, *,
+    all_gpus: list[dict[str, Any]] | None = None, unprobed_gpu_present: bool = False,
+) -> str | None:
+    """Flag Day-1 partial-VRAM spillover or multi-GPU tight-card pressure unless live telemetry proves headroom."""
+    size_f = _finite_num(sel_meta.get("model_size_bytes"))
+    if not (size_f is not None and size_f > 0.0 and isinstance(active_gpu, dict)):
+        return None
+    vram_gib = _finite_num(active_gpu.get("total_gib")) or 0.0
+    model_gib = size_f / (1024.0 ** 3)
+
+    if all_gpus:
+        loaded_gpus = [
+            g for g in all_gpus
+            if isinstance(g, dict)
+            and (_finite_num(g.get("used_gib")) or 0.0) >= 3.0
+            and (_finite_num(g.get("total_gib")) or 0.0) > 0.0
+        ]
+        if len(loaded_gpus) >= 2:
+            for g in loaded_gpus:
+                fg = _gpu_free_gib(g)
+                if fg is not None and fg < _DUAL_GPU_MIN_FREE_GIB:
+                    card = str(g.get("card") or g.get("driver") or "gpu")
+                    ug = _finite_num(g.get("used_gib")) or 0.0
+                    tg = _finite_num(g.get("total_gib")) or 0.0
+                    return (
+                        f"Multi-GPU VRAM headroom critically tight on {card} "
+                        f"({ug:.2f}/{tg:.2f} GiB, {fg:.2f} GiB free < {_DUAL_GPU_MIN_FREE_GIB:.2f} GiB) — "
+                        "partial RAM offload or OOM likely; rebalance tensor split, lower context, or reduce slots."
+                    )
+            combined_total = sum(float(_finite_num(g.get("total_gib")) or 0.0) for g in loaded_gpus)
+            if combined_total * 0.96 >= model_gib:
+                return None
+            combined_used = sum(float(_finite_num(g.get("used_gib")) or 0.0) for g in loaded_gpus)
+            if combined_used >= max(6.0, model_gib * 0.50) and all((_gpu_free_gib(g) or 0.0) >= 1.0 for g in loaded_gpus):
+                return None
+            return (
+                f"Model weights ({model_gib:.1f} GiB) exceed 96% of combined multi-GPU VRAM ({combined_total:.1f} GiB) — "
+                "partial RAM offload likely; use a smaller quant or lower context."
+            )
+
+    if not (vram_gib > 0.0 and model_gib > vram_gib * 0.96):
+        return None
+    used_g, free_g = _finite_num(active_gpu.get("used_gib")), _gpu_free_gib(active_gpu)
+    if used_g is not None and free_g is not None and used_g >= max(3.0, model_gib * 0.50) and free_g >= 1.0:
+        return None
+    if unprobed_gpu_present and used_g is not None and used_g < 2.0:
+        return None
+    return f"Model weights ({model_gib:.1f} GiB) exceed 96% of active GPU VRAM ({vram_gib:.1f} GiB) — partial RAM offload likely; use a smaller quant or lower context."
+
+
+def detect_perf_regression(profile: Any, all_cached: dict[str, dict[str, Any]], *, min_samples: int = 2) -> str | None:
+    """Detect >45% tg or >50% pp regression vs best known full-VRAM baseline on the same hardware."""
+    if getattr(profile, "samples", 0) < min_samples or not all_cached:
+        return None
+    m_hw = _HW_SEG_RE.search(str(getattr(profile, "runtime_sig", "") or ""))
+    hw_tag, best_pp, best_tg = (m_hw.group(1) if m_hw else ""), 0.0, 0.0
+    for row in all_cached.values():
+        if not isinstance(row, dict) or str(row.get("model_id") or "") != profile.model_id or int(row.get("samples") or 0) < min_samples or row.get("vram_regime") != "full_vram":
+            continue
+        if hw_tag and hw_tag not in str(row.get("runtime_sig") or ""):
+            continue
+        best_pp, best_tg = max(best_pp, float(row.get("pp_tok_s") or 0.0)), max(best_tg, float(row.get("tg_tok_s") or 0.0))
+    if best_tg >= 35.0 and best_pp >= 600.0 and (profile.tg_tok_s < best_tg * 0.45 or (profile.tg_tok_s < best_tg * 0.55 and profile.pp_tok_s < best_pp * 0.55)):
+        return f"Throughput regression vs baseline ({profile.pp_tok_s:.0f} pp / {profile.tg_tok_s:.1f} tg tok/s vs best {best_pp:.0f} pp / {best_tg:.1f} tg tok/s); check runtime build update, GPU driver, or VRAM spillover."
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Section 2: VRAM Regime Guard, Slot Reconciliation & Loopback-Only HTTP
+# ---------------------------------------------------------------------------
+
 def _degraded_floors() -> tuple[float, float]:
     """Return active (tg_floor, pp_floor) respecting optional env overrides."""
     return (
@@ -133,7 +378,7 @@ def evaluate_vram_regime(profile: ModelProfile, *, all_cached: dict[str, dict[st
     """Passive VRAM speed-regime guard: flag slow offload or relative regression & lock effective_slots=1."""
     tg_floor, pp_floor = _degraded_floors()
     if profile.samples >= DEGRADED_MIN_SAMPLES:
-        reg_warn = _bp_detect_perf_regression(profile, all_cached, min_samples=DEGRADED_MIN_SAMPLES) if all_cached else None
+        reg_warn = detect_perf_regression(profile, all_cached, min_samples=DEGRADED_MIN_SAMPLES) if all_cached else None
         if profile.tg_tok_s < tg_floor or profile.pp_tok_s < pp_floor or reg_warn:
             profile.vram_regime = "degraded_offload"
             profile.effective_slots = 1
@@ -155,7 +400,7 @@ def _reconcile_effective_slots(profile: ModelProfile, *, now: float | None = Non
         return 1
     ts = now if now is not None else time.time()
     eff = profile.effective_slots if profile.effective_slots > 0 else profile.max_slots
-    if profile.slot_stepdown_at > 0.0 and (ts - profile.slot_stepdown_at) < 900.0:
+    if profile.slot_stepdown_at > 0.0 and (ts - profile.slot_stepdown_at) < STEPDOWN_COOLDOWN_S:
         profile.effective_slots = max(1, min(profile.max_slots, eff))
     else:
         profile.slot_stepdown_at = 0.0
@@ -233,6 +478,10 @@ def http_json(url: str, payload: dict[str, Any] | None = None, *, timeout_s: flo
     return parsed
 
 
+# ---------------------------------------------------------------------------
+# Section 3: Model Classification, GPU Telemetry Facade & Discovery
+# ---------------------------------------------------------------------------
+
 def _parse_param_regex(pattern: re.Pattern[str], group_idx: int, model_id: str, params_string: str | None) -> float | None:
     for src in (params_string or "", model_id or ""):
         if m := pattern.search(src):
@@ -267,14 +516,10 @@ def classify_capability_tier(
     is_small_active_moe = active_b is not None and active_b <= 6.0
     ctx = max(2048, int(context_length))
 
-    # Tier S (Compact 8 GB): <= 9B models, tight ctx <= 12K, or unknown models <= 16K ctx
     if ctx <= 12288 or (total_b is not None and total_b <= 9.0) or (total_b is None and ctx <= 16384):
         return "S"
-
-    # Tier L (Powerhouse 24-32 GB+): >= 30B @ >= 49K ctx OR >= 27B dense/large-active @ >= 65K ctx
     if total_b is not None and ((ctx >= 49152 and total_b >= 30.0) or (ctx >= 65536 and total_b >= 27.0 and not is_small_active_moe)):
         return "L"
-
     return "M"
 
 
@@ -291,7 +536,6 @@ def _infer_backend_name(backend: str, api_url: str) -> str:
 
 
 _HW_FINGERPRINT_CACHE: str | None = None
-_PCI_SLOT_RE = re.compile(r"^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-9a-f]$", re.I)
 
 
 def _query_xe_vram_bytes(card_dir: Path) -> tuple[int, int] | None:
@@ -300,14 +544,6 @@ def _query_xe_vram_bytes(card_dir: Path) -> tuple[int, int] | None:
 
 def _find_nvidia_smi() -> str | None:
     return _gp_find_nvidia_smi(which_fn=shutil.which, plat=sys.platform)
-
-
-def _parse_float_opt(raw: str) -> float | None:
-    try:
-        v = float(raw.strip())
-        return v if math.isfinite(v) and v >= 0.0 else None
-    except ValueError:
-        return None
 
 
 def _probe_macos_gpus() -> list[dict[str, Any]]:
@@ -319,74 +555,17 @@ def _probe_windows_gpus(*, skip_nvidia: bool = False) -> list[dict[str, Any]]:
 
 
 def probe_local_gpus(drm_root: Path | None = None, *, include_nvidia: bool = True) -> list[dict[str, Any]]:
-    """Collect GPUs (>=3.5 GiB) across Linux DRM (AMD/Intel xe), NVIDIA nvidia-smi, macOS Metal, and Windows winreg."""
-    gpus: list[dict[str, Any]] = []
-    drm = drm_root if drm_root is not None else Path("/sys/class/drm")
-    if drm.is_dir():
-        for card in sorted(drm.glob("card[0-9]*")):
-            dev = card / "device"
-            if not dev.is_dir():
-                continue
-            with contextlib.suppress(OSError, ValueError):
-                ven = (dev / "vendor").read_text(encoding="utf-8").strip() if (dev / "vendor").is_file() else ""
-                did = (dev / "device").read_text(encoding="utf-8").strip() if (dev / "device").is_file() else ""
-                drv = (dev / "driver").resolve().name if (dev / "driver").exists() else ""
-                pci = dev.resolve().name.lower() if dev.is_symlink() else ""
-                p_tot, p_use = dev / "mem_info_vram_total", dev / "mem_info_vram_used"
-                if p_tot.is_file() and p_use.is_file():
-                    tot, used = int(p_tot.read_text(encoding="utf-8").strip()), int(p_use.read_text(encoding="utf-8").strip())
-                elif drv == "xe":
-                    tot, used = _query_xe_vram_bytes(card) or (0, 0)
-                else:
-                    tot, used = 0, 0
-                if tot >= _MIN_GPU_VRAM_BYTES:
-                    tg, ug = round(tot / (1024**3), 2), round(used / (1024**3), 2)
-                    gpus.append(_gp_make_gpu_entry(card.name, drv or "unknown", ven, did, tg, used_gib=ug, pci_slot=pci if _PCI_SLOT_RE.match(pci) else None))
-    nv_smi, has_nv = (_find_nvidia_smi() if include_nvidia else None), False
-    if nv_smi:
-        with contextlib.suppress(OSError, subprocess.SubprocessError):
-            p = subprocess.run([nv_smi, "--query-gpu=index,memory.total,memory.used", "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=5, check=False, **subprocess_isolation_kwargs())
-            for line in (p.stdout.splitlines() if p.returncode == 0 else ()):
-                cols = [c.strip() for c in line.split(",")]
-                if len(cols) < 3 or (tot_mib := _parse_float_opt(cols[1])) is None or tot_mib < _MIN_GPU_VRAM_MIB:
-                    continue
-                used_mib = _parse_float_opt(cols[2])
-                tg = round(tot_mib / 1024.0, 2)
-                ug = round(used_mib / 1024.0, 2) if used_mib is not None else None
-                gpus.append(_gp_make_gpu_entry(f"nvidia{cols[0]}", "nvidia", "0x10de", cols[0], tg, used_gib=ug))
-                has_nv = True
-    if drm_root is None:
-        if sys.platform == "darwin" and not gpus:
-            gpus.extend(_probe_macos_gpus())
-        elif sys.platform == "win32":
-            gpus.extend(_probe_windows_gpus(skip_nvidia=has_nv))
-    return gpus
-
-
-def select_active_gpu(gpus: list[dict[str, Any]], preferred: str | None = None) -> dict[str, Any] | None:
-    """Pick the active inference GPU (explicit APPRENTICE_BENCH_GPU override or highest live VRAM usage)."""
-    if not gpus:
-        return None
-    pref = (preferred if preferred is not None else os.environ.get("APPRENTICE_BENCH_GPU", "")).strip().lower()
-    if pref:
-        for key in ("card", "driver", "pci_slot"):
-            for g in gpus:
-                if str(g.get(key) or "").lower() == pref:
-                    return g
-    return max(
-        gpus,
-        key=lambda g: (
-            float(g.get("used_gib") or 0.0),
-            float(g.get("total_gib") or 0.0),
-            str(g.get("pci_slot") or g.get("card") or ""),
-        ),
+    """Collect GPUs (>=3.5 GiB) via `gpu_probe.probe_local_gpus` (preserving module-local test seam)."""
+    return _gp_probe_local_gpus(
+        drm_root=drm_root,
+        include_nvidia=include_nvidia,
+        query_xe_fn=_query_xe_vram_bytes,
+        find_nvidia_fn=_find_nvidia_smi,
+        probe_macos_fn=_probe_macos_gpus,
+        probe_windows_fn=_probe_windows_gpus,
+        run_fn=subprocess.run,
+        plat=sys.platform,
     )
-
-
-def _gpu_tag(g: dict[str, Any], *, with_pci: bool = False) -> str:
-    base = f"{g.get('vendor') or g.get('driver') or 'gpu'}:{g.get('device') or g.get('card')}:{int(round(float(g.get('total_gib') or 0.0) * 1024))}"
-    pci = str(g.get("pci_slot") or "").strip().lower() if with_pci else ""
-    return f"{base}@{pci}" if pci else base
 
 
 def _detect_hw_fingerprint(local_gpus: list[dict[str, Any]] | None = None) -> str:
@@ -424,8 +603,7 @@ def _build_runtime_sig(
     """Build hardware + server-config discriminator for cache isolation."""
     segs = [f"hw={hw_sig or _detect_hw_fingerprint(local_gpus)}", f"slots={max_slots}"]
     if meta:
-        q = str(meta.get("quantization") or "").strip()
-        if q:
+        if q := str(meta.get("quantization") or "").strip():
             segs.append(f"q={q}")
         if isinstance(meta.get("vram_pct"), int):
             segs.append(f"vram={meta['vram_pct']}")
@@ -433,7 +611,7 @@ def _build_runtime_sig(
             segs.append(f"kvgpu={1 if meta['kv_on_gpu'] else 0}")
         if isinstance(meta.get("server_slots"), int) and meta["server_slots"] > 0:
             segs.append(f"sslots={meta['server_slots']}")
-        if eng := _bp_sanitize_eng(meta.get("engine_build")):
+        if eng := sanitize_engine_build(meta.get("engine_build")):
             segs.append(f"eng={eng}")
     return "|".join(segs)
 
@@ -488,11 +666,11 @@ def _probe_single_endpoint(backend: str, api_url: str, timeout_s: float) -> dict
                         if r_off is not None:
                             m_info["reasoning_off_value"] = r_off
                         meta_by_id[mid] = m_info
-                return _bp_probe_result(v1_url, loaded=loaded, meta=meta_by_id)
+                return probe_result(v1_url, loaded=loaded, meta=meta_by_id)
         except RuntimeError as exc:
             err_s = str(exc)
             if "HTTP " not in err_s or ("HTTP 404" not in err_s and "HTTP 405" not in err_s and backend == "lmstudio"):
-                return _bp_probe_result(v1_url, error=err_s)
+                return probe_result(v1_url, error=err_s)
         try:
             data = http_json(f"{root}/api/v0/models", timeout_s=timeout_s)
             for row in data.get("data") or []:
@@ -501,11 +679,11 @@ def _probe_single_endpoint(backend: str, api_url: str, timeout_s: float) -> dict
                     loaded.append((mid, int(ctx) if ctx else None))
                     if row.get("quantization"):
                         meta_by_id[mid] = {"quantization": str(row["quantization"])}
-            return _bp_probe_result(v1_url, loaded=loaded, meta=meta_by_id)
+            return probe_result(v1_url, loaded=loaded, meta=meta_by_id)
         except RuntimeError as exc:
             err_s = str(exc)
             if "HTTP " not in err_s or ("HTTP 404" not in err_s and backend == "lmstudio"):
-                return _bp_probe_result(v1_url, error=err_s)
+                return probe_result(v1_url, error=err_s)
 
     if backend == "ollama":
         try:
@@ -532,11 +710,11 @@ def _probe_single_endpoint(backend: str, api_url: str, timeout_s: float) -> dict
                         if det.get("parameter_size"):
                             m_info["params_string"] = str(det["parameter_size"])
                     meta_by_id[mid] = m_info
-            return _bp_probe_result(v1_url, loaded=loaded, meta=meta_by_id)
+            return probe_result(v1_url, loaded=loaded, meta=meta_by_id)
         except RuntimeError as exc:
-            return _bp_probe_result(v1_url, error=str(exc))
+            return probe_result(v1_url, error=str(exc))
 
-    return _bp_probe_openai_compat(backend, root, v1_url, timeout_s, http_json)
+    return probe_openai_compat_endpoint(backend, root, v1_url, timeout_s, http_json)
 
 
 def discover_backend(
@@ -560,12 +738,10 @@ def discover_backend(
     last_err: str | None = None
     chosen_backend, chosen_url = candidates[0]
     probe_res: dict[str, Any] | None = None
-
     for cand_b, cand_url in candidates:
         res = _probe_single_endpoint(cand_b, cand_url, timeout_s=timeout_s)
         if res["reachable"]:
-            chosen_backend, chosen_url = cand_b, res["api_url"]
-            probe_res = res
+            chosen_backend, chosen_url, probe_res = cand_b, res["api_url"], res
             break
         last_err = res["error"]
 
@@ -616,9 +792,7 @@ def discover_backend(
     is_think = bool(sel_meta["has_reasoning"]) if has_explicit_reasoning else bool(THINKING_HINT_RE.search(selected_id))
     r_off_val = str(sel_meta["reasoning_off_value"]) if "reasoning_off_value" in sel_meta else "none"
 
-    probed_gpus: list[dict[str, Any]] | None = None
-    if _HW_FINGERPRINT_CACHE is None:
-        probed_gpus = probe_local_gpus(include_nvidia=True)
+    probed_gpus: list[dict[str, Any]] | None = probe_local_gpus(include_nvidia=True) if _HW_FINGERPRINT_CACHE is None else None
     runtime_sig = _build_runtime_sig(max_slots, sel_meta, local_gpus=probed_gpus)
     prof = ModelProfile(
         backend=chosen_backend, api_url=chosen_url, state="ONLINE_READY",
@@ -645,7 +819,7 @@ def discover_backend(
             prof.is_thinking_model = bool(prof.is_thinking_model or cached["is_thinking_model"])
         prof.safe_chunk_tokens, prof.timeout_ceiling = int(cached.get("safe_chunk_tokens") or 0), int(cached.get("timeout_ceiling") or 0)
         prof.timeout_ceiling_at = float(cached.get("timeout_ceiling_at") or 0.0)
-        if prof.timeout_ceiling_at > 0.0 and (time.time() - prof.timeout_ceiling_at) >= 900.0:
+        if prof.timeout_ceiling_at > 0.0 and (time.time() - prof.timeout_ceiling_at) >= STEPDOWN_COOLDOWN_S:
             prof.timeout_ceiling, prof.timeout_ceiling_at, prof.safe_chunk_tokens = 0, 0.0, 0
         prof.fast_streak, prof.slot_stepdown_at = int(cached.get("fast_streak") or 0), float(cached.get("slot_stepdown_at") or 0.0)
         if cached.get("vram_regime") in {"full_vram", "degraded_offload"}:
@@ -654,14 +828,14 @@ def discover_backend(
             prof.effective_slots = max(1, min(prof.max_slots, int(cached["effective_slots"])))
         if prof.vram_regime == "degraded_offload" and not bool(sel_meta.get("partial_vram_offload")):
             upd_ts = _parse_utc_iso(str(cached.get("updated_at") or "")) or 0.0
-            if upd_ts > 0.0 and (time.time() - upd_ts) >= 1800.0:
+            if upd_ts > 0.0 and (time.time() - upd_ts) >= DEGRADED_RECOVERY_TTL_S:
                 prof.vram_regime, prof.samples, prof.effective_slots = "full_vram", 0, prof.max_slots
                 prof.pp_tok_s, prof.tg_tok_s = float(seeds["pp_tok_s"]), float(seeds["tg_tok_s"])
         _reconcile_effective_slots(prof)
         evaluate_vram_regime(prof, all_cached=all_cached)
     if sel_meta.get("model_size_bytes") and not (prof.samples >= DEGRADED_MIN_SAMPLES and prof.vram_regime == "full_vram"):
         local_gpus = probed_gpus if probed_gpus is not None else probe_local_gpus(include_nvidia=True)
-        if w_warn := _bp_check_vram_headroom(sel_meta, select_active_gpu(local_gpus), all_gpus=local_gpus, unprobed_gpu_present=_gp_has_unprobed_drm_gpu(local_gpus)):
+        if w_warn := check_vram_weight_headroom(sel_meta, select_active_gpu(local_gpus), all_gpus=local_gpus, unprobed_gpu_present=_gp_has_unprobed_drm_gpu(local_gpus)):
             sel_meta["partial_vram_offload"] = True
             prof.vram_warning = w_warn
     if prof.samples < DEGRADED_MIN_SAMPLES and bool(sel_meta.get("partial_vram_offload")):
@@ -670,6 +844,10 @@ def discover_backend(
         prof.vram_warning = prof.vram_warning or "Partial VRAM offload detected; expect degraded throughput."
     return prof
 
+
+# ---------------------------------------------------------------------------
+# Section 4: EMA Self-Calibration, Timeout Backoff & Chat Completion
+# ---------------------------------------------------------------------------
 
 _PROFILE_CACHE_LOCK = threading.RLock()
 _SIG_SLOTS_RE = re.compile(r"(^|\|)slots=\d+(?=$|\|)")
@@ -745,7 +923,6 @@ def _update_profile_ema_locked(
         profile.observed_thinking = True
 
     if workers > 1:
-        # Concurrent prefill is a strict lower bound on single-worker speed (upward-only).
         if not deep:
             est_dec_s = completion_tokens / max(5.0, profile.tg_tok_s)
             obs_prefill_s = elapsed_s - est_dec_s
@@ -761,7 +938,7 @@ def _update_profile_ema_locked(
 
     post_to_drain = (
         obs_tg_direct is None and obs_pp_direct is None
-        and profile.timeout_ceiling_at > 0.0 and 0.0 <= (ts - profile.timeout_ceiling_at) < 60.0
+        and profile.timeout_ceiling_at > 0.0 and 0.0 <= (ts - profile.timeout_ceiling_at) < POST_TIMEOUT_DRAIN_WINDOW_S
     )
     tg_updated = pp_updated = False
     if obs_tg_direct and obs_tg_direct > 0:
@@ -803,7 +980,7 @@ def _update_profile_ema_locked(
         is_fast = (elapsed_s < 15.0) or (prompt_tokens >= 1024 and elapsed_s < 25.0 and obs_prefill_s < 15.0)
         if is_fast:
             profile.fast_streak += 1
-            if profile.fast_streak >= 5:
+            if profile.fast_streak >= FAST_STREAK_RECOVERY:
                 profile.timeout_ceiling, profile.timeout_ceiling_at, profile.fast_streak = 0, 0.0, 0
                 if profile.vram_regime == "full_vram" and profile.effective_slots > 0 and profile.effective_slots < profile.max_slots:
                     profile.effective_slots += 1
@@ -822,7 +999,7 @@ def _update_profile_ema_locked(
                 profile.safe_chunk_tokens = max(2048, min(in_budget, int(0.70 * cur_cap + 0.30 * implied)))
             elif profile.safe_chunk_tokens > 0 and obs_prefill_s < 10.0 and prompt_tokens >= int(0.50 * cur_cap) and profile.samples >= 1:
                 grown = int(cur_cap * 1.25)
-                if profile.timeout_ceiling > 0 and (ts - profile.timeout_ceiling_at) < 900.0:
+                if profile.timeout_ceiling > 0 and (ts - profile.timeout_ceiling_at) < STEPDOWN_COOLDOWN_S:
                     grown = min(grown, profile.timeout_ceiling)
                 profile.safe_chunk_tokens = 0 if grown >= default_cap else max(2048, min(in_budget, grown))
 
@@ -856,8 +1033,8 @@ def _record_profile_timeout_locked(
     if eff_w > 1:
         _, default_multi = _std_chunk_bounds(profile, workers=eff_w)
         ref_multi = min(default_multi, int(profile.safe_chunk_tokens / slot_div)) if profile.safe_chunk_tokens > 0 else default_multi
-        recent = [t for t in (profile.recent_conc_timeouts or []) if (ts - t) <= 600.0]
-        if recent and 0.0 <= (ts - recent[-1]) < 2.0:
+        recent = [t for t in (profile.recent_conc_timeouts or []) if (ts - t) <= CONC_TIMEOUT_WINDOW_S]
+        if recent and 0.0 <= (ts - recent[-1]) < CONC_SIBLING_DEBOUNCE_S:
             profile.recent_conc_timeouts = recent
             if profile.timeout_ceiling > 0 and prompt_tokens > int(0.75 * ref_multi):
                 profile.timeout_ceiling = min(profile.timeout_ceiling, ceil_tok)
@@ -943,7 +1120,7 @@ def chat_completion(
         content = _THINK_BLOCK_RE.sub("", content).strip()
 
     p_tok, c_tok = int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0)
-    obs_pp_direct, obs_tg_direct = _bp_extract_timings(raw, p_tok)
+    obs_pp_direct, obs_tg_direct = extract_direct_timings(raw, p_tok)
     sent_bytes = len((system_prompt + user_prompt).encode("utf-8", errors="ignore"))
     lower_bound = max(0, int(sent_bytes / 4.2))
     ctx_trunc = bool(lower_bound >= 2048 and p_tok > 0 and p_tok < int(lower_bound * 0.60))
@@ -995,7 +1172,6 @@ def calibrate_profile(profile: ModelProfile) -> dict[str, Any]:
     in_budget, _ = _std_chunk_bounds(profile)
     probe_tok = min(4096, max(1024, in_budget // 3))
     pf_elapsed_s, pf_prompt_tok, pf_comp_tok, pf_obs_pp_dir, pf_error, pf_measured, pf_truncated = 0.0, 0, 0, None, None, False, False
-    # Phase 1: Salted prefill probe first -> immediately ramps GPU clocks before measuring decode!
     try:
         res_pf = chat_completion(profile, system_prompt="Reply with OK only.", user_prompt=f"{_build_prefill_probe_text(probe_tok)}\nReply with OK.", max_tokens=8, deep=False, temperature=0.0, timeout_s=60.0)
         pf_elapsed_s, pf_prompt_tok, pf_comp_tok = float(res_pf.get("elapsed_s") or 0.0), int(res_pf.get("prompt_tokens") or 0), int(res_pf.get("completion_tokens") or 0)
@@ -1003,7 +1179,6 @@ def calibrate_profile(profile: ModelProfile) -> dict[str, Any]:
     except (RuntimeError, ValueError, OSError) as exc:
         pf_error = str(exc)[:200]
 
-    # Phase 2: Warm-clock decode probe (reset samples=0 so 2-token prefill reply never dilutes exact tg_tok_s)
     profile.samples = 0
     res_dec = chat_completion(profile, system_prompt="Reply concisely with a JSON list of integers and nothing else.", user_prompt="Output integers 1 through 50 as a compact JSON array with all 50 integers and no ellipsis.", max_tokens=192, deep=False, timeout_s=30.0)
 
@@ -1037,9 +1212,77 @@ def calibrate_profile(profile: ModelProfile) -> dict[str, Any]:
     }
 
 
-def validate_lifecycle_request(action: str, *, profile_name: str = "", user_confirmed: bool = False) -> tuple[list[str] | None, dict[str, Any] | None]:
-    return _lc_validate_lifecycle_request(action, profile_name=profile_name, user_confirmed=user_confirmed, split_fn=split_cmd_tokens)
+# ---------------------------------------------------------------------------
+# Section 5: User-Confirmed Backend Lifecycle Commands (start|load|unload|stop)
+# ---------------------------------------------------------------------------
+
+def validate_lifecycle_request(
+    action: str,
+    *,
+    profile_name: str = "",
+    user_confirmed: bool = False,
+    split_fn: Any = None,
+) -> tuple[list[str] | None, dict[str, Any] | None]:
+    """Validate lifecycle action, explicit confirmation, safe profile alias, and user env command."""
+    act = (action or "").strip().lower()
+    if act not in {"start", "load", "unload", "stop"}:
+        return None, {"status": "error", "ok": False, "error": f"Unsupported lifecycle action: {action}"}
+    if not user_confirmed:
+        return None, {
+            "status": "confirmation_required", "ok": False, "confirmation_required": True, "action": act,
+            "message": f"Lifecycle action '{act}' requires explicit user_confirmed=True.",
+        }
+    safe_prof = (profile_name or "default").strip()
+    if not PROFILE_NAME_RE.match(safe_prof) or ".." in safe_prof:
+        return None, {"status": "error", "ok": False, "error": f"[INVALID_PROFILE] Unsafe profile name: {profile_name!r}"}
+    env_key = f"APPRENTICE_CMD_{act.upper()}"
+    cmd_env = os.environ.get(env_key, "").strip()
+    if not cmd_env:
+        return None, {
+            "status": "not_configured", "ok": False, "action": act, "env_var": env_key,
+            "message": f"No lifecycle command configured for '{act}'. Set {env_key} or start/load in llama.cpp/LM Studio/Ollama.",
+        }
+    splitter = split_fn or split_cmd_tokens
+    try:
+        cmd_args = [tok.replace("{profile}", safe_prof) for tok in splitter(cmd_env)]
+    except ValueError as exc:
+        return None, {"status": "error", "ok": False, "error": redact_extended_secrets(f"Invalid lifecycle command syntax for '{act}': {exc}")}
+    return (cmd_args, None) if cmd_args else (None, {"status": "error", "ok": False, "error": f"Empty lifecycle command for '{act}'."})
 
 
-def run_lifecycle_action(action: str, *, profile_name: str = "", user_confirmed: bool = False, prevalidated_argv: list[str] | None = None) -> dict[str, Any]:
-    return _lc_run_lifecycle_action(action, profile_name=profile_name, user_confirmed=user_confirmed, prevalidated_argv=prevalidated_argv, split_fn=split_cmd_tokens)
+def run_lifecycle_action(
+    action: str,
+    *,
+    profile_name: str = "",
+    user_confirmed: bool = False,
+    prevalidated_argv: list[str] | None = None,
+    split_fn: Any = None,
+) -> dict[str, Any]:
+    """Optional, user-confirmed lifecycle hook for backends with a configured CLI command."""
+    act = (action or "").strip().lower()
+    if prevalidated_argv is None:
+        cmd_args, err_res = validate_lifecycle_request(
+            act, profile_name=profile_name, user_confirmed=user_confirmed, split_fn=split_fn,
+        )
+        if err_res is not None or not cmd_args:
+            return err_res or {"status": "error", "ok": False, "error": f"Invalid lifecycle request for '{act}'."}
+    else:
+        cmd_args = list(prevalidated_argv)
+    try:
+        proc = subprocess.run(
+            cmd_args, cwd=safe_subprocess_cwd(), capture_output=True, text=True,
+            timeout=60, check=False, **subprocess_isolation_kwargs(),
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return {"status": "error", "ok": False, "action": act, "error": redact_extended_secrets(f"Lifecycle command '{act}' failed: {exc}")}
+    ok = proc.returncode == 0
+    if ok:
+        invalidate_backend_probe_cache(cache_dir=resolve_cache_dir())
+    return {
+        "status": "ok" if ok else "error",
+        "ok": ok,
+        "action": act,
+        "returncode": proc.returncode,
+        "stdout": redact_extended_secrets(proc.stdout.strip())[-600:],
+        "stderr": redact_extended_secrets(proc.stderr.strip())[-600:],
+    }

@@ -33,7 +33,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from apprentice import _telemetry_core, backend_probes, backends, foundation, hook, hook_cache, hook_fastpath, session_store
+from apprentice import _telemetry_core, backends, foundation, hook, hook_cache, hook_fastpath, session_store
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -264,12 +264,12 @@ class TestPhase2RedTeam(unittest.TestCase):
         meta_42g = {"model_size_bytes": int(42.0 * (1024 ** 3))}
 
         # 1. Healthy Dual-GPU split (4.80 GiB + 2.46 GiB free) -> cleared for both 22 GiB and 30 GiB weights
-        self.assertIsNone(backend_probes.check_vram_weight_headroom(meta_22g, card1_healthy, all_gpus=[card1_healthy, card2_healthy]))
-        self.assertIsNone(backend_probes.check_vram_weight_headroom(meta_30g, card1_healthy, all_gpus=[card1_healthy, card2_healthy]))
+        self.assertIsNone(backends.check_vram_weight_headroom(meta_22g, card1_healthy, all_gpus=[card1_healthy, card2_healthy]))
+        self.assertIsNone(backends.check_vram_weight_headroom(meta_30g, card1_healthy, all_gpus=[card1_healthy, card2_healthy]))
 
         # 2. Secondary card critically tight (<0.5 GiB free) while primary has 4.8 GiB free -> MUST warn for BOTH 22 GiB and 30 GiB!
-        w_22 = backend_probes.check_vram_weight_headroom(meta_22g, card1_healthy, all_gpus=[card1_healthy, card2_tight])
-        w_30 = backend_probes.check_vram_weight_headroom(meta_30g, card1_healthy, all_gpus=[card1_healthy, card2_tight])
+        w_22 = backends.check_vram_weight_headroom(meta_22g, card1_healthy, all_gpus=[card1_healthy, card2_tight])
+        w_30 = backends.check_vram_weight_headroom(meta_30g, card1_healthy, all_gpus=[card1_healthy, card2_tight])
         self.assertIsNotNone(w_22)
         self.assertIsNotNone(w_30)
         assert w_22 is not None and w_30 is not None
@@ -280,7 +280,7 @@ class TestPhase2RedTeam(unittest.TestCase):
         # 3. Combined weights exceeding 96% of combined 39.83 GiB with tight cards -> MUST warn
         card1_sub1g = {**card1_healthy, "used_gib": 23.10, "free_gib": 0.81}
         card2_sub1g = {**card2_healthy, "used_gib": 15.10, "free_gib": 0.82}
-        self.assertIsNotNone(backend_probes.check_vram_weight_headroom(meta_42g, card1_sub1g, all_gpus=[card1_sub1g, card2_sub1g]))
+        self.assertIsNotNone(backends.check_vram_weight_headroom(meta_42g, card1_sub1g, all_gpus=[card1_sub1g, card2_sub1g]))
 
         # 4. Day-1 discover_backend on tight secondary card stamps degraded_offload & locks effective_slots=1
         probe_res = {
@@ -369,10 +369,10 @@ class TestPhase2RedTeam(unittest.TestCase):
             self.assertTrue(gpu_probe.has_unprobed_drm_gpu([card2_idle], drm_root=drm_nv))
 
         # D) Headroom guard matrix
-        self.assertIsNone(backend_probes.check_vram_weight_headroom(meta_21g, card2_idle, all_gpus=[card2_idle], unprobed_gpu_present=True))
-        self.assertIsNotNone(backend_probes.check_vram_weight_headroom(meta_17g, card2_pegged, all_gpus=[card2_pegged], unprobed_gpu_present=True))
-        self.assertIsNotNone(backend_probes.check_vram_weight_headroom(meta_17g, card2_idle, all_gpus=[card2_idle], unprobed_gpu_present=False))
-        self.assertIsNotNone(backend_probes.check_vram_weight_headroom(meta_21g, gpu_unknown, all_gpus=[gpu_unknown], unprobed_gpu_present=True))
+        self.assertIsNone(backends.check_vram_weight_headroom(meta_21g, card2_idle, all_gpus=[card2_idle], unprobed_gpu_present=True))
+        self.assertIsNotNone(backends.check_vram_weight_headroom(meta_17g, card2_pegged, all_gpus=[card2_pegged], unprobed_gpu_present=True))
+        self.assertIsNotNone(backends.check_vram_weight_headroom(meta_17g, card2_idle, all_gpus=[card2_idle], unprobed_gpu_present=False))
+        self.assertIsNotNone(backends.check_vram_weight_headroom(meta_21g, gpu_unknown, all_gpus=[gpu_unknown], unprobed_gpu_present=True))
 
     # ------------------------------------------------------------------
     # 2. Hostile Cache Poisoning & Symlink Torture

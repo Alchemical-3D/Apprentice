@@ -2113,7 +2113,8 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
         from apprentice.core import SYNC_TURN_BUDGET_S, _exec_arch_c_chunk_batch
         from apprentice.planner import ContextChunk
 
-        # V3a: SYNC_TURN_BUDGET_S=90s and per_chunk_cap passes 55.0s sync / 75.0s async
+        # V3a: SYNC_TURN_BUDGET_S=90s and profiler-driven compute_call_timeout_s scales sync vs async dynamically
+        from apprentice.planner import compute_call_timeout_s
         self.assertEqual(SYNC_TURN_BUDGET_S, 90.0)
         f_src = self.root / "issue3_d3.py"
         f_src.write_text("def alpha():\n    return 1\n", encoding="utf-8")
@@ -2129,7 +2130,10 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
         with mock.patch("apprentice.core.chat_completion", side_effect=_cap_chat):
             _exec_arch_c_chunk_batch(prof=p3, strat=get_tier_strategy("M"), active_chunks=[ch_a], task="t", context_items=[(f_src, None)], route_reason="x", turn_budget_s=90.0, is_async=False, t0=_time.perf_counter(), mgr=None, gate_wait_s=15.0, use_parallel=False, chunk_workers=1, gate_max_slots=1, req_workers=1, emit_telemetry=False)
             _exec_arch_c_chunk_batch(prof=p3, strat=get_tier_strategy("M"), active_chunks=[ch_a], task="t", context_items=[(f_src, None)], route_reason="x", turn_budget_s=180.0, is_async=True, t0=_time.perf_counter(), mgr=None, gate_wait_s=15.0, use_parallel=False, chunk_workers=1, gate_max_slots=1, req_workers=1, emit_telemetry=False)
-        self.assertEqual(seen_tos, [55.0, 75.0])
+        exp_sync = compute_call_timeout_s(p3, in_tokens=10000, max_output_tokens=1536, workers=1, is_async=False, deep=False)
+        exp_async = compute_call_timeout_s(p3, in_tokens=10000, max_output_tokens=1536, workers=1, is_async=True, deep=False)
+        self.assertEqual(seen_tos, [exp_sync, exp_async])
+        self.assertGreater(exp_async, exp_sync)
 
         # V3b: Tail chunk truncated to rem_exec=15s (<25s) timing out MUST NOT poison safe_chunk_tokens or timeout_ceiling
         with mock.patch("apprentice.core.chat_completion", side_effect=RuntimeError("Connection failed: timed out")):

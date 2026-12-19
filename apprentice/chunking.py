@@ -22,7 +22,7 @@ from .git_diff import (
     PY_HDR_RE as _PY_HDR_RE,
     SHELL_FN_RE as _SHELL_FN_RE,
 )
-from .capabilities import get_tier_profile
+from .tiers import get_tier_profile
 
 _BPE_ATOM_RE = re.compile(r"[A-Za-z_]{1,8}|[0-9]|[^\sA-Za-z0-9_]|\n| {2,4}")
 _FILE_HDR_LINES_RE = re.compile(r"^(=== FILE: .+? )\(lines \d+-\d+ of ([^)]+)\)( ===)$")

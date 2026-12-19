@@ -18,9 +18,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from ._profile_schema import ctx_safety_margin, unified_slot_cap
 from .backends import ModelProfile, tier_effective_slots
-from .capabilities import build_draft_system, get_tier_profile
 from .draft_validation import (
     check_facade_import_leaks,
     extract_draft_import_summary,
@@ -31,9 +29,9 @@ from .draft_validation import (
     validate_staged_file,
 )
 from .extractors import AST_OUTLINE_SUFFIXES, build_code_outline, extract_failing_symbol_bodies as _extract_failing_symbol_bodies
-from .foundation import has_symlink_component as _has_unsafe_symlink_component, is_path_within
+from .foundation import ctx_safety_margin, has_symlink_component as _has_unsafe_symlink_component, is_path_within, unified_slot_cap
 from .wire_budget import _compact_smoke_summary, _extract_smoke_test_count, measure_slim_wire_bytes
-from .planner import build_execution_plan, estimate_tokens
+from .planner import build_execution_plan, compute_call_timeout_s, compute_gate_wait_s, estimate_tokens
 from .safety import (
     SECRET_PATTERN_RE,
     SafetyFirewallError,
@@ -44,6 +42,7 @@ from .safety import (
     resolve_context_items,
 )
 from .sprint import record_telemetry_event
+from .tiers import build_draft_system, get_tier_profile
 
 
 def _is_draft_truncated(finish_reason: str, comp_tokens: int, max_tokens: int) -> bool:
@@ -253,8 +252,7 @@ def execute_bounded_draft(
         pass
     out_path = stage_dir / safe_name
 
-    est_s = (in_tok / max(50.0, prof.pp_tok_s)) + (draft_max_out / max(5.0, prof.tg_tok_s)) * 1.25 + 10.0
-    gate_wait_s = max(15.0, min(35.0, round(1.5 * est_s, 1)))
+    gate_wait_s = compute_gate_wait_s(prof, in_tok, out_tokens=float(draft_max_out), is_async=False)
     gpu_elapsed_s = 0.0
     prompt_tok = comp_tok = 0
 
@@ -263,8 +261,12 @@ def execute_bounded_draft(
         rem_budget = turn_budget_s - (time.perf_counter() - t0)
         if rem_budget < 8.0:
             return None, {"status": "timeout", "tier": prof.tier, "model_id": prof.model_id, "error": "Draft turn budget exhausted before GPU call."}
-        call_to = max(15.0, min(rem_budget, max(45.0, est_s + 15.0)))
-        slot_wait_s = min(300.0, rem_budget) if is_async else min(gate_wait_s, rem_budget)
+        call_to = compute_call_timeout_s(
+            prof, in_tokens=in_tok, max_output_tokens=draft_max_out,
+            expected_out_tokens=float(draft_max_out), workers=max(1, mgr.active_slots()),
+            is_async=is_async, deep=use_deep, rem_budget_s=rem_budget,
+        )
+        slot_wait_s = compute_gate_wait_s(prof, in_tok, out_tokens=float(draft_max_out), is_async=is_async, rem_budget_s=rem_budget)
         with mgr.gpu_slot(priority=(1 if is_async else 0), is_deep=(need_excl or use_deep), timeout_s=slot_wait_s, max_slots=eff_slots) as (acq, owner):
             if not acq:
                 return None, {"status": "busy", "tier": prof.tier, "owner": owner, "reason": f"Local GPU gate busy ({owner}); retry shortly or draft natively."}

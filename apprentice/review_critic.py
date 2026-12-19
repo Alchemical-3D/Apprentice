@@ -14,7 +14,6 @@ from pathlib import Path
 from typing import Any
 
 from .backends import chat_completion, record_profile_timeout
-from .capabilities import TIER_PROFILES, get_tier_profile, get_tier_strategy
 from .grounding import (
     build_verbatim_diff_blocks,
     compute_quota_metrics,
@@ -25,6 +24,7 @@ from .grounding import (
     sanitize_untrusted_label,
     verify_grounded_items,
 )
+from .planner import compute_call_timeout_s, estimate_tokens
 from .safety import (
     INJECTION_TAG_RE,
     has_prompt_injection,
@@ -34,6 +34,7 @@ from .safety import (
     strip_private_key_blocks_bytes,
 )
 from .sprint import record_telemetry_event
+from .tiers import TIER_PROFILES, get_tier_profile, get_tier_strategy
 from .validators import compact_cpu_checks_diff, count_diff_lines
 
 REVIEW_CRITIC_MAX_OUTPUT_TOKENS = TIER_PROFILES["M"].review_max_out
@@ -343,15 +344,20 @@ def run_gpu_1file_critic(
 ) -> dict[str, Any]:
     """Execute 1-file diff-only GPU critic (per-call GPU slot), verify quotes (<1 ms) + +-3L hunk proximity."""
     diff_payload = "\n".join(diff_lines)
-    timeout_s = (180.0 if deep else 60.0) if is_async else min(45.0, sync_budget_s)
-    clean_focus, eff_alerts = _resolve_gpu_focus_with_alerts(gpu_focus, alerts)
-    user_p = f"Review the following single-file git diff for `{target_rel}`:{_focus_clause(clean_focus)}\n\n{diff_payload}"
     strat = get_tier_strategy(prof.tier)
     spec = strat.spec
+    max_out = review_max_out_tokens(spec, deep)
+    diff_tok = estimate_tokens(diff_payload, code_heavy=True, bytes_per_token=float(getattr(prof, "bytes_per_token", 3.1) or 3.1))
+    timeout_s = compute_call_timeout_s(
+        prof, in_tokens=diff_tok, max_output_tokens=max_out, workers=workers,
+        is_async=is_async, deep=deep, rem_budget_s=(None if is_async else sync_budget_s),
+    )
+    clean_focus, eff_alerts = _resolve_gpu_focus_with_alerts(gpu_focus, alerts)
+    user_p = f"Review the following single-file git diff for `{target_rel}`:{_focus_clause(clean_focus)}\n\n{diff_payload}"
     eff_error_only = bool(error_only or spec.review_error_only)
     res, err_resp = _invoke_critic_chat(
         prof=prof, sys_p=strat.build_review_1file_system(), user_p=user_p,
-        max_out=review_max_out_tokens(spec, deep), response_format=strat.build_review_1file_schema(error_only=False),
+        max_out=max_out, response_format=strat.build_review_1file_schema(error_only=False),
         scope={"file": target_rel}, diff_bytes=diff_bytes, cpu_checks=cpu_checks, eff_alerts=eff_alerts,
         mode="gpu_1file", is_async=is_async, deep=deep, t0=t0, timeout_s=timeout_s,
         chat_fn=chat_fn, mgr=mgr, gate_wait_s=gate_wait_s, max_slots=max_slots, workers=workers, emit_telemetry=emit_telemetry,
@@ -522,19 +528,24 @@ def run_gpu_crossfile_deep_critic(
     file_rels = [it[0] for it in risky_items]
     raw_b = sum(int(it[3]) for it in risky_items)
     diff_payload = "\n\n".join("\n".join(it[2]) for it in risky_items)
-    timeout_s = 180.0 if is_async else min(45.0, sync_budget_s)
+    strat = get_tier_strategy(prof.tier)
+    spec = strat.spec
+    max_out = review_max_out_tokens(spec, deep=True)
+    diff_tok = estimate_tokens(diff_payload, code_heavy=True, bytes_per_token=float(getattr(prof, "bytes_per_token", 3.1) or 3.1))
+    timeout_s = compute_call_timeout_s(
+        prof, in_tokens=diff_tok, max_output_tokens=max_out, workers=1,
+        is_async=is_async, deep=True, rem_budget_s=(None if is_async else sync_budget_s),
+    )
     clean_focus, eff_alerts = _resolve_gpu_focus_with_alerts(gpu_focus, alerts)
     file_lbl = ", ".join(f"`{rel}`" for rel in file_rels)
     user_p = (
         f"Review the following combined {len(file_rels)}-file git diff ({file_lbl}) "
         f"for concrete per-file defects AND cross-file contract, signature, or schema mismatches:{_focus_clause(clean_focus)}\n\n{diff_payload}"
     )
-    strat = get_tier_strategy(prof.tier)
-    spec = strat.spec
     eff_error_only = bool(error_only or spec.review_error_only)
     res, err_resp = _invoke_critic_chat(
         prof=prof, sys_p=strat.build_review_multifile_system(), user_p=user_p,
-        max_out=review_max_out_tokens(spec, deep=True), response_format=strat.build_review_multifile_schema(file_rels, error_only=False),
+        max_out=max_out, response_format=strat.build_review_multifile_schema(file_rels, error_only=False),
         scope={"files": file_rels}, diff_bytes=raw_b, cpu_checks=cpu_checks, eff_alerts=eff_alerts,
         mode="gpu_multifile", is_async=is_async, deep=True, t0=t0, timeout_s=timeout_s,
         chat_fn=chat_fn, mgr=mgr, gate_wait_s=gate_wait_s, max_slots=1, workers=1, emit_telemetry=emit_telemetry,

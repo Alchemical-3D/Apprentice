@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from .backends import tier_effective_slots
-from .capabilities import get_tier_profile
+from .tiers import get_tier_profile
 from .extractors import AST_OUTLINE_SUFFIXES, MAX_FILE_READ_BYTES, build_code_outline
 from .foundation import rel_posix_label as _rel_label
 from .grounding import (

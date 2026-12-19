@@ -12,22 +12,20 @@ import os
 from pathlib import Path
 
 from .foundation import (
+    PROFILE_VIEW_FIELDS as _PROFILE_FIELDS,
+    VALID_PROFILE_STATES as _VALID_STATES,
+    VALID_PROFILE_TIERS as _VALID_TIERS,
+    VALID_VRAM_REGIMES as _VALID_VRAM_REGIMES,
     atomic_write_json,
+    coerce_profile_field as _coerce_field,
     is_symlink_or_junction,
     read_json_dict,
     read_versioned_cache_entries,
     resolve_cache_dir,
     safe_float,
+    serialize_profile_view,
     stat_signature,
     write_versioned_cache_entries,
-)
-from ._profile_schema import (
-    PROFILE_VIEW_FIELDS as _PROFILE_FIELDS,
-    VALID_PROFILE_STATES as _VALID_STATES,
-    VALID_PROFILE_TIERS as _VALID_TIERS,
-    VALID_VRAM_REGIMES as _VALID_VRAM_REGIMES,
-    coerce_profile_field as _coerce_field,
-    serialize_profile_view,
 )
 from ._telemetry_core import (
     summarize_goal_metrics_cached as _summarize_goal_metrics_cached_core,

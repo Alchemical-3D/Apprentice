@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .backends import calibrate_profile, chat_completion, discover_backend, record_profile_timeout, run_lifecycle_action, tier_effective_slots, validate_lifecycle_request
-from .capabilities import CAPABILITY_MATRIX, MIN_READ_FLOOR_BYTES, TIER_PROFILES, check_allowed, get_tier_profile, get_tier_strategy
+from .tiers import CAPABILITY_MATRIX, MIN_READ_FLOOR_BYTES, TIER_PROFILES, check_allowed, get_tier_profile, get_tier_strategy
 from .dir_extractors import (
     DIR_STRUCTURAL_STOP as _DIR_STRUCTURAL_STOP,
     MAX_DIR_EXTRACT_WIRE_BYTES,
@@ -59,7 +59,14 @@ from .grounding import (
     trim_to_wire_budget,
     verify_grounded_items,
 )
-from .planner import build_execution_plan, compute_effective_chunk_cap
+from .planner import (
+    build_execution_plan,
+    compute_call_timeout_s,
+    compute_effective_chunk_cap,
+    compute_gate_wait_s,
+    evaluate_sync_tasks_budget,
+    recommended_concurrency_slots,
+)
 from .read_pipeline import (
     build_bounded_outline_anchors,
     build_chunk_target_hint as _build_chunk_target_hint,
@@ -67,7 +74,6 @@ from .read_pipeline import (
     micro_prefilter_and_repack as _micro_prefilter_and_repack,
 )
 from .review_engine import execute_review as _execute_review, repo_validator_alerts as _repo_validator_alerts
-from .runtime_engine import execute_runtime as _execute_runtime
 from .safety import (
     SafetyFirewallError,
     cap_utf8_bytes,
@@ -76,7 +82,7 @@ from .safety import (
     redact_extended_secrets,
     resolve_context_items,
 )
-from .sprint import get_sprint_manager, is_session_gpu_allowed, record_telemetry_event, resolve_gpu_gate
+from .sprint import execute_runtime as _execute_runtime, get_sprint_manager, is_session_gpu_allowed, record_telemetry_event, resolve_gpu_gate
 from .validators import run_test_distiller
 
 SYNC_TURN_BUDGET_S = env_float("APPRENTICE_SYNC_BUDGET_S", 90.0, minimum=15.0)
@@ -94,8 +100,7 @@ def clear_read_cache() -> None:
 
 
 def _estimate_gate_wait_s(prof: Any, in_tokens: float, *, out_tokens: float = 350.0) -> float:
-    est_s = (in_tokens / max(50.0, prof.pp_tok_s)) + (out_tokens / max(5.0, prof.tg_tok_s)) + 0.5
-    return max(15.0, min(30.0, round(2.0 * est_s, 1)))
+    return compute_gate_wait_s(prof, in_tokens, out_tokens=out_tokens, is_async=False)
 
 
 def _resolve_repo(repo: str | None, files: list[str] | None = None) -> Path | None:
@@ -506,7 +511,6 @@ def _exec_arch_c_chunk_batch(
     sys_prompt = strat.build_arch_c_system()
     max_out_tok = _read_max_out(strat.spec, deep)
     turn_deadline = time.monotonic() + turn_budget_s
-    per_chunk_cap = ASYNC_JOB_BUDGET_S if (is_async and deep) else (75.0 if is_async else 55.0)
 
     def _run_single_chunk(idx: int, ch: Any, *, is_first: bool | None = None) -> dict[str, Any]:
         first_exec = (idx == 0) if is_first is None else is_first
@@ -541,7 +545,11 @@ def _exec_arch_c_chunk_batch(
             if not first_exec and rem_exec < 8.0:
                 return {"status": "budget_skip", "err": f"{'Async' if is_async else 'Sync'} budget ({turn_budget_s:.0f}s) reached after queue wait before chunk {idx + 1}/{len(active_chunks)}."}
             ch_t0 = time.perf_counter()
-            req_to = max(12.0, min(per_chunk_cap, rem_exec))
+            dyn_cap = compute_call_timeout_s(
+                prof, in_tokens=ch.est_tokens, max_output_tokens=max_out_tok,
+                workers=(1 if deep else req_workers), is_async=is_async, deep=bool(deep),
+            )
+            req_to = max(12.0, min(dyn_cap, rem_exec))
             try:
                 res = chat_completion(
                     prof, system_prompt=sys_prompt, user_prompt=user_p, max_tokens=max_out_tok,
@@ -552,7 +560,7 @@ def _exec_arch_c_chunk_batch(
                 ch_dt = round(time.perf_counter() - ch_t0, 3)
                 err_s = str(exc)
                 is_to = "timed out" in err_s.lower() or "timeout" in err_s.lower()
-                if is_to and req_to >= min(25.0, per_chunk_cap):
+                if is_to and req_to >= min(20.0, dyn_cap):
                     record_profile_timeout(prof, prompt_tokens=ch.est_tokens, elapsed_s=ch_dt, workers=req_workers)
                 return {"status": "error", "err": err_s[:240], "timeout": is_to, "conn_fail": ("connection failed" in err_s.lower() and not is_to), "gpu_s": ch_dt}
         parsed = parse_structured_response(str(res.get("content") or ""))
@@ -836,7 +844,9 @@ def _run_arch_c_chunks(
     use_parallel = (not deep) and eff_slots >= 2 and len(active_chunks) >= 2
     chunk_workers = min(eff_slots, len(active_chunks)) if use_parallel else 1
     if chunk_workers > 1:
-        top_toks = sorted((int(c.est_tokens) for c in active_chunks), reverse=True)
+        ch_toks = [int(c.est_tokens) for c in active_chunks]
+        chunk_workers = min(chunk_workers, recommended_concurrency_slots(prof, ch_toks, est_out_tokens=250.0, max_tier_slots=eff_slots))
+        top_toks = sorted(ch_toks, reverse=True)
         while chunk_workers > 1 and (sum(top_toks[:chunk_workers]) / max(50.0, prof.pp_tok_s)) > 18.0:
             chunk_workers -= 1
         use_parallel = chunk_workers >= 2
@@ -1216,17 +1226,18 @@ def _run_read_tasks_fanout(
             (p_f.stat().st_size if sl is None else min(p_f.stat().st_size, max(0, sl[1] - sl[0] + 1) * 80))
             for gi in gpu_indices for p_f, sl in prepared[gi]["context_items"] if p_f.is_file()
         )
-        tasks_sync_cap = int(spec.tasks_sync_max_bytes or 80_000)
+        sync_budget = evaluate_sync_tasks_budget(
+            prof, total_bytes=tot_gpu_b, n_gpu_tasks=len(gpu_indices), sync_turn_budget_s=SYNC_TURN_BUDGET_S,
+        )
+        tasks_sync_cap = int(sync_budget["effective_byte_cap"])
         tasks_wire_cap = int(spec.tasks_wire_budget or 14_000)
-        if not async_job and len(gpu_indices) >= 2 and tot_gpu_b > tasks_sync_cap:
+        if not async_job and len(gpu_indices) >= 2 and not sync_budget["allowed_sync"]:
             return {
                 "status": "handoff_to_cloud", "capability": "read.tasks", "mode": "tasks", "tier": prof.tier,
                 "gpu_tasks": len(gpu_indices), "raw_input_bytes": tot_gpu_b,
-                "reason": (
-                    f"Sync multi-task GPU batch ({tot_gpu_b:,} B > {tasks_sync_cap // 1000}KB) risks sync timeout; "
-                    "for exhaustive/full-file audits use native read_file directly (do NOT split into separate apprentice_read calls), "
-                    "or pass async_job=True / narrow #L slices."
-                ),
+                "pred_eta_s": sync_budget["pred_eta_s"], "eta_limit_s": sync_budget["eta_limit_s"],
+                "effective_byte_cap": tasks_sync_cap,
+                "reason": str(sync_budget["reason"] or ""),
             }
         batch_tier, batch_model = prof.tier, prof.model_id
     else:
@@ -1264,7 +1275,15 @@ def _run_read_tasks_fanout(
             except Exception as exc:
                 return {"status": "error", "mode": item["eff_mode"], "tier": "0-GPU", "error": redact_extended_secrets(str(exc))[:240]}
 
-        gpu_workers = max(1, min(eff_slots, len(gpu_jobs))) if gpu_jobs else 0
+        if gpu_jobs and prof is not None:
+            bpt_est = max(2.2, float(getattr(prof, "bytes_per_token", 3.1) or 3.1))
+            gpu_tok_list = [
+                max(512, int(sum((pf.stat().st_size if pf.is_file() else 0) for pf, _ in it["context_items"]) / bpt_est))
+                for it in gpu_jobs
+            ]
+            gpu_workers = max(1, recommended_concurrency_slots(prof, gpu_tok_list, est_out_tokens=220.0, max_tier_slots=eff_slots))
+        else:
+            gpu_workers = max(1, min(eff_slots, len(gpu_jobs))) if gpu_jobs else 0
         per_task_chunk_slots = 1 if len(gpu_jobs) > 1 else eff_slots
 
         def _exec_gpu(item: dict[str, Any]) -> dict[str, Any]:

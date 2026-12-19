@@ -63,13 +63,13 @@ class TestC08aDirGlobRead(unittest.TestCase):
         self.assertNotIn("__pycache__", joined)
         self.assertNotIn(".pyc", joined)
 
-        # Subpackage outline verifies nested tiers/ discovery cleanly under MAX_GLOB_FILES=40
-        resp_tiers = dispatch_tool_call(
+        # Nested directory outline verifies recursive discovery cleanly under MAX_GLOB_FILES=40
+        resp_sub = dispatch_tool_call(
             "apprentice_read",
-            {"files": ["apprentice/tiers/"], "mode": "outline", "repo": str(REPO_ROOT)},
+            {"files": ["plugin/"], "mode": "outline", "repo": str(REPO_ROOT)},
         )
-        self.assertEqual(resp_tiers["status"], "ok")
-        self.assertIn("apprentice/tiers/tier_l.py", "\n".join(resp_tiers["items"]))
+        self.assertEqual(resp_sub["status"], "ok")
+        self.assertIn("plugin/rules/AGENTS.md", "\n".join(resp_sub["items"]))
 
         # Deterministic sorted POSIX order
         paths = [it.split(" (", 1)[0] for it in resp["items"]]

@@ -14,7 +14,7 @@ from .backends import (
     discover_backend as _default_discover_backend,
     tier_effective_slots,
 )
-from .capabilities import check_allowed, get_tier_profile
+from .tiers import check_allowed, get_tier_profile
 from .diff_triage import (
     classify_diff_risk,
     classify_path_diff_skip,

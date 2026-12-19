@@ -4,18 +4,16 @@ from __future__ import annotations
 import unittest
 from unittest.mock import patch
 
-from apprentice.backend_probes import (
-    check_vram_weight_headroom,
-    detect_perf_regression,
-    extract_direct_timings,
-    probe_openai_compat_endpoint,
-    sanitize_engine_build,
-)
 from apprentice.backends import (
     DEFAULT_ENDPOINTS,
     ModelProfile,
     _build_runtime_sig,
+    check_vram_weight_headroom,
+    detect_perf_regression,
     evaluate_vram_regime,
+    extract_direct_timings,
+    probe_openai_compat_endpoint,
+    sanitize_engine_build,
 )
 
 

@@ -165,7 +165,8 @@ class TestWave4DeepMode(unittest.TestCase):
             self.assertGreaterEqual(deep_read_call["timeout_s"], 120.0)
             self.assertEqual((fast_read_call["deep"], fast_read_call["max_tokens"]), (False, 2048))
             self.assertEqual((deep_rev_call["deep"], deep_rev_call["max_tokens"], deep_rev_call["workers"], deep_rev_call["has_schema"]), (True, 4096, 1, True))
-            self.assertEqual(deep_rev_call["timeout_s"], 180.0)
+            self.assertGreaterEqual(deep_rev_call["timeout_s"], 60.0)
+            self.assertLessEqual(deep_rev_call["timeout_s"], 300.0)
 
     def test_04_rt5_input_ceiling_fail_closed_guard(self) -> None:
         with tempfile.TemporaryDirectory() as td:

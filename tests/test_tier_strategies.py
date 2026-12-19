@@ -39,12 +39,11 @@ class TestTierStrategies(unittest.TestCase):
         for t in ("0-GPU", "S", "M", "L"):
             self.assertIs(get_tier_profile(t), get_tier_strategy(t).spec)
 
-        tiers_dir = REPO_ROOT / "apprentice" / "tiers"
-        tier_files = sorted(tiers_dir.glob("tier_*.py"))
-        self.assertEqual([p.name for p in tier_files], ["tier_0gpu.py", "tier_l.py", "tier_m.py", "tier_s.py"])
-        for p in tier_files:
-            # Per-tier LOC is soft advisory telemetry only (not a hard unittest cap)
-            self.assertGreater(len(p.read_text(encoding="utf-8").splitlines()), 0, f"{p.name} is empty")
+        # Consolidated flat tiers.py replaces retired 6-file apprentice/tiers/ subpackage
+        self.assertFalse((REPO_ROOT / "apprentice" / "tiers").is_dir())
+        tiers_mod = REPO_ROOT / "apprentice" / "tiers.py"
+        self.assertTrue(tiers_mod.is_file())
+        self.assertGreater(len(tiers_mod.read_text(encoding="utf-8").splitlines()), 100)
 
     def test_sealed_security_lock_blocks_subclass_override_and_survives_empty_rules(self) -> None:
         for method_name in ("build_arch_c_system", "build_review_1file_system"):
