@@ -1,15 +1,33 @@
-# Apprentice Sidecar (`call_mcp_tool(ServerName="apprentice_sidecar")`)
+# Apprentice Sidecar — Proactive Offload Contract
 
-**0-GPU ON Turn 1** (all). **GPU AUTO:** ON Turn 1 for Mid-Deep (`Neon`/`Carbon`/`Argon`/`Opus`/`Fable`); Fast/Light (`Helium`/`Hydrogen`/`Haiku`/`Sonnet`/`Flash`/`Mini`/`Orchestrator`) stay `0-GPU` unless `apprentice_runtime(action="on", user_confirmed=True)` (`0gpu` pauses GPU; `off` stops hooks+GPU).
+**Priority:** `Portability > Efficiency > Speed` (never fabricate lines or leak secrets).
 
-## Offload First (Efficiency > Speed; call directly from signatures below — never read MCP schema `.json`; `repo` = abs path, never `.`)
-- **Triage / lookup / `>=4 KB` / multi-log -> `apprentice_read`** `{repo, files, task, mode:"auto|answer|extract|outline|sieve|slice", tasks:[...], include_git_diff, async_job, deep}`: batch `files=[...]` (`outline`/`extract`/`sieve`), or pack 2–3 GPU tasks in `tasks=[...]` (`<=2` M / `<=3` L; Tier L `deep=True, async_job=True`). Skip if `[APPRENTICE PRE-WARM]` gave `#L`.
-- **Dirty `git diff` / post-edit / `unittest` / validators -> `apprentice_review`** `{repo, files, include_git_diff, focus:""|"gpu"|"tests:<p>"|"validators"|"gpu+tests+validators", async_job, deep}`: 1-call review+tests (`focus:"gpu"` `<=8f` M / `<=12f` L; `0-GPU` for `""`/`tests:<p>`/`validators`).
-- **New file (`30–80L` M / `<=130L` L, `GPU-only`) -> `apprentice_draft`** `{repo, target_file, prompt, context_files, smoke_cmd, async_job, apply_on_ok}`: `async_job=True` `>100L`; **never pre-read `context_files`**; trust `ok` + `smoke.ok`.
-- **Runtime -> `apprentice_runtime`** `{action:"status|on|0gpu|off|calibrate|collect|jobs|start|load|unload|stop", user_confirmed, job_ids, wait_seconds}`.
-- **Native ONLY:** `<4 KB` files, active edits (full-file or targeted `#L` ranges), single `>=16 KB` `.log`/`.jsonl` (auto-sieved; never `ls`/`wc` size-check), 1-shot `rg`, workspace `*.json`.
+## 1. Turn-1 Mode Gate (`0-GPU` vs `GPU-AUTO`)
+- **`0-GPU` ALWAYS ON Turn 1** (all hosts): `apprentice_read(extract|outline|sieve|slice)`, `apprentice_review(focus=""|"tests:<p>"|"validators[:n]")`, `apprentice_runtime`.
+- **GPU AUTO:** ON Turn 1 Mid-Deep (`Neon`/`Carbon`/`Argon`/`Opus`/`Fable`); Fast/Light (`Helium`/`Hydrogen`/`Haiku`/`Sonnet`/`Flash`/`Mini`/`Orchestrator`) stay **`0-GPU ONLY`** unless user confirms `apprentice_runtime(action="on", user_confirmed=True)` (`0gpu` pauses; `off` stops).
+- **`0-GPU ONLY` / Offline / Degraded:** **NEVER** call `apprentice_draft`, `mode="answer"`, or `focus="gpu"` — write new files natively; use 0-GPU `extract`/`outline`/`sieve` & CPU `review`.
 
-## Discipline & Safety
-- Respect `0-GPU ONLY` (no `apprentice_draft`/`answer`/`focus:"gpu"`). Fix cited `[SHADOW CRITIC ALERT]` `file:L` defects before finishing.
-- No `slice` pagination loops (`>2` reads on 1 topic), duplicate `rg`/`unittest`, or re-reads. If an MCP result spills to `output.txt`, `read_file` it directly (never abandon for `rg`/`slice`). Overlap `async_job=True` before `collect` (sync `focus:"gpu"` fine when finishing).
-- Prefer Apprentice over cloud subagents (`<=12f` reviews, `<=130L` drafts). Append `- **Apprentice:** <hook Conv+Net>` if shown. Never `curl` `:1234`/`:11434`/`:8080`.
+## 2. Mandatory Offload Routing (Call Directly — NEVER Read MCP Schema `.json`)
+Always pass `repo="<abs_path>"` (never `"."`). Total-payload floor: **`4 KB`** (`MIN_READ_FLOOR_BYTES`).
+
+- **`>=4 KB` file, multi-file batch (`>4 KB` total), git diff, or log -> `apprentice_read`**
+  - `{repo, task, mode:"auto|answer|outline|extract|sieve|slice", files:[...], include_git_diff, tasks:[...], async_job, deep}`
+  - Single `>=4 KB` file/diff: `mode="auto"` (`"extract"` in `0-GPU ONLY`). Logs `>=4 KB`: `mode="sieve"` (or `"auto"`).
+  - Multi-file batch (`>4 KB` total): pack ALL paths in **ONE** `files=[...]` call (`outline`/`extract`/`sieve`, dir/glob `<=40f`).
+  - 2–3 independent GPU questions: **ONE** `tasks=[{task, files, mode, repo}, ...]` call (`<=2` M / `<=3` L). Tier L deep: `deep=True, async_job=True`.
+- **Dirty `git diff`, post-edit bug check, tests, or validators -> `apprentice_review`**
+  - `{repo, files, include_git_diff, focus:""|"gpu"|"tests:<path>"|"validators[:name]"|"gpu+tests:<path>+validators", async_job, deep}`
+  - Combine checks in **1 compound call** via `+` (e.g. `focus="gpu+tests:tests/test_x.py+validators"`).
+  - GPU caps (context-clamped): `S <=80L/8KB` 1f, `M <=8f/160KB`, `L <=12f/320KB`; Tier L deep cross-file `<=4f` (`deep=True, async_job=True`).
+- **New bounded file (`30–80L` M / `30–130L` L, GPU-only) -> `apprentice_draft`**
+  - `{repo, target_file, prompt, context_files:[...], smoke_cmd:[...], async_job, apply_on_ok}`
+  - **NEVER pre-read `context_files`** (read internally). Pass `smoke_cmd` when runnable; `async_job=True` on slow/heavy runs or overlap; trust `ok` + `smoke.ok` without re-reading.
+- **Status, calibration, async collect, or lifecycle -> `apprentice_runtime`**
+  - `{action:"status|on|0gpu|off|calibrate|collect|jobs|start|load|unload|stop", user_confirmed, job_ids, wait_seconds, profile}`
+  - Collect finished jobs: `action="collect", job_ids=[...]` (overlap `async_job=True` first; never solo async+collect).
+  - Local GPU status: `action="status"`. Lifecycle (`on`/`start`/`load`/`unload`/`stop`) requires `user_confirmed=True`.
+
+## 3. Native Tools ONLY & Hard Anti-Patterns
+- **Native ONLY:** single `<4 KB` file, direct edits on verified `#L` ranges/small files, 1-shot `rg`, new files in `0-GPU ONLY`.
+- **Forbidden:** MCP schema `.json` reads; `ls`/`wc`/`stat` size-checks; `repo="."`; re-reading verified hunks/drafts; `slice` loops (`>2` reads/topic); pairing `outline`+`extract`; `curl`/`wget`/`iwr` `:1234`/`:11434`/`:8080`.
+- **Wire cap:** dynamic `12–24 KB` (`APPRENTICE_WIRE_CAP_BYTES`). Prefer Apprentice over cloud subagents (`<=12f` reviews, `<=130L` drafts).

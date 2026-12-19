@@ -33,18 +33,6 @@
           }
         ]
       }
-    ],
-    "PostToolUse": [
-      {
-        "matcher": "Bash|Edit|Write",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "env PYTHONPATH={{APPRENTICE_REPO_ROOT}} {{PYTHON_BIN}} -B -m apprentice hook",
-            "timeout": 5
-          }
-        ]
-      }
     ]
   }
 }

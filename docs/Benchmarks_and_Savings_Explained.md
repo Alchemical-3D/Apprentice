@@ -4,7 +4,7 @@
 
 **A Plain-English Guide to What Apprentice's Quota Savings, `0-GPU` Tools, and Local GPU Numbers Actually Mean**
 
-[**🏠 Main Landing Page**](../README.md) &nbsp;•&nbsp; [**🚀 Quick-Start Guide**](Quick_Start_and_Setup_Guide.md) &nbsp;•&nbsp; [**⚡ GPU Optimization Guide**](../APPRENTICE_GPU_OPTIMIZATION_GUIDE.md) &nbsp;•&nbsp; [**🧩 Modularity Guide**](Modularity_and_Customization_Guide.md) &nbsp;•&nbsp; [**💻 CLI & Headless**](CLI_and_Headless_Automation_Guide.md) &nbsp;•&nbsp; [**❓ FAQ**](FAQ.md) &nbsp;•&nbsp; [**🧪 Benchmark Spec**](../benchmarks/README.md)
+[**🏠 Main Landing Page**](../README.md) &nbsp;•&nbsp; [**🚀 Quick-Start Guide**](Quick_Start_and_Setup_Guide.md) &nbsp;•&nbsp; [**⚡ GPU Optimization Guide**](../APPRENTICE_GPU_OPTIMIZATION_GUIDE.md) &nbsp;•&nbsp; [**🧩 Modularity Guide**](Modularity_and_Customization_Guide.md) &nbsp;•&nbsp; [**💻 CLI & Headless**](CLI_and_Headless_Automation_Guide.md) &nbsp;•&nbsp; [**❓ FAQ**](FAQ.md) &nbsp;•&nbsp; [**🧪 Benchmark Spec**](../extras/benchmarks/README.md)
 
 </div>
 
@@ -13,7 +13,7 @@
 > [!NOTE]
 > **100% Real Measured Data — Relative Comparison in the Current State of the System**
 >
-> Every number on this page comes straight from Apprentice's SHA-256 sealed **`26`-vector benchmark suite** (`N=3` cold runs per test), the dedicated `12`-vector `Tier S` and `10`-gate Wave `4` `Tier L` suites, paired live cloud sessions (`r1.1.0` E2E v4 & `r1.2.0` `D1–D6`), a `33.29`-minute endurance soak, and real multi-turn work logs. Nothing here is estimated or hand-waved, and you can verify the seal or run the exact same suite on your own machine via [benchmarks/README.md](../benchmarks/README.md).
+> Every number on this page comes straight from Apprentice's SHA-256 sealed **`26`-vector benchmark suite** (`N=3` cold runs per test), the dedicated `12`-vector `Tier S` and `10`-gate `Tier L` suites, paired live cloud sessions (`r1.1.0` E2E v4 & `r1.2.0` `D1–D6`), a `33.29`-minute endurance soak, and real multi-turn work logs. Nothing here is estimated or hand-waved, and you can verify the seal or run the exact same suite on your own machine via [extras/benchmarks/README.md](../extras/benchmarks/README.md).
 >
 > **Evolving Benchmarks:** These benchmark suites and reference baselines will continue to evolve over time to better suit the engine as local and cloud AI capabilities advance. Please treat all posted numbers as a **relative comparison for discussion in the current state of the system (`r1.3.0`)** rather than permanent absolute scores.
 
@@ -88,7 +88,7 @@ Benchmarks are only useful if the gains survive a real workday. We tested Appren
 
 When you shop for local models, it's tempting to just sort by highest tokens-per-second and call it a day. Running popular models through the exact same `26`-vector suite showed why raw decode speed can actually lose badly in real coding work.
 
-Keep in mind though, the hardware numbers below are **reference runs from two different GPU vendors** in our lab. Apprentice itself doesn't care what GPU or OS you run, as it works across **NVIDIA (CUDA), Apple Silicon (Metal/MLX), AMD (Vulkan/ROCm), Intel Arc, and pure-CPU `0-GPU`** on **Windows, macOS, and Linux** via **`llama.cpp`**, **LM Studio**, **Ollama**, or any OpenAI-compatible loopback server (`python3 -B benchmarks/benchmark_suite.py run --quick` measures your own rig directly):
+Keep in mind though, the hardware numbers below are **reference runs from two different GPU vendors** in our lab. Apprentice itself doesn't care what GPU or OS you run, as it works across **NVIDIA (CUDA), Apple Silicon (Metal/MLX), AMD (Vulkan/ROCm), Intel Arc, and pure-CPU `0-GPU`** on **Windows, macOS, and Linux** via **`llama.cpp`**, **LM Studio**, **Ollama**, or any OpenAI-compatible loopback server (`python3 -B extras/benchmarks/benchmark_suite.py run --quick` measures your own rig directly):
 
 - **Reference Winner — `Tier L` (`r1.3.0` Wave `4`, `Qwen4-35B-A3B`, pinned `llama-server`)**:
   - **Single-GPU `24 GiB` Intel Arc Pro B60 (`swift-qwen4-35b-a3b-gsq-rco-iq3-s`, `131,072` ctx, `2` unified slots)**: Passes **`10/10`** Wave-4 `Tier L` gates (`93.92 s` cold / `51.68 s` warm) and completes the identical SHA-256 sealed `26`-vector `N=3` regression suite in **`434.52 s`** (`[GATE: PASS]`, **`1,201.5 tok/s` pp / `96.14 tok/s` tg**, **`100.0%`** grounding/bugs/drafts, `0.0%` false alarms, **`3.46×`** `ISO01` / **`7.55×`** `ISO02`, `0` truncations).
@@ -125,10 +125,10 @@ Every figure referenced above maps directly to the measured runs below:
 | **Local Drafting (`Section 4`, `r1.1.0`–`r1.1.1`)** | `DR01` `+2,608`–`+2,652` WTok, `DR02` `+2,647`–`+2,732` WTok, `DR03` `+2,221` WTok, `100.0%` pass (`9/9` first-pass in `r1.1.1_pre_exposure_26v.json`) | Sealed suite Section 4 |
 | **`r1.1.1` Pinned `llama-server` (B60)** | `r1.1.1_pre_exposure_26v.json` (`HEAD=8f9c563`): **`588.2 s`** total (`+6.8%` faster than `628.01 s` baseline), **`1,489.3 tok/s` pp / `68.75 tok/s` tg**, `100.0%` VRF, `100.0%` rubric, `100.0%` bugs (`0` FP), `9/9` first-pass drafts (`wave2_combined_26v.json` `616.69 s`, `7.13×` `ISO02`, `2.47×` `ISO01`) | `r1.1.1` Sealed `26`-vector Gate Run (`N=3`) |
 | **`r1.3.0` Tier L Wave `4` (`Qwen4-35B-A3B`, B60 & Dual-GPU)** | Single-GPU B60 (`2` slots): sealed `26`-vector `N=3` **`434.52 s`** (`[GATE: PASS]`, `100.0%` VRF/bugs/drafts, `3.46×` `ISO01`, `7.55×` `ISO02`) & `10/10` Wave-4 gates (`93.92 s` cold / `51.68 s` warm) · Dual-GPU (`3` slots): sealed `26`-vector `N=3` **`375.78 s`** (`[GATE: PASS]`, `100.0%` VRF/bugs/drafts) & `10/10` Wave-4 gates · `r1.2.0` `6/6` live `D1–D6` cold-agent runs (**`-14.9%` to `-15.5%`** `WTok5x`, **`-18.9%` to `-20.2%`** `WTok3x`, **`-36.4%`** uncached input vs. OFF) | `rework_23f4f56_b60_swift_iq3s_26v_n3.json`, `rework_1e92f12_dualgpu_swift_iq3s_26v_n3.json`, `tier_l_benchmark.py` & `D1–D6` Runs |
-| **`Tier S` `8 GB` (`gemma-4-E4B-it-Q4_K_M`, `1` slot)** | `12`-vector suite @ `16,384` ctx: `+3.29–3.37 GiB` VRAM delta (`<= 6.5 GiB` `8 GB` gate PASS), `81.2%` read recall, `95.0%` VRF, `100.0%` 1-file bug recall, `100.0%` clean specificity, prompt-injection blocked | `benchmarks/tier_s_benchmark.py` (`N=3`) |
+| **`Tier S` `8 GB` (`gemma-4-E4B-it-Q4_K_M`, `1` slot)** | `12`-vector suite @ `16,384` ctx: `+3.29–3.37 GiB` VRAM delta (`<= 6.5 GiB` `8 GB` gate PASS), `81.2%` read recall, `95.0%` VRF, `100.0%` 1-file bug recall, `100.0%` clean specificity, prompt-injection blocked | `extras/benchmarks/tier_s_benchmark.py` (`N=3`) |
 | **Live Cloud E2E v4 (`r1.1.0`) & Endurance** | Mid-Deep Multi-Turn (`N4`, `3` turns): **`-31.6%`** billed `WTok5x` (`-35.0%` uncached `WTok5x`, `-47.6%` uncached in) · Mid-Deep Bounded Draft (`N3`, `1` call, `77L` smoke pass): **`-43.0%`** billed `WTok5x` (`-42.1%` uncached `WTok5x`, `-57.2%` uncached in) · Fast `0-GPU` Messy Diff (`H3`): **`-12.6%`** billed `WTok5x` (`-31.0%` prompt, `12.5%` faster) · Workstation telemetry: `498` calls = **`+9,787,197`** net tok (`95.2%`, `0.01 s` med, `98.3%` VRF) · `33.29`-min B60 soak: `270` events, `99.30%` VRF, `0` leaks | `live_e2e_v4_r1.1.0.json`, `live_e2e_v4_n3_draft_experiment.json` & Soak Telemetry |
 
-Want to benchmark your own GPU and generate comparison charts? Follow **[🧪 Immutable Benchmark Suite](../benchmarks/README.md)**.
+Want to benchmark your own GPU and generate comparison charts? Follow **[🧪 Immutable Benchmark Suite](../extras/benchmarks/README.md)**.
 
 ***
 *Documentation prepared with AI editorial assistance • Engineered & maintained by [Alchemical-3D](https://github.com/Alchemical-3D).*

@@ -340,10 +340,10 @@ python3 -B -m apprentice read --mode auto --task "Summarize tool schemas" --file
 python3 -B -m apprentice read --mode extract --task "check_allowed MIN_READ_FLOOR_BYTES" --file apprentice/capabilities.py
 python3 -B -m apprentice review --repo .
 
-# Optional quick cross-hardware benchmarks (0-GPU / Tier M / L, 12-vector Tier S, and 10-gate Wave 4 Tier L)
-python3 -B benchmarks/tier_m_benchmark.py run --quick
-python3 -B benchmarks/tier_s_benchmark.py --quick
-python3 -B benchmarks/tier_l_benchmark.py --offline-check
+# Optional quick cross-hardware benchmarks (0-GPU / Tier M / L, 12-vector Tier S, and 10-gate Tier L)
+python3 -B extras/benchmarks/tier_m_benchmark.py run --quick
+python3 -B extras/benchmarks/tier_s_benchmark.py --quick
+python3 -B extras/benchmarks/tier_l_benchmark.py --offline-check
 ```
 
 ### Updating & Clean Uninstall

@@ -188,7 +188,7 @@ def build_inline_contract(
     else:
         rd_args = "(task,mode,files,repo,async_job)"
     rd_sig = f"mode={'|'.join(eff_modes)}; default=auto; args={rd_args}"
-    rv_focus = "''|'gpu'|'tests:<a.py b.py>'|'validators:<a,b>'" if has_gpu else "''|'tests:<a.py b.py>'|'validators:<a,b>'"
+    rv_focus = "''|'gpu'|'tests:<p>'|'validators'|'gpu+tests+validators'" if has_gpu else "''|'tests:<p>'|'validators'"
     rv_sig = f"args=(repo,files,include_git_diff,focus={rv_focus},async_job{',deep' if has_deep else ''})"
     tier_rule = (
         "0-GPU (degraded offload): GPU paused; use mode='extract'|'outline'|'sieve'|'auto' & review CPU/tests; run runtime(action='calibrate') after freeing VRAM."

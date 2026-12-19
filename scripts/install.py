@@ -593,10 +593,11 @@ def build_parser() -> argparse.ArgumentParser:
         prog="install.py",
         description=f"Apprentice r{_read_repo_version()} Safe Cross-Platform Installer (Linux / macOS / Windows)",
     )
-    p.add_argument("--client", choices=VALID_CLIENTS, default="antigravity", help="Target AI client.")
+    p.add_argument("--client", "--host", dest="client", choices=VALID_CLIENTS, default="antigravity", help="Target AI client/host.")
     p.add_argument("--target", dest="target_opt", default="", help="Optional custom target directory.")
     p.add_argument("target_pos", nargs="?", default="", help="Optional positional custom target directory.")
     p.add_argument("--python", dest="python_bin", default="", help="Explicit Python 3.10+ binary path.")
+    p.add_argument("--bundle", action="store_true", help="Build and print JSON bundle inventory without modifying disk.")
     p.add_argument("--uninstall", action="store_true", help="Safely remove Apprentice-owned files from target.")
     p.add_argument("--inspect", action="store_true", help="Read-only JSON inventory of repo & installed Apprentice clients.")
     p.add_argument("--sync-installed", action="store_true", help="Re-sync all currently installed Apprentice clients in-place.")
@@ -611,8 +612,11 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.write("[ERROR] Specify either --target or positional TARGET_DIR, not both.\n")
         return 2
     custom_target = (args.target_opt or args.target_pos or "").strip()
-    if args.inspect and (args.uninstall or args.sync_installed):
-        sys.stderr.write("[ERROR] --inspect cannot be combined with --uninstall or --sync-installed.\n")
+    if args.inspect and (args.uninstall or args.sync_installed or args.bundle):
+        sys.stderr.write("[ERROR] --inspect cannot be combined with --uninstall, --sync-installed, or --bundle.\n")
+        return 2
+    if args.bundle and (args.uninstall or args.sync_installed or custom_target):
+        sys.stderr.write("[ERROR] --bundle cannot be combined with --uninstall, --sync-installed, or a custom TARGET_DIR.\n")
         return 2
     if args.sync_installed and (args.uninstall or custom_target):
         sys.stderr.write("[ERROR] --sync-installed cannot be combined with --uninstall or a custom TARGET_DIR.\n")
@@ -623,6 +627,30 @@ def main(argv: list[str] | None = None) -> int:
 
     explicit_py = (args.python_bin or os.environ.get("APPRENTICE_PYTHON") or "").strip() or None
     py_bin = explicit_py or sys.executable
+
+    if args.bundle:
+        clients = ["antigravity", "claude", "cursor"] if args.client == "all" else [args.client]
+        ver = _read_repo_version()
+        out_bundles: list[dict[str, Any]] = []
+        try:
+            for c in clients:
+                b = build_bundle(c, python_bin=py_bin, target_os=args.target_os)
+                mf = json.loads(b[MANIFEST_NAME].decode("utf-8"))
+                out_bundles.append({
+                    "client": c,
+                    "version": ver,
+                    "repo_root": mf["repo_root"],
+                    "python_bin": mf["python_bin"],
+                    "bundle_digest": mf["bundle_digest"],
+                    "file_count": len(b),
+                    "total_bytes": sum(len(v) for v in b.values()),
+                    "files": {k: len(v) for k, v in sorted(b.items())},
+                })
+        except InstallSafetyError as exc:
+            sys.stderr.write(f"[ERROR] {exc}\n")
+            return 1
+        print(json.dumps(out_bundles[0] if len(out_bundles) == 1 else {"bundles": out_bundles}, indent=2))
+        return 0
 
     if args.inspect:
         try:

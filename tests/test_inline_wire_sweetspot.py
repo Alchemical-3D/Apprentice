@@ -120,9 +120,11 @@ class TestInlineWireSweetSpotAndRedTeam(unittest.TestCase):
     def test_routing_hints_and_agents_md_schema_skip_and_spill_protocol(self) -> None:
         ag = (Path(__file__).resolve().parent.parent / "plugin/rules/AGENTS.md").read_text(encoding="utf-8")
         self.assertLessEqual(len(ag.encode("utf-8")), 3500)
-        self.assertIn("never read MCP schema `.json`", ag)
-        self.assertIn("targeted `#L` ranges", ag)
-        self.assertIn("output.txt", ag)
+        self.assertIn("never read mcp schema `.json`", ag.lower())
+        self.assertIn("`#L` ranges", ag)
+        self.assertIn("APPRENTICE_WIRE_CAP_BYTES", ag)
+        for retired in ("output.txt", "PRE-WARM", "SHADOW CRITIC", "overwriteResult", "auto-sieved"):
+            self.assertNotIn(retired, ag)
         for tier_k in ("L", "M", "0-GPU"):
             hint = get_tier_strategy(tier_k).build_routing_hint(kb=36, eff_slots=2)
             self.assertIn("skip MCP schema", hint)

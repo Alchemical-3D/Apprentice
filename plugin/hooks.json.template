@@ -25,18 +25,6 @@
           }
         ]
       }
-    ],
-    "PostToolUse": [
-      {
-        "matcher": "run_command|edit_file|write_file|read_file",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "env PYTHONPATH={{APPRENTICE_REPO_ROOT}} {{PYTHON_BIN}} -B -m apprentice hook",
-            "timeout": 5
-          }
-        ]
-      }
     ]
   }
 }

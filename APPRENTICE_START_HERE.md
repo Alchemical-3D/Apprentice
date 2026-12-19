@@ -17,7 +17,7 @@
 > - **Inspect first, mutate second**: Complete Phase 1 (read-only) and Phase 2 (explicit user confirmation) before writing any plugin files.
 > - **Always preview with `--dry-run`**: Never run raw `rm -rf`, `Remove-Item -Recurse`, or overwrite a non-empty foreign directory—always deploy through `scripts/install.py` (or `install.sh` / `install.ps1`), which enforces target-path firewalls, BOM-free UTF-8 JSON, safe path quoting, and manifest-tracked cleanup.
 > - **Personalize every decision slice to this machine**: Explicitly name the user's detected OS, CPU, GPU(s), VRAM, and client harness when presenting each option, with clear, concrete examples of *how* and *why* each mode works on their specific hardware.
-> - **Hard boundaries**: Never read or echo secrets/credentials (`.env*`, `~/.ssh/id_*`), never `curl`/`iwr` local inference ports (`:1234`/`:11434`/`:8080`) directly (use Apprentice's own Python modules), and never modify `benchmarks/BASELINE_SEAL.json` or `benchmarks/fixtures/`.
+> - **Hard boundaries**: Never read or echo secrets/credentials (`.env*`, `~/.ssh/id_*`), never `curl`/`iwr` local inference ports (`:1234`/`:11434`/`:8080`) directly (use Apprentice's own Python modules), and never modify `extras/benchmarks/BASELINE_SEAL.json` or `extras/benchmarks/fixtures/`.
 
 ---
 
@@ -152,15 +152,15 @@ If Phase 1 found a live local backend (**Direct Pinned `llama-server :8080`** re
 3. **Optional Empirical Proof (Ask Before Running)**:
    - Offer a fast cross-hardware 1-trial sanity check (auto-adapts to `0-GPU`, `Tier S`, `Tier M`, `Tier L`, and `1`-slot backends like Ollama):
      ```bash
-     python3 -B benchmarks/benchmark_suite.py run --quick
+     python3 -B extras/benchmarks/benchmark_suite.py run --quick
      ```
    - Or run the dedicated suite matching your hardware tier:
-     - **Tier S (`8 GiB` / `1`-slot, `12`-vector)**: `python3 -B benchmarks/tier_s_benchmark.py --quick`
-     - **Tier M (`12–24 GiB` / `2`-slot, sealed `26`-vector `N=3`)**: `python3 -B benchmarks/benchmark_suite.py run --tier M --min-slots 2`
-     - **Tier L (`24–32+ GiB` / Wave `4`, `10`-gate + sealed `26`-vector `N=3`)**:
+     - **Tier S (`8 GiB` / `1`-slot, `12`-vector)**: `python3 -B extras/benchmarks/tier_s_benchmark.py --quick`
+     - **Tier M (`12–24 GiB` / `2`-slot, sealed `26`-vector `N=3`)**: `python3 -B extras/benchmarks/benchmark_suite.py run --tier M --min-slots 2`
+     - **Tier L (`24–32+ GiB`, `10`-gate + sealed `26`-vector `N=3`)**:
        ```bash
-       python3 -B benchmarks/tier_l_benchmark.py
-       python3 -B benchmarks/benchmark_suite.py run --tier L --min-slots 2
+       python3 -B extras/benchmarks/tier_l_benchmark.py
+       python3 -B extras/benchmarks/benchmark_suite.py run --tier L --min-slots 2
        ```
 
 ---

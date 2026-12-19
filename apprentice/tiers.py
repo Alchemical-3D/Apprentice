@@ -293,7 +293,7 @@ class MultiSlotTierStrategy(BaseTierStrategy):
         parts = [
             f"Tier {t} ({slot_lbl}, <~{kb}KB/chunk): targeted Q&A/search/logs/diffs -> `apprentice_read` (`tasks=[<= {eff_slots} sync]`)",
             "full-file audits/edits -> `read_file` (or targeted `#L`); call tools directly (skip MCP schema `.json`)",
-            f"`apprentice_review(focus='tests:<path>' | 'gpu' <={self.spec.review_max_gpu_files}f)` (sync by default; `async_job=True` only for heavy overlap)",
+            f"`apprentice_review(focus='tests:<path>' | 'gpu' <={self.spec.review_max_gpu_files}f | 'gpu+tests+validators')` (sync by default; `async_job=True` only for heavy overlap)",
         ]
         return f"[APPRENTICE TIER {t}] " + "; ".join(parts) + "."
 
@@ -407,11 +407,11 @@ class TierLStrategy(MultiSlotTierStrategy):
         cap_kb = self.spec.tasks_sync_max_bytes // 1000
         parts = [
             f"Tier L ({slot_lbl}, <~{kb}KB/chunk): triage/Q&A/diffs/multi-file >=4KB -> `apprentice_read` (`tasks=[<= {eff_slots} sync]` <={cap_kb}KB)",
-            f"dirty diffs/tests -> `apprentice_review(focus='tests:<path>' | 'gpu' <={cap_f}f)`",
-            "native `read_file` ONLY for <4KB or active edits (full-file or targeted `#L` ranges)",
+            f"dirty diffs/tests -> `apprentice_review(focus='tests:<path>' | 'gpu' <={cap_f}f | 'gpu+tests+validators')`",
+            "native edits/reads ONLY for <4KB or verified `#L` ranges",
             "call tools directly (skip MCP schema `.json`)",
             "exclusive high-reasoning -> `deep=True, async_job=True` (read/review)",
-            "`apprentice_draft(<=130L brand-new; async_job=True >100L)`",
+            "`apprentice_draft(<=130L brand-new; async_job=True when ETA/heavy)`",
         ]
         return "[APPRENTICE TIER L] " + "; ".join(parts) + "."
 
@@ -421,7 +421,7 @@ class TierLStrategy(MultiSlotTierStrategy):
         return (
             f"Tier L ({self.spec.max_slots}-slot parallel tasks=[<={self.spec.max_slots} <={cap_kb}KB]): "
             f"mode='extract' for exact-symbol/table lookups, 'outline' for maps, 'auto' (+include_git_diff), "
-            f"review(focus='gpu' <={cap_f}f|'tests:<path>'), deep=True (async_job=True only; exclusive full-ctx read/review), draft(<=130L new files)."
+            f"review(focus='gpu' <={cap_f}f|'tests:<p>'), deep=True (async_job=True; exclusive full-ctx read/review), draft(<=130L new)."
         )
 
 
