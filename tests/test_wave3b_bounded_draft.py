@@ -450,6 +450,68 @@ class Wave3BBoundedDraftTests(unittest.TestCase):
         self.assertNotIn(raw_key, seen[1][1])
         self.assertTrue((self.repo / "tests/test_rt_dynamic_heal.py").exists())
 
+    def test_subphase36_eta_async_recommendation_and_presmoke_bonus_heal(self) -> None:
+        from apprentice import backends, draft_engine
+
+        # 1) Profiler-calibrated async guidance adapts to hardware speed & context size
+        slow_m = _tier_m_profile(ctx=32768, slots=2)
+        slow_m = backends.ModelProfile(
+            backend="llamacpp", api_url=slow_m.api_url, state="ONLINE_READY",
+            model_id="qwen-14b-slow", context_length=32768, tier="M",
+            is_thinking_model=False, pp_tok_s=800.0, tg_tok_s=25.0, max_slots=2, allow_deep=False,
+        )
+        fast_l = backends.ModelProfile(
+            backend="llamacpp", api_url=slow_m.api_url, state="ONLINE_READY",
+            model_id="swift-qwen4-35b-a3b-gsq-rco-iq3-s", context_length=131072, tier="L",
+            is_thinking_model=True, pp_tok_s=1202.0, tg_tok_s=96.3, max_slots=2, allow_deep=True,
+        )
+        est_slow = draft_engine.estimate_draft_async_recommendation(slow_m, in_tok=4800, draft_max_out=2560, target_lines=65)
+        est_fast_sm = draft_engine.estimate_draft_async_recommendation(fast_l, in_tok=4800, draft_max_out=4096, target_lines=55)
+        est_fast_hv = draft_engine.estimate_draft_async_recommendation(fast_l, in_tok=16655, draft_max_out=4096, target_lines=130)
+        self.assertTrue(est_slow["recommend_async"])
+        self.assertFalse(est_fast_sm["recommend_async"])
+        self.assertTrue(est_fast_hv["recommend_async"])
+
+        # 2) Pre-smoke -> smoke bonus heal: Pass 0 SyntaxError (smoke never ran) -> Heal #1 fixes syntax
+        #    but hits smoke assertion -> conditional Heal #2 rescues smoke assertion!
+        pm = _tier_m_profile(ctx=49152, slots=2)
+        bad_syn = "```python\ndef broken(:\n```"
+        bad_smk = "```python\nimport unittest\nfrom calc import safe_div\nclass T(unittest.TestCase):\n    def test_ok(self): self.assertEqual(safe_div(6, 3), 999)\n```\n"
+        good_py = "```python\nimport unittest\nfrom calc import safe_div\nclass T(unittest.TestCase):\n    def test_ok(self): self.assertEqual(safe_div(6, 3), 2.0)\n```\n"
+        with mock.patch("apprentice.core.discover_backend", return_value=pm), mock.patch(
+            "apprentice.core.chat_completion", side_effect=[_comp(bad_syn), _comp(bad_smk), _comp(good_py)],
+        ) as mc:
+            res_bonus = core.run_draft(
+                target_file="tests/test_bonus_heal.py", prompt="test safe_div", context_files=["calc.py"],
+                repo=str(self.repo), staging_dir=str(self.stage), smoke_cmd=[sys.executable, "-m", "unittest"],
+            )
+        self.assertEqual(res_bonus["status"], "ok")
+        self.assertTrue(res_bonus["healed"])
+        self.assertEqual(mc.call_count, 3)
+
+        # 3) Spin guard & non-presmoke cap: persistent smoke failure stops at 1 heal (call_count=2), never spins!
+        bad_smk2 = "```python\nimport unittest\nfrom calc import safe_div\nclass T(unittest.TestCase):\n    def test_ok(self): self.assertEqual(safe_div(6, 3), 888)\n```\n"
+        with mock.patch("apprentice.core.discover_backend", return_value=pm), mock.patch(
+            "apprentice.core.chat_completion", side_effect=[_comp(bad_smk), _comp(bad_smk2), _comp(good_py)],
+        ) as mc2:
+            res_cap = core.run_draft(
+                target_file="tests/test_no_spin.py", prompt="test safe_div", context_files=["calc.py"],
+                repo=str(self.repo), staging_dir=str(self.stage), smoke_cmd=[sys.executable, "-m", "unittest"],
+            )
+        self.assertEqual(res_cap["status"], "needs_review")
+        self.assertEqual(mc2.call_count, 2)
+
+        # 4) Sync timeout appends async_job=True hint when recommend_async=True
+        with mock.patch("apprentice.core.discover_backend", return_value=slow_m), mock.patch(
+            "apprentice.core.chat_completion", side_effect=[_comp(bad_smk), TimeoutError("HTTP request timed out")],
+        ):
+            res_to = core.run_draft(
+                target_file="tests/test_to_hint.py", prompt="test safe_div", context_files=["calc.py"],
+                repo=str(self.repo), staging_dir=str(self.stage), smoke_cmd=[sys.executable, "-m", "unittest"],
+            )
+        self.assertEqual(res_to["status"], "needs_review")
+        self.assertIn("Retry with async_job=True.", res_to.get("heal_error", ""))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -9,7 +9,7 @@ from pathlib import Path
 
 from tests._test_compat import make_dir_link, try_file_symlink, unlink_dir_link
 
-from apprentice.draft_validation import resolve_staging_dir
+from apprentice.draft_engine import resolve_staging_dir
 from apprentice.safety import (
     SafetyFirewallError,
     inspect_path_security,

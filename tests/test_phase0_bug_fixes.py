@@ -15,7 +15,7 @@ from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-from apprentice import backends, capabilities, cli_batch, cli_digest, cli_headless, core, draft_validation, extractors, gpu_probe, grounding, hook, hook_fastpath, mcp_stdio, planner, post_tool_sieve, safety, sprint, validators
+from apprentice import backends, capabilities, cli_batch, cli_digest, cli_headless, core, draft_engine, extractors, gpu_probe, grounding, hook, hook_fastpath, mcp_stdio, planner, post_tool_sieve, safety, sprint, validators
 from apprentice.backends import ModelProfile
 
 
@@ -98,13 +98,13 @@ class TestPhase0BugFixes(unittest.TestCase):
             old_cwd = os.getcwd()
             try:
                 os.chdir(other_cwd)
-                dst = draft_validation.populate_smoke_mirror(repo, mirror, "staged_target.py", staged, readonly_copy=True)
+                dst = draft_engine.populate_smoke_mirror(repo, mirror, "staged_target.py", staged, readonly_copy=True)
                 self.assertIsNotNone(dst)
                 self.assertTrue((mirror / "ok.py").exists())
                 self.assertFalse((mirror / "topsecret_client").exists())
 
                 bad_stage = base / "topsecret_client" / "stage"
-                from apprentice.draft_validation import resolve_staging_dir
+                from apprentice.draft_engine import resolve_staging_dir
                 with self.assertRaises(safety.SafetyFirewallError):
                     resolve_staging_dir(bad_stage, repo_root=repo)
             finally:

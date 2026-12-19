@@ -19,7 +19,7 @@ from typing import Any
 from unittest import mock
 
 from apprentice.foundation import unquote_nonposix_token as _unquote_nonposix_token
-from apprentice.draft_validation import build_allowlisted_smoke_cmd as _build_allowlisted_smoke_cmd, populate_smoke_mirror as _populate_smoke_mirror, validate_staged_file
+from apprentice.draft_engine import build_allowlisted_smoke_cmd as _build_allowlisted_smoke_cmd, populate_smoke_mirror as _populate_smoke_mirror, validate_staged_file
 from apprentice.mcp_stdio import _MAX_FRAME_BYTES, serve_stdio
 from apprentice.validators import _parse_test_focus
 from scripts import install as install_mod
@@ -278,7 +278,7 @@ class TestSecurityHardening(unittest.TestCase):
             # Staging dir rejects bare TMPDIR, home, inside-repo, and Windows junction fallback
             repo = root / "my_repo"
             repo.mkdir()
-            from apprentice.draft_validation import resolve_staging_dir
+            from apprentice.draft_engine import resolve_staging_dir
             with self.assertRaises(safety.SafetyFirewallError):
                 resolve_staging_dir(tempfile.gettempdir())
             with self.assertRaises(safety.SafetyFirewallError):
@@ -293,7 +293,7 @@ class TestSecurityHardening(unittest.TestCase):
                 self.assertEqual(safety.current_user_tag(), "JaneDoe")
 
     def test_windows_remediation_groups_1_to_4_regressions(self) -> None:
-        from apprentice import backends, core, draft_validation, grounding, safety, validators
+        from apprentice import backends, core, draft_engine, grounding, safety, validators
 
         # Group 1: Windows shlex(posix=False) unquoting across smoke_cmd & lifecycle commands
         def _win_split(cmd: str, *, split_fn: Any = None) -> list[str]:
@@ -303,7 +303,7 @@ class TestSecurityHardening(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             staged = Path(td) / "mod_smoke.py"
             staged.write_text("print('ok')\n", encoding="utf-8")
-            with mock.patch.object(draft_validation, "split_cmd_tokens", side_effect=_win_split), \
+            with mock.patch.object(draft_engine, "split_cmd_tokens", side_effect=_win_split), \
                  mock.patch.object(backends, "split_cmd_tokens", side_effect=_win_split):
                 cmd, err = _build_allowlisted_smoke_cmd(staged, r'"C:\Program Files\Python312\python.exe" -B "{file}"')
                 self.assertIsNone(err, err)
@@ -397,8 +397,8 @@ class TestSecurityHardening(unittest.TestCase):
             mroot = root / "mroot"
             mroot.mkdir()
             juncs: list[Path] = []
-            with mock.patch.object(draft_validation.os, "symlink", side_effect=_err1314), \
-                 mock.patch.object(draft_validation, "get_win_create_junction", return_value=lambda s, d: real_symlink(s, d, target_is_directory=True)):
+            with mock.patch.object(draft_engine.os, "symlink", side_effect=_err1314), \
+                 mock.patch.object(draft_engine, "get_win_create_junction", return_value=lambda s, d: real_symlink(s, d, target_is_directory=True)):
                 mir = _populate_smoke_mirror(repo, mroot, "tools/inv_tool.py", tool, cleanup_junctions=juncs)
             try:
                 self.assertIsNotNone(mir)
@@ -406,7 +406,7 @@ class TestSecurityHardening(unittest.TestCase):
                 self.assertFalse((mroot / "huge.bin").exists())
                 self.assertFalse((mroot / "escape.py").exists() or (mroot / "escape.py").is_symlink())
             finally:
-                draft_validation.unlink_smoke_junctions(juncs)
+                draft_engine.unlink_smoke_junctions(juncs)
 
         # Group 4: atomic_write_json Windows WinError 5/32 retry + fast-fail non-contention
         real_replace = Path.replace

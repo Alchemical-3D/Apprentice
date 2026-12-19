@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from apprentice.draft_validation import build_allowlisted_smoke_cmd as _build_allowlisted_smoke_cmd, extract_fenced_code, validate_staged_file
+from apprentice.draft_engine import build_allowlisted_smoke_cmd as _build_allowlisted_smoke_cmd, extract_fenced_code, validate_staged_file
 from apprentice.grounding import (
     parse_structured_response,
     verify_grounded_items,

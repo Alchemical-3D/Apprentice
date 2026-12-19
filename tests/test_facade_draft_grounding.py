@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from apprentice.draft_validation import (
+from apprentice.draft_engine import (
     check_facade_import_leaks,
     extract_draft_import_summary,
     resolve_facade_reexports,

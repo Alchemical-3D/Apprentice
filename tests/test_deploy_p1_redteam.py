@@ -26,7 +26,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from apprentice import backends, core, draft_validation, grounding, hook, mcp_stdio, planner, safety, sprint, validators
+from apprentice import backends, core, draft_engine, grounding, hook, mcp_stdio, planner, safety, sprint, validators
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -165,9 +165,9 @@ class TestPhase1RedTeam(unittest.TestCase):
 
             with mock.patch.dict(os.environ, {"PATH": poison_path}):
                 cenv = validators._clean_env(repo)
-                senv = draft_validation.scrubbed_smoke_env(stage, repo)
+                senv = draft_engine.scrubbed_smoke_env(stage, repo)
 
-            for label, env_map in (("validators._clean_env", cenv), ("draft_validation.scrubbed_smoke_env", senv)):
+            for label, env_map in (("validators._clean_env", cenv), ("draft_engine.scrubbed_smoke_env", senv)):
                 parts = env_map["PATH"].split(os.pathsep)
                 self.assertNotIn("", parts, label)
                 self.assertNotIn(".", parts, label)

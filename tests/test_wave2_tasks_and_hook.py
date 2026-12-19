@@ -289,7 +289,7 @@ class TestWave21HookResearchSubagentNudge(unittest.TestCase):
 
 class TestWave22MarkdownExtraction(unittest.TestCase):
     def test_w22a_raw_markdown_with_inner_fences_preserved_and_chatty_code_unwrapped(self) -> None:
-        from apprentice.draft_validation import extract_fenced_code
+        from apprentice.draft_engine import extract_fenced_code
 
         # Raw Markdown with 1 inner code fence -> MUST keep headings and prose
         m1 = "# Guide\n\nIntro.\n\n```bash\npython3 run.py\n```\n\n## Safety\n24V max.\n"

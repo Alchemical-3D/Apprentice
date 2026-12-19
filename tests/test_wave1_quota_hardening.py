@@ -13,7 +13,6 @@ from unittest import mock
 import apprentice.backends as backends
 import apprentice.core as core
 import apprentice.draft_engine as draft_engine
-import apprentice.draft_validation as draft_validation
 import apprentice.extractors as extractors
 import apprentice.grounding as grounding
 import apprentice.review_critic as review_critic
@@ -204,8 +203,8 @@ class TestWave1QuotaHardening(unittest.TestCase):
             st = Path(td) / "test_empty.py"
             st.write_text("x = 1\n", encoding="utf-8")
             fake_proc = mock.Mock(returncode=0, stdout="", stderr="Ran 0 tests in 0.000s\n\nOK\n")
-            with mock.patch.object(draft_validation.subprocess, "run", return_value=fake_proc):
-                val = draft_validation.validate_staged_file(st, smoke_cmd=["python3", "-m", "unittest", "test_empty.py"])
+            with mock.patch.object(draft_engine.subprocess, "run", return_value=fake_proc):
+                val = draft_engine.validate_staged_file(st, smoke_cmd=["python3", "-m", "unittest", "test_empty.py"])
             self.assertFalse(val["smoke"]["ok"])
             self.assertIn("[VACUOUS_TEST]", val["smoke"]["stderr"])
 
@@ -372,7 +371,7 @@ class TestWave1QuotaHardening(unittest.TestCase):
             self.assertIn("REFERENCE CONTEXT:", seen_imp[1])
 
     def test_a5c_unittest_locals_redacted_bounded_and_tier_l_deep_heal(self) -> None:
-        from apprentice.draft_validation import validate_staged_file
+        from apprentice.draft_engine import validate_staged_file
 
         # 1) Inline-comment header safety in _extract_block_lines
         ctx_c = "1: def commented_fn(\n2:     x: int,\n3: ) -> int:  # trailing comment\n4:     return x + 42\n5: def next_fn(): pass\n"
