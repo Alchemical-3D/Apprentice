@@ -676,6 +676,31 @@ class TestBackendsAndPlanner(unittest.TestCase):
             self.assertNotIn("response_format", seen[1])
             self.assertEqual(seen[1].get("reasoning_effort"), "high")
 
+        # Explicit deep reasoning_effort ("low") steps up to "high" on 400, then drops reasoning_effort if "high" also 400s.
+        seen_eff: list[dict] = []
+
+        def _fake_eff_http(_url, payload=None, **_kw):
+            seen_eff.append(dict(payload or {}))
+            if "reasoning_effort" in (payload or {}):
+                raise RuntimeError(f"HTTP 400: unsupported reasoning_effort {payload.get('reasoning_effort')!r}")
+            return {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 40, "completion_tokens": 10}}
+
+        with mock.patch("apprentice.backends.http_json", side_effect=_fake_eff_http):
+            res_eff = chat_completion(prof, system_prompt="sys", user_prompt="hi", max_tokens=128, deep=True, reasoning_effort="low")
+            self.assertEqual(res_eff["finish_reason"], "stop")
+            self.assertEqual([b.get("reasoning_effort") for b in seen_eff], ["low", "high", None])
+
+        # Non-deep calls keep profile.reasoning_off_value even if reasoning_effort is supplied.
+        seen_off: list[dict] = []
+
+        def _fake_off_http(_url, payload=None, **_kw):
+            seen_off.append(dict(payload or {}))
+            return {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 40, "completion_tokens": 10}}
+
+        with mock.patch("apprentice.backends.http_json", side_effect=_fake_off_http):
+            chat_completion(prof, system_prompt="sys", user_prompt="hi", max_tokens=128, deep=False, reasoning_effort="low")
+            self.assertEqual(seen_off[0].get("reasoning_effort"), "none")
+
     def test_v1_capability_discovery_cache_merge_and_reasoning_tags(self) -> None:
         v1_payload = {
             "models": [

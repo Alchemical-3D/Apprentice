@@ -1062,8 +1062,9 @@ def _record_profile_timeout_locked(
 
 def chat_completion(
     profile: ModelProfile, *, system_prompt: str, user_prompt: str, max_tokens: int,
-    deep: bool = False, temperature: float = 0.1, timeout_s: float = 120.0,
-    workers: int = 1, workers_fn: Any = None, response_format: dict[str, Any] | None = None,
+    deep: bool = False, reasoning_effort: str | None = None, temperature: float = 0.1,
+    timeout_s: float = 120.0, workers: int = 1, workers_fn: Any = None,
+    response_format: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Execute one OpenAI-compatible chat completion and self-calibrate EMA speed."""
     if profile.state != "ONLINE_READY":
@@ -1075,7 +1076,10 @@ def chat_completion(
         "max_tokens": int(max_tokens), "temperature": float(temperature), "stream": False,
     }
     if profile.is_thinking_model and profile.reasoning_off_value:
-        body["reasoning_effort"] = "high" if deep else profile.reasoning_off_value
+        if deep:
+            body["reasoning_effort"] = str(reasoning_effort).strip() if reasoning_effort else "high"
+        else:
+            body["reasoning_effort"] = profile.reasoning_off_value
     if response_format is not None:
         body["response_format"] = response_format
 
@@ -1093,8 +1097,11 @@ def chat_completion(
             if "response_format" in body and ("response_format" in err_low or "schema" in err_low or "grammar" in err_low or ("reasoning_effort" not in err_low and ("reasoning_effort" not in body or deep))):
                 body.pop("response_format", None)
             elif "reasoning_effort" in body:
-                if body.get("reasoning_effort") == "none" and "invalid" in err_low and "low" in err_low:
+                cur_eff = body.get("reasoning_effort")
+                if cur_eff == "none" and "invalid" in err_low and "low" in err_low:
                     body["reasoning_effort"] = "low"
+                elif deep and cur_eff and cur_eff != "high":
+                    body["reasoning_effort"] = "high"
                 else:
                     body.pop("reasoning_effort", None)
             else:

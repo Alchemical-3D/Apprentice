@@ -443,9 +443,9 @@ class TestWave1QuotaHardening(unittest.TestCase):
             def _mk(txt: str) -> dict[str, object]:
                 return {"content": txt, "elapsed_s": 0.01, "prompt_tokens": 100, "completion_tokens": 50, "finish_reason": "stop"}
 
-            seen_l: list[tuple[bool, str]] = []
-            def _chat_l(_p, *, system_prompt, user_prompt, deep=False, **_kw):
-                seen_l.append((bool(deep), user_prompt))
+            seen_l: list[tuple[bool, str, object]] = []
+            def _chat_l(_p, *, system_prompt, user_prompt, deep=False, **kw):
+                seen_l.append((bool(deep), user_prompt, kw.get("reasoning_effort")))
                 return _mk(bad_assert if len(seen_l) == 1 else good_assert)
 
             with mock.patch.dict(os.environ, {"APPRENTICE_CACHE_DIR": str(root / "cl")}):
@@ -456,14 +456,31 @@ class TestWave1QuotaHardening(unittest.TestCase):
                     chat_fn=_chat_l, mgr=sprint.SprintManager(), t0=time.perf_counter(),
                 )
             self.assertEqual(rl["status"], "ok")
-            self.assertEqual([d for d, _ in seen_l], [False, True])
+            self.assertEqual([d for d, _, _ in seen_l], [False, True])
+            self.assertEqual([eff for _, _, eff in seen_l], [None, draft_engine.DRAFT_HEAL_REASONING_EFFORT])
+            self.assertEqual(draft_engine.DRAFT_HEAL_REASONING_EFFORT, "low")
             self.assertIn("TOO_SHORT", seen_l[1][1])
             self.assertIn("without weakening or inverting test assertions", seen_l[1][1])
 
+            # Strict chat_fn without reasoning_effort kwarg still works cleanly on Tier-L behavioral heal.
+            seen_strict: list[bool] = []
+            def _chat_strict(_p, *, system_prompt, user_prompt, max_tokens, deep, timeout_s, workers, workers_fn=None):
+                seen_strict.append(bool(deep))
+                return _mk(bad_assert if len(seen_strict) == 1 else good_assert)
+
+            with mock.patch.dict(os.environ, {"APPRENTICE_CACHE_DIR": str(root / "cs")}):
+                rs = draft_engine.execute_bounded_draft(
+                    prof=tier_l, prepared=prep_l,
+                    smoke_cmd=["python3", "-B", "-m", "unittest", "tests/test_sm.py"],
+                    apply_on_ok=False, is_async=False, turn_budget_s=60.0,
+                    chat_fn=_chat_strict, mgr=sprint.SprintManager(), t0=time.perf_counter(),
+                )
+            self.assertEqual((rs["status"], seen_strict), ("ok", [False, True]))
+
             # Tier M (allow_deep=False) stays deep=False on Pass 2
-            seen_m: list[bool] = []
-            def _chat_m(_p, *, system_prompt, user_prompt, deep=False, **_kw):
-                seen_m.append(bool(deep))
+            seen_m: list[tuple[bool, object]] = []
+            def _chat_m(_p, *, system_prompt, user_prompt, deep=False, **kw):
+                seen_m.append((bool(deep), kw.get("reasoning_effort")))
                 return _mk(bad_assert if len(seen_m) == 1 else good_assert)
 
             with mock.patch.dict(os.environ, {"APPRENTICE_CACHE_DIR": str(root / "cm")}):
@@ -474,12 +491,12 @@ class TestWave1QuotaHardening(unittest.TestCase):
                     chat_fn=_chat_m, mgr=sprint.SprintManager(), t0=time.perf_counter(),
                 )
             self.assertEqual(rm["status"], "ok")
-            self.assertEqual(seen_m, [False, False])
+            self.assertEqual(seen_m, [(False, None), (False, None)])
 
             # Tier L ImportError stays deep=False (not a behavioral smoke failure)
-            seen_imp: list[bool] = []
-            def _chat_imp(_p, *, system_prompt, user_prompt, deep=False, **_kw):
-                seen_imp.append(bool(deep))
+            seen_imp: list[tuple[bool, object]] = []
+            def _chat_imp(_p, *, system_prompt, user_prompt, deep=False, **kw):
+                seen_imp.append((bool(deep), kw.get("reasoning_effort")))
                 return _mk(bad_import if len(seen_imp) == 1 else good_assert)
 
             with mock.patch.dict(os.environ, {"APPRENTICE_CACHE_DIR": str(root / "ci")}):
@@ -490,7 +507,7 @@ class TestWave1QuotaHardening(unittest.TestCase):
                     chat_fn=_chat_imp, mgr=sprint.SprintManager(), t0=time.perf_counter(),
                 )
             self.assertEqual(ri["status"], "ok")
-            self.assertEqual(seen_imp, [False, False])
+            self.assertEqual(seen_imp, [(False, None), (False, None)])
 
     # --- W1.2: Partial-Read Elimination & Red-Team Vectors (B1-B3) ---
 
