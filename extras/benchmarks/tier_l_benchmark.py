@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 
 BENCH_DIR = Path(__file__).resolve().parent
-REPO_ROOT = BENCH_DIR.parent
+REPO_ROOT = BENCH_DIR.parent.parent if (BENCH_DIR.parent.parent / "apprentice").is_dir() else BENCH_DIR.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 if str(BENCH_DIR) not in sys.path:
@@ -297,8 +297,8 @@ def run_live_suite(*, api_url: str | None = None, output_path: Path | None = Non
         r_l8 = core.run_read(
             repo=str(REPO_ROOT),
             tasks=[
-                {"task": "trace verify_grounded_items anchor verification and build_verbatim_hunks span merging", "mode": "answer", "files": ["benchmarks/fixtures/code/grounding.py"]},
-                {"task": "trace scan_transcript_delta JSONL parsing and evaluate_hook_event state transitions", "mode": "answer", "files": ["benchmarks/fixtures/code/hook.py"]},
+                {"task": "trace verify_grounded_items anchor verification and build_verbatim_hunks span merging", "mode": "answer", "files": ["extras/benchmarks/fixtures/code/grounding.py"]},
+                {"task": "trace scan_transcript_delta JSONL parsing and evaluate_hook_event state transitions", "mode": "answer", "files": ["extras/benchmarks/fixtures/code/hook.py"]},
             ],
             async_job=False,
             api_url=api_url,

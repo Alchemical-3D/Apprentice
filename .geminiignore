@@ -1,0 +1,10 @@
+# Exclude optional dev/comparison benchmarks and caches from AI host context indexing
+extras/benchmarks/
+.rebuild_state/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.cache/
+build/
+dist/
+*.egg-info/

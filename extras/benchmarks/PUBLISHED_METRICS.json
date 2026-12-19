@@ -4,11 +4,11 @@
   "updated_utc": "2026-12-16T17:25:00Z",
   "git_base_sha": "43280bb",
   "unit_tests": {
-    "offline_count": 531,
+    "offline_count": 541,
     "status": "PASS"
   },
   "sealed_tier_m_26v": {
-    "receipt": "benchmarks/results/wave2_combined_26v.json",
+    "receipt": "extras/benchmarks/results/wave2_combined_26v.json",
     "regression_gate": "PASS",
     "payload_shrinkage_pct_range": "86.3%-99.4%",
     "vrf_pct": 100.0,
@@ -19,7 +19,7 @@
     "draft_wtok_range": "+2,221 to +2,732"
   },
   "tier_s_8gb_12v": {
-    "suite": "benchmarks/tier_s_benchmark.py",
+    "suite": "extras/benchmarks/tier_s_benchmark.py",
     "model": "gemma-4-E4B-it-Q4_K_M",
     "vram_delta_gib": "3.29-3.37",
     "read_recall_pct": 81.2,
@@ -29,7 +29,7 @@
     "inj_ok": true
   },
   "tier_l_wave4_10g": {
-    "suite": "benchmarks/tier_l_benchmark.py",
+    "suite": "extras/benchmarks/tier_l_benchmark.py",
     "model": "qwen4-35b-a3b-ud-iq4-xs",
     "gates_passed": "10/10",
     "sealed_26v_n3_gate": "PASS",
@@ -41,8 +41,8 @@
   },
   "live_cloud_e2e_v4": {
     "receipts": [
-      "benchmarks/results/live_e2e_v4_r1.1.0.json",
-      "benchmarks/results/live_e2e_v4_n3_draft_experiment.json"
+      "extras/benchmarks/results/live_e2e_v4_r1.1.0.json",
+      "extras/benchmarks/results/live_e2e_v4_n3_draft_experiment.json"
     ],
     "multi_turn_n4": {
       "model": "gemini-4-neon-medium",
@@ -107,7 +107,7 @@
     "commit_sha": "43280bb",
     "single_gpu_b60_2slot": {
       "model": "swift-qwen4-35b-a3b-gsq-rco-iq3-s",
-      "receipt": "benchmarks/results/rework_23f4f56_b60_swift_iq3s_26v_n3.json",
+      "receipt": "extras/benchmarks/results/rework_23f4f56_b60_swift_iq3s_26v_n3.json",
       "sealed_26v_n3_gate": "PASS",
       "sealed_26v_elapsed_s": 434.52,
       "pp_tok_s": 1201.5,
@@ -124,7 +124,7 @@
     },
     "dual_gpu_3slot": {
       "model": "swift-qwen4-35b-a3b-dualgpu",
-      "receipt": "benchmarks/results/rework_1e92f12_dualgpu_swift_iq3s_26v_n3.json",
+      "receipt": "extras/benchmarks/results/rework_1e92f12_dualgpu_swift_iq3s_26v_n3.json",
       "sealed_26v_n3_gate": "PASS",
       "sealed_26v_elapsed_s": 375.78,
       "pp_tok_s": 1869.2,

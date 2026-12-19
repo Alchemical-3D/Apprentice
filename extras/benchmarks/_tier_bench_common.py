@@ -1,6 +1,6 @@
 """Shared helpers for unsealed Tier S and Tier L benchmark suites.
 
-Does NOT touch any file sealed by `benchmarks/BASELINE_SEAL.json`.
+Does NOT touch any file sealed by `extras/benchmarks/BASELINE_SEAL.json`.
 Pure Python 3.10+ stdlib.
 """
 from __future__ import annotations

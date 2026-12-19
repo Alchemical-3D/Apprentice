@@ -1,14 +1,14 @@
 {
   "schema_version": "APPRENTICE_BASELINE_SEAL_V1",
   "policy": "IMMUTABLE BASELINE \u2014 DO NOT EDIT OR RE-SEAL WITHOUT EXPRESS USER INSTRUCTIONS FOR SPECIAL CIRCUMSTANCES.",
-  "sealed_utc": "2026-12-01T00:50:59Z",
-  "reason": "Release r1.0.0 display-string alignment in benchmark_suite.py and compare_runs.py chart footer (zero prompt/rubric/fixture/scoring changes)",
-  "manifest_sha256": "801fc4fc94d18330b9b1c0e2a89089865703c482557cd60105cd936c03b646af",
+  "sealed_utc": "2026-12-19T17:09:48Z",
+  "reason": "Sub-Phase 3.1: relocate benchmark suite to extras/benchmarks/ (1-line REPO root resolution update in benchmark_suite.py; zero prompt/rubric/fixture/scoring changes)",
+  "manifest_sha256": "cc2184040da3b66067d114cc59550d88998746e22c175f3a11d8ff89eb880201",
   "file_count": 11,
   "files": {
     "benchmark_suite.py": {
-      "sha256": "d65dc566cdecafd77b18bb2cf3f0e73767eb097858183c41829e19379cc2debf",
-      "bytes": 99898
+      "sha256": "6561a36d6ad377a5f8cb25621046bcfece23916f68a7cefdecca73a53407b211",
+      "bytes": 99980
     },
     "compare_runs.py": {
       "sha256": "2172a02f9e07a7ca8334d30864bfad55734170ec0522c89f8465a4531873ced3",

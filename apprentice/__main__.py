@@ -144,6 +144,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_dg.add_argument("--api-url", default=None)
     _add_output_flags(p_dg)
 
+    p_cmp = sub.add_parser("compare-models", help="Validate local setup and run or compare lightweight local-model micro-probes.")
+    p_cmp.add_argument("--probe", action="store_true", help="Run deterministic 0-GPU + optional local-GPU setup/model micro-probe (default).")
+    p_cmp.add_argument("--compare", nargs=2, metavar=("RUN_A", "RUN_B"), default=None, help="Compare two saved local-model probe JSON reports side-by-side.")
+    p_cmp.add_argument("--out", default=None, help="Atomically save probe JSON (with --probe) or comparison output (with --compare) to a file.")
+    p_cmp.add_argument("--label", default="", help="Optional custom label for the probe run.")
+    p_cmp.add_argument("--label-a", default=None, help="Optional display label override for Model A in --compare.")
+    p_cmp.add_argument("--label-b", default=None, help="Optional display label override for Model B in --compare.")
+    p_cmp.add_argument("--no-calibrate", action="store_true", help="Skip 2-phase prefill/decode calibration during --probe.")
+    p_cmp.add_argument("--gpu-policy", default="auto", choices=["auto", "require", "off"])
+    p_cmp.add_argument("--api-url", default=None)
+    p_cmp.add_argument("--format", dest="output_format", default="json", choices=["json", "text", "summary", "markdown"])
+    p_cmp.add_argument("--output", default=None, help="Atomically write rendered secret-redacted output to a file path.")
+    p_cmp.add_argument("--quiet", action="store_true", help="Suppress stdout output (useful with --out/--output or exit-code checks).")
+    p_cmp.add_argument("--strict-exit", action="store_true", help="Enforce deterministic 0/1/2 headless exit codes.")
+
     return p
 
 
@@ -282,6 +297,32 @@ def main(argv: list[str] | None = None) -> int:
                 timeout_s=args.timeout,
                 api_url=args.api_url,
             )
+        elif args.cmd == "compare-models":
+            from pathlib import Path
+            from .setup_compare import compare_probe_files, run_setup_probe
+
+            if args.probe and args.compare:
+                res = {"status": "error", "reason": "Use either --probe or --compare, not both."}
+            elif args.compare:
+                src_paths = {Path(p).resolve(strict=False) for p in args.compare}
+                dest_cand = args.output or args.out
+                if dest_cand and Path(dest_cand).resolve(strict=False) in src_paths:
+                    res = {"status": "error", "reason": "Refusing to overwrite input probe report with comparison output."}
+                else:
+                    res = compare_probe_files(
+                        args.compare[0],
+                        args.compare[1],
+                        label_a=args.label_a,
+                        label_b=args.label_b,
+                    )
+            else:
+                res = run_setup_probe(
+                    api_url=args.api_url,
+                    gpu_policy=args.gpu_policy,
+                    calibrate=not args.no_calibrate,
+                    label=args.label,
+                    out_path=args.out,
+                )
         else:
             raise ValueError(f"Unsupported command: {args.cmd}")
     except (ValueError, OSError) as exc:
@@ -295,8 +336,21 @@ def main(argv: list[str] | None = None) -> int:
     )
     rendered = format_cli_output(args.cmd, res, fmt=getattr(args, "output_format", "json"), exit_code=strict_rc)
 
-    if getattr(args, "output", None):
-        wrote_ok, write_err = write_cli_output(args.output, rendered)
+    # For `--probe --out`, run_setup_probe() already saved canonical probe JSON;
+    # for `--compare --out`, write the comparison output only when comparison succeeded.
+    output_dest = getattr(args, "output", None)
+    if (
+        args.cmd == "compare-models"
+        and getattr(args, "compare", None)
+        and getattr(args, "out", None)
+        and not output_dest
+        and res.get("status") == "ok"
+    ):
+        output_dest = args.out
+    if args.cmd == "compare-models" and getattr(args, "compare", None) and res.get("status") != "ok":
+        output_dest = None
+    if output_dest:
+        wrote_ok, write_err = write_cli_output(output_dest, rendered)
         if not wrote_ok:
             sys.stderr.write(f"apprentice: {write_err}\n")
             return EXIT_ERROR

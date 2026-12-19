@@ -47,7 +47,7 @@ from typing import Any
 from unittest import mock
 
 BENCH_DIR = Path(__file__).resolve().parent
-REPO = BENCH_DIR.parent
+REPO = BENCH_DIR.parent.parent if (BENCH_DIR.parent.parent / "apprentice").is_dir() else BENCH_DIR.parent
 FIXTURES_DIR = BENCH_DIR / "fixtures"
 FIXTURES_CODE = FIXTURES_DIR / "code"
 FIXTURES_DOCS = FIXTURES_DIR / "docs"

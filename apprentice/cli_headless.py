@@ -67,7 +67,7 @@ def should_use_strict_exit(args: Any) -> bool:
     `--output`, `--quiet`, non-default `--format`, or non-default `--gpu-policy`)
     is passed. Pure legacy `r1.2.0` invocations preserve `rc=0` JSON envelopes.
     """
-    if str(getattr(args, "cmd", "") or "").lower() in {"batch", "digest"}:
+    if str(getattr(args, "cmd", "") or "").lower() in {"batch", "digest", "compare-models"}:
         return True
     env_flag = (os.environ.get("APPRENTICE_CLI_STRICT_EXIT") or "").strip().lower()
     if env_flag in {"1", "true", "yes", "on"}:
@@ -257,6 +257,11 @@ def format_cli_output(
     norm_fmt = (fmt or "json").strip().lower()
     if norm_fmt == "json":
         return json.dumps(safe_res, indent=2, default=lambda o: redact_extended_secrets(str(o)))
+
+    if cmd == "compare-models" and norm_fmt in {"text", "markdown", "summary"}:
+        from .setup_compare import format_setup_compare_text
+
+        return redact_extended_secrets(format_setup_compare_text(safe_res))
 
     fields = _extract_summary_fields(safe_res)
     parts = [f"status={fields['status']}", f"rc={exit_code}", f"tier={fields['tier']}"]

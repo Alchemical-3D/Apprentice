@@ -193,7 +193,7 @@ class TestWave4TierLCapabilities(unittest.TestCase):
 
     def test_05_tier_l_benchmark_offline_check(self) -> None:
         import sys
-        bench_dir = str(Path(__file__).resolve().parent.parent / "benchmarks")
+        bench_dir = str(Path(__file__).resolve().parent.parent / "extras" / "benchmarks")
         if bench_dir not in sys.path:
             sys.path.insert(0, bench_dir)
         import tier_l_benchmark

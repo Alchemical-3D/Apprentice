@@ -2,7 +2,7 @@
 """Apprentice Tier M (12-24 GB / 2-slot) Benchmark Suite Entrypoint.
 
 Thin continuity wrapper delegating directly to the SHA-256 sealed
-`benchmarks/benchmark_suite.py` so `benchmarks/BASELINE_SEAL.json` remains
+`extras/benchmarks/benchmark_suite.py` so `extras/benchmarks/BASELINE_SEAL.json` remains
 100% immutable while providing uniform `tier_s_benchmark.py`, `tier_m_benchmark.py`,
 and `tier_l_benchmark.py` naming.
 """

@@ -518,16 +518,16 @@ class TestPhase1RedTeam(unittest.TestCase):
     # BL-06 + _text_safety isolation
     # ------------------------------------------------------------------
     def test_bl06_tier_l_benchmark_l8_uses_sealed_immutable_fixtures_gt_80kb(self) -> None:
-        bench_src = (REPO_ROOT / "benchmarks" / "tier_l_benchmark.py").read_text(encoding="utf-8")
-        seal = json.loads((REPO_ROOT / "benchmarks" / "BASELINE_SEAL.json").read_text(encoding="utf-8"))
+        bench_src = (REPO_ROOT / "extras" / "benchmarks" / "tier_l_benchmark.py").read_text(encoding="utf-8")
+        seal = json.loads((REPO_ROOT / "extras" / "benchmarks" / "BASELINE_SEAL.json").read_text(encoding="utf-8"))
 
-        self.assertIn("benchmarks/fixtures/code/grounding.py", bench_src)
-        self.assertIn("benchmarks/fixtures/code/hook.py", bench_src)
+        self.assertIn("extras/benchmarks/fixtures/code/grounding.py", bench_src)
+        self.assertIn("extras/benchmarks/fixtures/code/hook.py", bench_src)
         self.assertNotIn('"files": ["apprentice/backends.py"]', bench_src)
         self.assertNotIn('"files": ["apprentice/sprint.py"]', bench_src)
 
-        f1 = REPO_ROOT / "benchmarks" / "fixtures" / "code" / "grounding.py"
-        f2 = REPO_ROOT / "benchmarks" / "fixtures" / "code" / "hook.py"
+        f1 = REPO_ROOT / "extras" / "benchmarks" / "fixtures" / "code" / "grounding.py"
+        f2 = REPO_ROOT / "extras" / "benchmarks" / "fixtures" / "code" / "hook.py"
         self.assertIn("fixtures/code/grounding.py", seal["files"])
         self.assertIn("fixtures/code/hook.py", seal["files"])
         self.assertGreater(f1.stat().st_size + f2.stat().st_size, 80_000)

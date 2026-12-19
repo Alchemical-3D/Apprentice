@@ -163,8 +163,8 @@ class TestPhase0BugFixes(unittest.TestCase):
             self.assertTrue(all(not kw.get("multi_slot") for _, kw in m_cap.call_args_list))
 
     def test_b08_tier_s_benchmark_reads_results_jid_and_isolates_env(self) -> None:
-        txt = (REPO_ROOT / "benchmarks" / "tier_s_benchmark.py").read_text(encoding="utf-8")
-        common_txt = (REPO_ROOT / "benchmarks" / "_tier_bench_common.py").read_text(encoding="utf-8")
+        txt = (REPO_ROOT / "extras" / "benchmarks" / "tier_s_benchmark.py").read_text(encoding="utf-8")
+        common_txt = (REPO_ROOT / "extras" / "benchmarks" / "_tier_bench_common.py").read_text(encoding="utf-8")
         self.assertIn('col.get("results")', txt)
         self.assertNotIn('col.get("jobs")', txt)
         self.assertIn("isolated_bench_env", txt)

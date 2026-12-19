@@ -7,8 +7,8 @@ __pycache__/
 *.pem
 *.key
 .DS_Store
-benchmarks/results/*
-!benchmarks/results/.gitkeep
+extras/benchmarks/results/*
+!extras/benchmarks/results/.gitkeep
 build/
 dist/
 *.egg-info/

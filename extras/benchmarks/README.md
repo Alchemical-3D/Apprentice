@@ -1,9 +1,9 @@
-# Apprentice Immutable Baseline Benchmark Suite (`benchmarks/`)
+# Apprentice Immutable Baseline Benchmark Suite (`extras/benchmarks/`)
 
 > [!CAUTION]
 > **IMMUTABLE BASELINE CONTRACT — DO NOT EDIT WITHOUT EXPRESS USER INSTRUCTIONS**
 >
-> `benchmark_suite.py`, `compare_runs.py`, and every file under `benchmarks/fixtures/` are **SHA-256 sealed** in [`BASELINE_SEAL.json`](BASELINE_SEAL.json).
+> `benchmark_suite.py`, `compare_runs.py`, and every file under `extras/benchmarks/fixtures/` are **SHA-256 sealed** in [`BASELINE_SEAL.json`](BASELINE_SEAL.json).
 > **Agents and contributors MUST NOT alter prompts, rubrics, frozen fixtures, trial counts, scoring formulas, or regression thresholds without express instructions from the user for special circumstances.**
 > Before every live run, `benchmark_suite.py` verifies `BASELINE_SEAL.json` and aborts with exit code `2` if any sealed byte has changed.
 >
@@ -18,16 +18,16 @@ Apprentice enforces a clean split between offline deterministic verification and
 | Suite | Directory | Requires Live GPU? | Purpose & Policy |
 | --- | --- | --- | --- |
 | **Offline Unit, Security & Rollback Tests** | `tests/` | No (`0` GPU) | Runs `python3 -B -m unittest discover -s tests` (`488` tests). Verifies safety firewalls, cross-hardware/OS/backend portability, AST stdlib purity, `AGENTS.md`/`SKILL.md` byte caps, Wave `0`/`1`/`2`/`3A`/`3B` rollback locks, cache isolation, and deterministic extractors. Updated alongside production code changes. |
-| **Immutable Tier M/L Baseline Benchmark** | `benchmarks/benchmark_suite.py` (`tier_m_benchmark.py`) | Optional (any loopback backend, or `--tier 0-GPU`) | Runs up to `26` end-to-end vectors (`N=3` cold-cache trials on Tier M/L `2`-slot rigs; auto-adapts on `1`-slot backends, `--quick`, or `--tier 0-GPU`) against **frozen, zero-drift fixtures** across NVIDIA, Apple Silicon, AMD, Intel, and CPU-only hosts. **Sealed & immutable.** |
-| **Dedicated Tier S (`8 GB`) Benchmark** | `benchmarks/tier_s_benchmark.py` | Yes (`Tier S` `1`-slot loopback backend) | Runs `12` Tier-S-scoped vectors (`5` single-file conceptual reads vs. `0-GPU`, `6` single-file scoped code-diff reviews `<= 80L / 8 KB` incl. prompt injection, `1`-slot async overlap) plus a `<= 6.5 GiB` `8 GB` VRAM ceiling gate. Reuses frozen `benchmarks/fixtures/` read-only without touching `BASELINE_SEAL.json`. |
-| **Dedicated Tier L (`24–32+ GB` / Wave `4`) Benchmark** | `benchmarks/tier_l_benchmark.py` | Optional (`--offline-check` 0-GPU, or live `Tier L` loopback backend) | Runs `10` Wave-4 Tier L gates: cold Tier L discovery & VRAM headroom, async-only `deep=True` read/review + sync fail-closed + `28K` input ceiling, `<= 130L` brand-new draft + smoke & anti-overwrite, wide `12`-file GPU diff critic, `<= 160 KB` sync `tasks=`, and `2`-to-`3`-slot autoscaling (`BASELINE_SEAL.json` untouched). |
+| **Immutable Tier M/L Baseline Benchmark** | `extras/benchmarks/benchmark_suite.py` (`tier_m_benchmark.py`) | Optional (any loopback backend, or `--tier 0-GPU`) | Runs up to `26` end-to-end vectors (`N=3` cold-cache trials on Tier M/L `2`-slot rigs; auto-adapts on `1`-slot backends, `--quick`, or `--tier 0-GPU`) against **frozen, zero-drift fixtures** across NVIDIA, Apple Silicon, AMD, Intel, and CPU-only hosts. **Sealed & immutable.** |
+| **Dedicated Tier S (`8 GB`) Benchmark** | `extras/benchmarks/tier_s_benchmark.py` | Yes (`Tier S` `1`-slot loopback backend) | Runs `12` Tier-S-scoped vectors (`5` single-file conceptual reads vs. `0-GPU`, `6` single-file scoped code-diff reviews `<= 80L / 8 KB` incl. prompt injection, `1`-slot async overlap) plus a `<= 6.5 GiB` `8 GB` VRAM ceiling gate. Reuses frozen `extras/benchmarks/fixtures/` read-only without touching `BASELINE_SEAL.json`. |
+| **Dedicated Tier L (`24–32+ GB` / Wave `4`) Benchmark** | `extras/benchmarks/tier_l_benchmark.py` | Optional (`--offline-check` 0-GPU, or live `Tier L` loopback backend) | Runs `10` Wave-4 Tier L gates: cold Tier L discovery & VRAM headroom, async-only `deep=True` read/review + sync fail-closed + `28K` input ceiling, `<= 130L` brand-new draft + smoke & anti-overwrite, wide `12`-file GPU diff critic, `<= 160 KB` sync `tasks=`, and `2`-to-`3`-slot autoscaling (`BASELINE_SEAL.json` untouched). |
 
 ---
 
 ## 2. Directory Layout
 
 ```text
-benchmarks/
+extras/benchmarks/
 ├── BASELINE_SEAL.json       # Cryptographic SHA-256 manifest locking scripts + fixtures
 ├── PUBLISHED_METRICS.json   # Single-source manifest of published metrics & superseded tokens (checked by check_metrics_drift.py)
 ├── README.md                # This operator guide
@@ -52,8 +52,8 @@ benchmarks/
     └── .gitkeep
 ```
 
-Why `benchmarks/fixtures/` is frozen:
-- Production code under `apprentice/` is what gets **tested** (`core.run_read`, `core.run_review`, `core.run_draft`, `backends.calibrate_profile`), while the input documents and code targets under `benchmarks/fixtures/` remain byte-identical forever so Run N and Run N+1 always measure apples-to-apples performance without fixture drift.
+Why `extras/benchmarks/fixtures/` is frozen:
+- Production code under `apprentice/` is what gets **tested** (`core.run_read`, `core.run_review`, `core.run_draft`, `backends.calibrate_profile`), while the input documents and code targets under `extras/benchmarks/fixtures/` remain byte-identical forever so Run N and Run N+1 always measure apples-to-apples performance without fixture drift.
 
 ---
 
@@ -94,35 +94,35 @@ Run all commands from the `Apprentice` repository root.
 ### A. Verify Baseline Integrity Seal
 
 ```bash
-python3 -B benchmarks/benchmark_suite.py verify-seal
+python3 -B extras/benchmarks/benchmark_suite.py verify-seal
 # Continuity alias (identical behavior, delegates to sealed benchmark_suite.py):
-python3 -B benchmarks/tier_m_benchmark.py verify-seal
+python3 -B extras/benchmarks/tier_m_benchmark.py verify-seal
 ```
 
 Expected output: `[BASELINE SEAL OK] manifest_sha256=<64-hex-digest>` (exit `0`).
 
 ### B. Mode 1 — Single-Run Regression Test (Compare Against Last Run or Golden Baseline)
 
-Run the full 26-vector suite on the currently loaded model. Results are saved to `benchmarks/results/<ts>_<model>_<head>.json` and rotated into `benchmarks/results/latest.json` (copying the prior `latest.json` to `previous.json` inside `benchmarks/results/`):
+Run the full 26-vector suite on the currently loaded model. Results are saved to `extras/benchmarks/results/<ts>_<model>_<head>.json` and rotated into `extras/benchmarks/results/latest.json` (copying the prior `latest.json` to `previous.json` inside `extras/benchmarks/results/`):
 
 ```bash
 # Fast 1-trial sanity check on ANY hardware (auto-adapts to 0-GPU / Tier S / M / L / 1-slot):
-python3 -B benchmarks/benchmark_suite.py run --quick
+python3 -B extras/benchmarks/benchmark_suite.py run --quick
 
 # Pure CPU 0-GPU anchor benchmark (no local GPU server needed):
-python3 -B benchmarks/benchmark_suite.py run --tier 0-GPU
+python3 -B extras/benchmarks/benchmark_suite.py run --tier 0-GPU
 
 # Full official Tier-M 26-vector run (auto-compares against results/previous.json if present):
-python3 -B benchmarks/benchmark_suite.py run --tier M --min-slots 2 --charts
+python3 -B extras/benchmarks/benchmark_suite.py run --tier M --min-slots 2 --charts
 
 # Compare against a pinned golden baseline and fail (exit 1) on hard regression:
-python3 -B benchmarks/benchmark_suite.py run \
-  --baseline benchmarks/results/golden_baseline.json \
+python3 -B extras/benchmarks/benchmark_suite.py run \
+  --baseline extras/benchmarks/results/golden_baseline.json \
   --charts \
   --fail-on-regression
 
 # Run without comparing (e.g., recording a fresh standalone baseline):
-python3 -B benchmarks/benchmark_suite.py run --no-compare
+python3 -B extras/benchmarks/benchmark_suite.py run --no-compare
 ```
 
 Useful flags for `run`:
@@ -131,7 +131,7 @@ Useful flags for `run`:
 - `--tier <auto|M|S|L|0-GPU|any>`: Expected tier guard (default: `auto`, adapting to the discovered tier without crashing on `Tier S` or `1`-slot backends).
 - `--min-slots <N>`: Minimum parallel slots guard (default: `0` = auto; pass `2` to strictly enforce full multi-slot runs).
 - `--out <path>`: Write receipt to a custom path.
-- `--no-update-latest`: Do not rotate `benchmarks/results/latest.json` to `previous.json`.
+- `--no-update-latest`: Do not rotate `extras/benchmarks/results/latest.json` to `previous.json`.
 
 ### C. Mode 2 — Two-Model (or Two-Commit / Two-Quant) Head-to-Head Comparison
 
@@ -139,21 +139,21 @@ To compete two models head-to-head:
 
 1. Load **Model A** (e.g., candidate) at `49,152` ctx / `2` slots and run:
    ```bash
-   python3 -B benchmarks/benchmark_suite.py run --no-compare --no-update-latest \
-     --out benchmarks/results/run_modelA.json
+   python3 -B extras/benchmarks/benchmark_suite.py run --no-compare --no-update-latest \
+     --out extras/benchmarks/results/run_modelA.json
    ```
 2. Unload Model A, load **Model B** (baseline) with the exact same context/slots, and run:
    ```bash
-   python3 -B benchmarks/benchmark_suite.py run --no-compare --no-update-latest \
-     --out benchmarks/results/run_modelB.json
+   python3 -B extras/benchmarks/benchmark_suite.py run --no-compare --no-update-latest \
+     --out extras/benchmarks/results/run_modelB.json
    ```
 3. Run the head-to-head comparison and render all 3 publication charts:
    ```bash
-   python3 -B benchmarks/benchmark_suite.py compare \
-     benchmarks/results/run_modelA.json \
-     benchmarks/results/run_modelB.json \
+   python3 -B extras/benchmarks/benchmark_suite.py compare \
+     extras/benchmarks/results/run_modelA.json \
+     extras/benchmarks/results/run_modelB.json \
      --charts \
-     --out-dir benchmarks/results/h2h_modelA_vs_modelB
+     --out-dir extras/benchmarks/results/h2h_modelA_vs_modelB
    ```
 
 Output artifacts created in `--out-dir`:
@@ -169,11 +169,11 @@ Evaluate `Tier S` (`4B–8B` models, `1` slot, `16,384` ctx sweet spot) on the e
 
 ```bash
 # Fast 1-trial Tier S diagnostic:
-python3 -B benchmarks/tier_s_benchmark.py --quick
+python3 -B extras/benchmarks/tier_s_benchmark.py --quick
 
 # Full N=3 cold-trial Tier S run with exact idle-VRAM delta check (<= 6.5 GiB 8 GB gate):
-python3 -B benchmarks/tier_s_benchmark.py --trials 3 --idle-vram-gib 1.20 \
-  --out benchmarks/results/tier_s_run.json
+python3 -B extras/benchmarks/tier_s_benchmark.py --trials 3 --idle-vram-gib 1.20 \
+  --out extras/benchmarks/results/tier_s_run.json
 ```
 
 Useful flags for `tier_s_benchmark.py`:
@@ -188,10 +188,10 @@ Evaluate Wave `4` `Tier L` capabilities (`>= 30B @ >= 49K` ctx or `>= 27B` dense
 
 ```bash
 # Deterministic 0-GPU Wave 4 Tier L structural sanity check:
-python3 -B benchmarks/tier_l_benchmark.py --offline-check
+python3 -B extras/benchmarks/tier_l_benchmark.py --offline-check
 
 # Live 10-gate Tier L Wave 4 suite (optional --api-url & --output receipt):
-python3 -B benchmarks/tier_l_benchmark.py --output benchmarks/results/tier_l_run.json
+python3 -B extras/benchmarks/tier_l_benchmark.py --output extras/benchmarks/results/tier_l_run.json
 ```
 
 ---
@@ -221,7 +221,7 @@ Only if the user explicitly instructs a modification to the baseline suite for s
 1. Apply the user-approved change.
 2. Re-seal with an explicit attestation and recorded justification:
    ```bash
-   python3 -B benchmarks/benchmark_suite.py seal \
+   python3 -B extras/benchmarks/benchmark_suite.py seal \
      --i-have-express-user-approval \
      --reason "<documented special circumstance>"
    ```

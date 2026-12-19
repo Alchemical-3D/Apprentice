@@ -2,13 +2,13 @@
 """Apprentice Tier S (8 GB VRAM / 1-Slot) Dedicated Benchmark Suite.
 
 Evaluates the exact workloads Tier S owns without modifying the immutable
-Tier M `BASELINE_SEAL.json` or `benchmarks/benchmark_suite.py`:
+Tier M `BASELINE_SEAL.json` or `extras/benchmarks/benchmark_suite.py`:
   - Section 0: Calibration, raw pp/tg throughput, thinking-bleed check & <=6.5 GiB 8GB VRAM gate
   - Section 1: 5 Single-File Conceptual GPU Reads (Tier S GPU vs. 0-GPU recall, VRF, wire savings)
   - Section 2: 6 Single-File Scoped Code-Diff Reviews (<=80L/8KB: 3 real bugs, 2 clean refactors, 1 prompt-injection)
   - Section 3: 1-Slot Async Overlap (async_job=True GPU read overlapped with concurrent 0-GPU calls)
 
-Reuses frozen `benchmarks/fixtures/` read-only; pure Python 3.10+ stdlib.
+Reuses frozen `extras/benchmarks/fixtures/` read-only; pure Python 3.10+ stdlib.
 """
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 
 BENCH_DIR = Path(__file__).resolve().parent
-REPO_ROOT = BENCH_DIR.parent
+REPO_ROOT = BENCH_DIR.parent.parent if (BENCH_DIR.parent.parent / "apprentice").is_dir() else BENCH_DIR.parent
 FIXTURES_DIR = BENCH_DIR / "fixtures"
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
@@ -81,35 +81,35 @@ def _make_git_diff_repo(root: Path, rel_name: str, before: str, after: str) -> P
 READ_VECTORS: list[dict[str, Any]] = [
     {
         "id": "TS_R01_safety_firewall",
-        "file": "benchmarks/fixtures/code/safety.py",
+        "file": "extras/benchmarks/fixtures/code/safety.py",
         "mode": "answer",
         "task": "How does safety.py enforce loopback-only URLs and block symlink escapes or forbidden path segments?",
         "rubric": ["validate_loopback_url", "inspect_path_security", "is_path_within"],
     },
     {
         "id": "TS_R02_hook_gating",
-        "file": "benchmarks/fixtures/code/hook.py",
+        "file": "extras/benchmarks/fixtures/code/hook.py",
         "mode": "answer",
         "task": "How does hook.py classify cloud host models and block direct shell calls to local inference ports in PreToolUse?",
         "rubric": ["classify_host_model", "RAW_LOOPBACK_INFERENCE_RE", "evaluate_hook_event"],
     },
     {
         "id": "TS_R03_capabilities_waves",
-        "file": "benchmarks/fixtures/code/capabilities.py",
+        "file": "extras/benchmarks/fixtures/code/capabilities.py",
         "mode": "answer",
         "task": "How does capabilities.py resolve the active feature wave and enforce capability gating and minimum read floor?",
         "rubric": ["get_active_wave", "MIN_READ_FLOOR_BYTES", "normalize_wave"],
     },
     {
         "id": "TS_R04_grounding_verify",
-        "file": "benchmarks/fixtures/code/grounding.py",
+        "file": "extras/benchmarks/fixtures/code/grounding.py",
         "mode": "answer",
         "task": "How does grounding.py verify line anchors and quotes deterministically and redact secrets before building verbatim hunks?",
         "rubric": ["verify_grounded_items", "redact_secrets", "build_verbatim_hunks"],
     },
     {
         "id": "TS_R05_assembly_guide",
-        "file": "benchmarks/fixtures/docs/assembly_guide.md",
+        "file": "extras/benchmarks/fixtures/docs/assembly_guide.md",
         "mode": "answer",
         "task": "Summarize the heat-set insert size, O-ring dimensions, fastener torque cautions, and post-assembly pneumatic leak test steps.",
         "rubric": ["M3x5x4mm", "9x2mm", "torque", "leak"],
