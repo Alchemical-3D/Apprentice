@@ -26,7 +26,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from apprentice import backends, core, grounding, hook, mcp_stdio, planner, safety, sprint, validators
+from apprentice import backends, core, draft_validation, grounding, hook, mcp_stdio, planner, safety, sprint, validators
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -165,9 +165,9 @@ class TestPhase1RedTeam(unittest.TestCase):
 
             with mock.patch.dict(os.environ, {"PATH": poison_path}):
                 cenv = validators._clean_env(repo)
-                senv = grounding._scrubbed_smoke_env(stage, repo)
+                senv = draft_validation.scrubbed_smoke_env(stage, repo)
 
-            for label, env_map in (("validators._clean_env", cenv), ("grounding._scrubbed_smoke_env", senv)):
+            for label, env_map in (("validators._clean_env", cenv), ("draft_validation.scrubbed_smoke_env", senv)):
                 parts = env_map["PATH"].split(os.pathsep)
                 self.assertNotIn("", parts, label)
                 self.assertNotIn(".", parts, label)
@@ -533,7 +533,6 @@ class TestPhase1RedTeam(unittest.TestCase):
         self.assertGreater(f1.stat().st_size + f2.stat().st_size, 80_000)
 
     def test_text_safety_zero_heavy_imports_and_grounding_reexports(self) -> None:
-        self.assertIs(grounding.SECRET_PATTERN_RE, safety.SECRET_PATTERN_RE)
         self.assertIs(grounding.redact_secrets, safety.redact_secrets)
         self.assertIs(grounding.sanitize_untrusted_label, safety.sanitize_untrusted_label)
 

@@ -15,8 +15,7 @@ import apprentice.hook as hook
 import apprentice.mcp_stdio as mcp_stdio
 from apprentice.backends import ModelProfile
 from apprentice.core import clear_read_cache, run_read, run_runtime
-from apprentice.grounding import audit_task_term_recall
-from apprentice.read_pipeline import _chunk_required_targets
+from apprentice.grounding import _chunk_required_targets, audit_task_term_recall
 from apprentice.sprint import get_sprint_manager, summarize_goal_metrics
 from apprentice.tiers import get_tier_strategy
 

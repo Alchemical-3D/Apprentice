@@ -22,19 +22,17 @@ from unittest import mock
 
 from apprentice.backends import ModelProfile
 from apprentice.core import clear_read_cache, run_read
-from apprentice.dir_extractors import (
+from apprentice.extractors import (
     MAX_DIR_EXTRACT_WIRE_BYTES,
     MAX_DIR_OUTLINE_WIRE_BYTES,
-    fast_top_symbols as _fast_top_symbols,
-)
-from apprentice.grounding import WIRE_ENVELOPE_CAP_BYTES
-from apprentice.mcp_stdio import dispatch_tool_call
-from apprentice.glob_expand import (
     MAX_GLOB_FILES,
     _match_glob_parts,
     _segment_matches,
     expand_read_specs,
+    fast_top_symbols as _fast_top_symbols,
 )
+from apprentice.wire_budget import WIRE_ENVELOPE_CAP_BYTES
+from apprentice.mcp_stdio import dispatch_tool_call
 from apprentice.safety import SafetyFirewallError
 
 REPO_ROOT = Path(__file__).resolve().parent.parent

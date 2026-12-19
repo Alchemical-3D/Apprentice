@@ -22,7 +22,9 @@ import time
 from pathlib import Path
 from typing import Any
 
-from ._log_sieve import sieve_log_bytes
+def sieve_log_bytes(*args: Any, **kwargs: Any) -> dict[str, Any]:
+    from .extractors import sieve_log_bytes as _impl
+    return _impl(*args, **kwargs)
 from .foundation import (
     atomic_write_json,
     has_symlink_component as _fs_has_symlink_component,

@@ -13,7 +13,7 @@ from unittest import mock
 
 from apprentice.backends import ModelProfile
 from apprentice.core import run_review, run_runtime
-from apprentice.grounding import slim_wire_dict
+from apprentice.wire_budget import slim_wire_dict
 from apprentice.hook import scan_transcript_delta
 from apprentice.mcp_stdio import dispatch_tool_call, get_tool_definitions
 from apprentice.review_compound import compute_compound_verdict, parse_review_focus

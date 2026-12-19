@@ -16,7 +16,7 @@ import apprentice.core as core
 import apprentice.mcp_stdio as mcp_stdio
 from apprentice.backends import ModelProfile
 from apprentice.draft_engine import _draft_needs_exclusive
-from apprentice.grounding import slim_wire_dict
+from apprentice.wire_budget import slim_wire_dict
 from apprentice.safety import SafetyFirewallError
 from apprentice.sprint import SprintManager
 from apprentice.tiers import BaseTierStrategy, TIER_PROFILES

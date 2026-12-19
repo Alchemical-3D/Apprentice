@@ -19,7 +19,7 @@ import apprentice.core as core_mod
 from apprentice.__main__ import _normalize_argv, build_parser
 from apprentice.backends import ModelProfile, _load_cached_profiles, _persist_profile, atomic_write_json
 from apprentice.core import clear_read_cache, run_draft, run_read, run_review, run_runtime
-from apprentice.grounding import extract_fenced_code, validate_staged_file
+from apprentice.draft_validation import extract_fenced_code, validate_staged_file
 from apprentice.safety import SafetyFirewallError
 from apprentice._telemetry_core import parse_utc_iso
 from apprentice.sprint import (

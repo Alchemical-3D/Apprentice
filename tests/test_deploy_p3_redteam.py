@@ -31,7 +31,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from apprentice import core, grounding, hook, hook_cache, mcp_stdio
+from apprentice import core, grounding, hook, hook_cache, mcp_stdio, wire_budget
 from apprentice.backends import ModelProfile
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -157,8 +157,8 @@ class TestDeployP3RedTeam(unittest.TestCase):
             self.assertEqual(res["status"], "ok")
             self.assertEqual(res["task_count"], 3)
             self.assertEqual(res["ok_count"], 3)
-            self.assertLessEqual(_strict_wire_bytes(res), grounding.effective_wire_cap_bytes(res))
-            self.assertEqual(grounding.effective_wire_cap_bytes(res), 18_000)
+            self.assertLessEqual(_strict_wire_bytes(res), wire_budget.effective_wire_cap_bytes(res))
+            self.assertEqual(wire_budget.effective_wire_cap_bytes(res), 18_000)
 
             expected_files = ["alpha_pipe.py", "beta_router.py", "gamma_sink.py"]
             for idx, fname in enumerate(expected_files):
@@ -197,8 +197,8 @@ class TestDeployP3RedTeam(unittest.TestCase):
             ],
         }
         self.assertGreater(_strict_wire_bytes(payload_3slot), 20_000)
-        capped = grounding.trim_to_wire_budget(payload_3slot, max_bytes=grounding.WIRE_ENVELOPE_CAP_BYTES)
-        self.assertLessEqual(_strict_wire_bytes(capped), grounding.WIRE_ENVELOPE_CAP_BYTES)
+        capped = wire_budget.trim_to_wire_budget(payload_3slot, max_bytes=wire_budget.WIRE_ENVELOPE_CAP_BYTES)
+        self.assertLessEqual(_strict_wire_bytes(capped), wire_budget.WIRE_ENVELOPE_CAP_BYTES)
         sizes = [len(r["blocks"][0]["text"].encode("utf-8")) for r in capped["results"]]
         for idx, sz in enumerate(sizes):
             self.assertGreaterEqual(sz, 2000, f"Task {idx} under-allocated: {sz} B (all={sizes})")
@@ -228,8 +228,8 @@ class TestDeployP3RedTeam(unittest.TestCase):
                 },
             ],
         }
-        capped_mixed = grounding.trim_to_wire_budget(mixed_3slot, max_bytes=grounding.WIRE_ENVELOPE_CAP_BYTES)
-        self.assertLessEqual(_strict_wire_bytes(capped_mixed), grounding.WIRE_ENVELOPE_CAP_BYTES)
+        capped_mixed = wire_budget.trim_to_wire_budget(mixed_3slot, max_bytes=wire_budget.WIRE_ENVELOPE_CAP_BYTES)
+        self.assertLessEqual(_strict_wire_bytes(capped_mixed), wire_budget.WIRE_ENVELOPE_CAP_BYTES)
         self.assertGreaterEqual(len(capped_mixed["results"][0]["blocks"][0]["text"]), 1500, "Task 0 GPU block crushed by sibling outline!")
         self.assertGreaterEqual(len(capped_mixed["results"][1]["items"]), 1, "Task 1 outline starved!")
         self.assertGreaterEqual(len(capped_mixed["results"][2]["blocks"][0]["text"]), 1500, "Task 2 GPU block crushed by sibling outline!")
@@ -257,8 +257,8 @@ class TestDeployP3RedTeam(unittest.TestCase):
                 },
             ],
         }
-        capped_burst = grounding.trim_to_wire_budget(burst_t2, max_bytes=grounding.WIRE_ENVELOPE_CAP_BYTES)
-        self.assertLessEqual(_strict_wire_bytes(capped_burst), grounding.WIRE_ENVELOPE_CAP_BYTES)
+        capped_burst = wire_budget.trim_to_wire_budget(burst_t2, max_bytes=wire_budget.WIRE_ENVELOPE_CAP_BYTES)
+        self.assertLessEqual(_strict_wire_bytes(capped_burst), wire_budget.WIRE_ENVELOPE_CAP_BYTES)
         self.assertEqual(len(capped_burst["results"][0]["blocks"]), 1, "Task 0 was unfairly evicted before Task 2 burst!")
         self.assertEqual(len(capped_burst["results"][1]["blocks"]), 1, "Task 1 was unfairly evicted before Task 2 burst!")
         self.assertGreaterEqual(len(capped_burst["results"][2]["blocks"]), 1)
@@ -289,11 +289,11 @@ class TestDeployP3RedTeam(unittest.TestCase):
                     {"file": "utf8_edge.py", "lines": "L1-L1", "labels": ["\U0001f525" + sur_lo], "text": mixed_utf8},
                 ],
             }
-            capped = grounding.trim_to_wire_budget(payload, max_bytes=grounding.WIRE_ENVELOPE_CAP_BYTES)
+            capped = wire_budget.trim_to_wire_budget(payload, max_bytes=wire_budget.WIRE_ENVELOPE_CAP_BYTES)
             wire_str = json.dumps(capped, separators=(",", ":"), ensure_ascii=False)
             wire_bytes = wire_str.encode("utf-8", errors="strict")
-            self.assertLessEqual(len(wire_bytes), grounding.WIRE_ENVELOPE_CAP_BYTES)
-            self.assertEqual(grounding.serialized_utf8_bytes(capped), len(wire_bytes))
+            self.assertLessEqual(len(wire_bytes), wire_budget.WIRE_ENVELOPE_CAP_BYTES)
+            self.assertEqual(wire_budget.serialized_utf8_bytes(capped), len(wire_bytes))
             self.assertEqual(json.loads(wire_str), capped)
 
         # Under-budget payload containing lone surrogates (U+D800, U+DFFF, unpaired U+D83D)
@@ -307,7 +307,7 @@ class TestDeployP3RedTeam(unittest.TestCase):
             "file": "bad_utf16.py",
             "blocks": [{"file": "bad_utf16.py", "lines": "L1-L2", "text": f"1: bad = '{sur_lo}{sur_mid}{sur_hi}'\n2: ok = '\U0001f525\u4e2d'"}],
         }
-        cleaned = grounding.trim_to_wire_budget(small_surrogate, max_bytes=grounding.WIRE_ENVELOPE_CAP_BYTES)
+        cleaned = wire_budget.trim_to_wire_budget(small_surrogate, max_bytes=wire_budget.WIRE_ENVELOPE_CAP_BYTES)
         self.assertNotIn("wire_capped", cleaned)
         raw_small = json.dumps(cleaned, separators=(",", ":"), ensure_ascii=False)
         raw_small.encode("utf-8", errors="strict")
@@ -316,9 +316,9 @@ class TestDeployP3RedTeam(unittest.TestCase):
         self.assertNotIn(sur_lo, cleaned["blocks"][0]["text"])
 
         # measure_slim_wire_bytes and truncate_text_to_json_budget MUST also handle lone surrogates cleanly
-        self.assertGreater(grounding.measure_slim_wire_bytes(small_surrogate), 130)
-        trunc = grounding.truncate_text_to_json_budget(("\U0001f525\u4e2d" + sur_lo) * 500, 128)
-        self.assertLessEqual(grounding.json_str_bytes(trunc), 128)
+        self.assertGreater(wire_budget.measure_slim_wire_bytes(small_surrogate), 130)
+        trunc = wire_budget.truncate_text_to_json_budget(("\U0001f525\u4e2d" + sur_lo) * 500, 128)
+        self.assertLessEqual(wire_budget.json_str_bytes(trunc), 128)
         json.dumps(trunc, ensure_ascii=False).encode("utf-8", errors="strict")
 
         # End-to-end JSON-RPC tools/call with lone surrogate + 4B emoji > 8,800 B
@@ -333,7 +333,7 @@ class TestDeployP3RedTeam(unittest.TestCase):
         assert rpc is not None
         text_out = rpc["result"]["content"][0]["text"]
         enc = text_out.encode("utf-8", errors="strict")
-        self.assertLessEqual(len(enc), grounding.WIRE_ENVELOPE_CAP_BYTES)
+        self.assertLessEqual(len(enc), wire_budget.WIRE_ENVELOPE_CAP_BYTES)
         self.assertIsInstance(json.loads(text_out), dict)
 
     # ------------------------------------------------------------------
@@ -478,8 +478,8 @@ class TestDeployP3RedTeam(unittest.TestCase):
         }
         self.assertGreater(_strict_wire_bytes(bloated_12), 35_000)
 
-        capped_12 = grounding.trim_to_wire_budget(bloated_12, max_bytes=grounding.WIRE_ENVELOPE_CAP_BYTES)
-        self.assertLessEqual(_strict_wire_bytes(capped_12), grounding.WIRE_ENVELOPE_CAP_BYTES)
+        capped_12 = wire_budget.trim_to_wire_budget(bloated_12, max_bytes=wire_budget.WIRE_ENVELOPE_CAP_BYTES)
+        self.assertLessEqual(_strict_wire_bytes(capped_12), wire_budget.WIRE_ENVELOPE_CAP_BYTES)
         self.assertTrue(capped_12.get("wire_capped"))
         rep_12 = {b["file"] for b in capped_12.get("blocks", [])}
         self.assertEqual(rep_12, set(all_12), "Oversized metadata starved 12-file floors!")
@@ -515,8 +515,8 @@ class TestDeployP3RedTeam(unittest.TestCase):
                     "task": "Inspect all 12 service_entry handlers",
                 })
             self.assertEqual(res_12["status"], "ok")
-            self.assertLessEqual(_strict_wire_bytes(res_12), grounding.effective_wire_cap_bytes(res_12))
-            self.assertEqual(grounding.effective_wire_cap_bytes(res_12), grounding.WIRE_ENVELOPE_MAX_CAP_BYTES)
+            self.assertLessEqual(_strict_wire_bytes(res_12), wire_budget.effective_wire_cap_bytes(res_12))
+            self.assertEqual(wire_budget.effective_wire_cap_bytes(res_12), wire_budget.WIRE_ENVELOPE_MAX_CAP_BYTES)
             self.assertEqual({b["file"] for b in res_12.get("blocks", [])}, set(fnames))
             self.assertFalse(res_12.get("unrepresented_files"))
 
@@ -538,7 +538,7 @@ class TestDeployP3RedTeam(unittest.TestCase):
                 for i, fn in enumerate(all_80)
             ],
         }
-        capped_80 = grounding.trim_to_wire_budget(extreme_80, max_bytes=8800)
+        capped_80 = wire_budget.trim_to_wire_budget(extreme_80, max_bytes=8800)
         self.assertLessEqual(_strict_wire_bytes(capped_80), 8800)
         kept_80 = {b["file"] for b in capped_80.get("blocks", [])}
         unrep_80 = set(capped_80.get("unrepresented_files") or [])
@@ -577,14 +577,14 @@ class TestDeployP3RedTeam(unittest.TestCase):
         for label, pl in payloads.items():
             self.assertGreaterEqual(_strict_wire_bytes(pl), 50_000, f"{label} must be >= 50 KB")
             # Warmup once, then measure median of 5 runs
-            warm = grounding.trim_to_wire_budget(pl, max_bytes=grounding.WIRE_ENVELOPE_CAP_BYTES)
-            self.assertLessEqual(_strict_wire_bytes(warm), grounding.WIRE_ENVELOPE_CAP_BYTES)
+            warm = wire_budget.trim_to_wire_budget(pl, max_bytes=wire_budget.WIRE_ENVELOPE_CAP_BYTES)
+            self.assertLessEqual(_strict_wire_bytes(warm), wire_budget.WIRE_ENVELOPE_CAP_BYTES)
             samples_ms: list[float] = []
             for _ in range(5):
                 t0 = time.perf_counter()
-                out = grounding.trim_to_wire_budget(pl, max_bytes=grounding.WIRE_ENVELOPE_CAP_BYTES)
+                out = wire_budget.trim_to_wire_budget(pl, max_bytes=wire_budget.WIRE_ENVELOPE_CAP_BYTES)
                 samples_ms.append((time.perf_counter() - t0) * 1000.0)
-                self.assertLessEqual(_strict_wire_bytes(out), grounding.WIRE_ENVELOPE_CAP_BYTES)
+                self.assertLessEqual(_strict_wire_bytes(out), wire_budget.WIRE_ENVELOPE_CAP_BYTES)
             med_ms = statistics.median(samples_ms)
             self.assertLess(med_ms, 15.0, f"{label} took {med_ms:.2f} ms (samples={samples_ms}) >= 15 ms!")
 

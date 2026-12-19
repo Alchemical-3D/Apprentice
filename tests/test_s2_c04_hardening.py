@@ -17,7 +17,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from apprentice import core, grounding, hook, mcp_stdio
+from apprentice import core, grounding, hook, mcp_stdio, wire_budget
 from apprentice.backends import ModelProfile
 
 
@@ -117,8 +117,8 @@ class TestS2C04HardeningAndReusability(unittest.TestCase):
                 })
 
             self.assertEqual(res["status"], "ok")
-            self.assertLessEqual(_wire_bytes(res), grounding.effective_wire_cap_bytes(res))
-            self.assertEqual(grounding.effective_wire_cap_bytes(res), grounding.WIRE_ENVELOPE_MAX_CAP_BYTES)
+            self.assertLessEqual(_wire_bytes(res), wire_budget.effective_wire_cap_bytes(res))
+            self.assertEqual(wire_budget.effective_wire_cap_bytes(res), wire_budget.WIRE_ENVELOPE_MAX_CAP_BYTES)
             rep_files = {b.get("file") for b in res.get("blocks", [])}
             self.assertEqual(rep_files, set(all_files))
             self.assertFalse(res.get("unrepresented_files"))
@@ -145,7 +145,7 @@ class TestS2C04HardeningAndReusability(unittest.TestCase):
         }
         self.assertGreater(_wire_bytes(direct_payload), 27_000)
         for cap in (7500, 8200, 8800):
-            capped = grounding.trim_to_wire_budget(direct_payload, max_bytes=cap)
+            capped = wire_budget.trim_to_wire_budget(direct_payload, max_bytes=cap)
             self.assertLessEqual(_wire_bytes(capped), cap)
             self.assertEqual({b["file"] for b in capped["blocks"]}, set(direct_payload["files"]))
             # All 7 small leaf files must remain completely untruncated (water-filling trims only the 25 KB giant!)
@@ -157,13 +157,13 @@ class TestS2C04HardeningAndReusability(unittest.TestCase):
         """Pathological \\\", \\u0000, backslashes, surrogate-adjacent 4B emoji -> byte-accurate <= cap & valid JSON."""
         # 6x expansion: NUL & control chars (\x00 -> \u0000 = 6 bytes per 1 char)
         nul_line = "\x00\x01\x02\x07\x0b\x0e\x1f" * 600
-        self.assertGreaterEqual(grounding.json_str_bytes(nul_line) / len(nul_line), 5.5)
+        self.assertGreaterEqual(wire_budget.json_str_bytes(nul_line) / len(nul_line), 5.5)
         # 2x expansion: quotes & backslashes
         esc_line = ('"\\"\t\r' * 2200)
-        self.assertGreaterEqual(grounding.json_str_bytes(esc_line) / len(esc_line), 2.0)
+        self.assertGreaterEqual(wire_budget.json_str_bytes(esc_line) / len(esc_line), 2.0)
         # Surrogate-adjacent BMP & 4-byte SMP emoji (U+D7FF, U+E000, U+10000, U+1F680, U+10FFFF)
         surrogate_adj = ("\ud7ff\ue000\U00010000\U0001f680\U0001f9e0\U0010ffff\"\\\x00" * 600)
-        self.assertGreaterEqual(grounding.json_str_bytes(surrogate_adj) / len(surrogate_adj), 3.0)
+        self.assertGreaterEqual(wire_budget.json_str_bytes(surrogate_adj) / len(surrogate_adj), 3.0)
 
         payload = {
             "session_id": "SES-pathesctest",
@@ -182,7 +182,7 @@ class TestS2C04HardeningAndReusability(unittest.TestCase):
         self.assertGreater(_wire_bytes(payload), 40_000)
 
         for cap in (7500, 8200, 8800):
-            capped = grounding.trim_to_wire_budget(payload, max_bytes=cap)
+            capped = wire_budget.trim_to_wire_budget(payload, max_bytes=cap)
             raw_bytes = json.dumps(capped, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
             self.assertLessEqual(len(raw_bytes), cap)
             # Strict UTF-8 decode + JSON round-trip must succeed with zero broken codepoints
@@ -195,9 +195,9 @@ class TestS2C04HardeningAndReusability(unittest.TestCase):
         # Direct boundary tests on truncate_text_to_json_budget
         sample = '\x00\\"🚀\ud7ff\ue000\U0010ffff' * 20
         for limit in (0, 2, 5, 12, 24, 31, 64, 128, 255):
-            out_s = grounding.truncate_text_to_json_budget(sample, limit)
+            out_s = wire_budget.truncate_text_to_json_budget(sample, limit)
             if limit >= 2:
-                self.assertLessEqual(grounding.json_str_bytes(out_s), limit, f"Exceeded limit={limit}")
+                self.assertLessEqual(wire_budget.json_str_bytes(out_s), limit, f"Exceeded limit={limit}")
             json.loads(json.dumps(out_s, ensure_ascii=False).encode("utf-8").decode("utf-8", errors="strict"))
 
     def test_ll32_honesty_absent_file_still_unrepresented_under_8file_capping(self) -> None:
@@ -238,8 +238,8 @@ class TestS2C04HardeningAndReusability(unittest.TestCase):
                     "task": "Find mega_fn and TOKEN_02..TOKEN_07",
                 })
 
-            self.assertLessEqual(_wire_bytes(res), grounding.effective_wire_cap_bytes(res))
-            self.assertEqual(grounding.effective_wire_cap_bytes(res), grounding.WIRE_ENVELOPE_MAX_CAP_BYTES)
+            self.assertLessEqual(_wire_bytes(res), wire_budget.effective_wire_cap_bytes(res))
+            self.assertEqual(wire_budget.effective_wire_cap_bytes(res), wire_budget.WIRE_ENVELOPE_MAX_CAP_BYTES)
             rep_files = {b["file"] for b in res.get("blocks", [])}
             self.assertEqual(rep_files, {"mega_01.py", *present_leaves})
             self.assertNotIn("genuinely_absent.md", rep_files)
@@ -346,44 +346,8 @@ class TestS2C04HardeningAndReusability(unittest.TestCase):
             self.assertIn("[APPRENTICE NUDGE]", json.dumps(ev))
 
     def test_stage3_reusable_trimmer_map_review_compound_c08a_and_extra_hook(self) -> None:
-        """trim_to_wire_budget handles mode='map' (C10), apprentice_review (C05), C08a items, and extra_trimmers cleanly."""
-        # 1) C10 mode='map' payload (~18 KB) -> preserves all 8 files, entrypoints, dependency_order, <= 7,800 B & <= 8,800 B
-        map_files = [
-            {
-                "file": f"pkg/mod_{i}.py",
-                "lines": 200 + i * 20,
-                "symbols": [f"def sym_{i}_{j}(arg_a: int, arg_b: str = 'val') -> dict#L{j*10+1}-L{j*10+8}" for j in range(24)],
-            }
-            for i in range(8)
-        ]
-        map_edges = (
-            [{"kind": "import", "src": f"pkg/mod_{i}.py", "dst": f"pkg/mod_{i-1}.py", "symbols": [f"sym_{i-1}_{k}" for k in range(8)]} for i in range(1, 8)]
-            + [{"kind": "call", "src": f"pkg/mod_{i % 7 + 1}.py", "src_sym": f"sym_{i}", "line": 20 + i, "dst": "pkg/mod_0.py", "dst_sym": "sym_0_0"} for i in range(45)]
-        )
-        map_payload = {
-            "session_id": "SES-maptest",
-            "status": "ok",
-            "mode": "map",
-            "wave": "4",
-            "tier": "L",
-            "coverage": "complete",
-            "files": map_files,
-            "edges": map_edges,
-            "entrypoints": ["pkg/mod_7.py"],
-            "dependency_order": [f"pkg/mod_{i}.py" for i in range(8)],
-            "synthesis": "Architectural summary: " + ("cross-module dependency note. " * 60),
-        }
-        self.assertGreater(_wire_bytes(map_payload), 15_000)
-        for cap in (7800, 8800):
-            capped_map = grounding.trim_to_wire_budget(map_payload, max_bytes=cap)
-            self.assertLessEqual(_wire_bytes(capped_map), cap)
-            self.assertTrue(capped_map.get("wire_capped"))
-            self.assertEqual([f["file"] for f in capped_map["files"]], [f"pkg/mod_{i}.py" for i in range(8)])
-            self.assertEqual(capped_map["entrypoints"], ["pkg/mod_7.py"])
-            self.assertEqual(capped_map["dependency_order"], [f"pkg/mod_{i}.py" for i in range(8)])
-            self.assertGreater(capped_map.get("omitted_blocks_count", 0), 0)
-
-        # 2) C05 compound apprentice_review payload (~18 KB) -> preserves verdict/alerts/error findings & <= 8,800 B
+        """trim_to_wire_budget handles apprentice_review (C05), C08a items, and extra_trimmers cleanly."""
+        # 1) C05 compound apprentice_review payload (~18 KB) -> preserves verdict/alerts/error findings & <= cap
         findings = (
             [{"file": "core.py", "line": 10 + i, "severity": "error", "issue": f"Critical race condition #{i}: " + ("detail " * 25), "quote": "x = shared[k]", "fix": "lock"} for i in range(3)]
             + [{"file": "hook.py", "line": 50 + i, "severity": "warn", "issue": f"Warning #{i}: " + ("verbose warning context " * 22), "quote": "os.open(p)", "fix": "check"} for i in range(6)]
@@ -433,7 +397,7 @@ class TestS2C04HardeningAndReusability(unittest.TestCase):
              mock.patch.object(mcp_stdio, "is_session_gpu_allowed", return_value=True):
             capped_rev = mcp_stdio.dispatch_tool_call("apprentice_review", {"repo": ".", "focus": "gpu+tests:tests/test_core.py"})
 
-        self.assertLessEqual(_wire_bytes(capped_rev), grounding.WIRE_ENVELOPE_CAP_BYTES)
+        self.assertLessEqual(_wire_bytes(capped_rev), wire_budget.WIRE_ENVELOPE_CAP_BYTES)
         self.assertTrue(capped_rev.get("wire_capped"))
         self.assertEqual(capped_rev["verdict"], "failed")
         self.assertFalse(capped_rev["all_passed"])
@@ -464,7 +428,7 @@ class TestS2C04HardeningAndReusability(unittest.TestCase):
             ],
         }
         self.assertGreater(_wire_bytes(c08a_payload), 10_000)
-        capped_c08a = grounding.trim_to_wire_budget(c08a_payload, max_bytes=7500)
+        capped_c08a = wire_budget.trim_to_wire_budget(c08a_payload, max_bytes=7500)
         self.assertLessEqual(_wire_bytes(capped_c08a), 7500)
         self.assertTrue(capped_c08a.get("wire_capped"))
 
@@ -478,12 +442,12 @@ class TestS2C04HardeningAndReusability(unittest.TestCase):
         def _custom_trimmer(obj: dict, cap_b: int) -> int:
             rows = obj.get("custom_rows")
             dropped = 0
-            while isinstance(rows, list) and rows and grounding.serialized_utf8_bytes(obj) > cap_b:
+            while isinstance(rows, list) and rows and wire_budget.serialized_utf8_bytes(obj) > cap_b:
                 rows.pop()
                 dropped += 1
             return dropped
 
-        capped_custom = grounding.trim_to_wire_budget(custom_payload, max_bytes=4000, extra_trimmers=[_custom_trimmer])
+        capped_custom = wire_budget.trim_to_wire_budget(custom_payload, max_bytes=4000, extra_trimmers=[_custom_trimmer])
         self.assertLessEqual(_wire_bytes(capped_custom), 4000)
         self.assertTrue(capped_custom.get("wire_capped"))
         self.assertGreater(capped_custom["omitted_blocks_count"], 20)

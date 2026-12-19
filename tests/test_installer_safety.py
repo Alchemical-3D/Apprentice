@@ -173,7 +173,7 @@ class TestInstallerSafetyAndPortability(unittest.TestCase):
 
     def test_runtime_cross_os_hardening_guards(self) -> None:
         from apprentice.draft_engine import validate_draft_inputs
-        from apprentice.grounding import _populate_smoke_mirror, _scrubbed_smoke_env
+        from apprentice.draft_validation import populate_smoke_mirror as _populate_smoke_mirror, scrubbed_smoke_env as _scrubbed_smoke_env
         from apprentice.hook import RAW_LOOPBACK_INFERENCE_RE, _is_exempt_read
         from apprentice.safety import SafetyFirewallError
         from apprentice.validators import _clean_env, _parse_test_focus

@@ -9,23 +9,24 @@ from typing import Any
 
 from .backends import calibrate_profile, chat_completion, discover_backend, record_profile_timeout, run_lifecycle_action, tier_effective_slots, validate_lifecycle_request
 from .tiers import CAPABILITY_MATRIX, MIN_READ_FLOOR_BYTES, TIER_PROFILES, check_allowed, get_tier_profile, get_tier_strategy
-from .dir_extractors import (
-    DIR_STRUCTURAL_STOP as _DIR_STRUCTURAL_STOP,
-    MAX_DIR_EXTRACT_WIRE_BYTES,
-    MAX_DIR_OUTLINE_WIRE_BYTES,
-    build_directory_outline,
-    extract_from_expanded_files,
-    sanitize_dir_text as _sanitize_dir_text,
-)
 from .draft_engine import execute_bounded_draft, prepare_draft_request, validate_draft_inputs
 from .extractors import (
     AST_OUTLINE_SUFFIXES,
+    DIR_STRUCTURAL_STOP as _DIR_STRUCTURAL_STOP,
     LOG_EXTENSIONS,
     MARKER_QUERY_RE as _MARKER_QUERY_RE,
+    MAX_DIR_EXTRACT_WIRE_BYTES,
+    MAX_DIR_OUTLINE_WIRE_BYTES,
     MAX_FILE_READ_BYTES,
     build_code_outline,
+    build_directory_outline,
+    expand_read_specs,
+    extract_from_expanded_files,
     extract_from_file,
     extract_query_terms as _extract_query_terms,
+    glob_static_base,
+    has_glob_pattern,
+    sanitize_dir_text as _sanitize_dir_text,
     scan_markers,
     sieve_log_text,
     slice_files,
@@ -41,22 +42,17 @@ from .foundation import (
     strip_context_slice,
 )
 from .git_diff import capture_git_diff, format_diff_with_real_lines
-from .glob_expand import expand_read_specs, glob_static_base, has_glob_pattern
 from .grounding import (
-    WIRE_ENVELOPE_CAP_BYTES,
-    WIRE_ENVELOPE_RESERVE_BYTES,
+    build_bounded_outline_anchors,
+    build_chunk_target_hint as _build_chunk_target_hint,
     build_source_index,
     build_verbatim_diff_blocks,
     build_verbatim_hunks,
-    compute_quota_metrics,
-    effective_wire_cap_bytes,
-    inline_soft_wire_cap_bytes,
-    soft_read_char_budget,
     extract_recall_terms as _extract_recall_terms,
     ground_diff_removed_fallbacks as _ground_diff_removed_fallbacks,
+    is_stray_unit_prose_query as _is_stray_unit_prose_query,
+    micro_prefilter_and_repack as _micro_prefilter_and_repack,
     parse_structured_response,
-    redact_secrets,
-    trim_to_wire_budget,
     verify_grounded_items,
 )
 from .planner import (
@@ -67,12 +63,6 @@ from .planner import (
     evaluate_sync_tasks_budget,
     recommended_concurrency_slots,
 )
-from .read_pipeline import (
-    build_bounded_outline_anchors,
-    build_chunk_target_hint as _build_chunk_target_hint,
-    is_stray_unit_prose_query as _is_stray_unit_prose_query,
-    micro_prefilter_and_repack as _micro_prefilter_and_repack,
-)
 from .review_engine import execute_review as _execute_review, repo_validator_alerts as _repo_validator_alerts
 from .safety import (
     SafetyFirewallError,
@@ -80,10 +70,19 @@ from .safety import (
     detect_text_encoding,
     inspect_path_security,
     redact_extended_secrets,
+    redact_secrets,
     resolve_context_items,
 )
 from .sprint import execute_runtime as _execute_runtime, get_sprint_manager, is_session_gpu_allowed, record_telemetry_event, resolve_gpu_gate
 from .validators import run_test_distiller
+from .wire_budget import (
+    WIRE_ENVELOPE_CAP_BYTES,
+    WIRE_ENVELOPE_RESERVE_BYTES,
+    compute_quota_metrics,
+    effective_wire_cap_bytes,
+    soft_read_char_budget,
+    trim_to_wire_budget,
+)
 
 SYNC_TURN_BUDGET_S = env_float("APPRENTICE_SYNC_BUDGET_S", 90.0, minimum=15.0)
 ASYNC_JOB_BUDGET_S = env_float("APPRENTICE_ASYNC_BUDGET_S", 180.0, minimum=30.0)
@@ -157,10 +156,9 @@ def _finalize_0gpu_response(
     if expanded_wire_cap is not None:
         _enforce_expanded_wire_cap(resp, max_wire_bytes=expanded_wire_cap)
     if tool in {"read", "review"}:
-        cap_b = inline_soft_wire_cap_bytes(resp) if tool == "read" else effective_wire_cap_bytes(resp)
         resp = trim_to_wire_budget(
             resp,
-            max_bytes=cap_b,
+            max_bytes=effective_wire_cap_bytes(resp),
             measure_slim=True,
             envelope_overhead=WIRE_ENVELOPE_RESERVE_BYTES,
         )
@@ -800,7 +798,7 @@ def _assemble_arch_c_response(
     }
     resp = trim_to_wire_budget(
         resp,
-        max_bytes=inline_soft_wire_cap_bytes(resp),
+        max_bytes=effective_wire_cap_bytes(resp),
         measure_slim=True,
         envelope_overhead=WIRE_ENVELOPE_RESERVE_BYTES,
     )

@@ -1,7 +1,7 @@
 """Structural-boundary chunking, token estimation, and scope breadcrumbs.
 
-Extracted from `planner.py` so token-fit math, AST/Markdown/INI/JSON/diff structural
-unit splitting, and chunk packing live in one focused Layer-2 module.
+Layer-2 module (`[.git_diff, .tiers]`): keeps token-fit math, AST/Markdown/INI/JSON/diff
+unit splitting, and chunk packing compact and strictly acyclic with `planner.py`.
 """
 from __future__ import annotations
 
@@ -45,8 +45,8 @@ def estimate_tokens(text: str, *, code_heavy: bool = False, bytes_per_token: flo
     """Calibrated token estimate (optional EMA bytes_per_token; default ~2.75 B/tok code, ~3.4 B/tok prose)."""
     if not text:
         return 0
-    b_per_tok = float(bytes_per_token) if (bytes_per_token and bytes_per_token > 0) else (2.75 if code_heavy else 3.4)
-    return max(1, math.ceil(len(text.encode("utf-8", errors="ignore")) / b_per_tok))
+    bpt = float(bytes_per_token) if (bytes_per_token and bytes_per_token > 0) else (2.75 if code_heavy else 3.4)
+    return max(1, math.ceil(len(text.encode("utf-8", errors="ignore")) / bpt))
 
 
 def _strip_line_prefix(ln: str) -> str:
@@ -77,11 +77,7 @@ def stable_fit_bpt(profile: Any) -> float:
     """Coarse-bucketed conservative B/tok ratio so minor EMA jitter never shifts chunk cuts or busts KV prefix caches."""
     raw = float(getattr(profile, "bytes_per_token", 3.1) or 3.1) * 0.90
     spec = get_tier_profile(getattr(profile, "tier", "M"))
-    if raw < float(spec.bpt_low_max):
-        return 2.30
-    if raw < float(spec.bpt_mid_max):
-        return 2.60
-    return 3.00
+    return 2.30 if raw < float(spec.bpt_low_max) else (2.60 if raw < float(spec.bpt_mid_max) else 3.00)
 
 
 def section_fit_bpt(base_fit_bpt: float, body_lines: list[str]) -> float:
@@ -90,8 +86,7 @@ def section_fit_bpt(base_fit_bpt: float, body_lines: list[str]) -> float:
     if len(sample) < 128:
         return base_fit_bpt
     bpt = base_fit_bpt
-    atoms = len(_BPE_ATOM_RE.findall(sample))
-    if atoms > 0:
+    if (atoms := len(_BPE_ATOM_RE.findall(sample))) > 0:
         atom_bpt = len(sample.encode("utf-8", errors="ignore")) / atoms
         if atom_bpt < 2.18:
             bpt = min(bpt, max(1.40, atom_bpt * 0.92))
@@ -125,13 +120,10 @@ def split_structural_units(body_lines: list[str], *, suffix: str = "", is_diff: 
     if is_diff:
         return _cuts_to_units([i for i in range(1, n) if _DIFF_HUNK_RE.match(body_lines[i])], n)
 
-    raw_lines = [_strip_line_prefix(ln) for ln in body_lines]
-    suf = (suffix or "").lower()
-
+    raw_lines, suf = [_strip_line_prefix(ln) for ln in body_lines], (suffix or "").lower()
     if suf == ".py":
         try:
-            tree = ast.parse("\n".join(raw_lines))
-            if (cuts := _python_node_cuts(raw_lines, list(tree.body))):
+            if (cuts := _python_node_cuts(raw_lines, list(ast.parse("\n".join(raw_lines)).body))):
                 return _cuts_to_units(cuts, n)
         except SyntaxError:
             pass
@@ -182,17 +174,13 @@ def _subsplit_oversized_unit(
             if len(tree.body) == 1 and isinstance(tree.body[0], ast.ClassDef):
                 pts = sorted({s, e, *(c for c in _python_node_cuts(raw_lines, list(tree.body[0].body), offset=s) if s < c < e)})
                 if len(pts) > 2:
-                    out: list[tuple[int, int]] = []
-                    for k in range(len(pts) - 1):
-                        out.extend(_subsplit_oversized_unit(body_lines, raw_lines, pts[k], pts[k + 1], suffix="", cap_bytes=cap_bytes))
-                    return out
+                    return [u for k in range(len(pts) - 1) for u in _subsplit_oversized_unit(body_lines, raw_lines, pts[k], pts[k + 1], suffix="", cap_bytes=cap_bytes)]
         except SyntaxError:
             pass
 
     blank_pts = [s, *(i + 1 for i in range(s, e - 1) if not raw_lines[i].strip() and raw_lines[i + 1].strip()), e]
     pieces = [(blank_pts[k], blank_pts[k + 1]) for k in range(len(blank_pts) - 1) if blank_pts[k + 1] > blank_pts[k]] or [(s, e)]
-    refined: list[tuple[int, int]] = []
-    sub_cap = max(512, cap_bytes // 4)
+    refined, sub_cap = [], max(512, cap_bytes // 4)
     for ps, pe in pieces:
         if _utf8_line_bytes(body_lines[ps:pe]) <= cap_bytes:
             refined.append((ps, pe))
@@ -212,9 +200,7 @@ def _subsplit_oversized_unit(
     return refined
 
 
-def _enclosing_scope_banner(
-    raw_lines: list[str], eff_start: int, p_start: int, *, suffix: str, is_diff: bool = False,
-) -> str:
+def _enclosing_scope_banner(raw_lines: list[str], eff_start: int, p_start: int, *, suffix: str, is_diff: bool = False) -> str:
     """Stateless upward scan on Chunk 2+: return non-numbered `# [in: ...]` only when primary line is mid-scope."""
     if is_diff or eff_start <= 0 or p_start >= len(raw_lines):
         return ""
@@ -253,12 +239,9 @@ def _enclosing_scope_banner(
         return ""
 
     if suf in _CODE_SUFFIXES:
-        min_ind = len(raw_lines[probe]) - len(raw_lines[probe].lstrip(" \t"))
-        if min_ind <= 0:
+        if (min_ind := len(raw_lines[probe]) - len(raw_lines[probe].lstrip(" \t"))) <= 0:
             return ""
-        hdr_re = _PY_HDR_RE if suf == ".py" else _GENERIC_SYM_RE
-        is_sh = suf in {".sh", ".bash", ".zsh"}
-        parents: list[str] = []
+        hdr_re, is_sh, parents = (_PY_HDR_RE if suf == ".py" else _GENERIC_SYM_RE), suf in {".sh", ".bash", ".zsh"}, []
         for k in range(probe - 1, -1, -1):
             s_ln = raw_lines[k]
             if not s_ln.strip() or s_ln.lstrip().startswith("#"):
@@ -287,17 +270,15 @@ def pack_section_chunks(
     raw_lines = [_strip_line_prefix(ln) for ln in body_lines]
     cap_bytes_total = max(512, int(chunk_tok_cap * fit_bpt))
     hdr_bytes = len(header.encode("utf-8", errors="ignore")) + 1
-    banner_reserve = 148 if not is_diff else 0
-    body_cap_bytes = max(256, cap_bytes_total - hdr_bytes - banner_reserve)
+    body_cap_bytes = max(256, cap_bytes_total - hdr_bytes - (0 if is_diff else 148))
 
-    units = split_structural_units(body_lines, suffix=suffix, is_diff=is_diff)
-    flat: list[tuple[int, int]] = []
-    for s, e in units:
-        flat.extend(_subsplit_oversized_unit(body_lines, raw_lines, s, e, suffix=suffix, cap_bytes=body_cap_bytes))
+    flat = [
+        u for s, e in split_structural_units(body_lines, suffix=suffix, is_diff=is_diff)
+        for u in _subsplit_oversized_unit(body_lines, raw_lines, s, e, suffix=suffix, cap_bytes=body_cap_bytes)
+    ]
 
     out: list[ContextChunk] = []
-    idx, prev_p_start = 0, -1
-    max_ov_bytes = int(body_cap_bytes * 0.15)
+    idx, prev_p_start, max_ov_bytes = 0, -1, int(body_cap_bytes * 0.15)
     while idx < len(flat):
         p_start = flat[idx][0]
         eff_start = max(prev_p_start + 1, p_start - max(0, int(overlap_lines))) if out else p_start
@@ -307,8 +288,7 @@ def pack_section_chunks(
             ov_bytes = _utf8_line_bytes(body_lines[eff_start:p_start])
 
         banner = _enclosing_scope_banner(raw_lines, eff_start, p_start, suffix=suffix, is_diff=is_diff) if out else ""
-        ban_bytes = (len(banner.encode("utf-8", errors="ignore")) + 1) if banner else 0
-        eff_body_cap = max(256, cap_bytes_total - hdr_bytes - ban_bytes)
+        eff_body_cap = max(256, cap_bytes_total - hdr_bytes - ((len(banner.encode("utf-8", errors="ignore")) + 1) if banner else 0))
 
         cur_end = flat[idx][1]
         cur_bytes = ov_bytes + _utf8_line_bytes(body_lines[p_start:cur_end])
@@ -316,21 +296,12 @@ def pack_section_chunks(
             eff_start += 1
             cur_bytes = _utf8_line_bytes(body_lines[eff_start:cur_end])
         idx += 1
-        while idx < len(flat):
-            ns, ne = flat[idx]
-            nb = _utf8_line_bytes(body_lines[ns:ne])
-            if cur_bytes + nb <= eff_body_cap:
-                cur_end = ne
-                cur_bytes += nb
-                idx += 1
-            else:
-                break
+        while idx < len(flat) and cur_bytes + (nb := _utf8_line_bytes(body_lines[flat[idx][0]:flat[idx][1]])) <= eff_body_cap:
+            cur_end, cur_bytes, idx = flat[idx][1], cur_bytes + nb, idx + 1
 
         part_body = body_lines[eff_start:cur_end]
-        c_hdr = _chunk_header(header, part_body)
-        chunk_lines = [c_hdr, *([banner] if banner else []), *part_body]
-        c_text = "\n".join(chunk_lines)
+        chunk_lines = [_chunk_header(header, part_body), *([banner] if banner else []), *part_body]
         c_tok = prompt_tok + max(1, math.ceil(_utf8_line_bytes(chunk_lines) / fit_bpt))
-        out.append(ContextChunk(0, c_text, c_tok, _utf8_line_bytes(part_body), [slice_label(label, part_body)]))
+        out.append(ContextChunk(0, "\n".join(chunk_lines), c_tok, _utf8_line_bytes(part_body), [slice_label(label, part_body)]))
         prev_p_start = p_start
     return out

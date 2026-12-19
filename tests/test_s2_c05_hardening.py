@@ -12,7 +12,7 @@ from unittest import mock
 
 from apprentice.backends import ModelProfile
 from apprentice.core import run_review
-from apprentice.grounding import slim_wire_dict
+from apprentice.wire_budget import slim_wire_dict
 from apprentice.mcp_stdio import dispatch_tool_call
 from apprentice.review_compound import (
     MAX_COMPOUND_WIRE_BYTES,

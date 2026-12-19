@@ -16,12 +16,9 @@ from typing import Any
 from .backends import chat_completion, record_profile_timeout
 from .grounding import (
     build_verbatim_diff_blocks,
-    compute_quota_metrics,
     extract_diff_removed_by_anchor,
     ground_diff_removed_fallbacks,
     parse_structured_response,
-    redact_secrets,
-    sanitize_untrusted_label,
     verify_grounded_items,
 )
 from .planner import compute_call_timeout_s, estimate_tokens
@@ -29,6 +26,8 @@ from .safety import (
     INJECTION_TAG_RE,
     has_prompt_injection,
     redact_extended_secrets,
+    redact_secrets,
+    sanitize_untrusted_label,
     strip_ansi_and_ctrl,
     strip_bidi_and_invisible,
     strip_private_key_blocks_bytes,
@@ -36,6 +35,7 @@ from .safety import (
 from .sprint import record_telemetry_event
 from .tiers import TIER_PROFILES, get_tier_profile, get_tier_strategy
 from .validators import compact_cpu_checks_diff, count_diff_lines
+from .wire_budget import compute_quota_metrics
 
 REVIEW_CRITIC_MAX_OUTPUT_TOKENS = TIER_PROFILES["M"].review_max_out
 REVIEW_HUNK_PROXIMITY_LINES = 3

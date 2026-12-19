@@ -35,7 +35,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import apprentice.grounding as grounding
+import apprentice.wire_budget as wire_budget
 import apprentice.hook as hook
 import apprentice.mcp_stdio as mcp_stdio
 import apprentice.review_compound as review_compound
@@ -321,7 +321,7 @@ class TestDeployP6RedTeam(unittest.TestCase):
             out = orig_enforce(resp, max_bytes=max_bytes)
             pre_mcp_meta.append((
                 _utf8_json_bytes(out),
-                _utf8_json_bytes(grounding.slim_wire_dict(out)),
+                _utf8_json_bytes(wire_budget.slim_wire_dict(out)),
                 bool((out.get("metrics") or {}).get("overlap_executed")),
             ))
             return out
@@ -329,8 +329,8 @@ class TestDeployP6RedTeam(unittest.TestCase):
         trim_audit: list[tuple[int, bool]] = []
         orig_mcp_trim = mcp_stdio._trim_to_wire_budget
 
-        def _spy_mcp_trim(payload: dict, *, max_bytes: int = grounding.WIRE_ENVELOPE_CAP_BYTES, **kw: object) -> dict:
-            before_b = _utf8_json_bytes(grounding.slim_wire_dict(payload))
+        def _spy_mcp_trim(payload: dict, *, max_bytes: int = wire_budget.WIRE_ENVELOPE_CAP_BYTES, **kw: object) -> dict:
+            before_b = _utf8_json_bytes(wire_budget.slim_wire_dict(payload))
             res = orig_mcp_trim(payload, max_bytes=max_bytes, **kw)
             # Zero double-trimming => payload returned directly as the exact same object (fast return)!
             trim_audit.append((before_b, res is payload))
@@ -361,9 +361,9 @@ class TestDeployP6RedTeam(unittest.TestCase):
         self.assertEqual(gpu_peak_slots, 3)
 
         # Assertions: Single-pass dynamic wire reserve (<= eff_cap - 260 B pre-MCP, ZERO double-trimming, <= eff_cap final MCP!)
-        eff_cap = grounding.effective_wire_cap_bytes(final_mcp)
-        eff_reserve = eff_cap - grounding.WIRE_ENVELOPE_RESERVE_BYTES
-        self.assertEqual(eff_cap, grounding.WIRE_ENVELOPE_COMPOUND_MAX_BYTES)
+        eff_cap = wire_budget.effective_wire_cap_bytes(final_mcp)
+        eff_reserve = eff_cap - wire_budget.WIRE_ENVELOPE_RESERVE_BYTES
+        self.assertEqual(eff_cap, wire_budget.WIRE_ENVELOPE_COMPOUND_MAX_BYTES)
         self.assertEqual(len(pre_mcp_meta), 1)
         raw_pre_b, slim_pre_b, overlap_exec = pre_mcp_meta[0]
         self.assertTrue(overlap_exec, "Expected metrics.overlap_executed=True on compound CPU+GPU run!")
@@ -692,7 +692,6 @@ class TestDeployP6RedTeam(unittest.TestCase):
             "apprentice.review_critic",
             "apprentice.draft_engine",
             "apprentice.extractors",
-            "apprentice.read_pipeline",
             "apprentice.sprint",
             "apprentice.capabilities",
             "apprentice.workspace_digest",

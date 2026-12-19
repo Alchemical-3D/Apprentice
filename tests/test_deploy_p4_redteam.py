@@ -20,7 +20,7 @@ import unicodedata
 import unittest
 from pathlib import Path
 
-from apprentice.grounding import serialized_utf8_bytes, trim_to_wire_budget
+from apprentice.wire_budget import serialized_utf8_bytes, trim_to_wire_budget
 from apprentice.hook import _is_spilled_mcp_tool_output, evaluate_hook_event
 from apprentice.post_tool_sieve import (
     POST_TOOL_MAX_DIGEST_BYTES,

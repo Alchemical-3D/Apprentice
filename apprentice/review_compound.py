@@ -23,7 +23,7 @@ from ._review_focus import (
     TEST_RUNNERS as _TEST_RUNNERS,
     parse_review_focus,
 )
-from .grounding import (
+from .wire_budget import (
     WIRE_ENVELOPE_CAP_BYTES,
     WIRE_ENVELOPE_COMPOUND_MAX_BYTES,
     WIRE_ENVELOPE_RESERVE_BYTES,
@@ -500,7 +500,7 @@ def execute_compound_review(
     run_gpu_branch_fn: Callable[[], dict[str, Any]] | None,
 ) -> dict[str, Any]:
     """Run compound review sub-focuses (overlapping CPU tests/validators with GPU critic) and build compact response."""
-    from .grounding import WIRE_ENVELOPE_RESERVE_BYTES, compute_quota_metrics, effective_wire_cap_bytes
+    from .wire_budget import WIRE_ENVELOPE_RESERVE_BYTES, compute_quota_metrics, effective_wire_cap_bytes
     from .sprint import record_telemetry_event
 
     t0 = time.perf_counter()

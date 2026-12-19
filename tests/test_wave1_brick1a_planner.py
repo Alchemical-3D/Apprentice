@@ -11,7 +11,8 @@ from pathlib import Path
 from apprentice.backends import ModelProfile
 from apprentice.core import run_read
 from apprentice.extractors import scan_markers, sieve_log_text
-from apprentice.grounding import run_deterministic_review_checks, verify_grounded_items
+from apprentice.grounding import verify_grounded_items
+from apprentice.validators import run_deterministic_review_checks
 from apprentice.planner import (
     build_execution_plan,
     discover_changed_files,

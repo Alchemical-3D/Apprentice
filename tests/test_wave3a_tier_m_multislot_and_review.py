@@ -881,7 +881,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
     def test_decision4_pr06_git_diff_pin_truncation_and_scheduler_fixes(self) -> None:
         """Decision 4 (PR-06 Option A + PR-06a/b + SCH-01/02): diff chunk pinned on large files, fail-closed >160KB diff, 1-file review Slot-2 concurrency, & req_workers."""
         import time as _time
-        from apprentice.read_pipeline import _prefilter_chunks_for_targets
+        from apprentice.grounding import _prefilter_chunks_for_targets
         from apprentice.planner import ContextChunk
 
         # 1) PR-06a: _prefilter_chunks_for_targets prunes untouched middle chunks AND ALWAYS pins (git diff) chunk even when `def` is in Chunk 0!
@@ -1066,7 +1066,8 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
     def test_wp01_to_wp04_foundational_efficiency_root_fixes(self) -> None:
         """Exhaustive regression suite for Dossiers WP-01..WP-04: public-only complete outline_anchors, cross-file recall, 0-GPU mirror items, diff_blocks dedup & recall, compact skipped_files, universal wire envelope diet, and honest post-slim metrics."""
         from apprentice.extractors import build_code_outline, extract_from_file
-        from apprentice.grounding import audit_task_term_recall, build_verbatim_hunks, slim_wire_dict, verify_grounded_items
+        from apprentice.grounding import audit_task_term_recall, build_verbatim_hunks, verify_grounded_items
+        from apprentice.wire_budget import slim_wire_dict
 
         # 1) WP-01b: build_code_outline public_only strips _private helpers & constants while keeping public def/class!
         mod_f = self.root / "big_mod.py"
@@ -1546,7 +1547,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
             body = "\n".join(f"    v_{j} = {idx} * {j} + len('payload_padding_string_for_wire_cap_test_{j:03d}')" for j in range(55))
             fp.write_text(f"def target_func_{idx}(x: int) -> int:\n{body}\n    return x\n" * 3, encoding="utf-8")
 
-        from apprentice.grounding import effective_wire_cap_bytes
+        from apprentice.wire_budget import effective_wire_cap_bytes
         r_sl = mcp_mod.dispatch_tool_call("apprentice_read", {"mode": "slice", "repo": str(self.root), "files": ["wire_a.py#L1-L160", "wire_b.py#L1-L160"]})
         self.assertLessEqual(len(json.dumps(r_sl, separators=(",", ":")).encode("utf-8")), effective_wire_cap_bytes(r_sl))
 
@@ -1570,7 +1571,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
             self.assertIn("draft.validation.smoke", rules_j)
 
         # 3) Compound symbol + substantial conceptual/broad-scope clause skips micro-prefilter drop while keeping short back-refs targeted
-        from apprentice.read_pipeline import _has_untargeted_subtask
+        from apprentice.grounding import _has_untargeted_subtask
         from apprentice.extractors import extract_from_file, slice_files
         self.assertTrue(_has_untargeted_subtask(
             "inspect calibrate_profile and get_effective_slots in backends.py and explain with exact line numbers how concurrent timeout slot-stepdown works and how slots recover",
@@ -1627,7 +1628,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
         self.assertEqual((len(ch_c), pf_c), (2, 0))
 
         # 7) Tightened P2: explicit untracked code file in Git repo gets pre-redacted synthetic '+' GPU diff; tracked clean & non-git stay skipped; clean cpu_checks emits passed='ast,json,secrets'
-        from apprentice.grounding import slim_wire_dict
+        from apprentice.wire_budget import slim_wire_dict
         p2_repo = self.root / "p2_untracked_repo"
         p2_repo.mkdir()
         _git(p2_repo, "init")
@@ -1849,7 +1850,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
             self.assertEqual((r_ans.get("status"), r_ans.get("mode")), ("busy", "answer"))
             self.assertEqual((r_t2.get("status"), r_t2.get("ok_count")), ("ok", 2))
             self.assertEqual(seen_mw, [7000, 7000])
-            from apprentice.grounding import effective_wire_cap_bytes as _eff_cap
+            from apprentice.wire_budget import effective_wire_cap_bytes as _eff_cap
             self.assertLessEqual(len(json.dumps(r_t2, separators=(",", ":")).encode("utf-8")), _eff_cap(r_t2))
 
             # RT-15: 2 sibling <=80KB tasks on idle 2-slot GPU BOTH run as GPU answer (no sibling fastpath bounce)
@@ -1925,7 +1926,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
     def test_issue2_micro_repack_honors_2law_caps_and_tight_micro_shrink(self) -> None:
         import time as _time
         from apprentice.planner import build_execution_plan
-        from apprentice.read_pipeline import _micro_prefilter_and_repack
+        from apprentice.grounding import _micro_prefilter_and_repack
 
         big = self.root / "issue2_big_core.py"
         blocks: list[str] = []
@@ -1976,7 +1977,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
     def test_issue2_git_diff_scoping_enforces_repack_cap_and_hoist_reserve(self) -> None:
         import time as _time
         from apprentice.planner import build_execution_plan, capture_git_diff
-        from apprentice.read_pipeline import _micro_prefilter_and_repack
+        from apprentice.grounding import _micro_prefilter_and_repack
 
         grepo = self.root / "issue2_grepo"
         grepo.mkdir()
@@ -2034,7 +2035,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
 
     def test_issue2_split_clean_wave2_ssot_and_tier_s_fallback_parity(self) -> None:
         from apprentice.planner import ExecutionPlan, build_execution_plan
-        from apprentice.read_pipeline import _effective_repack_cap, _try_split_clean_files
+        from apprentice.grounding import _effective_repack_cap, _try_split_clean_files
 
         fa = self.root / "issue2_split_a.py"
         fb = self.root / "issue2_split_b.py"

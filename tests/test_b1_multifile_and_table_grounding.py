@@ -18,7 +18,7 @@ from unittest import mock
 
 from tests._test_compat import try_file_symlink
 
-from apprentice import core, grounding
+from apprentice import core, grounding, wire_budget
 from apprentice.backends import ModelProfile
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -90,7 +90,7 @@ class TestB1MultiFileAndTableGrounding(unittest.TestCase):
                 root, ["relevant.py", "unrelated.txt"], "Find ALPHA_LIMIT definition",
                 lambda up, rf: {"items": [{"file": "relevant.py", "start_line": 2, "end_line": 2, "quote": "ALPHA_LIMIT = 42", "finding": "ALPHA_LIMIT"}]},
             )
-            wire = grounding.slim_wire_dict({k: v for k, v in res.items() if k != "_captured"})
+            wire = wire_budget.slim_wire_dict({k: v for k, v in res.items() if k != "_captured"})
             self.assertEqual(wire.get("coverage"), "partial")
             self.assertIn("unrepresented_files", wire.get("partial_reasons") or [])
             self.assertEqual(wire.get("unrepresented_files"), ["unrelated.txt"])

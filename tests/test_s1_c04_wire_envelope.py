@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from apprentice import core, grounding, hook, mcp_stdio
+from apprentice import core, grounding, hook, mcp_stdio, wire_budget
 from apprentice.backends import ModelProfile
 
 
@@ -110,7 +110,7 @@ class TestC04WireEnvelopeAndSpillExemption(unittest.TestCase):
                 })
 
             self.assertEqual(res["status"], "ok")
-            self.assertLessEqual(_wire_bytes(res), grounding.WIRE_ENVELOPE_CAP_BYTES)
+            self.assertLessEqual(_wire_bytes(res), wire_budget.WIRE_ENVELOPE_CAP_BYTES)
             rep_files = {b.get("file") for b in res.get("blocks", [])}
             self.assertEqual(rep_files, {"verbose.py", "medium.py", "ARCHITECTURE.md"})
             self.assertFalse(res.get("unrepresented_files"))
@@ -156,7 +156,7 @@ class TestC04WireEnvelopeAndSpillExemption(unittest.TestCase):
                 })
 
             raw_json = json.dumps(res, separators=(",", ":"), ensure_ascii=False)
-            eff_cap = grounding.effective_wire_cap_bytes(res)
+            eff_cap = wire_budget.effective_wire_cap_bytes(res)
             self.assertLessEqual(len(raw_json.encode("utf-8")), eff_cap)
             self.assertEqual(res["status"], "ok")
             self.assertEqual(res["task_count"], 2)
@@ -191,12 +191,12 @@ class TestC04WireEnvelopeAndSpillExemption(unittest.TestCase):
         self.assertGreater(_wire_bytes(payload), 15_000)
 
         orig_snapshot = json.dumps(payload, ensure_ascii=False)
-        capped = grounding.trim_to_wire_budget(payload, max_bytes=grounding.WIRE_ENVELOPE_CAP_BYTES)
+        capped = wire_budget.trim_to_wire_budget(payload, max_bytes=wire_budget.WIRE_ENVELOPE_CAP_BYTES)
         # Never mutate caller's input dict in place
         self.assertEqual(json.dumps(payload, ensure_ascii=False), orig_snapshot)
 
         encoded = json.dumps(capped, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-        self.assertLessEqual(len(encoded), grounding.WIRE_ENVELOPE_CAP_BYTES)
+        self.assertLessEqual(len(encoded), wire_budget.WIRE_ENVELOPE_CAP_BYTES)
         # Must decode strictly as valid UTF-8 and parse as valid JSON with zero corruption
         decoded = encoded.decode("utf-8", errors="strict")
         roundtrip = json.loads(decoded)
@@ -237,7 +237,7 @@ class TestC04WireEnvelopeAndSpillExemption(unittest.TestCase):
                     "task": "Find target_alpha and TARGET_SPEC_TOKEN",
                 })
 
-            self.assertLessEqual(_wire_bytes(res), grounding.WIRE_ENVELOPE_CAP_BYTES)
+            self.assertLessEqual(_wire_bytes(res), wire_budget.WIRE_ENVELOPE_CAP_BYTES)
             self.assertEqual(res.get("coverage"), "partial")
             self.assertEqual(res.get("unrepresented_files"), ["unmatched.txt"])
             self.assertIn("unrepresented_files", res.get("partial_reasons") or [])
@@ -307,8 +307,8 @@ class TestC04WireEnvelopeAndSpillExemption(unittest.TestCase):
                 "repo": str(root), "mode": "outline", "files": fnames,
             })
             self.assertEqual(res["status"], "ok")
-            self.assertLessEqual(_wire_bytes(res), grounding.effective_wire_cap_bytes(res))
-            self.assertEqual(grounding.effective_wire_cap_bytes(res), grounding.WIRE_ENVELOPE_MAX_CAP_BYTES)
+            self.assertLessEqual(_wire_bytes(res), wire_budget.effective_wire_cap_bytes(res))
+            self.assertEqual(wire_budget.effective_wire_cap_bytes(res), wire_budget.WIRE_ENVELOPE_MAX_CAP_BYTES)
             # Every file retains at least 1 outline item (per-file floor fairness!)
             represented_prefixes = {str(it).split("#", 1)[0] for it in res.get("items", [])}
             self.assertEqual(represented_prefixes, set(fnames))
@@ -337,7 +337,7 @@ class TestC04WireEnvelopeAndSpillExemption(unittest.TestCase):
             "grounding": {"verified_count": 4, "flagged_count": 0, "verified_pct": 100.0},
         }
         # First stage (pre-MCP) drops excess blocks and records omitted_blocks_count >= 1
-        stage1 = grounding.trim_to_wire_budget(big_resp, max_bytes=grounding.WIRE_ENVELOPE_CAP_BYTES, measure_slim=True, envelope_overhead=0)
+        stage1 = wire_budget.trim_to_wire_budget(big_resp, max_bytes=wire_budget.WIRE_ENVELOPE_CAP_BYTES, measure_slim=True, envelope_overhead=0)
         omitted_stage1 = int(stage1.get("omitted_blocks_count") or 0)
         self.assertTrue(stage1.get("wire_capped"))
         self.assertGreaterEqual(omitted_stage1, 1)
@@ -353,8 +353,8 @@ class TestC04WireEnvelopeAndSpillExemption(unittest.TestCase):
             })
         assert rpc is not None
         text_wire = rpc["result"]["content"][0]["text"]
-        self.assertLessEqual(len(text_wire.encode("utf-8")), grounding.WIRE_ENVELOPE_CAP_BYTES)
         parsed = json.loads(text_wire)
+        self.assertLessEqual(len(text_wire.encode("utf-8")), wire_budget.effective_wire_cap_bytes(parsed))
         self.assertTrue(parsed.get("wire_capped"))
         self.assertGreaterEqual(parsed.get("omitted_blocks_count", 0), omitted_stage1)
         self.assertEqual({b["file"] for b in parsed.get("blocks", [])}, {"a.py", "b.py"})
@@ -366,8 +366,8 @@ class TestC04WireEnvelopeAndSpillExemption(unittest.TestCase):
             "session_id": "SES-card60", "status": "ok", "mode": "answer", "wave": "4", "tier": "L",
             "coverage": "complete", "files": [b["file"] for b in blocks], "blocks": blocks,
         }
-        capped = grounding.trim_to_wire_budget(payload, max_bytes=grounding.WIRE_ENVELOPE_CAP_BYTES)
-        self.assertLessEqual(_wire_bytes(capped), grounding.WIRE_ENVELOPE_CAP_BYTES)
+        capped = wire_budget.trim_to_wire_budget(payload, max_bytes=wire_budget.WIRE_ENVELOPE_CAP_BYTES)
+        self.assertLessEqual(_wire_bytes(capped), wire_budget.WIRE_ENVELOPE_CAP_BYTES)
         self.assertTrue(capped.get("wire_capped"))
         kept_files = {b["file"] for b in capped.get("blocks", [])}
         unrep_files = set(capped.get("unrepresented_files") or [])
@@ -479,7 +479,7 @@ class TestC04WireEnvelopeAndSpillExemption(unittest.TestCase):
 
     def test_dynamic_wire_cap_scaling_by_scope(self) -> None:
         """Dynamic wire envelope scales 12KB (1f) -> 15/18/21KB (2/3/4f) -> 24KB (>=5f); compound reviews 12-16KB."""
-        eff = grounding.effective_wire_cap_bytes
+        eff = wire_budget.effective_wire_cap_bytes
         self.assertEqual(eff({"mode": "answer", "file": "a.py"}), 12_000)
         self.assertEqual(eff({"mode": "answer", "files": ["a.py", "b.py"]}), 15_000)
         self.assertEqual(eff({"mode": "answer", "files": ["a.py", "b.py", "c.py"]}), 18_000)

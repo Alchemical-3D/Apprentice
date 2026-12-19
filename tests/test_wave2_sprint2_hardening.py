@@ -21,9 +21,8 @@ from unittest import mock
 
 from apprentice.backends import ModelProfile
 from apprentice.core import clear_read_cache, run_read, run_review
-from apprentice.grounding import build_verbatim_hunks, parse_structured_response, verify_grounded_items
+from apprentice.grounding import _repack_kept_chunks, build_verbatim_hunks, parse_structured_response, verify_grounded_items
 from apprentice.planner import ContextChunk
-from apprentice.read_pipeline import _repack_kept_chunks
 from apprentice.review_critic import filter_hunk_proximity
 from apprentice.sprint import SprintManager
 
@@ -199,7 +198,7 @@ class TestWave2Sprint2Hardening(unittest.TestCase):
         self.assertEqual(repacked[1].slices, ["m.py#L2831-L2963"])
 
     def test_t4_prose_keyword_bag_suppresses_narrow_stray_unit_hint(self) -> None:
-        from apprentice.read_pipeline import _build_chunk_target_hint, _prefilter_chunks_for_targets
+        from apprentice.grounding import _build_chunk_target_hint, _prefilter_chunks_for_targets
 
         prose_task = (
             "torque Nm overtighten printed parts threadlocker plastic 3mm ID aluminum tube "

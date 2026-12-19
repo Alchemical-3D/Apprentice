@@ -13,6 +13,7 @@ from unittest import mock
 import apprentice.backends as backends
 import apprentice.core as core
 import apprentice.draft_engine as draft_engine
+import apprentice.draft_validation as draft_validation
 import apprentice.extractors as extractors
 import apprentice.grounding as grounding
 import apprentice.review_critic as review_critic
@@ -203,8 +204,8 @@ class TestWave1QuotaHardening(unittest.TestCase):
             st = Path(td) / "test_empty.py"
             st.write_text("x = 1\n", encoding="utf-8")
             fake_proc = mock.Mock(returncode=0, stdout="", stderr="Ran 0 tests in 0.000s\n\nOK\n")
-            with mock.patch.object(grounding.subprocess, "run", return_value=fake_proc):
-                val = grounding.validate_staged_file(st, smoke_cmd=["python3", "-m", "unittest", "test_empty.py"])
+            with mock.patch.object(draft_validation.subprocess, "run", return_value=fake_proc):
+                val = draft_validation.validate_staged_file(st, smoke_cmd=["python3", "-m", "unittest", "test_empty.py"])
             self.assertFalse(val["smoke"]["ok"])
             self.assertIn("[VACUOUS_TEST]", val["smoke"]["stderr"])
 

@@ -10,9 +10,8 @@ from pathlib import Path
 from unittest import mock
 
 from apprentice.core import clear_read_cache, run_read
-from apprentice.dir_extractors import MAX_DIR_EXTRACT_WIRE_BYTES, MAX_DIR_OUTLINE_WIRE_BYTES
+from apprentice.extractors import MAX_DIR_EXTRACT_WIRE_BYTES, MAX_DIR_OUTLINE_WIRE_BYTES, MAX_GLOB_FILES, expand_read_specs
 from apprentice.mcp_stdio import dispatch_tool_call, get_tool_definitions
-from apprentice.glob_expand import MAX_GLOB_FILES, expand_read_specs
 from apprentice.safety import SafetyFirewallError, is_blocked_secret_path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -46,7 +45,7 @@ class TestC08aDirGlobRead(unittest.TestCase):
         wire_b = _wire_bytes(resp)
 
         total_pkg_py = sum(1 for p in (REPO_ROOT / "apprentice").rglob("*.py") if "__pycache__" not in p.parts)
-        from apprentice.glob_expand import MAX_GLOB_FILES
+        from apprentice.extractors import MAX_GLOB_FILES
 
         self.assertEqual(resp["status"], "ok")
         self.assertEqual(resp["mode"], "outline")

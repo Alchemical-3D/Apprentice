@@ -5,12 +5,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from apprentice.draft_validation import build_allowlisted_smoke_cmd as _build_allowlisted_smoke_cmd, extract_fenced_code, validate_staged_file
 from apprentice.grounding import (
     parse_structured_response,
-    run_deterministic_review_checks,
-    validate_staged_file,
     verify_grounded_items,
 )
+from apprentice.validators import run_deterministic_review_checks
 
 
 class TestGroundingAndOracles(unittest.TestCase):
@@ -105,7 +105,6 @@ class TestGroundingAndOracles(unittest.TestCase):
             self.assertFalse(v_ut_fail["smoke"]["ok"])
 
             # R2-2: Unclosed fenced code block (with or without preamble) strips opening fence cleanly
-            from apprentice.grounding import extract_fenced_code
             self.assertEqual(extract_fenced_code("Here is code:\n```python\nx = 1\ny = 2\n"), "x = 1\ny = 2\n")
             self.assertEqual(extract_fenced_code("```py\ndef f():\n    return 3\n```"), "def f():\n    return 3\n")
 
@@ -287,8 +286,6 @@ class TestGroundingAndOracles(unittest.TestCase):
                 os.chdir(old_cwd)
 
     def test_sprint4b_smoke_cmd_discover_and_staged_path_normalization(self) -> None:
-        from apprentice.grounding import _build_allowlisted_smoke_cmd
-
         with tempfile.TemporaryDirectory() as td:
             repo = Path(td) / "repo"
             stage = Path(td) / "stage"
