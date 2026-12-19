@@ -514,7 +514,7 @@ class TestPhase5C08aRedTeam(unittest.TestCase):
             rs_syms = _fast_top_symbols(rs_src, rs_src.splitlines(), ".rs")
             self.assertEqual(rs_syms, ["raw_op", "Engine", "Mode"])
 
-        # C03 & C02 fast paths still import ZERO heavy modules
+        # Portable hook & telemetry modules import ZERO heavy modules
         forbidden_heavy = [
             "apprentice.core",
             "apprentice.backends",
@@ -527,8 +527,8 @@ class TestPhase5C08aRedTeam(unittest.TestCase):
         ]
         probe = (
             "import json, sys\n"
-            "import apprentice.hook_fastpath\n"
-            "import apprentice.post_tool_sieve\n"
+            "import apprentice.hook\n"
+            "import apprentice.telemetry\n"
             f"heavy = [m for m in {forbidden_heavy!r} if m in sys.modules]\n"
             "print(json.dumps(heavy))\n"
         )

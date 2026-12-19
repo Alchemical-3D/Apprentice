@@ -293,8 +293,7 @@ class TestPhase1RedTeam(unittest.TestCase):
             (cache / "active_jobs" / "huge.json").write_text("[" + (" " * (1024 * 1024 + 64)) + "]", encoding="utf-8")
 
             with mock.patch.dict(os.environ, {"APPRENTICE_CACHE_DIR": str(cache)}):
-                self.assertEqual(hook._load_state("conv_sym"), {})
-                self.assertEqual(hook._other_conv_session_ids("conv_sym", now=9e12), set())
+                self.assertEqual(hook._hook_state_io(cache, "conv_sym"), {})
                 self.assertEqual(sprint.read_live_active_jobs(now=9e12), [])
                 self.assertTrue(secret_target.exists())
                 self.assertEqual(backends._load_cached_profiles(), {})
@@ -372,94 +371,6 @@ class TestPhase1RedTeam(unittest.TestCase):
             self.assertNotIn(tok_sk, res["error"])
             self.assertNotIn(tok_sk, jb.error or "")
             self.assertIn("[REDACTED:SECRET]", res["error"])
-
-    # ------------------------------------------------------------------
-    # BL-05: Same-delta chronological edit/review/commit torture
-    # ------------------------------------------------------------------
-    def test_bl05_same_delta_chronological_edit_review_commit_ordering(self) -> None:
-        def _write_transcript(path: Path, calls: list[tuple[str, dict[str, object]]]) -> None:
-            lines = [
-                json.dumps({
-                    "type": "PLANNER_RESPONSE",
-                    "model": "claude-opus-4",
-                    "tool_calls": [{"name": n, "args": a} for n, a in calls],
-                })
-            ]
-            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-
-        with tempfile.TemporaryDirectory(prefix="apprentice_bl05_") as td:
-            root = Path(td)
-
-            # (a) edit(a.py) -> review(gpu ok) -> edit(b.py) => ONLY b.py remains
-            tr_a = root / "tr_a.jsonl"
-            _write_transcript(tr_a, [
-                ("edit_file", {"Path": "/work/repo/a.py"}),
-                ("call_mcp_tool", {"ToolName": "apprentice_review", "Arguments": json.dumps({"repo": "/work/repo", "focus": "gpu"})}),
-                ("edit_file", {"Path": "/work/repo/b.py"}),
-            ])
-            da = hook.scan_transcript_delta(tr_a, 0)
-            self.assertEqual(da["pending_code_edits"], ["/work/repo/b.py"])
-
-            # Verify end-to-end hook state persistence for (a)
-            with _isolated_cache():
-                fake_prof = backends.ModelProfile(
-                    backend="llamacpp", api_url="http://127.0.0.1:8080/v1", model_id="m",
-                    state="ONLINE_READY", tier="L", context_length=65536, max_slots=2,
-                    is_thinking_model=False, pp_tok_s=1000.0, tg_tok_s=60.0, allow_deep=True,
-                )
-                with mock.patch.object(hook, "discover_backend", return_value=fake_prof), \
-                     mock.patch.object(hook, "read_live_active_jobs", return_value=[]):
-                    hook.evaluate_hook_event({
-                        "hookEventName": "PreInvocation",
-                        "conversationId": "conv_bl05_a",
-                        "modelName": "claude-opus-4",
-                        "transcriptPath": str(tr_a),
-                    })
-                    st_a = hook._load_state("conv_bl05_a")
-                    self.assertEqual(st_a.get("unreviewed_code_files"), ["/work/repo/b.py"])
-
-            # (a2) Targeted file review + re-edit + cross-repo non-collision
-            tr_a2 = root / "tr_a2.jsonl"
-            _write_transcript(tr_a2, [
-                ("edit_file", {"Path": "/work/repo/a.py"}),
-                ("edit_file", {"Path": "/work/repo/b.py"}),
-                ("call_mcp_tool", {"ToolName": "apprentice_review", "Arguments": json.dumps({"repo": "/work/other", "files": ["a.py"], "focus": "gpu"})}),
-                ("call_mcp_tool", {"ToolName": "apprentice_review", "Arguments": json.dumps({"repo": "/work/repo", "files": ["b.py"], "focus": "gpu"})}),
-                ("edit_file", {"Path": "/work/repo/b.py"}),
-            ])
-            da2 = hook.scan_transcript_delta(tr_a2, 0)
-            self.assertEqual(da2["pending_code_edits"], ["/work/repo/a.py", "/work/repo/b.py"])
-
-            # (b) edit(a.py) -> review(tests:...) => a.py remains unreviewed
-            tr_b = root / "tr_b.jsonl"
-            _write_transcript(tr_b, [
-                ("edit_file", {"Path": "/work/repo/a.py"}),
-                ("call_mcp_tool", {"ToolName": "apprentice_review", "Arguments": json.dumps({"repo": "/work/repo", "focus": "tests:tests/test_a.py"})}),
-            ])
-            db = hook.scan_transcript_delta(tr_b, 0)
-            self.assertTrue(db["test_review_used"])
-            self.assertEqual(db["pending_code_edits"], ["/work/repo/a.py"])
-
-            # (c) edit(a.py) -> git commit -> edit(a.py) => a.py remains unreviewed
-            tr_c = root / "tr_c.jsonl"
-            _write_transcript(tr_c, [
-                ("edit_file", {"Path": "/work/repo/a.py"}),
-                ("run_command", {"CommandLine": "git commit -m 'checkpoint'"}),
-                ("edit_file", {"Path": "/work/repo/a.py"}),
-            ])
-            dc = hook.scan_transcript_delta(tr_c, 0)
-            self.assertTrue(dc["committed"])
-            self.assertEqual(dc["pending_code_edits"], ["/work/repo/a.py"])
-
-            # (c2) edit(a.py) -> git commit (no trailing edit) => cleared!
-            tr_c2 = root / "tr_c2.jsonl"
-            _write_transcript(tr_c2, [
-                ("edit_file", {"Path": "/work/repo/a.py"}),
-                ("run_command", {"CommandLine": "git commit -m 'done'"}),
-            ])
-            dc2 = hook.scan_transcript_delta(tr_c2, 0)
-            self.assertTrue(dc2["committed"])
-            self.assertEqual(dc2["pending_code_edits"], [])
 
     # ------------------------------------------------------------------
     # C07 Core: Validator Fail-Closed Matrix & Config Schema Hardening

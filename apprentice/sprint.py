@@ -12,7 +12,7 @@ if os.name == "nt":
 else:
     import fcntl
 
-from ._telemetry_core import (
+from .telemetry import (
     format_conv_summary_clause,
     format_conversation_ledger,
     format_ledger_status_line,

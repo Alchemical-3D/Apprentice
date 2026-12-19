@@ -33,12 +33,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from apprentice import _telemetry_core, backends, foundation, hook, hook_cache, hook_fastpath, session_store
+from apprentice import backends, foundation, hook, session_store, telemetry
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 _FORBIDDEN_HEAVY_MODULES = (
-    "apprentice.hook",
     "apprentice.core",
     "apprentice.backends",
     "apprentice.planner",
@@ -180,22 +179,17 @@ class TestPhase2RedTeam(unittest.TestCase):
 
             # Step A: Turn 0 discovers 65K / 2-slot Tier L and primes hook_backend_cache.json
             r0 = self._run_hook_cli(
-                {"hookEventName": "PreInvocation", "conversationId": "c_dg", "modelName": "gemini-4-neon-high", "initialNumSteps": 0, "transcriptPath": str(tr)},
+                {"event": "PreInvocation", "session_id": "c_dg", "model": "gemini-4-neon-high"},
                 extra_env=env_extra,
             )
-            step0 = ((r0.get("injectSteps") or [{}])[0]).get("systemMessage") or {}
-            msg0 = step0.get("systemMessage") or ""
-            umd0 = (step0.get("metadata") or {}).get("user_markdown") or ""
-            self.assertIn("qwen4-35b-a3b-65k", umd0)
-            self.assertIn("ctx=65536", umd0)
+            msg0 = str(r0.get("systemMessage") or "")
             self.assertIn("2 slots", msg0)
-            self.assertNotIn("Conv:", msg0)
             self.assertEqual(_DualGpuStubHandler.probe_count, 1)
 
             # Warm mid-turn hits cache (0 extra probes)
             self.assertEqual(
                 self._run_hook_cli(
-                    {"hookEventName": "PreInvocation", "conversationId": "c_dg", "modelName": "gemini-4-neon-high", "initialNumSteps": 1, "transcriptPath": str(tr)},
+                    {"event": "PreInvocation", "session_id": "c_dg", "model": "gemini-4-neon-high"},
                     extra_env=env_extra,
                 ),
                 {},
@@ -213,20 +207,16 @@ class TestPhase2RedTeam(unittest.TestCase):
 
             # Next PreInvocation immediately detects cap_changed (65K/2-slot -> 262K/3-slot)!
             r1 = self._run_hook_cli(
-                {"hookEventName": "PreInvocation", "conversationId": "c_dg", "modelName": "gemini-4-neon-high", "initialNumSteps": 2, "transcriptPath": str(tr)},
+                {"event": "PreInvocation", "session_id": "c_dg", "model": "gemini-4-neon-high"},
                 extra_env=env_extra,
             )
-            step1 = ((r1.get("injectSteps") or [{}])[0]).get("systemMessage") or {}
-            msg1 = step1.get("systemMessage") or ""
-            umd1 = (step1.get("metadata") or {}).get("user_markdown") or ""
-            self.assertIn("qwen4-35b-a3b-dualgpu", umd1)
-            self.assertIn("ctx=262144", umd1)
+            msg1 = str(r1.get("systemMessage") or "")
             self.assertIn("3 slots", msg1)
             self.assertEqual(_DualGpuStubHandler.probe_count, 2)
 
             # Verify cached profile preserves 3 slots / 262144 ctx / tier="L" accurately
             with mock.patch.dict(os.environ, env_extra):
-                cached = hook_cache.load_backend_probe_cache(cache_dir=self.cache, api_url=None, now=time.time())
+                cached = telemetry.load_backend_probe_cache(cache_dir=self.cache, api_url=None, now=time.time())
             self.assertIsNotNone(cached)
             assert cached is not None
             self.assertEqual(cached.model_id, "qwen4-35b-a3b-dualgpu")
@@ -245,7 +235,7 @@ class TestPhase2RedTeam(unittest.TestCase):
             ):
                 with mock.patch.dict(os.environ, {**env_extra, env_key: env_val}):
                     self.assertIsNone(
-                        hook_cache.load_backend_probe_cache(cache_dir=self.cache, api_url=None, now=time.time()),
+                        telemetry.load_backend_probe_cache(cache_dir=self.cache, api_url=None, now=time.time()),
                         f"{env_key}={env_val!r} returned stale backend cache!",
                     )
         finally:
@@ -379,7 +369,7 @@ class TestPhase2RedTeam(unittest.TestCase):
     # ------------------------------------------------------------------
     def test_03_hostile_cache_poisoning_nonfinite_bool_oversized_utf8_and_symlinks(self) -> None:
         """Infinity, -Infinity, NaN, bool-as-int, 2 MiB JSON, bad UTF-8, and symlinks all fail closed safely."""
-        env_sig = hook_cache._backend_env_sig(None)
+        env_sig = telemetry._backend_env_sig(None)
         base_prof = {
             "backend": "llamacpp", "api_url": "http://127.0.0.1:8080/v1", "state": "ONLINE_READY",
             "model_id": "qwen4-35b-a3b-dualgpu", "context_length": 262144, "tier": "L",
@@ -410,7 +400,7 @@ class TestPhase2RedTeam(unittest.TestCase):
         for idx, blob in enumerate(poison_backend_blobs):
             bc_path.write_bytes(blob)
             self.assertIsNone(
-                hook_cache.load_backend_probe_cache(cache_dir=self.cache, api_url=None, now=2001.0),
+                telemetry.load_backend_probe_cache(cache_dir=self.cache, api_url=None, now=2001.0),
                 f"Poison backend cache blob #{idx} was accepted!",
             )
 
@@ -431,7 +421,7 @@ class TestPhase2RedTeam(unittest.TestCase):
         ]
         for idx, blob in enumerate(poison_tel_blobs):
             tc_path.write_bytes(blob)
-            s_out, _ = hook_cache.summarize_goal_metrics_cached(
+            s_out, _ = telemetry.summarize_goal_metrics_cached(
                 started_at=1000.0, last_reported_ts=0.0, now=1600.0, session_ids={"SES-p2"}, cache_dir=self.cache
             )
             self.assertEqual(s_out["net_tokens_saved"], 321, f"Poison telemetry cache #{idx} leaked!")
@@ -460,16 +450,17 @@ class TestPhase2RedTeam(unittest.TestCase):
             except OSError:
                 self.skipTest("symlinks unavailable")
 
-            self.assertIsNone(hook_cache.load_backend_probe_cache(cache_dir=sym_cache, api_url=None, now=2001.0))
+            self.assertIsNone(telemetry.load_backend_probe_cache(cache_dir=sym_cache, api_url=None, now=2001.0))
             self.assertEqual(session_store.get_session_control("SES-sym", cache_dir=sym_cache), {})
-            self.assertEqual(_telemetry_core.summarize_goal_metrics(since_ts=1000.0, now=1600.0, session_ids={"SES-sym"}, cache_dir=sym_cache)["calls"], 0)
-            s_sym, _ = hook_cache.summarize_goal_metrics_cached(started_at=1000.0, last_reported_ts=0.0, now=1600.0, session_ids={"SES-sym"}, cache_dir=sym_cache)
+            self.assertEqual(telemetry.summarize_goal_metrics(since_ts=1000.0, now=1600.0, session_ids={"SES-sym"}, cache_dir=sym_cache)["calls"], 0)
+            s_sym, _ = telemetry.summarize_goal_metrics_cached(started_at=1000.0, last_reported_ts=0.0, now=1600.0, session_ids={"SES-sym"}, cache_dir=sym_cache)
             self.assertEqual(s_sym["calls"], 0)
 
-            # Writing through fast-path / cache MUST NOT mutate symlink targets!
-            prof_obj = hook_cache.CachedBackendProfile(base_prof)
-            hook_cache.save_backend_probe_cache(cache_dir=sym_cache, api_url=None, now=2001.0, prof=prof_obj)
-            hook_fastpath.try_fast_session_start({"hookEventName": "SessionStart", "conversationId": "c_sym"}, now_override=2001.0, cache_dir=sym_cache)
+            # Writing through hook / cache MUST NOT mutate symlink targets!
+            prof_obj = telemetry.CachedBackendProfile(base_prof)
+            telemetry.save_backend_probe_cache(cache_dir=sym_cache, api_url=None, now=2001.0, prof=prof_obj)
+            with mock.patch.dict(os.environ, {"APPRENTICE_CACHE_DIR": str(sym_cache)}):
+                hook.evaluate_hook_event({"event": "SessionStart", "session_id": "c_sym"}, now_override=2001.0)
             session_store.set_session_control("SES-sym", enabled=True, gpu_enabled=True, cache_dir=sym_cache)
             self.assertEqual(victim_json.read_text(encoding="utf-8"), orig_victim_json)
             if os.name == "posix":
@@ -479,68 +470,37 @@ class TestPhase2RedTeam(unittest.TestCase):
             shutil.rmtree(victim_dir, ignore_errors=True)
 
     # ------------------------------------------------------------------
-    # 3. 10-Worker Concurrent Race: Fast-Path vs 0gpu/off/on + .apprentice.json
+    # 3. 10-Worker Concurrent Race: Portable Hook vs 0gpu/off/on Session Control
     # ------------------------------------------------------------------
     def test_04_ten_worker_race_fastpath_vs_session_control_and_workspace_config(self) -> None:
-        """10 concurrent workers racing PreInvocation fast-path vs 0gpu/off/on & .apprentice.json toggle stay corruption-free and fail-closed."""
-        ws = self.cache / "ws_race"
-        ws.mkdir()
-        tr = self.cache / "tr_race.jsonl"
-        tr.write_text("", encoding="utf-8")
+        """10 concurrent workers racing PreInvocation vs 0gpu/off/on session control stay corruption-free."""
         now = time.time()
-
-        prof = hook_cache.CachedBackendProfile(
+        prof = telemetry.CachedBackendProfile(
             {
                 "backend": "llamacpp", "api_url": "http://127.0.0.1:1/v1", "state": "ONLINE_READY",
                 "model_id": "qwen4-35b-a3b-dualgpu", "context_length": 262144, "tier": "L",
                 "max_slots": 3, "effective_slots": 3, "vram_regime": "full_vram",
             }
         )
-        hook_cache.save_backend_probe_cache(cache_dir=self.cache, api_url=None, now=now, prof=prof)
+        telemetry.save_backend_probe_cache(cache_dir=self.cache, api_url=None, now=now, prof=prof)
         hs = self.cache / "hook_state" / "c_race.json"
         hs.parent.mkdir(parents=True, exist_ok=True)
-        base_state: dict[str, object] = {
-            "enabled": True, "gpu_enabled": True, "pending_notice": False, "pending_compaction": False,
+        hs.write_text(json.dumps({
+            "enabled": True, "gpu_enabled": True, "pending_notice": False,
             "state": "ONLINE_READY", "model_id": "qwen4-35b-a3b-dualgpu", "tier": "L",
             "ctx": 262144, "slots": 3, "vram_regime": "full_vram",
             "host_tier": "mid_deep", "host_model": "gemini-4-neon-high",
-            "session_ids": ["SES-race0001"], "control_updated_at": now - 10.0,
-            "transcript_offset": 0, "last_notified_at": now - 2.0,
-            "last_notified_step": 0, "invocations_since_notice": 1,
-        }
-        hs.write_text(json.dumps(base_state), encoding="utf-8")
+            "control_updated_at": now - 10.0, "last_notified_at": now - 2.0,
+        }), encoding="utf-8")
 
-        payload = {
-            "hookEventName": "PreInvocation",
-            "conversationId": "c_race",
-            "modelName": "gemini-4-neon-high",
-            "initialNumSteps": 2,
-            "transcriptPath": str(tr),
-            "workspacePath": str(ws),
-        }
-
-        # Deterministic L6-02 workspace `.apprentice.json` toggle test BEFORE concurrent storm
-        self.assertEqual(hook_fastpath.try_fast_midturn_noop(payload, now_override=now + 1.0, cache_dir=self.cache), {})
-        ws_cfg = ws / ".apprentice.json"
-        ws_cfg.write_text(json.dumps({"gpu_gate": "ask"}) + "\n", encoding="utf-8")
-        self.assertIsNone(hook_fastpath.try_fast_midturn_noop(payload, now_override=now + 1.0, cache_dir=self.cache))
-        ws_cfg.unlink()
-        self.assertEqual(hook_fastpath.try_fast_midturn_noop(payload, now_override=now + 1.0, cache_dir=self.cache), {})
-
-        # 10 concurrent threads: 6 fast-path readers + 2 session control togglers (0gpu/off/on) + 2 workspace .apprentice.json togglers
+        payload = {"event": "PreInvocation", "session_id": "c_race", "model": "gemini-4-neon-high"}
         errors: list[Exception] = []
-        stop_ev = threading.Event()
 
-        def reader_worker(idx: int) -> None:
+        def reader_worker() -> None:
             try:
-                for step in range(25):
-                    res = hook_fastpath.try_fast_midturn_noop(
-                        {**payload, "initialNumSteps": (step % 5) + 1},
-                        now_override=now + 1.0,
-                        cache_dir=self.cache,
-                    )
-                    if res is not None:
-                        self.assertEqual(res, {})
+                for _ in range(25):
+                    res = hook.evaluate_hook_event(payload, now_override=now + 1.0)
+                    self.assertIsInstance(res, dict)
             except Exception as exc:  # pragma: no cover
                 errors.append(exc)
 
@@ -553,49 +513,28 @@ class TestPhase2RedTeam(unittest.TestCase):
                 ]
                 for step in range(25):
                     m = modes[(step + idx) % len(modes)]
-                    session_store.set_session_control("SES-race0001", cache_dir=self.cache, **m)
+                    session_store.set_session_control("c_race", cache_dir=self.cache, **m)
             except Exception as exc:  # pragma: no cover
                 errors.append(exc)
 
-        def ws_cfg_worker(idx: int) -> None:
-            try:
-                for step in range(20):
-                    if (step + idx) % 2 == 0:
-                        foundation.atomic_write_json(ws_cfg, {"gpu_gate": "off"})
-                    else:
-                        try:
-                            ws_cfg.unlink()
-                        except OSError:
-                            pass
-            except Exception as exc:  # pragma: no cover
-                errors.append(exc)
-
-        threads = (
-            [threading.Thread(target=reader_worker, args=(i,)) for i in range(6)]
-            + [threading.Thread(target=control_worker, args=(i,)) for i in range(2)]
-            + [threading.Thread(target=ws_cfg_worker, args=(i,)) for i in range(2)]
-        )
-        for th in threads:
-            th.start()
-        for th in threads:
-            th.join()
-        stop_ev.set()
+        with mock.patch.object(hook, "discover_backend", return_value=prof):
+            threads = (
+                [threading.Thread(target=reader_worker) for _ in range(6)]
+                + [threading.Thread(target=control_worker, args=(i,)) for i in range(4)]
+            )
+            for th in threads:
+                th.start()
+            for th in threads:
+                th.join()
 
         self.assertEqual(errors, [])
         self.assertEqual(list(self.cache.rglob("*.tmp")), [])
-        # After settling in 0gpu state, fast-path MUST deterministically return None (fail-closed)
-        try:
-            ws_cfg.unlink()
-        except OSError:
-            pass
-        session_store.set_session_control("SES-race0001", enabled=True, gpu_enabled=False, declined=True, cache_dir=self.cache)
-        self.assertIsNone(hook_fastpath.try_fast_midturn_noop(payload, now_override=now + 2.0, cache_dir=self.cache))
-        # Also verify off state fails closed
-        session_store.set_session_control("SES-race0001", enabled=False, gpu_enabled=False, cache_dir=self.cache)
-        self.assertIsNone(hook_fastpath.try_fast_midturn_noop(payload, now_override=now + 2.0, cache_dir=self.cache))
+        # After settling in off state, evaluate_hook_event returns {} cleanly
+        session_store.set_session_control("c_race", enabled=False, gpu_enabled=False, cache_dir=self.cache)
+        self.assertEqual(hook.evaluate_hook_event(payload, now_override=now + 5.0), {})
 
     # ------------------------------------------------------------------
-    # 4. Loopback Bypass Torture on try_fast_pretooluse
+    # 4. Loopback Bypass Torture on Portable PreToolUse
     # ------------------------------------------------------------------
     def test_05_loopback_bypass_torture_and_benign_allows(self) -> None:
         """IPv6 [::1], uppercase CURL, Invoke-RestMethod, wget :11434 blocked; healthz & :3000 cleanly allowed."""
@@ -610,20 +549,13 @@ class TestPhase2RedTeam(unittest.TestCase):
             "xh POST http://[::1]:8080/completion prompt=hi",
         )
         for cmd in must_deny:
-            res_agy = hook_fastpath.try_fast_pretooluse(
-                {"hookEventName": "PreToolUse", "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}
-            )
-            self.assertIsNotNone(res_agy)
-            assert res_agy is not None
-            self.assertEqual(res_agy.get("decision"), "deny", f"AGY failed to deny: {cmd}")
-            self.assertIn("[APPRENTICE_REQUIRED]", str(res_agy.get("reason")))
-
-            res_cc = hook_fastpath.try_fast_pretooluse(
-                {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": cmd}}
-            )
-            self.assertIsNotNone(res_cc)
-            assert res_cc is not None
-            self.assertEqual(res_cc["hookSpecificOutput"]["permissionDecision"], "deny", f"CC failed to deny: {cmd}")  # type: ignore[index]
+            for payload in (
+                {"hookEventName": "PreToolUse", "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}},
+                {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": cmd}},
+            ):
+                res = hook.evaluate_hook_event(payload)
+                self.assertEqual(res.get("permissionDecision"), "deny", f"Failed to deny: {cmd}")
+                self.assertIn("[APPRENTICE_REQUIRED]", str(res.get("systemMessage")))
 
         must_allow = (
             "curl http://127.0.0.1:8080/healthz",
@@ -635,43 +567,36 @@ class TestPhase2RedTeam(unittest.TestCase):
             "git status --short",
         )
         for cmd in must_allow:
-            res_agy = hook_fastpath.try_fast_pretooluse(
-                {"hookEventName": "PreToolUse", "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}
-            )
-            self.assertEqual(res_agy, {"decision": "allow"}, f"AGY falsely blocked: {cmd}")
-            res_cc = hook_fastpath.try_fast_pretooluse(
-                {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": cmd}}
-            )
-            self.assertEqual(res_cc, {}, f"CC falsely blocked: {cmd}")
+            for payload in (
+                {"hookEventName": "PreToolUse", "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}},
+                {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": cmd}},
+            ):
+                self.assertEqual(hook.evaluate_hook_event(payload), {"permissionDecision": "allow"}, f"Falsely blocked: {cmd}")
 
     # ------------------------------------------------------------------
     # 5. Subprocess sys.modules Audit (0 Heavy Imports) + CLI p50 Benchmark
     # ------------------------------------------------------------------
     def test_06_subprocess_sys_modules_zero_heavy_imports_and_p50_latency(self) -> None:
-        """Real subprocesses prove 0 heavy imports across PreToolUse, SessionStart, and warm PreInvocation + fast p50."""
-        # Prime warm mid-turn PreInvocation state + Dual-GPU 3-slot 262K backend cache
+        """Real subprocesses prove 0 heavy imports across PreToolUse, PostToolUse, SessionStart, and warm PreInvocation."""
         now = time.time()
-        tr = self.cache / "tr_bench.jsonl"
-        tr.write_text("", encoding="utf-8")
-        prof = hook_cache.CachedBackendProfile(
+        prof = telemetry.CachedBackendProfile(
             {
                 "backend": "llamacpp", "api_url": "http://127.0.0.1:1/v1", "state": "ONLINE_READY",
                 "model_id": "qwen4-35b-a3b-dualgpu", "context_length": 262144, "tier": "L",
                 "max_slots": 3, "effective_slots": 3, "vram_regime": "full_vram",
             }
         )
-        hook_cache.save_backend_probe_cache(cache_dir=self.cache, api_url=None, now=now, prof=prof)
+        telemetry.save_backend_probe_cache(cache_dir=self.cache, api_url=None, now=now, prof=prof)
         hs = self.cache / "hook_state" / "c_bench.json"
         hs.parent.mkdir(parents=True, exist_ok=True)
         hs.write_text(
             json.dumps(
                 {
-                    "enabled": True, "gpu_enabled": True, "pending_notice": False, "pending_compaction": False,
+                    "enabled": True, "gpu_enabled": True, "pending_notice": False,
                     "state": "ONLINE_READY", "model_id": "qwen4-35b-a3b-dualgpu", "tier": "L",
                     "ctx": 262144, "slots": 3, "vram_regime": "full_vram",
                     "host_tier": "mid_deep", "host_model": "gemini-4-neon-high",
-                    "transcript_offset": 0, "last_notified_at": now - 1.0,
-                    "last_notified_step": 0, "invocations_since_notice": 1,
+                    "last_notified_at": now - 1.0,
                 }
             ),
             encoding="utf-8",
@@ -680,22 +605,27 @@ class TestPhase2RedTeam(unittest.TestCase):
         cases: list[tuple[str, dict[str, object], dict[str, object]]] = [
             (
                 "PreToolUse_allow",
-                {"hookEventName": "PreToolUse", "toolCall": {"name": "run_command", "args": {"CommandLine": "git status"}}},
-                {"decision": "allow"},
+                {"event": "PreToolUse", "tool_name": "run_command", "tool_input": {"command": "git status"}},
+                {"permissionDecision": "allow"},
             ),
             (
                 "PreToolUse_deny",
-                {"hookEventName": "PreToolUse", "toolCall": {"name": "run_command", "args": {"CommandLine": "curl http://[::1]:8080/v1/chat/completions"}}},
-                {"decision": "deny", "reason": hook_fastpath.LOOPBACK_DENY_REASON},
+                {"event": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "curl http://[::1]:8080/v1/chat/completions"}},
+                {"permissionDecision": "deny", "systemMessage": hook.LOOPBACK_DENY_REASON},
+            ),
+            (
+                "PostToolUse_noop",
+                {"event": "PostToolUse", "tool_name": "Bash", "tool_input": {"command": "pytest"}},
+                {},
             ),
             (
                 "SessionStart",
-                {"hookEventName": "SessionStart", "conversationId": "c_ss_audit"},
+                {"event": "SessionStart", "session_id": "c_ss_audit"},
                 {},
             ),
             (
                 "WarmPreInvocation",
-                {"hookEventName": "PreInvocation", "conversationId": "c_bench", "modelName": "gemini-4-neon-high", "initialNumSteps": 2, "transcriptPath": str(tr)},
+                {"event": "PreInvocation", "session_id": "c_bench", "model": "gemini-4-neon-high"},
                 {},
             ),
         ]
@@ -735,9 +665,9 @@ class TestPhase2RedTeam(unittest.TestCase):
 
         # Real CLI p50 latency benchmark (N=11) for PreToolUse, SessionStart, Warm PreInvocation
         for label, payload in (
-            ("PreToolUse", {"hookEventName": "PreToolUse", "toolCall": {"name": "run_command", "args": {"CommandLine": "git diff --stat"}}}),
-            ("SessionStart", {"hookEventName": "SessionStart", "conversationId": "c_ss_lat"}),
-            ("WarmPreInvocation", {"hookEventName": "PreInvocation", "conversationId": "c_bench", "modelName": "gemini-4-neon-high", "initialNumSteps": 2, "transcriptPath": str(tr)}),
+            ("PreToolUse", {"event": "PreToolUse", "tool_name": "run_command", "tool_input": {"command": "git diff --stat"}}),
+            ("SessionStart", {"event": "SessionStart", "session_id": "c_ss_lat"}),
+            ("WarmPreInvocation", {"event": "PreInvocation", "session_id": "c_bench", "model": "gemini-4-neon-high"}),
         ):
             samples_ms: list[float] = []
             raw_in = json.dumps(payload)
@@ -757,7 +687,6 @@ class TestPhase2RedTeam(unittest.TestCase):
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 samples_ms.append(dt_ms)
             p50_ms = statistics.median(samples_ms)
-            # Generous upper guard so even busy CI hosts never flake, while still verifying fast-path works
             self.assertLess(p50_ms, 500.0, f"{label} p50 latency unexpectedly slow: {p50_ms:.1f} ms")
 
 

@@ -14,7 +14,6 @@ from unittest import mock
 from apprentice.backends import ModelProfile
 from apprentice.core import run_review, run_runtime
 from apprentice.wire_budget import slim_wire_dict
-from apprentice.hook import scan_transcript_delta
 from apprentice.mcp_stdio import dispatch_tool_call, get_tool_definitions
 from apprentice.review_engine import compute_compound_verdict, parse_review_focus
 from apprentice.sprint import SprintManager
@@ -532,46 +531,6 @@ class TestS1C05CompoundReview(unittest.TestCase):
             self.assertEqual((mcp_fail["verdict"], mcp_fail["all_passed"]), ("failed", False))
             wire_fail_b = len(json.dumps(mcp_fail, separators=(",", ":")).encode("utf-8"))
             self.assertLess(wire_fail_b, 6500, f"Worst-case compound wire spilled: {wire_fail_b} B")
-
-    def test_hook_transcript_tracks_both_tests_and_code_review_on_compound(self) -> None:
-        tr = Path(self._tmp.name) / "tr_c05.jsonl"
-        rows = [
-            {
-                "step_index": 1,
-                "type": "PLANNER_RESPONSE",
-                "tool_calls": [{
-                    "name": "call_mcp_tool",
-                    "args": {
-                        "ToolName": "apprentice_review",
-                        "Arguments": json.dumps({"repo": str(self.repo), "files": ["calc.py"], "focus": "gpu+tests:tests/test_ok.py"}),
-                    },
-                }],
-            },
-        ]
-        tr.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
-        delta = scan_transcript_delta(str(tr), 0)
-        self.assertTrue(delta["test_review_used"])
-        self.assertIn("calc.py", delta["code_review_files"])
-
-        tr2 = Path(self._tmp.name) / "tr_c05_cpu.jsonl"
-        rows2 = [
-            {
-                "step_index": 1,
-                "type": "PLANNER_RESPONSE",
-                "tool_calls": [{
-                    "name": "call_mcp_tool",
-                    "args": {
-                        "ToolName": "apprentice_review",
-                        "Arguments": json.dumps({"repo": str(self.repo), "files": ["calc.py"], "focus": "tests:tests/test_ok.py+validators:claim_ok"}),
-                    },
-                }],
-            },
-        ]
-        tr2.write_text("\n".join(json.dumps(r) for r in rows2) + "\n", encoding="utf-8")
-        delta2 = scan_transcript_delta(str(tr2), 0)
-        self.assertTrue(delta2["test_review_used"])
-        self.assertEqual(delta2["code_review_files"], [])
-        self.assertFalse(delta2["code_review_all"])
 
     def test_multifile_gpu_plus_tests_compound_and_cpu_syntax_error_fail_closed(self) -> None:
         # Add a second tracked code file and dirty both calc.py and util.py

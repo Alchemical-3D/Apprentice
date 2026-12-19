@@ -194,7 +194,7 @@ class TestSecurityHardening(unittest.TestCase):
         with mock.patch.object(sys, "stdin", bom_stdin), mock.patch.object(sys, "stdout", out):
             self.assertEqual(hook.run_hook_cli(), 0)
         parsed = json.loads(out.getvalue())
-        self.assertEqual(parsed.get("hookSpecificOutput", {}).get("permissionDecision"), "deny")
+        self.assertEqual(parsed.get("permissionDecision"), "deny")
 
         # 2. Empty, malformed, non-dict, invalid UTF-8 bytes, RecursionError, and >4MiB stdin all fail closed cleanly
         cases: list[Any] = [
@@ -203,7 +203,7 @@ class TestSecurityHardening(unittest.TestCase):
             io.StringIO("[1, 2, 3]"),
             io.TextIOWrapper(io.BytesIO(b"\xff\xfe\xfd\x80not-utf8"), encoding="utf-8", errors="strict"),
             io.StringIO("[" * 5000 + "]" * 5000),
-            io.TextIOWrapper(io.BytesIO(b" " * (hook._MAX_HOOK_STDIN_BYTES + 16)), encoding="utf-8"),
+            io.TextIOWrapper(io.BytesIO(b" " * (hook.MAX_HOOK_STDIN_BYTES + 16)), encoding="utf-8"),
         ]
         for fake_in in cases:
             out_buf = io.StringIO()

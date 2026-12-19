@@ -1,14 +1,14 @@
 """Core orchestration for Apprentice (0-GPU, Arch-C read, diff critic, bounded draft, Tier L deep & runtime)."""
 from __future__ import annotations
 
-import hashlib, json, os, time
+import hashlib, json, time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
 from .backends import calibrate_profile, chat_completion, discover_backend, record_profile_timeout, run_lifecycle_action, tier_effective_slots, validate_lifecycle_request
-from .tiers import CAPABILITY_MATRIX, MIN_READ_FLOOR_BYTES, TIER_PROFILES, check_allowed, get_tier_profile, get_tier_strategy
+from .tiers import MIN_READ_FLOOR_BYTES, TIER_PROFILES, check_allowed, get_tier_profile, get_tier_strategy
 from .draft_engine import execute_bounded_draft, prepare_draft_request, validate_draft_inputs
 from .extractors import (
     AST_OUTLINE_SUFFIXES,
@@ -58,12 +58,11 @@ from .grounding import (
 from .planner import (
     build_execution_plan,
     compute_call_timeout_s,
-    compute_effective_chunk_cap,
     compute_gate_wait_s,
     evaluate_sync_tasks_budget,
     recommended_concurrency_slots,
 )
-from .review_engine import execute_review as _execute_review, repo_validator_alerts as _repo_validator_alerts
+from .review_engine import execute_review as _execute_review
 from .safety import (
     SafetyFirewallError,
     cap_utf8_bytes,
@@ -71,12 +70,10 @@ from .safety import (
     inspect_path_security,
     redact_extended_secrets,
     redact_secrets,
-    resolve_context_items,
 )
 from .sprint import execute_runtime as _execute_runtime, get_sprint_manager, is_session_gpu_allowed, record_telemetry_event, resolve_gpu_gate
 from .validators import run_test_distiller
 from .wire_budget import (
-    WIRE_ENVELOPE_CAP_BYTES,
     WIRE_ENVELOPE_RESERVE_BYTES,
     compute_quota_metrics,
     effective_wire_cap_bytes,

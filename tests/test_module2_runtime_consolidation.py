@@ -24,10 +24,10 @@ RETIRED_MODULE2_PATHS = (
 MODULE2_ALLOWED_DEPS: dict[str, set[str]] = {
     "gpu_probe": {"foundation"},
     "tiers": set(),
-    "capabilities": {"tiers", "contracts", "mcp_schemas"},
-    "backends": {"foundation", "safety", "_telemetry_core", "gpu_probe", "tiers", "hook_cache"},
+    "capabilities": {"__version__", "tiers"},
+    "backends": {"foundation", "safety", "telemetry", "gpu_probe", "tiers"},
     "planner": {"foundation", "safety", "git_diff", "tiers", "backends", "chunking", "extractors"},
-    "sprint": {"foundation", "safety", "session_store", "_telemetry_core", "backends", "capabilities", "validators"},
+    "sprint": {"foundation", "safety", "session_store", "telemetry", "backends", "capabilities", "validators"},
 }
 
 
@@ -79,8 +79,8 @@ class TestModule2RuntimeConsolidation(unittest.TestCase):
 
         # Strict cycle check across the entire Layer-0 + Layer-1 + Layer-2 runtime DAG
         dag_mods = {
-            "foundation", "session_store", "safety", "git_diff", "_telemetry_core", "hook_cache",
-            "gpu_probe", "tiers", "contracts", "mcp_schemas", "capabilities",
+            "foundation", "session_store", "safety", "git_diff", "telemetry",
+            "gpu_probe", "tiers", "capabilities",
             "backends", "validators", "chunking", "extractors", "planner", "sprint",
         }
         all_mods = {m: _internal_imports(APPRENTICE_DIR / f"{m}.py") for m in sorted(dag_mods)}

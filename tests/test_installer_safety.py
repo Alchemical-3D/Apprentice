@@ -173,7 +173,7 @@ class TestInstallerSafetyAndPortability(unittest.TestCase):
 
     def test_runtime_cross_os_hardening_guards(self) -> None:
         from apprentice.draft_engine import populate_smoke_mirror as _populate_smoke_mirror, scrubbed_smoke_env as _scrubbed_smoke_env, validate_draft_inputs
-        from apprentice.hook import RAW_LOOPBACK_INFERENCE_RE, _is_exempt_read
+        from apprentice.hook import RAW_LOOPBACK_INFERENCE_RE
         from apprentice.safety import SafetyFirewallError
         from apprentice.validators import _clean_env, _parse_test_focus
 
@@ -221,7 +221,6 @@ class TestInstallerSafetyAndPortability(unittest.TestCase):
 
         self.assertIsNotNone(RAW_LOOPBACK_INFERENCE_RE.search("Invoke-RestMethod http://127.0.0.1:1234/v1/models"))
         self.assertIsNotNone(RAW_LOOPBACK_INFERENCE_RE.search("iwr http://localhost:11434/api/ps"))
-        self.assertTrue(_is_exempt_read(r"D:\Workspace\.Cache\Apprentice\staging\a.py"))
 
     def test_inspect_and_sync_installed_multi_client_and_archive_migration(self) -> None:
         with tempfile.TemporaryDirectory() as td:

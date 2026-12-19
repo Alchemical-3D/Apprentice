@@ -11,7 +11,7 @@ from apprentice.capabilities import (
     check_allowed,
     get_tier_strategy,
 )
-from apprentice.hook import _build_compaction_recap
+from apprentice.hook import _build_routing_hint
 
 
 class TestTierSPhase1(unittest.TestCase):
@@ -33,10 +33,9 @@ class TestTierSPhase1(unittest.TestCase):
             tier="S", max_slots=1, effective_slots=1, allow_deep=False,
             pp_tok_s=1000.0, tg_tok_s=55.0, vram_regime="full_vram", kv_is_unified=True,
         )
-        recap = _build_compaction_recap(p_s)
-        self.assertIn("Tier S (1-slot async/sync", recap)
-        self.assertIn("[CONTRACT RECAP]", recap)
-        self.assertLessEqual(len(recap.encode("utf-8")), 1180)
+        hint = _build_routing_hint(p_s)
+        self.assertIn("Tier S (1-slot async/sync", hint)
+        self.assertLessEqual(len(hint.encode("utf-8")), 1180)
 
     def test_tier_s_wave3b_contract_no_leak_and_tier_m_preserved(self) -> None:
         c_s = build_inline_contract(tier="S")

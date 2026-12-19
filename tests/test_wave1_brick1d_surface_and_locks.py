@@ -123,37 +123,12 @@ class TestWave1Brick1DSurfaceAndLocks(unittest.TestCase):
         self.assertIn("tasks=[<= 2 sync]", h_m)
         self.assertNotIn("apprentice_draft", h_m)
 
-        # 2) Turn-1 dedup after action="on", wide native read nudge, and CHECKPOINT compaction re-sync
-        tr = Path(self._tmp.name) / "tr_w1.jsonl"
-        sid = "SES-wave1lock1"
-        set_session_control(sid, enabled=True)
-        on_payload = {"session_id": sid, "status": "ok", "enabled": True, "contract": {"gpu_calls": True}}
-        tr.write_text(json.dumps({"step_index": 0, "type": "GENERIC", "content": json.dumps(on_payload)}) + "\n", encoding="utf-8")
-
+        # 2) Portable PreInvocation emits clean Tier M banner on Turn 1 and stays silent on quiet Turn 2
         with mock.patch("apprentice.hook.discover_backend", return_value=pm):
-            # Turn-1 dedup: action="on" already delivered contract inline -> silent!
-            r0 = hook.evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_w1", "modelName": "gemini-4-neon-high", "initialNumSteps": 1, "transcriptPath": str(tr)}, now_override=1000.0)
-            self.assertEqual(r0, {})
-
-            # 3 wide >=4KB reads -> emits clean read-only nudge (NEVER mentions drafts!)
-            with tr.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps({
-                    "step_index": 2, "type": "PLANNER_RESPONSE",
-                    "tool_calls": [{"name": "read_file", "args": {"Path": str(self.fa)}}] * 3,
-                }) + "\n")
-            r2 = hook.evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_w1", "modelName": "gemini-4-neon-high", "initialNumSteps": 3, "transcriptPath": str(tr)}, now_override=1020.0)
-            msg2 = r2["injectSteps"][0]["systemMessage"]["systemMessage"]
-            self.assertIn("[APPRENTICE NUDGE]", msg2)
-            self.assertIn("Wide native reads detected", msg2)
-            self.assertNotIn("draft", msg2.lower())
-
-            # Real CHECKPOINT re-syncs cleanly with Tier M hint
-            with tr.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps({"step_index": 4, "type": "CHECKPOINT", "content": "# Compacted"}) + "\n")
-            r3 = hook.evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_w1", "modelName": "gemini-4-neon-high", "initialNumSteps": 5, "transcriptPath": str(tr)}, now_override=1030.0)
-            msg3 = r3["injectSteps"][0]["systemMessage"]["systemMessage"]
-            self.assertIn("[COMPACTION RE-SYNC]", msg3)
-            self.assertIn("Tier M (2 slots", msg3)
+            r0 = hook.evaluate_hook_event({"event": "PreInvocation", "session_id": "c_w1", "model": "gemini-4-neon-high"}, now_override=1000.0)
+            self.assertIn("Tier M (2 slots", str(r0.get("systemMessage") or ""))
+            r1 = hook.evaluate_hook_event({"event": "PreInvocation", "session_id": "c_w1", "model": "gemini-4-neon-high"}, now_override=1020.0)
+            self.assertEqual(r1, {})
 
     def test_skill_md_wave0_2_accuracy_ceilings_and_wave2_pinned(self) -> None:
         agents_p = REPO_ROOT / "plugin" / "rules" / "AGENTS.md"

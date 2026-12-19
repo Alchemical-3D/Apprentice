@@ -40,7 +40,7 @@ try:
 except ImportError:  # Non-Windows
     winreg = None  # type: ignore[assignment]
 
-from ._telemetry_core import parse_utc_iso as _parse_utc_iso
+from .telemetry import invalidate_backend_probe_cache, parse_utc_iso as _parse_utc_iso
 from .foundation import (
     PROFILE_VIEW_FIELDS,
     atomic_write_json as _io_atomic_write_json,
@@ -67,7 +67,6 @@ from .gpu_probe import (
     query_xe_vram_bytes as _gp_query_xe_vram_bytes,
     select_active_gpu,
 )
-from .hook_cache import invalidate_backend_probe_cache
 from .safety import SafetyFirewallError, redact_extended_secrets, validate_loopback_url
 from .tiers import TIER_PROFILES
 

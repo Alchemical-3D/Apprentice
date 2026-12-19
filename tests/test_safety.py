@@ -292,7 +292,6 @@ class TestSafetyFirewalls(unittest.TestCase):
     def test_colon_and_hash_slice_parsing_windows_literal_colons_and_firewalls(self) -> None:
         from apprentice.foundation import strip_context_slice
         from apprentice.core import _resolve_repo
-        from apprentice.hook import _extract_mapped_files
 
         # 1) Canonical #L, shorthand #, colon :start-end, :Lstart-Lend, single-line, Windows drive & guards
         self.assertEqual(parse_context_spec("apprentice/review_critic.py:340-375"), ("apprentice/review_critic.py", (340, 375)))
@@ -323,7 +322,6 @@ class TestSafetyFirewalls(unittest.TestCase):
 
             self.assertEqual(resolve_context_items(["app.py:2-4"], repo_root=repo), [(app.resolve(), (2, 4))])
             self.assertEqual(_resolve_repo(".", [f"{app}:2-4"]), repo.resolve())
-            self.assertEqual(_extract_mapped_files({"repo": str(repo), "files": ["app.py:2-4"]}), [f"{str(repo).replace(chr(92), '/')}/app.py"])
 
             if os.name == "posix":
                 lit = repo / "backup_12:30"

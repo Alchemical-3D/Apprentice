@@ -550,139 +550,9 @@ class TestDeployP6RedTeam(unittest.TestCase):
                 self.assertIn("Invalid empty validator selection", r_ev["validators"]["error"])
 
     # ------------------------------------------------------------------
-    # 4. hook.py Chronological Compound Clearing + Subprocess 0-Heavy-Import Audit
+    # 4. Portable Hook Subprocess 0-Heavy-Import Audit across ALL 4 hook events
     # ------------------------------------------------------------------
     def test_4_hook_chronological_compound_clearing_and_zero_heavy_imports(self) -> None:
-        tr = Path(self._tmp.name) / "tr_p6.jsonl"
-        f_a = str(self.repo / "app.py")
-        f_b = str(self.repo / "pkg" / "b.py")
-
-        def _append(rows: list[dict]) -> None:
-            with tr.open("a", encoding="utf-8") as fh:
-                for row in rows:
-                    fh.write(json.dumps(row) + "\n")
-
-        # 4a. Compound tests+validators NEVER sets code_review_used or clears code edits (even with ok TOOL_RESULT!)
-        _append([
-            {
-                "type": "PLANNER_RESPONSE",
-                "tool_calls": [
-                    {"id": "e1", "name": "edit_file", "args": {"Path": f_a}},
-                    {
-                        "id": "r1",
-                        "name": "call_mcp_tool",
-                        "args": {
-                            "ToolName": "apprentice_review",
-                            "Arguments": json.dumps({
-                                "repo": str(self.repo),
-                                "files": ["app.py"],
-                                "focus": "tests:tests/test_a.py+validators:ruff",
-                            }),
-                        },
-                    },
-                ],
-            },
-            {
-                "type": "TOOL_RESULT",
-                "tool_call_id": "r1",
-                "content": json.dumps({"mode": "compound", "status": "ok", "verdict": "passed", "all_passed": True, "gpu_reviewed": False}),
-            },
-        ])
-        d1 = hook.scan_transcript_delta(tr, 0)
-        self.assertTrue(d1["test_review_used"])
-        self.assertFalse(d1["code_review_used"], "tests+validators MUST NEVER set code_review_used=True!")
-        self.assertEqual(d1["code_review_files"], [])
-        self.assertFalse(d1["code_review_all"])
-        self.assertEqual(d1["pending_code_edits"], [f_a])
-
-        # 4b. Compound tests+gpu with gpu_reviewed=False / degraded MUST retain unreviewed files!
-        _append([
-            {
-                "type": "PLANNER_RESPONSE",
-                "tool_calls": [
-                    {"id": "e2", "name": "edit_file", "args": {"Path": f_a}},
-                    {
-                        "id": "r2",
-                        "name": "call_mcp_tool",
-                        "args": {
-                            "ToolName": "apprentice_review",
-                            "Arguments": json.dumps({
-                                "repo": str(self.repo),
-                                "files": ["app.py"],
-                                "focus": "tests:tests/test_a.py+gpu",
-                            }),
-                        },
-                    },
-                ],
-            },
-            {
-                "type": "TOOL_RESULT",
-                "tool_call_id": "r2",
-                "content": json.dumps({
-                    "mode": "compound",
-                    "status": "partial",
-                    "verdict": "degraded",
-                    "all_passed": False,
-                    "gpu_reviewed": False,
-                    "gpu_review": {"status": "degraded", "findings": []},
-                    "compound_results": {"verdict": "degraded", "gpu_reviewed": False},
-                }),
-            },
-        ])
-        d2 = hook.scan_transcript_delta(tr, d1["new_offset"])
-        self.assertTrue(d2["test_review_used"])
-        self.assertFalse(d2["code_review_used"], "Degraded gpu_reviewed=False MUST NOT set code_review_used=True!")
-        self.assertEqual(d2["code_review_files"], [])
-        self.assertEqual(d2["pending_code_edits"], [f_a])
-
-        # 4c. Matched IDs: r3 (f_a) degraded/unreviewed, r4 (f_b) gpu_reviewed=True -> ONLY f_b clears!
-        _append([
-            {
-                "type": "assistant",
-                "message": {
-                    "model": "claude-opus-4-6",
-                    "content": [
-                        {"type": "tool_use", "id": "e3a", "name": "Edit", "input": {"file_path": f_a}},
-                        {"type": "tool_use", "id": "e3b", "name": "Edit", "input": {"file_path": f_b}},
-                        {
-                            "type": "tool_use",
-                            "id": "r3",
-                            "name": "mcp__apprentice__apprentice_review",
-                            "input": {"repo": str(self.repo), "files": ["app.py"], "focus": "tests:tests/test_a.py+gpu"},
-                        },
-                        {
-                            "type": "tool_use",
-                            "id": "r4",
-                            "name": "mcp__apprentice__apprentice_review",
-                            "input": {"repo": str(self.repo), "files": ["pkg/b.py"], "focus": "tests:tests/test_a.py+gpu"},
-                        },
-                    ],
-                },
-            },
-            {
-                "type": "user",
-                "message": {
-                    "content": [
-                        {
-                            "type": "tool_result",
-                            "tool_use_id": "r4",
-                            "content": [{"type": "text", "text": json.dumps({"mode": "compound", "status": "ok", "verdict": "passed", "all_passed": True, "gpu_reviewed": True, "gpu_review": {"status": "ok"}})}],
-                        },
-                        {
-                            "type": "tool_result",
-                            "tool_use_id": "r3",
-                            "content": [{"type": "text", "text": json.dumps({"mode": "compound", "status": "partial", "verdict": "degraded", "all_passed": False, "gpu_reviewed": False, "gpu_review": {"status": "degraded"}})}],
-                        },
-                    ]
-                },
-            },
-        ])
-        d3 = hook.scan_transcript_delta(tr, d2["new_offset"])
-        self.assertTrue(d3["code_review_used"])
-        self.assertEqual(d3["code_review_files"], ["pkg/b.py"])
-        self.assertEqual(d3["pending_code_edits"], [f_a])
-
-        # 4d. Real subprocess sys.modules audit across ALL 4 hook events (C03 + C02 + C05 lazy parse_review_focus!)
         forbidden_heavy = [
             "apprentice.core",
             "apprentice.backends",
@@ -694,13 +564,10 @@ class TestDeployP6RedTeam(unittest.TestCase):
             "apprentice.extractors",
             "apprentice.sprint",
             "apprentice.capabilities",
-            "apprentice.workspace_digest",
             "urllib.request",
             "subprocess",
         ]
-        # Seed a fresh backend cache entry + warm hook state so PreInvocation stays on the C03 fast path
-        # while STILL scanning our compound apprentice_review transcript and clearing via lazy parse_review_focus!
-        from apprentice.hook_cache import save_backend_probe_cache
+        from apprentice.telemetry import save_backend_probe_cache
 
         now_ts = time.time()
         save_backend_probe_cache(
@@ -709,14 +576,13 @@ class TestDeployP6RedTeam(unittest.TestCase):
             now=now_ts,
             prof=_dual_gpu_tier_l_profile(),
         )
-        warm_state = self.cache_dir / "hook_state" / "p6-sub-pi.json"
+        warm_state = self.cache_dir / "hook_state" / "p6-sub-pi-clean.json"
         warm_state.parent.mkdir(parents=True, exist_ok=True)
         warm_state.write_text(
             json.dumps({
                 "enabled": True,
                 "gpu_enabled": True,
                 "pending_notice": False,
-                "pending_compaction": False,
                 "state": "ONLINE_READY",
                 "model_id": "qwen4-35b-a3b-dualgpu",
                 "tier": "L",
@@ -725,46 +591,10 @@ class TestDeployP6RedTeam(unittest.TestCase):
                 "vram_regime": "full_vram",
                 "host_tier": "mid_deep",
                 "host_model": "claude-opus-4-6",
-                "transcript_offset": 0,
                 "last_notified_at": now_ts - 1.0,
-                "last_notified_step": 0,
-                "invocations_since_notice": 1,
-                "unreviewed_code_files": [f_b],
             }),
             encoding="utf-8",
         )
-        big_log = Path(self._tmp.name) / "big_post_tool.log"
-        big_log.write_text("\n".join(f"2026-12-13 INFO line {i:04d} ok" for i in range(600)) + "\n", encoding="utf-8")
-
-        # Build a clean compound-review transcript (edit f_b -> compound tests+gpu with gpu_reviewed=True -> 0 pending!)
-        # so warm PreInvocation exercises lazy parse_review_focus + clearing with literal 0 heavy imports (even 0 capabilities!).
-        tr_clean = Path(self._tmp.name) / "tr_p6_clean.jsonl"
-        tr_clean.write_text(
-            "\n".join(json.dumps(r) for r in [
-                {
-                    "type": "PLANNER_RESPONSE",
-                    "tool_calls": [
-                        {"id": "ec1", "name": "edit_file", "args": {"Path": f_b}},
-                        {
-                            "id": "rc1",
-                            "name": "call_mcp_tool",
-                            "args": {
-                                "ToolName": "apprentice_review",
-                                "Arguments": json.dumps({"repo": str(self.repo), "files": ["pkg/b.py"], "focus": "tests:tests/test_a.py+gpu"}),
-                            },
-                        },
-                    ],
-                },
-                {
-                    "type": "TOOL_RESULT",
-                    "tool_call_id": "rc1",
-                    "content": json.dumps({"mode": "compound", "status": "ok", "verdict": "passed", "all_passed": True, "gpu_reviewed": True, "gpu_review": {"status": "ok"}}),
-                },
-            ]) + "\n",
-            encoding="utf-8",
-        )
-        warm_state_clean = self.cache_dir / "hook_state" / "p6-sub-pi-clean.json"
-        warm_state_clean.write_text(warm_state.read_text(encoding="utf-8"), encoding="utf-8")
 
         events = {
             "PreToolUse": (
@@ -783,20 +613,8 @@ class TestDeployP6RedTeam(unittest.TestCase):
                     "session_id": "p6-sub-post-fast",
                     "tool_name": "Bash",
                     "tool_input": {"command": "pytest -q"},
-                    "tool_response": {"output": "OK (12 tests in 0.04s)\n"},
                 },
                 forbidden_heavy,
-                False,
-            ),
-            "PostToolUse_sieve": (
-                {
-                    "hook_event_name": "PostToolUse",
-                    "session_id": "p6-sub-post-sieve",
-                    "tool_name": "Bash",
-                    "tool_input": {"command": "pytest"},
-                    "tool_response": {"output": big_log.read_text(encoding="utf-8")},
-                },
-                [m for m in forbidden_heavy if m not in {"apprentice.extractors", "apprentice.grounding", "subprocess"}],
                 False,
             ),
             "SessionStart": (
@@ -807,27 +625,14 @@ class TestDeployP6RedTeam(unittest.TestCase):
                 forbidden_heavy,
                 False,
             ),
-            "PreInvocation_cleared": (
+            "PreInvocation_warm": (
                 {
                     "hook_event_name": "UserPromptSubmit",
                     "session_id": "p6-sub-pi-clean",
-                    "transcript_path": str(tr_clean),
-                    "prompt": "Continue checking the code.",
                     "model": "claude-opus-4-6",
                 },
                 forbidden_heavy,
-                False,  # parse_review_focus lives in zero-heavy-import review_engine.py (never loads concurrent.futures)
-            ),
-            "PreInvocation_retained": (
-                {
-                    "hook_event_name": "UserPromptSubmit",
-                    "session_id": "p6-sub-pi",
-                    "transcript_path": str(tr),
-                    "prompt": "Continue checking the code.",
-                    "model": "claude-opus-4-6",
-                },
-                [m for m in forbidden_heavy if m != "apprentice.capabilities"],
-                False,  # parse_review_focus lives in zero-heavy-import review_engine.py (never loads concurrent.futures)
+                False,
             ),
         }
         env = {
@@ -866,10 +671,6 @@ class TestDeployP6RedTeam(unittest.TestCase):
                 expect_cf,
                 f"{ev_name} unexpected concurrent.futures import state: {data['has_cf']} != {expect_cf}",
             )
-
-        # Verify warm PreInvocation actually cleared f_b on clean transcript AND retained f_a (degraded) on mixed transcript!
-        self.assertEqual(json.loads(warm_state_clean.read_text(encoding="utf-8")).get("unreviewed_code_files"), [])
-        self.assertEqual(json.loads(warm_state.read_text(encoding="utf-8")).get("unreviewed_code_files"), [f_a])
 
     # ------------------------------------------------------------------
     # 5. Multi-Surface Secret / BiDi / ANSI / Injection Firewall

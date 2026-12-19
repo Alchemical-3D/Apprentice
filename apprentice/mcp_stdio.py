@@ -24,7 +24,6 @@ from .capabilities import (
 from .core import run_draft, run_read, run_review, run_runtime
 from .foundation import safe_float as _safe_float
 from .wire_budget import (
-    WIRE_ENVELOPE_CAP_BYTES as _WIRE_ENVELOPE_CAP_BYTES,
     effective_wire_cap_bytes as _effective_wire_cap_bytes,
     slim_wire_dict as _slim_wire_dict,
     trim_to_wire_budget as _trim_to_wire_budget,

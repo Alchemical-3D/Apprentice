@@ -235,21 +235,15 @@ class TestWave2Brick2AAsync(unittest.TestCase):
             self.assertEqual(concurrent_peak["max"], 1, "Wave 2 MUST stay strictly 1-slot serialized!")
             self.assertEqual(order, ["A1_start", "A1_end", "SYNC", "A2"])
 
-            # Cross-session hook [APPRENTICE READY] one-shot wakeup at Wave 2
+            # Portable hook [APPRENTICE READY] one-shot wakeup from Apprentice active_jobs
             j_done = run_read(task="check VAL", mode="auto", files=["tiny.py"], repo=str(self.repo), async_job=True)
-            tr = Path(self._tmp.name) / "tr_w2.jsonl"
-            set_session_control(mgr.session_id, enabled=True)
-            tr.write_text(
-                json.dumps({"step_index": 0, "type": "GENERIC", "content": json.dumps({"session_id": mgr.session_id, "status": "ok", "enabled": True, "wave": "2", "contract": {"gpu_calls": True}})}) + "\n"
-                + json.dumps({"step_index": 1, "type": "GENERIC", "content": json.dumps({"session_id": mgr.session_id, **j_done})}) + "\n",
-                encoding="utf-8",
-            )
             with mock.patch("apprentice.hook.discover_backend", return_value=pm):
-                h1 = hook.evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_w2", "modelName": "gemini-4-neon-high", "initialNumSteps": 2, "transcriptPath": str(tr)}, now_override=time.time() + 1.0)
-                msg = h1["injectSteps"][0]["systemMessage"]["systemMessage"]
+                h1 = hook.evaluate_hook_event({"event": "PreInvocation", "session_id": "c_w2", "model": "gemini-4-neon-high"}, now_override=time.time() + 1.0)
+                msg = str(h1.get("systemMessage") or "")
+                self.assertIn("[APPRENTICE READY]", msg)
                 self.assertIn(j_done["job_id"], msg)
                 # Next turn does not spam [APPRENTICE READY] twice
-                h2 = hook.evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_w2", "modelName": "gemini-4-neon-high", "initialNumSteps": 3, "transcriptPath": str(tr)}, now_override=time.time() + 2.0)
+                h2 = hook.evaluate_hook_event({"event": "PreInvocation", "session_id": "c_w2", "model": "gemini-4-neon-high"}, now_override=time.time() + 2.0)
                 self.assertEqual(h2, {})
             run_runtime(action="collect", job_ids=[j_done["job_id"]], wait_seconds=1.0)
             self.assertEqual(read_live_active_jobs(session_ids={mgr.session_id}), [])

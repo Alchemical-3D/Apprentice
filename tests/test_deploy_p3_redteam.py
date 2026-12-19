@@ -31,13 +31,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from apprentice import core, grounding, hook, hook_cache, mcp_stdio, wire_budget
+from apprentice import core, grounding, hook, mcp_stdio, telemetry, wire_budget
 from apprentice.backends import ModelProfile
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 _FORBIDDEN_HEAVY_MODULES = (
-    "apprentice.hook",
     "apprentice.grounding",
     "apprentice.core",
     "apprentice.backends",
@@ -337,114 +336,6 @@ class TestDeployP3RedTeam(unittest.TestCase):
         self.assertIsInstance(json.loads(text_out), dict)
 
     # ------------------------------------------------------------------
-    # 3. Hostile `hook.py` `_is_spilled_mcp_tool_output` DoS & Spoof Torture
-    # ------------------------------------------------------------------
-    def test_3_hook_spilled_mcp_dos_fifo_ndjson_and_symlink_torture(self) -> None:
-        """Deep brace DoS, FIFO hang trap, fake-brace NDJSON+Traceback, and /etc/passwd symlink all fail closed."""
-        with tempfile.TemporaryDirectory() as td:
-            base = Path(td)
-            steps = base / ".system_generated" / "steps"
-            steps.mkdir(parents=True, exist_ok=True)
-
-            # (a) 2,000+ deep nested braces: unpadded (head guard), padded past 512 B (json.loads RecursionError),
-            #     and >256 KB variant -> ZERO RecursionError, ZERO hangs!
-            deep_2k_unclosed = steps / "101" / "output.txt"
-            deep_2k_unclosed.parent.mkdir(parents=True, exist_ok=True)
-            deep_2k_unclosed.write_text('{"a":' * 2000 + "1" + "}" * 2000, encoding="utf-8")
-            t0 = time.perf_counter()
-            self.assertFalse(hook._is_spilled_mcp_tool_output(str(deep_2k_unclosed)))
-            self.assertLess(time.perf_counter() - t0, 0.1)
-
-            deep_2k_padded = steps / "101b" / "output.txt"
-            deep_2k_padded.parent.mkdir(parents=True, exist_ok=True)
-            deep_2k_padded.write_text(
-                '{"pad":"' + ("X" * 600) + '","nest":' + ('{"a":' * 2000) + "1" + ("}" * 2000) + "}",
-                encoding="utf-8",
-            )
-            self.assertGreater(deep_2k_padded.stat().st_size, hook.STEP_OUTPUT_SIEVE_BYTES)
-            t0 = time.perf_counter()
-            self.assertFalse(hook._is_spilled_mcp_tool_output(str(deep_2k_padded)))
-            self.assertFalse(hook._is_exempt_read(str(deep_2k_padded)))
-            self.assertLess(time.perf_counter() - t0, 0.1)
-
-            deep_huge = steps / "102" / "output.txt"
-            deep_huge.parent.mkdir(parents=True, exist_ok=True)
-            deep_huge.write_text('{"a":' * 200 + '"' + ("X" * 270_000) + '"' + "}" * 200, encoding="utf-8")
-            self.assertGreater(deep_huge.stat().st_size, 262_144)
-            self.assertFalse(hook._is_spilled_mcp_tool_output(str(deep_huge)))
-            self.assertFalse(hook._is_exempt_read(str(deep_huge)))
-
-            # (b) Named FIFO pipe `output.txt` (st_size == 0) -> O_NONBLOCK + S_ISREG prevents hang & denies exempt!
-            if hasattr(os, "mkfifo"):
-                fifo_out = steps / "103" / "output.txt"
-                fifo_out.parent.mkdir(parents=True, exist_ok=True)
-                os.mkfifo(str(fifo_out))
-                self.assertEqual(os.lstat(str(fifo_out)).st_size, 0)
-                t0 = time.perf_counter()
-                self.assertFalse(hook._is_spilled_mcp_tool_output(str(fifo_out)))
-                self.assertFalse(hook._is_exempt_read(str(fifo_out)))
-                self.assertFalse(hook._is_exempt_read(str(fifo_out), file_size=0))
-                self.assertFalse(hook._is_exempt_read(str(fifo_out), file_size=50_000))
-                self.assertLess(time.perf_counter() - t0, 0.15, "FIFO probe blocked!")
-
-            # (c) Fake-brace NDJSON + Traceback log (both ~20 KB and >270 KB with fake JSON tail!)
-            tb_body = (
-                '{"level":"info"}\n'
-                "Traceback (most recent call last):\n"
-                '  File "apprentice/core.py", line 42, in run_read\n'
-                "    raise RuntimeError('boom')\n"
-            )
-            fake_small = steps / "104" / "output.txt"
-            fake_small.parent.mkdir(parents=True, exist_ok=True)
-            fake_small.write_text(tb_body + ("ERROR: stack frame detail padding\n" * 600), encoding="utf-8")
-            self.assertFalse(hook._is_spilled_mcp_tool_output(str(fake_small)))
-            self.assertFalse(hook._is_exempt_read(str(fake_small)))
-
-            fake_huge_bookend = steps / "105" / "output.txt"
-            fake_huge_bookend.parent.mkdir(parents=True, exist_ok=True)
-            fake_huge_bookend.write_text(
-                tb_body + ("ERROR: huge log body padding line 0123456789\n" * 6500) + '{"done":true}\n',
-                encoding="utf-8",
-            )
-            self.assertGreater(fake_huge_bookend.stat().st_size, 262_144)
-            self.assertFalse(hook._is_spilled_mcp_tool_output(str(fake_huge_bookend)))
-            self.assertFalse(hook._is_exempt_read(str(fake_huge_bookend)))
-
-            # (d) Symlink `output.txt -> system target` (POSIX passwd if present, plus decoy secret file & valid spill)
-            sys_target = Path("/etc/passwd")
-            if sys_target.exists():
-                sym_passwd = steps / "106" / "output.txt"
-                sym_passwd.parent.mkdir(parents=True, exist_ok=True)
-                os.symlink(str(sys_target), str(sym_passwd))
-                self.assertFalse(hook._is_spilled_mcp_tool_output(str(sym_passwd)))
-                self.assertFalse(hook._is_exempt_read(str(sym_passwd)))
-
-            broken_sym = steps / "107" / "output.txt"
-            broken_sym.parent.mkdir(parents=True, exist_ok=True)
-            os.symlink(str(base / "nonexistent_target.txt"), str(broken_sym))
-            self.assertFalse(hook._is_spilled_mcp_tool_output(str(broken_sym)))
-            self.assertFalse(hook._is_exempt_read(str(broken_sym)))
-
-            # (e) Genuine spilled Apprentice MCP JSON (>12 KB) MUST be exempted!
-            genuine = steps / "108" / "output.txt"
-            genuine.parent.mkdir(parents=True, exist_ok=True)
-            genuine.write_text(
-                json.dumps(
-                    {
-                        "session_id": "SES-p3genuine",
-                        "status": "ok",
-                        "mode": "tasks",
-                        "blocks": [{"file": f"m{i}.py", "text": "V" * 160} for i in range(95)],
-                    },
-                    separators=(",", ":"),
-                ),
-                encoding="utf-8",
-            )
-            self.assertGreater(genuine.stat().st_size, hook.STEP_OUTPUT_SIEVE_BYTES)
-            self.assertTrue(hook._is_spilled_mcp_tool_output(str(genuine)))
-            self.assertTrue(hook._is_exempt_read(str(genuine)))
-
-    # ------------------------------------------------------------------
     # 4. 12-File Wide-Read Per-File Floor & Adversarial Metadata Bloat
     # ------------------------------------------------------------------
     def test_4_twelve_file_wide_read_and_adversarial_metadata_bloat(self) -> None:
@@ -589,13 +480,13 @@ class TestDeployP3RedTeam(unittest.TestCase):
             self.assertLess(med_ms, 15.0, f"{label} took {med_ms:.2f} ms (samples={samples_ms}) >= 15 ms!")
 
     def test_5b_phase2_c03_fastpath_zero_heavy_imports_continuity(self) -> None:
-        """Phase-2 C03 fast paths (PreToolUse, SessionStart, warm PreInvocation) STILL leak 0 heavy imports."""
+        """Portable hook paths (PreToolUse, SessionStart, warm PreInvocation) STILL leak 0 heavy imports."""
         cache_dir = Path(self._cache_td.name)
-        env = {**os.environ, "APPRENTICE_CACHE_DIR": str(cache_dir), "APPRENTICE_WAVE_OVERRIDE": "4"}
+        env = {**os.environ, "APPRENTICE_CACHE_DIR": str(cache_dir)}
         audit_code = (
             "import json, sys; "
-            "from apprentice.hook_fastpath import run_hook_cli_fast; "
-            "run_hook_cli_fast(); "
+            "from apprentice.hook import run_hook_cli; "
+            "run_hook_cli(); "
             "leaked = sorted(m for m in %r if m in sys.modules); "
             "sys.stderr.write(json.dumps({'leaked': leaked}) + '\\n')"
             % (list(_FORBIDDEN_HEAVY_MODULES),)
@@ -603,39 +494,30 @@ class TestDeployP3RedTeam(unittest.TestCase):
 
         # Prime warm mid-turn state + backend probe cache for PreInvocation no-op check
         now_ts = time.time()
-        tr_file = cache_dir / "tr_p3.jsonl"
-        tr_file.write_text('{"type":"USER_INPUT"}\n', encoding="utf-8")
-        tr_sz = tr_file.stat().st_size
-        hook_cache.save_backend_probe_cache(
+        telemetry.save_backend_probe_cache(
             cache_dir=cache_dir, api_url=None, now=now_ts, prof=_dualgpu_tier_l_prof(),
         )
         state_dir = cache_dir / "hook_state"
         state_dir.mkdir(parents=True, exist_ok=True)
         (state_dir / "p3_warm_conv.json").write_text(
             json.dumps({
-                "enabled": True, "gpu_enabled": True, "pending_notice": False, "pending_compaction": False,
+                "enabled": True, "gpu_enabled": True, "pending_notice": False,
                 "state": "ONLINE_READY", "host_tier": "mid_deep", "host_model": "gemini-4-neon-xhigh",
                 "model_id": "qwen4-35b-a3b-dualgpu", "tier": "L", "ctx": 262144, "slots": 3,
-                "vram_regime": "full_vram", "transcript_offset": tr_sz,
-                "last_notified_at": now_ts, "last_notified_step": 10,
-                "invocations_since_notice": 1, "invocations_since_nudge": 2,
-                "missed_reads": 0, "missed_tests": 0, "unreviewed_code_files": [],
-                "session_ids": [], "control_updated_at": now_ts,
+                "vram_regime": "full_vram", "last_notified_at": now_ts, "control_updated_at": now_ts,
             }),
             encoding="utf-8",
         )
 
         cases = [
-            ("PreToolUse", {"hookEventName": "PreToolUse", "toolCall": {"name": "read_file", "args": {"Path": "a.py"}}}),
-            ("SessionStart", {"hookEventName": "SessionStart", "conversationId": "p3_ss_conv"}),
+            ("PreToolUse", {"event": "PreToolUse", "tool_name": "read_file", "tool_input": {"Path": "a.py"}}),
+            ("SessionStart", {"event": "SessionStart", "session_id": "p3_ss_conv"}),
             (
                 "PreInvocation_warm",
                 {
-                    "hookEventName": "PreInvocation",
-                    "conversationId": "p3_warm_conv",
-                    "transcriptPath": str(tr_file),
-                    "initialNumSteps": 12,
-                    "modelName": "gemini-4-neon-xhigh",
+                    "event": "PreInvocation",
+                    "session_id": "p3_warm_conv",
+                    "model": "gemini-4-neon-xhigh",
                 },
             ),
         ]

@@ -6,9 +6,9 @@ import sys
 
 def run_hook_cli() -> int:
     """Fast-path hook CLI entrypoint (avoids importing core/mcp_stdio/argparse)."""
-    from .hook_fastpath import run_hook_cli_fast
+    from .hook import run_hook_cli as _run_hook_cli
 
-    return run_hook_cli_fast()
+    return _run_hook_cli()
 
 
 def serve_stdio() -> int:
@@ -52,7 +52,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("mcp", help="Run pure-stdlib JSON-RPC 2.0 MCP stdio server.")
-    sub.add_parser("hook", help="Run portable Antigravity/Claude Code lifecycle hook handler (reads stdin JSON).")
+    sub.add_parser("hook", help="Run portable host-agnostic lifecycle hook handler (reads stdin JSON).")
 
     from .cli_headless import OUTPUT_FORMATS
 
@@ -190,10 +190,6 @@ def main(argv: list[str] | None = None) -> int:
     raw_argv = sys.argv[1:] if argv is None else list(argv)
     if raw_argv == ["hook"]:
         return run_hook_cli()
-    if raw_argv[:1] == ["_shadow-critic"]:
-        from .shadow_critic import run_shadow_worker_cli
-
-        return run_shadow_worker_cli(raw_argv[1:])
 
     args = build_parser().parse_args(_normalize_argv(raw_argv))
     if args.cmd == "mcp":
@@ -274,7 +270,7 @@ def main(argv: list[str] | None = None) -> int:
                     gpu_allowed=gpu_ok,
                 )
         elif args.cmd == "batch":
-            from .cli_batch import run_batch
+            from .cli_headless import run_batch
 
             res = run_batch(
                 manifest_path=args.manifest,
@@ -285,7 +281,7 @@ def main(argv: list[str] | None = None) -> int:
                 api_url=args.api_url,
             )
         elif args.cmd == "digest":
-            from .cli_digest import run_digest
+            from .cli_headless import run_digest
 
             res = run_digest(
                 task=args.task,
@@ -332,7 +328,14 @@ def main(argv: list[str] | None = None) -> int:
         check_mode=bool(getattr(args, "check", False)),
         require_gpu=bool(getattr(args, "require_gpu", False)),
     )
-    rendered = format_cli_output(args.cmd, res, fmt=getattr(args, "output_format", "json"), exit_code=strict_rc)
+    out_fmt = str(getattr(args, "output_format", "json") or "json").strip().lower()
+    if args.cmd == "compare-models" and out_fmt in {"text", "markdown", "summary"}:
+        from .safety import redact_extended_secrets
+        from .setup_compare import format_setup_compare_text
+
+        rendered = redact_extended_secrets(format_setup_compare_text(res))
+    else:
+        rendered = format_cli_output(args.cmd, res, fmt=out_fmt, exit_code=strict_rc)
 
     # For `--probe --out`, run_setup_probe() already saved canonical probe JSON;
     # for `--compare --out`, write the comparison output only when comparison succeeded.

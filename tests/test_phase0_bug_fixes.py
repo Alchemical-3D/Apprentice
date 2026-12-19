@@ -15,7 +15,7 @@ from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-from apprentice import backends, capabilities, cli_batch, cli_digest, cli_headless, core, draft_engine, extractors, gpu_probe, grounding, hook, hook_fastpath, mcp_stdio, planner, post_tool_sieve, safety, sprint, validators
+from apprentice import backends, capabilities, cli_headless, core, draft_engine, extractors, gpu_probe, grounding, hook, mcp_stdio, planner, safety, sprint, validators
 from apprentice.backends import ModelProfile
 
 
@@ -117,9 +117,9 @@ class TestPhase0BugFixes(unittest.TestCase):
         finally:
             sys.path.pop(0)
         cmd = install_mod._build_hook_command(REPO_ROOT, r"C:\Python312\python.exe", target_os="windows")
-        self.assertIn("apprentice.hook_fastpath", cmd)
-        self.assertIn("run_hook_cli_fast", cmd)
-        self.assertNotIn("apprentice.hook import run_hook_cli", cmd)
+        self.assertIn("apprentice.hook", cmd)
+        self.assertIn("run_hook_cli", cmd)
+        self.assertNotIn("hook_fastpath", cmd)
 
     def test_b05_installer_shims_do_not_force_python_override(self) -> None:
         sh_txt = (REPO_ROOT / "install.sh").read_text(encoding="utf-8")
@@ -209,7 +209,7 @@ class TestPhase0BugFixes(unittest.TestCase):
         self.assertEqual(res["chunks_failed"], 1)
 
     def test_b10_cli_digest_acquires_gpu_slot_and_strips_punctuation(self) -> None:
-        out = cli_digest._deterministic_0gpu_digest("INFO ok\nERROR timeout occurred\n", "check (timeout), please!")
+        out = cli_headless._deterministic_0gpu_digest("INFO ok\nERROR timeout occurred\n", "check (timeout), please!")
         self.assertIn("1 task-matched line(s)", out)
 
         prof = _make_profile("M", slots=1)
@@ -220,7 +220,7 @@ class TestPhase0BugFixes(unittest.TestCase):
             try:
                 with mock.patch("apprentice.backends.discover_backend", return_value=prof), \
                      mock.patch("apprentice.sprint.get_sprint_manager", return_value=mgr):
-                    res = cli_digest.run_digest(
+                    res = cli_headless.run_digest(
                         task="summarize errors",
                         input_path="-",
                         gpu_policy="auto",
@@ -275,40 +275,37 @@ class TestPhase0BugFixes(unittest.TestCase):
             mcp_stdio.dispatch_tool_call("apprentice_runtime", {"action": "collect", "wait_seconds": "NaN"})
             self.assertEqual(m_rt.call_args.kwargs["wait_seconds"], 50.0)
 
-    def test_b13_hook_fastpath_ro_session_start_nudged_second_eyes_and_compact(self) -> None:
-        # Read-only / OSError in try_fast_session_start returns {} instead of raising
-        with mock.patch("apprentice.foundation.resolve_cache_dir", side_effect=PermissionError("read-only")):
-            self.assertEqual(hook_fastpath.try_fast_session_start({"hookEventName": "SessionStart", "conversationId": "c1"}), {})
+    def test_b13_portable_hook_ro_session_start_and_empty_failopen(self) -> None:
+        # Read-only / OSError in portable SessionStart returns {} instead of raising
+        with tempfile.TemporaryDirectory() as td:
+            cdir = Path(td)
+            with mock.patch("apprentice.foundation.resolve_cache_dir", return_value=cdir), \
+                 mock.patch("apprentice.foundation.atomic_write_json", side_effect=PermissionError("read-only")):
+                self.assertEqual(hook.evaluate_hook_event({"event": "SessionStart", "session_id": "c1"}), {})
 
-        # Empty payload aligned in evaluate_hook_event
+        # Empty payload returns {} fail-open
         self.assertEqual(hook.evaluate_hook_event({}), {})
 
-        # Mid-turn noop stays fast when unreviewed files were already nudged & compact already advised
+        # Warm mid-turn PreInvocation returns {} with zero backend HTTP probe when cached profile matches
         with tempfile.TemporaryDirectory() as td:
             cdir = Path(td)
             sdir = cdir / "hook_state"
             sdir.mkdir(parents=True)
-            tr = cdir / "tr.jsonl"
-            tr.write_text("", encoding="utf-8")
             (sdir / "c_fast.json").write_text(
                 json.dumps({
-                    "enabled": True, "gpu_enabled": True, "pending_notice": False, "pending_compaction": False,
+                    "enabled": True, "gpu_enabled": True, "pending_notice": False,
                     "state": "ONLINE_READY", "host_tier": "mid_deep", "host_model": "gemini-4-neon-high",
                     "model_id": "mock-m", "tier": "M", "ctx": 49152, "slots": 2, "vram_regime": "full_vram",
-                    "transcript_offset": 0, "last_notified_step": 1, "last_notified_at": 1000.0,
-                    "invocations_since_notice": 1, "unreviewed_code_files": ["a.py", "b.py"],
-                    "second_eyes_nudged_count": 2, "last_ctx_tokens": 320_000, "compact_advised_at_ctx": 320_000,
-                    "updated_at": 1005.0,
+                    "last_notified_at": 1000.0, "updated_at": 1005.0,
                 }),
                 encoding="utf-8",
             )
             fake_prof = _make_profile("M", ctx=49152, slots=2)
-            with mock.patch("apprentice.hook_cache.load_backend_probe_cache", return_value=fake_prof), \
-                 mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "4"}, clear=False):
-                res = hook_fastpath.try_fast_midturn_noop(
-                    {"hookEventName": "PreInvocation", "conversationId": "c_fast", "modelName": "gemini-4-neon-high", "initialNumSteps": 2, "transcriptPath": str(tr)},
+            with mock.patch.dict(os.environ, {"APPRENTICE_CACHE_DIR": str(cdir), "APPRENTICE_GPU_GATE": "auto"}), \
+                 mock.patch("apprentice.telemetry.load_backend_probe_cache", return_value=fake_prof):
+                res = hook.evaluate_hook_event(
+                    {"event": "PreInvocation", "session_id": "c_fast", "model": "gemini-4-neon-high"},
                     now_override=1010.0,
-                    cache_dir=cdir,
                 )
             self.assertEqual(res, {})
 
@@ -403,18 +400,9 @@ class TestPhase0BugFixes(unittest.TestCase):
         p_low = _make_profile("s")
         self.assertIn(planner.stable_fit_bpt(p_low), (2.30, 2.60, 3.00))
 
-        # post_tool_sieve head+tail window has space after comma
-        dig = post_tool_sieve.build_post_tool_digest(
-            dialect="agy", body_bytes=b"ERROR head\n", tail_bytes=b"ERROR tail\n",
-            total_bytes=10000, tail_truncated=True, failed=True, exit_code=1, cmd="pytest",
-        )
-        self.assertIn("head+tail window, ", dig)
-        self.assertNotIn("head+tail window,1", dig)
-        self.assertNotIn("head+tail window,2", dig)
-
-        # cli_batch isolates unexpected RuntimeError identically in sequential mode
+        # cli_headless.run_batch isolates unexpected RuntimeError identically in sequential mode
         with mock.patch("apprentice.core.run_runtime", side_effect=RuntimeError("boom")):
-            res = cli_batch.run_batch(
+            res = cli_headless.run_batch(
                 manifest_path="-",
                 stdin_text=json.dumps([{"id": "j1", "cmd": "status"}]),
                 max_workers=1,

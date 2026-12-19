@@ -126,18 +126,8 @@ class TestWave2Brick2DSurfaceAndLocks(unittest.TestCase):
         for forbidden in ("tasks=", "apprentice_draft", "2 slots", "deep=True"):
             self.assertNotIn(forbidden, hs)
 
-        # Hook wakes up cleanly for session-owned finished job!
-        tr = Path(self._tmp.name) / "tr_w2.jsonl"
+        # Portable hook wakes up cleanly for finished sprint jobs from active_jobs/!
         sid = "SES-wave2lock1"
-        set_session_control(sid, enabled=True)
-        on_payload = {"session_id": sid, "status": "ok", "enabled": True, "contract": {"gpu_calls": True}}
-        sub_payload = {"session_id": sid, "status": "submitted", "job_id": "SPR-a1b2c3d4", "kind": "read"}
-        tr.write_text(
-            json.dumps({"step_index": 0, "type": "GENERIC", "content": json.dumps(on_payload)}) + "\n"
-            + json.dumps({"step_index": 1, "type": "GENERIC", "content": json.dumps(sub_payload)}) + "\n",
-            encoding="utf-8",
-        )
-
         aj_dir = Path(os.environ["APPRENTICE_CACHE_DIR"]) / "active_jobs"
         aj_dir.mkdir(parents=True, exist_ok=True)
         (aj_dir / f"{sid}.json").write_text(
@@ -145,14 +135,13 @@ class TestWave2Brick2DSurfaceAndLocks(unittest.TestCase):
             encoding="utf-8",
         )
         with mock.patch("apprentice.hook.discover_backend", return_value=pm):
-            # Turn 1 wakes up with [APPRENTICE READY] (notice not suppressed because newly_done!)
             r0 = hook.evaluate_hook_event(
-                {"hookEventName": "PreInvocation", "conversationId": "c_w2", "modelName": "gemini-4-neon-high", "initialNumSteps": 1, "transcriptPath": str(tr)},
+                {"event": "PreInvocation", "session_id": "c_w2", "model": "gemini-4-neon-high"},
                 now_override=1006.0,
             )
-            msg0 = r0["injectSteps"][0]["systemMessage"]["systemMessage"]
+            msg0 = str(r0.get("systemMessage") or "")
+            self.assertIn("[APPRENTICE READY]", msg0)
             self.assertIn("SPR-a1b2c3d4", msg0)
-            self.assertIn("Tier M", msg0)
 
 
 if __name__ == "__main__":

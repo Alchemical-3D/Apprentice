@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from apprentice.backends import ModelProfile
-from apprentice.cli_batch import (
+from apprentice.cli_headless import (
     MAX_BATCH_JOBS,
     MAX_BATCH_MANIFEST_BYTES,
     load_batch_manifest,
@@ -149,7 +149,7 @@ class TestBatchExecutionConcurrencyAndRedTeam(unittest.TestCase):
             "apprentice/__init__.py",
             "apprentice/__main__.py",
             "apprentice/cli_headless.py",
-            "apprentice/cli_batch.py",
+            "apprentice/telemetry.py",
             "apprentice/capabilities.py",
             "apprentice/gpu_probe.py",
             "apprentice/mcp_stdio.py",
@@ -247,19 +247,19 @@ class TestBatchExecutionConcurrencyAndRedTeam(unittest.TestCase):
             self.assertIn("| `init_outline` | `read` | `ok` | `0` |", md)
             self.assertIn("| `init_review` | `review` | `ok` | `0` |", md)
 
-        # Hook fast-path must NOT import cli_batch
+        # Hook fast-path must NOT import cli_headless
         probe = (
             "import json, sys; "
             "from apprentice.__main__ import main; "
             "rc = main(['hook']); "
-            "sys.stderr.write(json.dumps({'rc': rc, 'has_batch': 'apprentice.cli_batch' in sys.modules}))"
+            "sys.stderr.write(json.dumps({'rc': rc, 'has_cli': 'apprentice.cli_headless' in sys.modules}))"
         )
         p_hook = subprocess.run(
             [sys.executable, "-B", "-c", probe],
             input="{}", cwd=str(REPO_ROOT), env=env, capture_output=True, text=True, check=False,
         )
         self.assertEqual(p_hook.returncode, 0, p_hook.stderr)
-        self.assertFalse(json.loads(p_hook.stderr.strip().splitlines()[-1])["has_batch"])
+        self.assertFalse(json.loads(p_hook.stderr.strip().splitlines()[-1])["has_cli"])
 
 
 if __name__ == "__main__":

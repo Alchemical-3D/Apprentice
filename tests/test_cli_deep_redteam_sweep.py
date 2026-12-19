@@ -12,8 +12,7 @@ from unittest import mock
 
 import apprentice.__main__ as main_mod
 from apprentice.backends import ModelProfile
-from apprentice.cli_batch import load_batch_manifest, run_batch
-from apprentice.cli_digest import run_digest
+from apprentice.cli_headless import load_batch_manifest, run_batch, run_digest
 from apprentice.cli_headless import (
     EXIT_ERROR,
     EXIT_FINDINGS,

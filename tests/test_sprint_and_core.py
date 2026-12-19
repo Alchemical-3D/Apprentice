@@ -21,7 +21,7 @@ from apprentice.backends import ModelProfile, _load_cached_profiles, _persist_pr
 from apprentice.core import clear_read_cache, run_draft, run_read, run_review, run_runtime
 from apprentice.draft_engine import extract_fenced_code, validate_staged_file
 from apprentice.safety import SafetyFirewallError
-from apprentice._telemetry_core import parse_utc_iso
+from apprentice.telemetry import parse_utc_iso
 from apprentice.sprint import (
     SprintManager,
     _active_jobs_dir,

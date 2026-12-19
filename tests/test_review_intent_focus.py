@@ -8,9 +8,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from apprentice._hook_transcript import scan_transcript_delta
 from apprentice.backends import ModelProfile
-from apprentice.mcp_schemas import active_tool_definitions
+from apprentice.capabilities import active_tool_definitions
 from apprentice.review_critic import MAX_GPU_FOCUS_CHARS, run_gpu_1file_critic, sanitize_gpu_focus
 from apprentice.review_engine import execute_compound_review, parse_review_focus
 from apprentice.tiers import get_tier_strategy
@@ -169,29 +168,6 @@ class TestReviewIntentFocus(unittest.TestCase):
         self.assertNotIn(fake_aws, wire_focus)
         self.assertIn("[REDACTED:SECRET]", wire_focus)
         self.assertLessEqual(len(wire_focus), 280)
-
-    def test_transcript_scanner_clears_unreviewed_on_focused_gpu_review(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            tr = Path(td) / "tr.jsonl"
-            rec_edit = {
-                "type": "PLANNER_RESPONSE",
-                "tool_calls": [{"id": "c1", "name": "edit_file", "args": {"Path": "/repo/app.py"}}],
-            }
-            rec_rev = {
-                "type": "PLANNER_RESPONSE",
-                "tool_calls": [{
-                    "id": "c2",
-                    "name": "call_mcp_tool",
-                    "args": {
-                        "ToolName": "apprentice_review",
-                        "Arguments": json.dumps({"repo": "/repo", "files": ["app.py"], "focus": "gpu:timeout <= 30s"}),
-                    },
-                }],
-            }
-            tr.write_text(json.dumps(rec_edit) + "\n" + json.dumps(rec_rev) + "\n", encoding="utf-8")
-            delta = scan_transcript_delta(tr, 0)
-            self.assertTrue(delta["code_review_used"])
-            self.assertEqual(delta["pending_code_edits"], [])
 
     def test_mcp_schema_advertises_gpu_constraint_without_adding_params(self) -> None:
         defs = active_tool_definitions("L")

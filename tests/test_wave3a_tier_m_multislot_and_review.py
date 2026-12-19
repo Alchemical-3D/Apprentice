@@ -388,29 +388,6 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
                 self.assertTrue(r_cap["cpu_checks"]["ok"])
                 m_chat.assert_not_called()
 
-        # 6) Hook Wave-3A Second-Eyes fires on Tier M and stays silent on frozen Tier S!
-        tr_m = self.root / "tr_3a_m.jsonl"
-        tr_s = self.root / "tr_3a_s.jsonl"
-        sid_m, sid_s = "SES-w3ahookM", "SES-w3ahookS"
-        set_session_control(sid_m, enabled=True)
-        set_session_control(sid_s, enabled=True)
-        tr_m.write_text(json.dumps({"step_index": 0, "type": "GENERIC", "content": json.dumps({"session_id": sid_m, "status": "ok", "enabled": True, "wave": "3A", "contract": {"gpu_calls": True}})}) + "\n", encoding="utf-8")
-        tr_s.write_text(json.dumps({"step_index": 0, "type": "GENERIC", "content": json.dumps({"session_id": sid_s, "status": "ok", "enabled": True, "wave": "3A", "contract": {"gpu_calls": True}})}) + "\n", encoding="utf-8")
-        step_edit = json.dumps({"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "edit_file", "args": {"Path": "/repo/apprentice/core.py"}}, {"name": "read_file", "args": {"Path": "/repo/skills/pre-commit-gate/SKILL.md"}}]}) + "\n"
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3A"}):
-            with mock.patch("apprentice.hook.discover_backend", return_value=pm):
-                self.assertEqual(hook.evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c3a_m", "modelName": "gemini-4-neon-high", "initialNumSteps": 1, "transcriptPath": str(tr_m)}, now_override=1000.0), {})
-                with tr_m.open("a", encoding="utf-8") as fh:
-                    fh.write(step_edit)
-                hm = hook.evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c3a_m", "modelName": "gemini-4-neon-high", "initialNumSteps": 2, "transcriptPath": str(tr_m)}, now_override=1010.0)
-                self.assertIn("[APPRENTICE SECOND-EYES]", hm["injectSteps"][0]["systemMessage"]["systemMessage"])
-            with mock.patch("apprentice.hook.discover_backend", return_value=ps):
-                self.assertEqual(hook.evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c3a_s", "modelName": "gemini-4-neon-high", "initialNumSteps": 1, "transcriptPath": str(tr_s)}, now_override=1000.0), {})
-                with tr_s.open("a", encoding="utf-8") as fh:
-                    fh.write(step_edit)
-                hs = hook.evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c3a_s", "modelName": "gemini-4-neon-high", "initialNumSteps": 2, "transcriptPath": str(tr_s)}, now_override=1010.0)
-                self.assertEqual(hs, {})
-
     def test_df02_git_diff_removed_line_oob_prefix_file_isolation_and_diff_blocks(self) -> None:
         """DF-02 regression: shrunk-file OUT_OF_BOUNDS + leading `-` removed diff quote verifies 100%, stays file-isolated, and returns verbatim diff_blocks."""
         from apprentice.review_critic import _ground_diff_removed_fallbacks
@@ -572,18 +549,6 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
         self.assertNotIn("map", all_defs["apprentice_read"]["inputSchema"]["properties"]["mode"]["enum"])
         self.assertIn("deep", all_defs["apprentice_read"]["inputSchema"]["properties"])
         self.assertIn("deep", all_defs["apprentice_review"]["inputSchema"]["properties"])
-        # Hook Second-Eyes message explicitly instructs focus='gpu'
-        tr_se = self.root / "tr_d1_se.jsonl"
-        sid_se = "SES-d1second"
-        set_session_control(sid_se, enabled=True)
-        tr_se.write_text(json.dumps({"step_index": 0, "type": "GENERIC", "content": json.dumps({"session_id": sid_se, "status": "ok", "enabled": True, "wave": "3A", "contract": {"gpu_calls": True}})}) + "\n", encoding="utf-8")
-        step_e = json.dumps({"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "edit_file", "args": {"Path": "/repo/apprentice/core.py"}}, {"name": "read_file", "args": {"Path": "/repo/skills/pre-commit-gate/SKILL.md"}}]}) + "\n"
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3A"}), mock.patch("apprentice.hook.discover_backend", return_value=p_m):
-            hook.evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_d1_se", "modelName": "gemini-4-neon-high", "initialNumSteps": 1, "transcriptPath": str(tr_se)}, now_override=3000.0)
-            with tr_se.open("a", encoding="utf-8") as fh:
-                fh.write(step_e)
-            h_se = hook.evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_d1_se", "modelName": "gemini-4-neon-high", "initialNumSteps": 2, "transcriptPath": str(tr_se)}, now_override=3010.0)
-        self.assertIn("focus='gpu'", h_se["injectSteps"][0]["systemMessage"]["systemMessage"])
 
         # --- 1D (PR-03 + core.py#L969): Mixed tasks=[] truly overlaps CPU & GPU, bills pure GPU time, and async tasks=[] uses priority=1 & 300s/180s async budgets ---
         big_py = self.repo / "d1_big.py"

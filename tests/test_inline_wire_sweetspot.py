@@ -117,52 +117,6 @@ class TestInlineWireSweetSpotAndRedTeam(unittest.TestCase):
             )
             self.assertLessEqual(7800 + 900 + len(json.dumps(ol_env).encode("utf-8")), 9_600)
 
-    def test_exhaustive_audit_suppresses_contradictory_wide_read_nudge(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            tr = root / "tr.jsonl"
-            tr.write_text("", encoding="utf-8")
-            big_files = []
-            for idx in range(3):
-                bf = root / f"big_{idx}.py"
-                bf.write_text("\n".join(f"V_{i} = {i}  # wide native file padding" for i in range(250)), encoding="utf-8")
-                big_files.append(bf)
-            prof_l = ModelProfile(
-                backend="llama.cpp", api_url="http://127.0.0.1:8080/v1",
-                model_id="swift-qwen4-35b-a3b-gsq-rco-iq3-s",
-                context_length=131072, max_slots=2, state="ONLINE_READY",
-                tier="L", vram_regime="full_vram", bytes_per_token=2.8,
-                pp_tok_s=1400.0, tg_tok_s=80.0, is_thinking_model=True, allow_deep=True,
-            )
-            with mock.patch.object(hook, "discover_backend", return_value=prof_l):
-                ev0 = hook.evaluate_hook_event(
-                    {
-                        "hookEventName": "PreInvocation", "conversationId": "ut_exh_audit_suppress",
-                        "transcriptPath": str(tr), "initialNumSteps": 0, "modelName": "gemini-4-neon-medium",
-                        "prompt": "Trace how `a.py`, `b.py`, `c.py`, and `d.py` enforce all caps and invariants. List every cap/constant.",
-                    },
-                    now_override=3000.0,
-                )
-                self.assertIn("[EXHAUSTIVE AUDIT:", json.dumps(ev0))
-                tr.write_text(
-                    json.dumps({
-                        "step_index": 2, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-medium",
-                        "tool_calls": [{"name": "read_file", "args": {"Path": str(p)}} for p in big_files],
-                    }) + "\n",
-                    encoding="utf-8",
-                )
-                st = hook._load_state("ut_exh_audit_suppress")
-                st["invocations_since_nudge"] = 25
-                hook._save_state("ut_exh_audit_suppress", st)
-                ev1 = hook.evaluate_hook_event(
-                    {
-                        "hookEventName": "PreInvocation", "conversationId": "ut_exh_audit_suppress",
-                        "transcriptPath": str(tr), "initialNumSteps": 4, "modelName": "gemini-4-neon-medium",
-                    },
-                    now_override=3010.0,
-                )
-                self.assertNotIn("[APPRENTICE NUDGE]", json.dumps(ev1))
-
     def test_routing_hints_and_agents_md_schema_skip_and_spill_protocol(self) -> None:
         ag = (Path(__file__).resolve().parent.parent / "plugin/rules/AGENTS.md").read_text(encoding="utf-8")
         self.assertLessEqual(len(ag.encode("utf-8")), 3500)
