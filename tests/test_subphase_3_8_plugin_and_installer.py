@@ -282,6 +282,68 @@ class TestSubPhase38PluginAndInstaller(unittest.TestCase):
             self.assertNotIn("PostToolUse", win_hooks["apprentice-guard"])
             self.assertIn("from apprentice.hook import run_hook_cli", win_hooks["apprentice-guard"]["PreInvocation"][0]["command"])
 
+    def test_portable_wire_cap_flag_persists_across_sync_and_clears_cleanly(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="ut_wire_cap_inst_") as td:
+            root = Path(td).resolve()
+            fake_home = root / "home"
+            fake_cwd = root / "cwd"
+            fake_home.mkdir()
+            fake_cwd.mkdir()
+            env = {
+                **os.environ,
+                "HOME": str(fake_home),
+                "USERPROFILE": str(fake_home),
+                "APPRENTICE_CACHE_DIR": str(root / "cache"),
+                "TMPDIR": str(root),
+            }
+
+            # Reject out-of-range caps fail-closed
+            for bad in ("512", "999999", "-1"):
+                rc = inst.main(["--host", "antigravity", "--bundle", "--wire-cap", bad])
+                self.assertEqual(rc, 1)
+
+            # Install with --wire-cap 9600
+            proc = subprocess.run(
+                [sys.executable, "-B", str(REPO_ROOT / "scripts" / "install.py"), "--host", "antigravity", "--wire-cap", "9600"],
+                capture_output=True, text=True, env=env, cwd=str(fake_cwd), timeout=15, check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            dst = inst._default_target("antigravity", home=fake_home, cwd=fake_cwd)
+            mcp_cfg = json.loads((dst / "mcp_config.json").read_text(encoding="utf-8"))
+            self.assertEqual(mcp_cfg["mcpServers"]["sidecar"]["env"]["APPRENTICE_WIRE_CAP_BYTES"], "9600")
+            mf = json.loads((dst / inst.MANIFEST_NAME).read_text(encoding="utf-8"))
+            self.assertEqual(mf["wire_cap_bytes"], 9600)
+
+            # --inspect sees in_sync=True and installed_wire_cap_bytes=9600
+            ins = json.loads(subprocess.check_output(
+                [sys.executable, "-B", str(REPO_ROOT / "scripts" / "install.py"), "--inspect"],
+                text=True, env=env, cwd=str(fake_cwd), timeout=15,
+            ))
+            c0 = ins["installed_clients"][0]
+            self.assertTrue(c0["in_sync"])
+            self.assertEqual(c0["installed_wire_cap_bytes"], 9600)
+
+            # Subsequent --sync-installed without --wire-cap preserves 9600
+            (dst / "rules" / "AGENTS.md").write_text("# drift\n", encoding="utf-8")
+            proc_s = subprocess.run(
+                [sys.executable, "-B", str(REPO_ROOT / "scripts" / "install.py"), "--sync-installed"],
+                capture_output=True, text=True, env=env, cwd=str(fake_cwd), timeout=15, check=False,
+            )
+            self.assertEqual(proc_s.returncode, 0, proc_s.stderr)
+            mcp_after = json.loads((dst / "mcp_config.json").read_text(encoding="utf-8"))
+            self.assertEqual(mcp_after["mcpServers"]["sidecar"]["env"]["APPRENTICE_WIRE_CAP_BYTES"], "9600")
+
+            # --sync-installed --wire-cap 0 clears override cleanly
+            proc_c = subprocess.run(
+                [sys.executable, "-B", str(REPO_ROOT / "scripts" / "install.py"), "--sync-installed", "--wire-cap", "0"],
+                capture_output=True, text=True, env=env, cwd=str(fake_cwd), timeout=15, check=False,
+            )
+            self.assertEqual(proc_c.returncode, 0, proc_c.stderr)
+            mcp_cleared = json.loads((dst / "mcp_config.json").read_text(encoding="utf-8"))
+            self.assertNotIn("APPRENTICE_WIRE_CAP_BYTES", mcp_cleared["mcpServers"]["sidecar"]["env"])
+            mf_cleared = json.loads((dst / inst.MANIFEST_NAME).read_text(encoding="utf-8"))
+            self.assertNotIn("wire_cap_bytes", mf_cleared)
+
 
 if __name__ == "__main__":
     unittest.main()

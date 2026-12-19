@@ -38,6 +38,8 @@ from apprentice.foundation import (  # noqa: E402
 _FALLBACK_VERSION = "1.3.0"
 MANIFEST_NAME = ".apprentice-manifest.json"
 VALID_CLIENTS = ("antigravity", "claude", "cursor", "generic", "all")
+MIN_WIRE_CAP_BYTES = 4_096
+MAX_WIRE_CAP_BYTES = 65_536
 
 _POSIX_SYSTEM_ROOTS = frozenset({
     "/bin", "/boot", "/dev", "/etc", "/home", "/lib", "/lib64", "/opt", "/proc",
@@ -220,15 +222,37 @@ def _probe_repo_git(repo_root: Path) -> dict[str, Any]:
     }
 
 
+def _normalize_wire_cap(val: int | str | None) -> int | None:
+    """Validate optional portable APPRENTICE_WIRE_CAP_BYTES (0/None clears; else 4096..65536)."""
+    if val is None or val == "":
+        return None
+    if isinstance(val, bool):
+        raise InstallSafetyError(f"[INVALID_WIRE_CAP] Invalid --wire-cap value: {val!r}")
+    try:
+        iv = int(val)
+    except (TypeError, ValueError) as exc:
+        raise InstallSafetyError(f"[INVALID_WIRE_CAP] Invalid --wire-cap value: {val!r}") from exc
+    if iv == 0:
+        return None
+    if not (MIN_WIRE_CAP_BYTES <= iv <= MAX_WIRE_CAP_BYTES):
+        raise InstallSafetyError(
+            f"[INVALID_WIRE_CAP] --wire-cap must be 0 (clear) or between "
+            f"{MIN_WIRE_CAP_BYTES} and {MAX_WIRE_CAP_BYTES} bytes, got: {iv}"
+        )
+    return iv
+
+
 def build_bundle(
     kind: str,
     *,
     repo_root: Path = REPO_ROOT,
     python_bin: str | None = None,
     target_os: str | None = None,
+    wire_cap_bytes: int | None = None,
 ) -> dict[str, bytes]:
     """Render all plugin bundle files in memory as BOM-free UTF-8 bytes."""
     eff_os = target_os or ("windows" if os.name == "nt" else "posix")
+    eff_wire_cap = _normalize_wire_cap(wire_cap_bytes)
     py_bin = (python_bin or sys.executable).strip()
     _reject_python_stub(py_bin)
     if eff_os == "windows":
@@ -243,13 +267,20 @@ def build_bundle(
     skill_bytes = (plugin_dir / "skills" / "apprentice" / "SKILL.md").read_bytes()
     git_info = _probe_repo_git(repo_root)
 
+    mcp_bytes = _render_template_json(
+        plugin_dir / "mcp_config.json.template", repo_posix=repo_posix, py_bin=py_bin
+    )
+    if eff_wire_cap is not None:
+        mcp_obj = json.loads(mcp_bytes.decode("utf-8"))
+        sidecar = mcp_obj.setdefault("mcpServers", {}).setdefault("sidecar", {})
+        sidecar.setdefault("env", {})["APPRENTICE_WIRE_CAP_BYTES"] = str(eff_wire_cap)
+        mcp_bytes = (json.dumps(mcp_obj, indent=2) + "\n").encode("utf-8")
+
     files: dict[str, bytes] = {
         "plugin.json": plugin_json_bytes,
         "rules/AGENTS.md": agents_bytes,
         "skills/apprentice/SKILL.md": skill_bytes,
-        "mcp_config.json": _render_template_json(
-            plugin_dir / "mcp_config.json.template", repo_posix=repo_posix, py_bin=py_bin
-        ),
+        "mcp_config.json": mcp_bytes,
     }
 
     if kind == "antigravity":
@@ -266,7 +297,7 @@ def build_bundle(
         files["rules/apprentice.mdc"] = (header + agents_bytes.decode("utf-8")).encode("utf-8")
 
     digest = _compute_bundle_digest(files)
-    manifest = {
+    manifest: dict[str, Any] = {
         "installer": "apprentice",
         "version": str(plugin_meta.get("version") or _FALLBACK_VERSION),
         "client": kind,
@@ -276,6 +307,8 @@ def build_bundle(
         "bundle_digest": digest,
         "files": sorted([*files.keys(), MANIFEST_NAME]),
     }
+    if eff_wire_cap is not None:
+        manifest["wire_cap_bytes"] = eff_wire_cap
     files[MANIFEST_NAME] = (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
     return files
 
@@ -337,13 +370,16 @@ def install_bundle(
     repo_root: Path = REPO_ROOT,
     python_bin: str | None = None,
     target_os: str | None = None,
+    wire_cap_bytes: int | None = None,
     dry_run: bool = False,
     home: Path | None = None,
     cwd: Path | None = None,
 ) -> dict[str, Any]:
     """Install or update Apprentice in-place, preserving target_dir inode and never touching foreign dirs."""
     dst = validate_target_dir(target_dir, repo_root=repo_root, home=home, cwd=cwd, allow_missing=True)
-    bundle = build_bundle(kind, repo_root=repo_root, python_bin=python_bin, target_os=target_os)
+    bundle = build_bundle(
+        kind, repo_root=repo_root, python_bin=python_bin, target_os=target_os, wire_cap_bytes=wire_cap_bytes
+    )
 
     if _bundle_matches_disk(dst, bundle):
         return {"status": "in_sync", "client": kind, "target": str(dst), "files": len(bundle)}
@@ -475,10 +511,13 @@ def inspect_installs(
     repo_root: Path = REPO_ROOT,
     python_bin: str | None = None,
     target_os: str | None = None,
+    wire_cap_bytes: int | None = None,
+    clear_wire_cap: bool = False,
     home: Path | None = None,
     cwd: Path | None = None,
 ) -> dict[str, Any]:
     """Read-only inventory of repo provenance and all Apprentice-owned client installs on this machine."""
+    explicit_cap = None if clear_wire_cap else _normalize_wire_cap(wire_cap_bytes)
     repo_version = _read_repo_version(repo_root)
     git_info = _probe_repo_git(repo_root)
     installed: list[dict[str, Any]] = []
@@ -506,7 +545,14 @@ def inspect_installs(
 
         rec_py = str(mdata.get("python_bin") or "").strip() or None
         eff_py = _resolve_client_python(rec_py, python_bin)
-        expected = build_bundle(c, repo_root=repo_root, python_bin=eff_py, target_os=target_os)
+        try:
+            rec_cap = _normalize_wire_cap(mdata.get("wire_cap_bytes"))
+        except InstallSafetyError:
+            rec_cap = None
+        eff_cap = None if clear_wire_cap else (explicit_cap if explicit_cap is not None else rec_cap)
+        expected = build_bundle(
+            c, repo_root=repo_root, python_bin=eff_py, target_os=target_os, wire_cap_bytes=eff_cap
+        )
         exp_manifest = json.loads(expected[MANIFEST_NAME].decode("utf-8"))
         in_sync = _bundle_matches_disk(dst, expected)
         sync_diff: list[str] = []
@@ -515,6 +561,8 @@ def inspect_installs(
                 sync_diff.append("repo_root")
             if rec_py != exp_manifest["python_bin"]:
                 sync_diff.append("python_bin")
+            if rec_cap != exp_manifest.get("wire_cap_bytes"):
+                sync_diff.append("wire_cap_bytes")
             if mdata.get("bundle_digest") != exp_manifest["bundle_digest"]:
                 sync_diff.append("bundle_files")
             if not sync_diff:
@@ -526,6 +574,7 @@ def inspect_installs(
                 "installed_version": pj_ver if pj_ver != "unknown" else str(mdata.get("version") or "unknown"),
                 "installed_repo_root": mdata.get("repo_root"),
                 "installed_python_bin": rec_py,
+                "installed_wire_cap_bytes": rec_cap,
                 "installed_git_sha": mdata.get("git_sha"),
                 "installed_bundle_digest": mdata.get("bundle_digest"),
                 "repo_bundle_digest": exp_manifest["bundle_digest"],
@@ -552,13 +601,22 @@ def sync_installed_bundles(
     repo_root: Path = REPO_ROOT,
     python_bin: str | None = None,
     target_os: str | None = None,
+    wire_cap_bytes: int | None = None,
+    clear_wire_cap: bool = False,
     dry_run: bool = False,
     home: Path | None = None,
     cwd: Path | None = None,
 ) -> dict[str, Any]:
-    """Re-sync every detected Apprentice-owned client install, preserving recorded Python paths."""
+    """Re-sync every detected Apprentice-owned client install, preserving recorded Python paths & wire caps."""
+    explicit_cap = None if clear_wire_cap else _normalize_wire_cap(wire_cap_bytes)
     info = inspect_installs(
-        repo_root=repo_root, python_bin=python_bin, target_os=target_os, home=home, cwd=cwd
+        repo_root=repo_root,
+        python_bin=python_bin,
+        target_os=target_os,
+        wire_cap_bytes=explicit_cap,
+        clear_wire_cap=clear_wire_cap,
+        home=home,
+        cwd=cwd,
     )
     clients = info["installed_clients"]
     if not clients:
@@ -570,12 +628,16 @@ def sync_installed_bundles(
     results: list[dict[str, Any]] = []
     for entry in clients:
         eff_py = _resolve_client_python(entry.get("installed_python_bin"), python_bin)
+        eff_cap = None if clear_wire_cap else (
+            explicit_cap if explicit_cap is not None else entry.get("installed_wire_cap_bytes")
+        )
         res = install_bundle(
             entry["client"],
             entry["target"],
             repo_root=repo_root,
             python_bin=eff_py,
             target_os=target_os,
+            wire_cap_bytes=eff_cap,
             dry_run=dry_run,
             home=home,
             cwd=cwd,
@@ -597,6 +659,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--target", dest="target_opt", default="", help="Optional custom target directory.")
     p.add_argument("target_pos", nargs="?", default="", help="Optional positional custom target directory.")
     p.add_argument("--python", dest="python_bin", default="", help="Explicit Python 3.10+ binary path.")
+    p.add_argument(
+        "--wire-cap",
+        dest="wire_cap",
+        type=int,
+        default=None,
+        help="Optional portable APPRENTICE_WIRE_CAP_BYTES override in mcp_config.json (4096..65536, or 0 to clear).",
+    )
     p.add_argument("--bundle", action="store_true", help="Build and print JSON bundle inventory without modifying disk.")
     p.add_argument("--uninstall", action="store_true", help="Safely remove Apprentice-owned files from target.")
     p.add_argument("--inspect", action="store_true", help="Read-only JSON inventory of repo & installed Apprentice clients.")
@@ -627,6 +696,12 @@ def main(argv: list[str] | None = None) -> int:
 
     explicit_py = (args.python_bin or os.environ.get("APPRENTICE_PYTHON") or "").strip() or None
     py_bin = explicit_py or sys.executable
+    clear_wire_cap = args.wire_cap == 0
+    try:
+        wire_cap = None if clear_wire_cap else _normalize_wire_cap(args.wire_cap)
+    except InstallSafetyError as exc:
+        sys.stderr.write(f"[ERROR] {exc}\n")
+        return 1
 
     if args.bundle:
         clients = ["antigravity", "claude", "cursor"] if args.client == "all" else [args.client]
@@ -634,13 +709,14 @@ def main(argv: list[str] | None = None) -> int:
         out_bundles: list[dict[str, Any]] = []
         try:
             for c in clients:
-                b = build_bundle(c, python_bin=py_bin, target_os=args.target_os)
+                b = build_bundle(c, python_bin=py_bin, target_os=args.target_os, wire_cap_bytes=wire_cap)
                 mf = json.loads(b[MANIFEST_NAME].decode("utf-8"))
                 out_bundles.append({
                     "client": c,
                     "version": ver,
                     "repo_root": mf["repo_root"],
                     "python_bin": mf["python_bin"],
+                    "wire_cap_bytes": mf.get("wire_cap_bytes"),
                     "bundle_digest": mf["bundle_digest"],
                     "file_count": len(b),
                     "total_bytes": sum(len(v) for v in b.values()),
@@ -654,7 +730,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.inspect:
         try:
-            info = inspect_installs(python_bin=explicit_py, target_os=args.target_os)
+            info = inspect_installs(
+                python_bin=explicit_py,
+                target_os=args.target_os,
+                wire_cap_bytes=wire_cap,
+                clear_wire_cap=clear_wire_cap,
+            )
         except InstallSafetyError as exc:
             sys.stderr.write(f"[ERROR] {exc}\n")
             return 1
@@ -664,7 +745,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.sync_installed:
         try:
             sync_res = sync_installed_bundles(
-                python_bin=explicit_py, target_os=args.target_os, dry_run=args.dry_run
+                python_bin=explicit_py,
+                target_os=args.target_os,
+                wire_cap_bytes=wire_cap,
+                clear_wire_cap=clear_wire_cap,
+                dry_run=args.dry_run,
             )
         except InstallSafetyError as exc:
             sys.stderr.write(f"[ERROR] {exc}\n")
@@ -696,7 +781,14 @@ def main(argv: list[str] | None = None) -> int:
                 res = uninstall_bundle(dst, dry_run=args.dry_run)
                 print(f"[OK] {res['status']} Apprentice r{ver} ({c}): {res['target']}")
             else:
-                res = install_bundle(c, dst, python_bin=py_bin, target_os=args.target_os, dry_run=args.dry_run)
+                res = install_bundle(
+                    c,
+                    dst,
+                    python_bin=py_bin,
+                    target_os=args.target_os,
+                    wire_cap_bytes=wire_cap,
+                    dry_run=args.dry_run,
+                )
                 if res["status"] == "in_sync":
                     print(f"[OK] Apprentice r{ver} ({c}) already in sync: {res['target']}")
                 elif res["status"] == "dry_run":
