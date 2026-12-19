@@ -87,23 +87,22 @@ class TestWave4DeepMode(unittest.TestCase):
             repo = _init_git_repo(Path(td), {"mod.py": "def f(x):\n    return x\n" * 60})
             (repo / "mod.py").write_text("def f(x):\n    return x + 1\n" * 60, encoding="utf-8")
 
-            with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "4"}):
-                for tier, vram in (("S", "full_vram"), ("M", "full_vram"), ("L", "degraded_offload")):
-                    prof = _make_profile(tier, ctx=(16384 if tier == "S" else 32768 if tier == "M" else 65536), vram_regime=vram)
-                    with mock.patch.object(core, "discover_backend", return_value=prof):
-                        r_rd = core.run_read(task="trace f", mode="auto", files=["mod.py"], repo=str(repo), deep=True, async_job=True, gpu_allowed=True)
-                        r_rv = core.run_review(repo=str(repo), files=["mod.py"], focus="gpu", deep=True, async_job=True, gpu_allowed=True)
-                    self.assertEqual(r_rd["status"], "handoff_to_cloud", f"read failed for {tier}/{vram}: {r_rd}")
-                    self.assertEqual(r_rd.get("capability"), "deep")
-                    self.assertEqual(r_rv["status"], "handoff_to_cloud", f"review failed for {tier}/{vram}: {r_rv}")
-                    self.assertEqual(r_rv.get("capability"), "deep")
+            for tier, vram in (("S", "full_vram"), ("M", "full_vram"), ("L", "degraded_offload")):
+                prof = _make_profile(tier, ctx=(16384 if tier == "S" else 32768 if tier == "M" else 65536), vram_regime=vram)
+                with mock.patch.object(core, "discover_backend", return_value=prof):
+                    r_rd = core.run_read(task="trace f", mode="auto", files=["mod.py"], repo=str(repo), deep=True, async_job=True, gpu_allowed=True)
+                    r_rv = core.run_review(repo=str(repo), files=["mod.py"], focus="gpu", deep=True, async_job=True, gpu_allowed=True)
+                self.assertEqual(r_rd["status"], "handoff_to_cloud", f"read failed for {tier}/{vram}: {r_rd}")
+                self.assertEqual(r_rd.get("capability"), "deep")
+                self.assertEqual(r_rv["status"], "handoff_to_cloud", f"review failed for {tier}/{vram}: {r_rv}")
+                self.assertEqual(r_rv.get("capability"), "deep")
 
-                # gpu_allowed=False (0gpu / fast host) must also report capability='deep' on both read and review
-                with mock.patch.object(core, "discover_backend", side_effect=AssertionError("should not probe when gpu_allowed=False")):
-                    r_rd_off = core.run_read(task="trace f", mode="auto", files=["mod.py"], repo=str(repo), deep=True, async_job=True, gpu_allowed=False)
-                    r_rv_off = core.run_review(repo=str(repo), files=["mod.py"], focus="gpu", deep=True, async_job=True, gpu_allowed=False)
-                self.assertEqual((r_rd_off["status"], r_rd_off.get("capability")), ("handoff_to_cloud", "deep"))
-                self.assertEqual((r_rv_off["status"], r_rv_off.get("capability")), ("handoff_to_cloud", "deep"))
+            # gpu_allowed=False (0gpu / fast host) must also report capability='deep' on both read and review
+            with mock.patch.object(core, "discover_backend", side_effect=AssertionError("should not probe when gpu_allowed=False")):
+                r_rd_off = core.run_read(task="trace f", mode="auto", files=["mod.py"], repo=str(repo), deep=True, async_job=True, gpu_allowed=False)
+                r_rv_off = core.run_review(repo=str(repo), files=["mod.py"], focus="gpu", deep=True, async_job=True, gpu_allowed=False)
+            self.assertEqual((r_rd_off["status"], r_rd_off.get("capability")), ("handoff_to_cloud", "deep"))
+            self.assertEqual((r_rv_off["status"], r_rv_off.get("capability")), ("handoff_to_cloud", "deep"))
 
     def test_03_deep_read_and_review_end_to_end_and_cache_isolation(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -130,32 +129,31 @@ class TestWave4DeepMode(unittest.TestCase):
                     "context_truncated_by_server": False, "obs_pp_direct": 1200.0, "obs_tg_direct": 95.0,
                 }
 
-            with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "4"}):
-                with mock.patch.object(core, "discover_backend", return_value=prof_l), \
-                     mock.patch.object(core, "chat_completion", side_effect=fake_chat):
-                    # 1. Deep async read (even on small <4KB file!)
-                    sub_rd = core.run_read(task="find lock leak in acquire_lock", mode="auto", files=["lock_mod.py"], repo=str(repo), deep=True, async_job=True, gpu_allowed=True)
-                    self.assertEqual(sub_rd["status"], "submitted")
-                    self.assertTrue(sub_rd.get("deep"))
-                    col_rd = core.run_runtime(action="collect", job_ids=[sub_rd["job_id"]], wait_seconds=10.0)
-                    res_rd = col_rd["results"][sub_rd["job_id"]]
-                    self.assertEqual(res_rd["status"], "ok")
-                    self.assertTrue(res_rd["metrics"].get("deep"))
+            with mock.patch.object(core, "discover_backend", return_value=prof_l), \
+                 mock.patch.object(core, "chat_completion", side_effect=fake_chat):
+                # 1. Deep async read (even on small <4KB file!)
+                sub_rd = core.run_read(task="find lock leak in acquire_lock", mode="auto", files=["lock_mod.py"], repo=str(repo), deep=True, async_job=True, gpu_allowed=True)
+                self.assertEqual(sub_rd["status"], "submitted")
+                self.assertTrue(sub_rd.get("deep"))
+                col_rd = core.run_runtime(action="collect", job_ids=[sub_rd["job_id"]], wait_seconds=10.0)
+                res_rd = col_rd["results"][sub_rd["job_id"]]
+                self.assertEqual(res_rd["status"], "ok")
+                self.assertTrue(res_rd["metrics"].get("deep"))
 
-                    # 2. Fast read on same file/task must NOT receive deep cache hit
-                    res_fast = core.run_read(task="find lock leak in acquire_lock", mode="answer", files=["lock_mod.py"], repo=str(repo), deep=False, async_job=False, gpu_allowed=True)
-                    self.assertEqual(res_fast["status"], "ok")
-                    self.assertFalse(res_fast["metrics"].get("deep", False))
+                # 2. Fast read on same file/task must NOT receive deep cache hit
+                res_fast = core.run_read(task="find lock leak in acquire_lock", mode="answer", files=["lock_mod.py"], repo=str(repo), deep=False, async_job=False, gpu_allowed=True)
+                self.assertEqual(res_fast["status"], "ok")
+                self.assertFalse(res_fast["metrics"].get("deep", False))
 
-                    # 3. Deep async review (auto-promotes focus="" to GPU critic)
-                    sub_rv = core.run_review(repo=str(repo), files=["lock_mod.py"], focus="", deep=True, async_job=True, gpu_allowed=True)
-                    self.assertEqual(sub_rv["status"], "submitted")
-                    self.assertTrue(sub_rv.get("deep"))
-                    col_rv = core.run_runtime(action="collect", job_ids=[sub_rv["job_id"]], wait_seconds=10.0)
-                    res_rv = col_rv["results"][sub_rv["job_id"]]
-                    self.assertEqual(res_rv["status"], "ok")
-                    self.assertTrue(res_rv["metrics"].get("deep"))
-                    self.assertEqual(len(res_rv["gpu_review"]["findings"]), 1)
+                # 3. Deep async review (auto-promotes focus="" to GPU critic)
+                sub_rv = core.run_review(repo=str(repo), files=["lock_mod.py"], focus="", deep=True, async_job=True, gpu_allowed=True)
+                self.assertEqual(sub_rv["status"], "submitted")
+                self.assertTrue(sub_rv.get("deep"))
+                col_rv = core.run_runtime(action="collect", job_ids=[sub_rv["job_id"]], wait_seconds=10.0)
+                res_rv = col_rv["results"][sub_rv["job_id"]]
+                self.assertEqual(res_rv["status"], "ok")
+                self.assertTrue(res_rv["metrics"].get("deep"))
+                self.assertEqual(len(res_rv["gpu_review"]["findings"]), 1)
 
             # Verify exact parameters passed to chat_completion
             deep_read_call = captured_calls[0]
@@ -176,10 +174,9 @@ class TestWave4DeepMode(unittest.TestCase):
             (repo / "huge.py").write_text(big_body, encoding="utf-8")
             prof_l = _make_profile("L", ctx=65536)
 
-            with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "4"}):
-                with mock.patch.object(core, "discover_backend", return_value=prof_l):
-                    r_rd = core.run_read(task="audit all functions", mode="answer", files=["huge.py"], repo=str(repo), deep=True, async_job=True, gpu_allowed=True)
-                    r_rv = core.run_review(repo=str(repo), files=["huge.py"], focus="gpu", deep=True, async_job=True, gpu_allowed=True)
+            with mock.patch.object(core, "discover_backend", return_value=prof_l):
+                r_rd = core.run_read(task="audit all functions", mode="answer", files=["huge.py"], repo=str(repo), deep=True, async_job=True, gpu_allowed=True)
+                r_rv = core.run_review(repo=str(repo), files=["huge.py"], focus="gpu", deep=True, async_job=True, gpu_allowed=True)
             self.assertEqual(r_rd["status"], "handoff_to_cloud")
             self.assertEqual(r_rd.get("capability"), "deep")
             self.assertEqual(r_rd.get("max_input_tokens"), 28000)

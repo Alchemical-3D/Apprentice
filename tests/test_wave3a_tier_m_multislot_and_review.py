@@ -54,7 +54,6 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name)
         self._old_cache = os.environ.get("APPRENTICE_CACHE_DIR")
-        self._old_wave = os.environ.pop("APPRENTICE_WAVE_OVERRIDE", None)
         os.environ["APPRENTICE_CACHE_DIR"] = str(self.root / "cache")
         clear_read_cache()
         self.repo = self.root / "repo"
@@ -81,10 +80,6 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
             os.environ.pop("APPRENTICE_CACHE_DIR", None)
         else:
             os.environ["APPRENTICE_CACHE_DIR"] = self._old_cache
-        if self._old_wave is None:
-            os.environ.pop("APPRENTICE_WAVE_OVERRIDE", None)
-        else:
-            os.environ["APPRENTICE_WAVE_OVERRIDE"] = self._old_wave
         self._tmp.cleanup()
 
     def test_wave3a_dynamic_surface_inline_contract_and_wave3b_4_locks(self) -> None:
@@ -147,8 +142,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
                 "elapsed_s": 0.2, "context_truncated_by_server": False,
             }
 
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3A"}), \
-             mock.patch("apprentice.core.get_sprint_manager", return_value=SprintManager()):
+        with mock.patch("apprentice.core.get_sprint_manager", return_value=SprintManager()):
             with mock.patch("apprentice.core.discover_backend", return_value=pm), \
                  mock.patch("apprentice.core.chat_completion", side_effect=_fake_chat):
                 r = run_read(task="Explain alpha_entry and beta_entry", mode="auto", files=["alpha.py", "beta.py"], repo=str(self.repo))
@@ -195,8 +189,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
                 "elapsed_s": 0.1, "context_truncated_by_server": False,
             }
 
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3A"}), \
-             mock.patch("apprentice.core.get_sprint_manager", return_value=SprintManager()):
+        with mock.patch("apprentice.core.get_sprint_manager", return_value=SprintManager()):
             with mock.patch("apprentice.core.discover_backend", return_value=pm), \
                  mock.patch("apprentice.core.chat_completion", side_effect=_fake_chat):
                 r1 = run_read(task="What safety check was deleted?", mode="auto", files=["calc.py"], repo=str(grepo), include_git_diff=True)
@@ -235,8 +228,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
             return {"content": json.dumps({"items": [{"start_line": 422, "end_line": 423, "quote": "def beta_entry(v: int) -> int:", "finding": "beta"}]}), "finish_reason": "stop", "prompt_tokens": 800, "completion_tokens": 50, "elapsed_s": 0.15, "context_truncated_by_server": False}
 
         mgr = SprintManager()
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3A"}), \
-             mock.patch("apprentice.core.get_sprint_manager", return_value=mgr):
+        with mock.patch("apprentice.core.get_sprint_manager", return_value=mgr):
             # 1) Mixed batch: [0-GPU tiny slice, GPU alpha, GPU beta] -> 0-GPU uses 0 slots, 2 GPU tasks run in parallel!
             with mock.patch("apprentice.core.discover_backend", return_value=pm), \
                  mock.patch("apprentice.core.chat_completion", side_effect=_fake_chat):
@@ -336,8 +328,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
             return {"content": json.dumps({"items": [{"start_line": 2, "end_line": 2, "quote": "return a / b", "finding": "ZeroDivisionError after guard removal", "severity": "error"}]}), "finish_reason": "stop", "prompt_tokens": 250, "completion_tokens": 55, "elapsed_s": 0.15, "context_truncated_by_server": False}
 
         mgr = SprintManager()
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3A"}), \
-             mock.patch("apprentice.core.get_sprint_manager", return_value=mgr):
+        with mock.patch("apprentice.core.get_sprint_manager", return_value=mgr):
             # 1) Dirty tree with 4 files -> Stage-1 auto-skips docs.md & cmt.py; runs bug1.py & bug2.py in parallel!
             with mock.patch("apprentice.core.discover_backend", return_value=pm), \
                  mock.patch("apprentice.core.chat_completion", side_effect=_fake_critic):
@@ -457,8 +448,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
                 "elapsed_s": 0.05, "prompt_tokens": 120, "completion_tokens": 45, "context_truncated_by_server": False,
             }
 
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3A"}), \
-             mock.patch("apprentice.core.discover_backend", return_value=pm), \
+        with mock.patch("apprentice.core.discover_backend", return_value=pm), \
              mock.patch("apprentice.core.chat_completion", side_effect=_fake_chat), \
              mock.patch("apprentice.core.get_sprint_manager", return_value=mgr):
             r = run_read(task="What safety check changed in math_mod.py?", mode="auto", files=["math_mod.py"], repo=str(grepo), include_git_diff=True)
@@ -651,8 +641,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
                 "elapsed_s": 0.05, "prompt_tokens": 120, "completion_tokens": 35, "context_truncated_by_server": False,
             }
 
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3A"}), \
-             mock.patch("apprentice.core.capture_git_diff", side_effect=_spy_cap), \
+        with mock.patch("apprentice.core.capture_git_diff", side_effect=_spy_cap), \
              mock.patch("apprentice.core.discover_backend", return_value=pm), \
              mock.patch("apprentice.core.chat_completion", side_effect=_fake_chat), \
              mock.patch("apprentice.core.get_sprint_manager", return_value=mgr):
@@ -683,8 +672,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
         for i in range(70):
             (grepo / f"doc_{i:02d}.md").write_text(f"# Doc {i}\nUpdated.\n", encoding="utf-8")
         cap_calls.clear()
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3A"}), \
-             mock.patch("apprentice.core.capture_git_diff", side_effect=_spy_cap), \
+        with mock.patch("apprentice.core.capture_git_diff", side_effect=_spy_cap), \
              mock.patch("apprentice.core.discover_backend", return_value=pm), \
              mock.patch("apprentice.core.chat_completion", side_effect=_fake_chat), \
              mock.patch("apprentice.core.get_sprint_manager", return_value=mgr):
@@ -704,8 +692,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
         })
         # Also verify all-skipped >20 docs caps cleanly on the wire with 0 diff captures & 0 GPU probes!
         cap_calls.clear()
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3A"}), \
-             mock.patch("apprentice.core.capture_git_diff", side_effect=_spy_cap), \
+        with mock.patch("apprentice.core.capture_git_diff", side_effect=_spy_cap), \
              mock.patch("apprentice.core.discover_backend") as m_disc:
             rv_all70 = run_review(repo=str(grepo), files=[f"doc_{i:02d}.md" for i in range(30)], focus="gpu")
         self.assertEqual((rv_all70["status"], rv_all70["gpu_review"]["status"]), ("ok", "skipped"))
@@ -716,8 +703,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
         m_disc.assert_not_called()
 
         # 3) Tier S with explicit ["z_bug.py", "big_doc.md"] -> only 1 risky code file (wants_multifile=False) -> PASSES Tier S 1-file critic!
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3A"}), \
-             mock.patch("apprentice.core.discover_backend", return_value=ps), \
+        with mock.patch("apprentice.core.discover_backend", return_value=ps), \
              mock.patch("apprentice.core.chat_completion", side_effect=_fake_chat), \
              mock.patch("apprentice.core.get_sprint_manager", return_value=mgr):
             rv_s = run_review(repo=str(grepo), files=["z_bug.py", "big_doc.md"], focus="gpu")
@@ -729,8 +715,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
         _git(grepo, "add", "huge_code.py")
         _git(grepo, "commit", "-m", "add huge_code")
         big_code.write_text("".join(f"def fn_{i:04d}(x: int) -> int:\n    return x + {i}\n" for i in range(3600)), encoding="utf-8")
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3A"}), \
-             mock.patch("apprentice.core.discover_backend", return_value=pm), \
+        with mock.patch("apprentice.core.discover_backend", return_value=pm), \
              mock.patch("apprentice.core.chat_completion") as m_chat, \
              mock.patch("apprentice.core.get_sprint_manager", return_value=mgr):
             rv_cap = run_review(repo=str(grepo), files=["huge_code.py"], focus="gpu")
@@ -740,8 +725,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
 
         # 5) All-non-code mega PR (600KB lockfile + 180KB doc) -> skipped with 0 capture_git_diff body spawns & 0 GPU probes!
         cap_calls.clear()
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3A"}), \
-             mock.patch("apprentice.core.capture_git_diff", side_effect=_spy_cap), \
+        with mock.patch("apprentice.core.capture_git_diff", side_effect=_spy_cap), \
              mock.patch("apprentice.core.discover_backend") as m_disc:
             rv_nc = run_review(repo=str(grepo), files=["package-lock.json", "big_doc.md"], focus="gpu")
         self.assertEqual((rv_nc["status"], rv_nc["gpu_review"]["status"]), ("ok", "skipped"))
@@ -767,8 +751,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
         ]
         clear_read_cache()
         m_before = summarize_goal_metrics()
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3A"}), \
-             mock.patch("apprentice.core.discover_backend") as m_disc, \
+        with mock.patch("apprentice.core.discover_backend") as m_disc, \
              mock.patch("apprentice.core.get_sprint_manager", return_value=mgr):
             r_cpu = run_read(repo=str(self.repo), tasks=pure_tasks)
         m_after = summarize_goal_metrics()
@@ -782,8 +765,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
 
         # Pure 0-GPU async_job=True also makes 0 backend probes and registers instant 0-GPU job!
         clear_read_cache()
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3A"}), \
-             mock.patch("apprentice.core.discover_backend") as m_disc, \
+        with mock.patch("apprentice.core.discover_backend") as m_disc, \
              mock.patch("apprentice.core.get_sprint_manager", return_value=mgr):
             sub_cpu = run_read(repo=str(self.repo), async_job=True, tasks=pure_tasks[:2])
             col_cpu = run_runtime(action="collect", job_ids=[sub_cpu["job_id"]], wait_seconds=5.0)["results"][sub_cpu["job_id"]]
@@ -801,8 +783,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
             ps,
             _prof(tier="M", vram_regime="degraded_offload"),
         ):
-            with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3A"}), \
-                 mock.patch("apprentice.core.discover_backend", return_value=bad_prof) as m_disc, \
+            with mock.patch("apprentice.core.discover_backend", return_value=bad_prof) as m_disc, \
                  mock.patch("apprentice.core.chat_completion") as m_chat:
                 r_bad = run_read(repo=str(self.repo), tasks=mixed_tasks)
             m_disc.assert_called_once()
@@ -877,8 +858,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
 
         pm = _prof(tier="M", max_slots=2)
         mgr = SprintManager()
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3A"}), \
-             mock.patch("apprentice.core.discover_backend", return_value=pm), \
+        with mock.patch("apprentice.core.discover_backend", return_value=pm), \
              mock.patch("apprentice.core.chat_completion") as m_chat, \
              mock.patch("apprentice.core.get_sprint_manager", return_value=mgr):
             r_trunc = run_read(task="What changed in giant.py?", mode="auto", files=["giant.py"], repo=str(grepo), include_git_diff=True)
@@ -895,8 +875,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
             return {"content": json.dumps({"items": [{"start_line": 2, "end_line": 2, "quote": "return a / b", "finding": "ZeroDivisionError", "severity": "error"}]}), "elapsed_s": 0.05, "prompt_tokens": 120, "completion_tokens": 35, "context_truncated_by_server": False}
 
         try:
-            with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3A"}), \
-                 mock.patch("apprentice.core.discover_backend", return_value=pm), \
+            with mock.patch("apprentice.core.discover_backend", return_value=pm), \
                  mock.patch("apprentice.core.chat_completion", side_effect=_rev_chat), \
                  mock.patch("apprentice.core.get_sprint_manager", return_value=mgr):
                 t0 = _time.perf_counter()
@@ -925,8 +904,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
             return {"content": json.dumps({"items": [{"start_line": 1, "end_line": 2, "quote": "def top_caller(v: int) -> int:", "finding": "caller"}]}), "elapsed_s": 0.05, "prompt_tokens": 800, "completion_tokens": 35, "context_truncated_by_server": False}
 
         clear_read_cache()
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3A"}), \
-             mock.patch("apprentice.core.discover_backend", return_value=pm), \
+        with mock.patch("apprentice.core.discover_backend", return_value=pm), \
              mock.patch("apprentice.core.chat_completion", side_effect=_wk_chat), \
              mock.patch("apprentice.core.get_sprint_manager", return_value=mgr):
             r_tk = run_read(repo=str(grepo), tasks=[{"task": "Summarize architecture across all sections", "mode": "answer", "files": ["svc_big.py"]}])
@@ -955,8 +933,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
                 return {"content": json.dumps({"items": [{"start_line": 2, "end_line": 2, "quote": "-    if b == 0:", "finding": "Removed zero check", "severity": "error"}]}), "elapsed_s": 0.05, "prompt_tokens": 100, "completion_tokens": 30, "context_truncated_by_server": False}
             return {"content": json.dumps({"items": [{"start_line": 2, "end_line": 2, "quote": "if r != 'admin':", "finding": "Inverted auth check", "severity": "error"}]}), "elapsed_s": 0.05, "prompt_tokens": 100, "completion_tokens": 30, "context_truncated_by_server": False}
 
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3A"}), \
-             mock.patch("apprentice.core.get_sprint_manager", return_value=mgr):
+        with mock.patch("apprentice.core.get_sprint_manager", return_value=mgr):
             # 1) Multi-file ok: cpu_checks.git_diff strips sections at root; MCP wire drops all-ok file_results, empty cpu error arrays, dropped_out_of_hunk=0, routine verify_note, while KEEPING EXACT_DIFF_REMOVED_QUOTE!
             with mock.patch("apprentice.core.discover_backend", return_value=pm), \
                  mock.patch("apprentice.core.chat_completion", side_effect=_ok_chat):
@@ -1101,7 +1078,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
 
         # When ONLY diff_blocks covers the answer, slim_wire_dict drops empty blocks=[], redundant file & truncated=False, and tautological answer summary!
         slim_diff = slim_wire_dict({
-            "status": "ok", "mode": "answer", "wave": "3A", "tier": "M", "model_id": "gemma-4-26b-a4b-it",
+            "status": "ok", "mode": "answer", "tier": "M", "model_id": "gemma-4-26b-a4b-it",
             "provenance": "disk_verbatim", "coverage": "complete",
             "summary": "Located 1 verified span(s) across 1 verbatim block(s) in svc.py (complete).",
             "file": "svc.py", "blocks": [], "diff_blocks": dblocks,
@@ -1144,10 +1121,10 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
 
         # 6) WP-03 tasks=[] sub-task envelope dedup: clean ok sub-tasks drop redundant status/metrics/grounding while preserving error sub-tasks!
         slim_t = slim_wire_dict({
-            "status": "ok", "mode": "tasks", "wave": "3A", "tier": "M", "model_id": "m",
+            "status": "ok", "mode": "tasks", "tier": "M", "model_id": "m",
             "results": [
-                {"status": "ok", "mode": "answer", "wave": "3A", "tier": "M", "model_id": "m", "file": "a.py", "blocks": [{"file": "a.py", "lines": "L1-L2", "text": "1: x"}], "grounding": {"verified_count": 1, "flagged_count": 0, "verified_pct": 100.0}, "metrics": {"elapsed_s": 1.0, "net_tokens_saved": 100}},
-                {"status": "ok", "mode": "extract", "wave": "3A", "tier": "0-GPU", "file": "b.py", "blocks": [{"file": "b.py", "lines": "L1-L2", "text": "1: y"}], "metrics": {"elapsed_s": 0.01, "net_tokens_saved": 50}},
+                {"status": "ok", "mode": "answer", "tier": "M", "model_id": "m", "file": "a.py", "blocks": [{"file": "a.py", "lines": "L1-L2", "text": "1: x"}], "grounding": {"verified_count": 1, "flagged_count": 0, "verified_pct": 100.0}, "metrics": {"elapsed_s": 1.0, "net_tokens_saved": 100}},
+                {"status": "ok", "mode": "extract", "tier": "0-GPU", "file": "b.py", "blocks": [{"file": "b.py", "lines": "L1-L2", "text": "1: y"}], "metrics": {"elapsed_s": 0.01, "net_tokens_saved": 50}},
             ],
             "grounding": {"verified_count": 2, "flagged_count": 0, "verified_pct": 100.0},
             "metrics": {"elapsed_s": 1.1, "net_tokens_saved": 150},
@@ -1686,7 +1663,8 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
         cdir.mkdir(exist_ok=True)
         tel_path = cdir / "telemetry.jsonl"
 
-        with mock.patch.dict(os.environ, {"APPRENTICE_CACHE_DIR": str(cdir), "APPRENTICE_WAVE_OVERRIDE": "3B"}), \
+        p_off = _prof(state="OFFLINE", tier="S", ctx=8192, max_slots=1)
+        with mock.patch.dict(os.environ, {"APPRENTICE_CACHE_DIR": str(cdir)}), \
              mock.patch("apprentice.core.get_sprint_manager", return_value=SprintManager()), \
              mock.patch("apprentice.core.discover_backend", return_value=pm), \
              mock.patch("apprentice.core.chat_completion", return_value=fake_ok):
@@ -1694,12 +1672,13 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
             run_review(repo=str(grepo), files=["d1.md", "d2.md"], focus="gpu")
             run_review(repo=str(grepo), files=["c1.py"], focus="gpu")
             run_review(repo=str(grepo), files=["c1.py", "c2.py"], focus="gpu")
-        with mock.patch.dict(os.environ, {"APPRENTICE_CACHE_DIR": str(cdir), "APPRENTICE_WAVE_OVERRIDE": "3B"}), \
+        with mock.patch.dict(os.environ, {"APPRENTICE_CACHE_DIR": str(cdir)}), \
              mock.patch("apprentice.core.get_sprint_manager", return_value=SprintManager()), \
              mock.patch("apprentice.core.discover_backend", return_value=ps):
             run_review(repo=str(grepo), files=["c1.py", "c2.py"], focus="gpu")
-        with mock.patch.dict(os.environ, {"APPRENTICE_CACHE_DIR": str(cdir), "APPRENTICE_WAVE_OVERRIDE": "2"}), \
-             mock.patch("apprentice.core.get_sprint_manager", return_value=SprintManager()):
+        with mock.patch.dict(os.environ, {"APPRENTICE_CACHE_DIR": str(cdir)}), \
+             mock.patch("apprentice.core.get_sprint_manager", return_value=SprintManager()), \
+             mock.patch("apprentice.core.discover_backend", return_value=p_off):
             run_review(repo=str(grepo), files=["c1.py", "c2.py"], focus="gpu")
 
         with mock.patch.dict(os.environ, {"APPRENTICE_CACHE_DIR": str(cdir)}):
@@ -1718,7 +1697,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
         def spy_1f(**kw: object) -> dict[str, object]:
             calls_seen.append((str(kw["target_rel"]), float(kw["gate_wait_s"])))  # type: ignore[arg-type]
             return {
-                "status": "ok", "wave": "3B", "tier": "M", "model_id": pm.model_id,
+                "status": "ok", "tier": "M", "model_id": pm.model_id,
                 "all_passed": True, "cpu_checks": {"ok": True},
                 "gpu_review": {"status": "ok", "file": kw["target_rel"], "findings": []},
                 "grounding": {"verified_count": 0, "flagged_count": 0, "verify_ms": 0.1},
@@ -1764,7 +1743,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
         mgr = get_sprint_manager()
         clear_read_cache()
 
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3B", "APPRENTICE_GPU_GATE": "auto"}):
+        with mock.patch.dict(os.environ, {"APPRENTICE_GPU_GATE": "auto"}):
             # RT-02: include_git_diff=True NEVER hits fastpath or zero-loss fallback
             with mgr.gpu_slot(priority=1, max_slots=2) as (a1, _), mgr.gpu_slot(priority=1, max_slots=2) as (a2, _):
                 self.assertTrue(a1 and a2 and mgr.open_slots(2) == 0)
@@ -1846,7 +1825,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
         (self.root / "lpt_small.py").write_text("def small_fn():\n    return 1\n" * 220, encoding="utf-8")
         (self.root / "lpt_large.py").write_text("def large_fn():\n    return 2\n" * 900, encoding="utf-8")
 
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3B", "APPRENTICE_GPU_GATE": "auto"}), \
+        with mock.patch.dict(os.environ, {"APPRENTICE_GPU_GATE": "auto"}), \
              mock.patch.object(core_mod, "discover_backend", return_value=pm):
             # RT-10: Sync 2-task batch >80,000 B fails closed steering async_job=True
             r_guard = run_read(

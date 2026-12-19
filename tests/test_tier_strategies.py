@@ -117,7 +117,7 @@ class TestTierStrategies(unittest.TestCase):
             TIER_PROFILES["M"] = m_orig
 
     def test_live_mid_session_hotswap_across_all_tiers(self) -> None:
-        with tempfile.TemporaryDirectory() as td, mock.patch.dict(os.environ, {"APPRENTICE_CACHE_DIR": td, "APPRENTICE_WAVE_OVERRIDE": "2"}):
+        with tempfile.TemporaryDirectory() as td, mock.patch.dict(os.environ, {"APPRENTICE_CACHE_DIR": td}):
             for tier in ("0-GPU", "S", "M", "L", "S"):
                 prof = ModelProfile(
                     backend="lmstudio", api_url="http://127.0.0.1:1234/v1",
@@ -161,7 +161,7 @@ class TestTierStrategies(unittest.TestCase):
             task = "Explain " + ", ".join(f"sym_{i:02d}" for i in range(34))
             pm = ModelProfile("lmstudio", "http://127.0.0.1:1234/v1", "ONLINE_READY", "mock-m", 49152, " m ", False, 2800.0, 90.0, 2, False, effective_slots=2)
             clear_read_cache()
-            with mock.patch.dict(os.environ, {"APPRENTICE_CACHE_DIR": td, "APPRENTICE_WAVE_OVERRIDE": "3B"}), \
+            with mock.patch.dict(os.environ, {"APPRENTICE_CACHE_DIR": td}), \
                  mock.patch("apprentice.core.get_sprint_manager", return_value=SprintManager()), \
                  mock.patch("apprentice.core.discover_backend", return_value=pm), \
                  mock.patch("apprentice.core.chat_completion") as m_chat:

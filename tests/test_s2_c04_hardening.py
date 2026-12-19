@@ -46,9 +46,7 @@ class TestS2C04HardeningAndReusability(unittest.TestCase):
     def setUp(self) -> None:
         self._cache_td = tempfile.TemporaryDirectory()
         self._old_cache = os.environ.get("APPRENTICE_CACHE_DIR")
-        self._old_wave = os.environ.get("APPRENTICE_WAVE_OVERRIDE")
         os.environ["APPRENTICE_CACHE_DIR"] = self._cache_td.name
-        os.environ["APPRENTICE_WAVE_OVERRIDE"] = "4"
         core.clear_read_cache()
 
     def tearDown(self) -> None:
@@ -56,10 +54,6 @@ class TestS2C04HardeningAndReusability(unittest.TestCase):
             os.environ.pop("APPRENTICE_CACHE_DIR", None)
         else:
             os.environ["APPRENTICE_CACHE_DIR"] = self._old_cache
-        if self._old_wave is None:
-            os.environ.pop("APPRENTICE_WAVE_OVERRIDE", None)
-        else:
-            os.environ["APPRENTICE_WAVE_OVERRIDE"] = self._old_wave
         self._cache_td.cleanup()
 
     def test_eight_file_asymmetric_25kb_vs_300b_all_floors_preserved(self) -> None:
@@ -132,7 +126,6 @@ class TestS2C04HardeningAndReusability(unittest.TestCase):
             "session_id": "SES-asym8",
             "status": "ok",
             "mode": "answer",
-            "wave": "4",
             "tier": "L",
             "coverage": "complete",
             "files": ["mega_01.py"] + [f"leaf_{i:02d}.py" for i in range(2, 9)],
@@ -169,7 +162,6 @@ class TestS2C04HardeningAndReusability(unittest.TestCase):
             "session_id": "SES-pathesctest",
             "status": "ok",
             "mode": "answer",
-            "wave": "4",
             "tier": "L",
             "coverage": "complete",
             "files": ["nul_6x.bin.txt", "quotes_2x.py", "emoji_smp.md"],
@@ -259,7 +251,6 @@ class TestS2C04HardeningAndReusability(unittest.TestCase):
             "status": "ok",
             "mode": "compound",
             "focus": "gpu+tests:tests/test_core.py+validators:ruff",
-            "wave": "4",
             "tier": "L",
             "verdict": "failed",
             "all_passed": False,
@@ -310,7 +301,7 @@ class TestS2C04HardeningAndReusability(unittest.TestCase):
         self.assertGreaterEqual(kept_sevs.count("error"), 3)
 
         # Normal small review must NOT stamp wire_capped (0-overhead no-op fast path)
-        small_rev = {"status": "ok", "wave": "4", "tier": "0-GPU", "all_passed": True, "cpu_checks": {"ok": True}}
+        small_rev = {"status": "ok", "tier": "0-GPU", "all_passed": True, "cpu_checks": {"ok": True}}
         with mock.patch.object(mcp_stdio, "run_review", return_value=small_rev):
             out_small = mcp_stdio.dispatch_tool_call("apprentice_review", {"repo": "."})
         self.assertNotIn("wire_capped", out_small)
@@ -320,7 +311,6 @@ class TestS2C04HardeningAndReusability(unittest.TestCase):
             "session_id": "SES-c08a",
             "status": "ok",
             "mode": "outline",
-            "wave": "4",
             "tier": "0-GPU",
             "coverage": "complete",
             "expanded_files_count": 40,

@@ -7,7 +7,7 @@ Attacks:
      `<= 8,540 B` reserve (zero double-trimming), final MCP UTF-8 JSON `<= 8,800 B`, and
      verbatim preservation of `all_passed=False` + `gpu_reviewed=True`.
   2. Exhaustive fail-closed verdict matrix sweeping EVERY non-clearing GPU status
-     (`degraded`, `skipped_0gpu`, `handoff_to_cloud`, `wave_disabled`, `error`,
+     (`degraded`, `skipped_0gpu`, `handoff_to_cloud`, `unsupported`, `error`,
      `timeout`, `busy`, `partial`, plus unknown/empty) alongside passing tests & validators.
   3. Hostile focus-string injection & cross-OS path torture (`../../etc/passwd;rm -rf /`,
      NUL bytes, Windows single/double backslash subpaths, duplicate tokens, empty/malformed
@@ -98,7 +98,6 @@ class TestDeployP6RedTeam(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory(prefix="p6_redteam_")
         self._old_cache = os.environ.get("APPRENTICE_CACHE_DIR")
         self._old_vcfg = os.environ.pop("APPRENTICE_VALIDATORS_CONFIG", None)
-        self._old_wave = os.environ.pop("APPRENTICE_WAVE_OVERRIDE", None)
         self.cache_dir = Path(self._tmp.name) / "cache"
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         os.environ["APPRENTICE_CACHE_DIR"] = str(self.cache_dir)
@@ -156,10 +155,6 @@ class TestDeployP6RedTeam(unittest.TestCase):
             os.environ.pop("APPRENTICE_VALIDATORS_CONFIG", None)
         else:
             os.environ["APPRENTICE_VALIDATORS_CONFIG"] = self._old_vcfg
-        if self._old_wave is None:
-            os.environ.pop("APPRENTICE_WAVE_OVERRIDE", None)
-        else:
-            os.environ["APPRENTICE_WAVE_OVERRIDE"] = self._old_wave
         self._tmp.cleanup()
 
     # ------------------------------------------------------------------

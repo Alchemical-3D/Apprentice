@@ -34,7 +34,6 @@ class TestWave2Brick2BLifecycle(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self._old_cache = os.environ.get("APPRENTICE_CACHE_DIR")
-        self._old_wave = os.environ.pop("APPRENTICE_WAVE_OVERRIDE", None)
         self._old_cmds = {k: os.environ.pop(k, None) for k in ("APPRENTICE_CMD_START", "APPRENTICE_CMD_LOAD", "APPRENTICE_CMD_UNLOAD", "APPRENTICE_CMD_STOP")}
         os.environ["APPRENTICE_CACHE_DIR"] = str(Path(self._tmp.name) / "cache")
 
@@ -43,10 +42,6 @@ class TestWave2Brick2BLifecycle(unittest.TestCase):
             os.environ.pop("APPRENTICE_CACHE_DIR", None)
         else:
             os.environ["APPRENTICE_CACHE_DIR"] = self._old_cache
-        if self._old_wave is None:
-            os.environ.pop("APPRENTICE_WAVE_OVERRIDE", None)
-        else:
-            os.environ["APPRENTICE_WAVE_OVERRIDE"] = self._old_wave
         for k, v in self._old_cmds.items():
             if v is None:
                 os.environ.pop(k, None)
@@ -150,8 +145,8 @@ class TestWave2Brick2BLifecycle(unittest.TestCase):
             gm = summarize_goal_metrics()
             self.assertEqual((gm["calls"], gm["ok_calls"], gm["error_calls"]), (0, 0, 0))
 
-        # Live CLI parity under APPRENTICE_WAVE_OVERRIDE=2
-        env = {**os.environ, "PYTHONPATH": str(REPO_ROOT), "APPRENTICE_WAVE_OVERRIDE": "2"}
+        # Live CLI parity
+        env = {**os.environ, "PYTHONPATH": str(REPO_ROOT)}
         proc = subprocess.run(
             [sys.executable, "-B", "-m", "apprentice", "lifecycle", "load", "--profile", "tier-s.1", "--confirm", "--api-url", "http://127.0.0.1:1"],
             capture_output=True, text=True, env=env, timeout=10, check=False,
@@ -181,8 +176,7 @@ class TestWave2Brick2BLifecycle(unittest.TestCase):
                 "saw_thinking": False, "context_truncated_by_server": False,
             }
 
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "2"}), \
-             mock.patch("apprentice.core.get_sprint_manager", return_value=mgr), \
+        with mock.patch("apprentice.core.get_sprint_manager", return_value=mgr), \
              mock.patch("apprentice.core.discover_backend", return_value=pm), \
              mock.patch("apprentice.core.chat_completion", side_effect=_slow_chat):
             sub = run_read(task="find target", mode="answer", files=["mod.py"], repo=str(repo), async_job=True)
@@ -218,8 +212,7 @@ class TestWave2Brick2BLifecycle(unittest.TestCase):
             while not ready_flag.is_file() and time.monotonic() < t_wait:
                 time.sleep(0.02)
             self.assertTrue(ready_flag.is_file())
-            with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "2"}), \
-                 mock.patch("apprentice.core.get_sprint_manager", return_value=SprintManager()), \
+            with mock.patch("apprentice.core.get_sprint_manager", return_value=SprintManager()), \
                  mock.patch("apprentice.core.discover_backend", return_value=pm):
                 r_ext = run_runtime(action="unload", user_confirmed=True)
                 self.assertEqual((r_ext["status"], r_ext["ok"], r_ext["owner"]), ("busy", False, "external_process"))

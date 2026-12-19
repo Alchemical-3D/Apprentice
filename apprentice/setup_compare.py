@@ -355,7 +355,7 @@ def run_gpu_micro_probe(
                     "Task: Identify exact lines where clamp_timeout enforces MIN_TIMEOUT_S/MAX_TIMEOUT_S "
                     "and where validate_endpoint rejects non-loopback hosts."
                 ),
-                max_tokens=260, deep=False, temperature=0.0, timeout_s=45.0,
+                max_tokens=512, deep=False, temperature=0.0, timeout_s=45.0,
             )
             p1_ms = round((time.perf_counter() - t0) * 1000.0, 2)
             saw_thinking = saw_thinking or bool(r1.get("saw_thinking"))
@@ -391,7 +391,7 @@ def run_gpu_micro_probe(
                 profile,
                 system_prompt='Reply ONLY with compact JSON: {"max_retries": <int>, "default_timeout_s": <number>, "loopback_only": <bool>}.',
                 user_prompt=f"Extract configured constants from sample_router.py:\n{numbered_head[:900]}\nReturn JSON only.",
-                max_tokens=96, deep=False, temperature=0.0, timeout_s=30.0,
+                max_tokens=128, deep=False, temperature=0.0, timeout_s=30.0,
             )
             p2_ms = round((time.perf_counter() - t1) * 1000.0, 2)
             saw_thinking = saw_thinking or bool(r2.get("saw_thinking"))

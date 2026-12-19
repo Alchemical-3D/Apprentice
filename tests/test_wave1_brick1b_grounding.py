@@ -304,7 +304,7 @@ class TestWave1Brick1BGrounding(unittest.TestCase):
 
     def test_mcp_slim_wire_preserves_gpu_grounding_and_overflow_items(self) -> None:
         gpu_resp = {
-            "status": "ok", "mode": "answer", "wave": "1", "tier": "M",
+            "status": "ok", "mode": "answer", "tier": "M",
             "provenance": "disk_verbatim", "coverage": "partial",
             "file": "apprentice/safety.py",
             "blocks": [
@@ -327,7 +327,7 @@ class TestWave1Brick1BGrounding(unittest.TestCase):
         self.assertEqual(slim_gpu["metrics"], {"elapsed_s": 1.2, "gpu_elapsed_s": 0.9, "net_tokens_saved": 1200})
 
         w0_resp = {
-            "status": "ok", "mode": "extract", "wave": "0", "tier": "0-GPU",
+            "status": "ok", "mode": "extract", "tier": "0-GPU",
             "provenance": "disk_verbatim", "coverage": "complete",
             "file": "apprentice/safety.py",
             "blocks": [{"file": "apprentice/safety.py", "lines": "L1-L5", "text": "1: x = 1"}],

@@ -74,9 +74,7 @@ class TestDeployP3RedTeam(unittest.TestCase):
     def setUp(self) -> None:
         self._cache_td = tempfile.TemporaryDirectory()
         self._old_cache = os.environ.get("APPRENTICE_CACHE_DIR")
-        self._old_wave = os.environ.get("APPRENTICE_WAVE_OVERRIDE")
         os.environ["APPRENTICE_CACHE_DIR"] = self._cache_td.name
-        os.environ["APPRENTICE_WAVE_OVERRIDE"] = "4"
         core.clear_read_cache()
 
     def tearDown(self) -> None:
@@ -84,10 +82,6 @@ class TestDeployP3RedTeam(unittest.TestCase):
             os.environ.pop("APPRENTICE_CACHE_DIR", None)
         else:
             os.environ["APPRENTICE_CACHE_DIR"] = self._old_cache
-        if self._old_wave is None:
-            os.environ.pop("APPRENTICE_WAVE_OVERRIDE", None)
-        else:
-            os.environ["APPRENTICE_WAVE_OVERRIDE"] = self._old_wave
         self._cache_td.cleanup()
 
     # ------------------------------------------------------------------
@@ -175,7 +169,6 @@ class TestDeployP3RedTeam(unittest.TestCase):
             "session_id": "SES-dualgpu3",
             "status": "ok",
             "mode": "tasks",
-            "wave": "4",
             "tier": "L",
             "model_id": "qwen4-35b-a3b-dualgpu",
             "task_count": 3,
@@ -208,7 +201,6 @@ class TestDeployP3RedTeam(unittest.TestCase):
             "session_id": "SES-mixed3",
             "status": "ok",
             "mode": "tasks",
-            "wave": "4",
             "tier": "L",
             "task_count": 3,
             "ok_count": 3,
@@ -239,7 +231,6 @@ class TestDeployP3RedTeam(unittest.TestCase):
             "session_id": "SES-burstt2",
             "status": "ok",
             "mode": "tasks",
-            "wave": "4",
             "tier": "L",
             "task_count": 3,
             "ok_count": 3,
@@ -279,7 +270,6 @@ class TestDeployP3RedTeam(unittest.TestCase):
                 "session_id": "SES-utf8edge",
                 "status": "ok",
                 "mode": "answer",
-                "wave": "4",
                 "tier": "L",
                 "coverage": "complete",
                 "summary": f"Edge \U0001f525 \u4e2d {sur_lo} summary",
@@ -301,7 +291,6 @@ class TestDeployP3RedTeam(unittest.TestCase):
             "session_id": "SES-smallsur",
             "status": "ok",
             "mode": "answer",
-            "wave": "4",
             "tier": "L",
             "file": "bad_utf16.py",
             "blocks": [{"file": "bad_utf16.py", "lines": "L1-L2", "text": f"1: bad = '{sur_lo}{sur_mid}{sur_hi}'\n2: ok = '\U0001f525\u4e2d'"}],
@@ -322,7 +311,7 @@ class TestDeployP3RedTeam(unittest.TestCase):
 
         # End-to-end JSON-RPC tools/call with lone surrogate + 4B emoji > 8,800 B
         with mock.patch.object(mcp_stdio, "run_read", return_value={
-            "status": "ok", "mode": "answer", "wave": "4", "tier": "L", "file": "sur.py",
+            "status": "ok", "mode": "answer", "tier": "L", "file": "sur.py",
             "blocks": [{"file": "sur.py", "lines": "L1-L1", "text": (("\U0001f525\u4e2d" + sur_lo) * 1500)}],
         }), mock.patch.object(mcp_stdio, "is_session_gpu_allowed", return_value=True):
             rpc = mcp_stdio.handle_jsonrpc_message({
@@ -346,7 +335,6 @@ class TestDeployP3RedTeam(unittest.TestCase):
             "session_id": "SES-wide12",
             "status": "ok",
             "mode": "answer",
-            "wave": "4",
             "tier": "L",
             "coverage": "complete",
             "summary": "Adversarial bloated summary: " + ("SUMMARY_NOISE " * 220),
@@ -417,7 +405,6 @@ class TestDeployP3RedTeam(unittest.TestCase):
             "session_id": "SES-card80",
             "status": "ok",
             "mode": "answer",
-            "wave": "4",
             "tier": "L",
             "coverage": "complete",
             "summary": "S" * 2500,
@@ -445,7 +432,7 @@ class TestDeployP3RedTeam(unittest.TestCase):
         """trim_to_wire_budget on dense 50 KB payloads (multiline, single-line UTF-8, 200-item) finishes < 15 ms."""
         payloads = {
             "dense_50kb_multiline": {
-                "session_id": "SES-perf1", "status": "ok", "mode": "answer", "wave": "4", "tier": "L",
+                "session_id": "SES-perf1", "status": "ok", "mode": "answer", "tier": "L",
                 "file": "dense.py",
                 "blocks": [{
                     "file": "dense.py", "lines": "L1-L1000",
@@ -453,7 +440,7 @@ class TestDeployP3RedTeam(unittest.TestCase):
                 }],
             },
             "dense_50kb_singleline_utf8": {
-                "session_id": "SES-perf2", "status": "ok", "mode": "answer", "wave": "4", "tier": "L",
+                "session_id": "SES-perf2", "status": "ok", "mode": "answer", "tier": "L",
                 "file": "emoji_dense.md",
                 "blocks": [{
                     "file": "emoji_dense.md", "lines": "L1-L1",
@@ -461,7 +448,7 @@ class TestDeployP3RedTeam(unittest.TestCase):
                 }],
             },
             "dense_50kb_200_items": {
-                "session_id": "SES-perf3", "status": "ok", "mode": "outline", "wave": "4", "tier": "L",
+                "session_id": "SES-perf3", "status": "ok", "mode": "outline", "tier": "L",
                 "items": [f"pkg/mod_{i:03d}.py#L1-L40: " + ("sym_name_" * 25) for i in range(200)],
             },
         }

@@ -23,7 +23,6 @@ class TestWave0CapabilitiesAndLocks(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self._old_cache = os.environ.get("APPRENTICE_CACHE_DIR")
-        self._old_wave = os.environ.pop("APPRENTICE_WAVE_OVERRIDE", None)
         os.environ["APPRENTICE_CACHE_DIR"] = str(Path(self._tmp.name) / "cache")
         self.repo = Path(self._tmp.name) / "repo"
         self.repo.mkdir()
@@ -34,10 +33,6 @@ class TestWave0CapabilitiesAndLocks(unittest.TestCase):
             os.environ.pop("APPRENTICE_CACHE_DIR", None)
         else:
             os.environ["APPRENTICE_CACHE_DIR"] = self._old_cache
-        if self._old_wave is None:
-            os.environ.pop("APPRENTICE_WAVE_OVERRIDE", None)
-        else:
-            os.environ["APPRENTICE_WAVE_OVERRIDE"] = self._old_wave
         self._tmp.cleanup()
 
     def test_code_pinned_wave0_and_matrix_progression(self) -> None:

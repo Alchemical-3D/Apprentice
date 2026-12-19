@@ -35,7 +35,6 @@ class TestWave1Brick1DSurfaceAndLocks(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self._old_cache = os.environ.get("APPRENTICE_CACHE_DIR")
-        self._old_wave = os.environ.pop("APPRENTICE_WAVE_OVERRIDE", None)
         os.environ["APPRENTICE_CACHE_DIR"] = str(Path(self._tmp.name) / "cache")
         self.repo = Path(self._tmp.name) / "repo"
         self.repo.mkdir()
@@ -49,10 +48,6 @@ class TestWave1Brick1DSurfaceAndLocks(unittest.TestCase):
             os.environ.pop("APPRENTICE_CACHE_DIR", None)
         else:
             os.environ["APPRENTICE_CACHE_DIR"] = self._old_cache
-        if self._old_wave is None:
-            os.environ.pop("APPRENTICE_WAVE_OVERRIDE", None)
-        else:
-            os.environ["APPRENTICE_WAVE_OVERRIDE"] = self._old_wave
         self._tmp.cleanup()
 
     def test_wave1_dynamic_surface_v5_initialize_tools_list_and_inline_contract(self) -> None:
@@ -187,8 +182,7 @@ class TestWave1Brick1DSurfaceAndLocks(unittest.TestCase):
                 "finish_reason": "stop", "prompt_tokens": 1000, "completion_tokens": 25, "elapsed_s": 0.2,
                 "saw_thinking": False, "context_truncated_by_server": False,
             }
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "1"}), \
-             mock.patch("apprentice.core.discover_backend", return_value=pm_small), \
+        with mock.patch("apprentice.core.discover_backend", return_value=pm_small), \
              mock.patch("apprentice.core.chat_completion", side_effect=_fake_chat):
             r = run_read(task="Summarize what this file calculates", mode="answer", files=["multi_sum.py"], repo=str(self.repo))
             self.assertEqual(r["status"], "ok")

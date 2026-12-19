@@ -123,25 +123,24 @@ class TestWave4TierLCapabilities(unittest.TestCase):
                     "obs_pp_direct": 1200.0, "obs_tg_direct": 95.0,
                 }
 
-            with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "4"}):
-                # Tier M still rejects 9 files at cap=8
-                with mock.patch.object(core, "discover_backend", return_value=prof_m):
-                    r_m9 = core.run_review(repo=str(repo), files=files_13[:9], focus="gpu", gpu_allowed=True)
-                self.assertEqual(r_m9["status"], "handoff_to_cloud")
-                self.assertEqual(r_m9.get("max_files"), 8)
+            # Tier M still rejects 9 files at cap=8
+            with mock.patch.object(core, "discover_backend", return_value=prof_m):
+                r_m9 = core.run_review(repo=str(repo), files=files_13[:9], focus="gpu", gpu_allowed=True)
+            self.assertEqual(r_m9["status"], "handoff_to_cloud")
+            self.assertEqual(r_m9.get("max_files"), 8)
 
-                # Tier L accepts 12 files cleanly in 1 call
-                with mock.patch.object(core, "discover_backend", return_value=prof_l), \
-                     mock.patch.object(core, "chat_completion", side_effect=fake_chat):
-                    r_l12 = core.run_review(repo=str(repo), files=files_13[:12], focus="gpu", gpu_allowed=True)
-                self.assertEqual(r_l12["status"], "ok")
-                self.assertEqual(r_l12["metrics"]["files_reviewed"], 12)
+            # Tier L accepts 12 files cleanly in 1 call
+            with mock.patch.object(core, "discover_backend", return_value=prof_l), \
+                 mock.patch.object(core, "chat_completion", side_effect=fake_chat):
+                r_l12 = core.run_review(repo=str(repo), files=files_13[:12], focus="gpu", gpu_allowed=True)
+            self.assertEqual(r_l12["status"], "ok")
+            self.assertEqual(r_l12["metrics"]["files_reviewed"], 12)
 
-                # Tier L rejects 13 files cleanly at cap=12
-                with mock.patch.object(core, "discover_backend", return_value=prof_l):
-                    r_l13 = core.run_review(repo=str(repo), files=files_13, focus="gpu", gpu_allowed=True)
-                self.assertEqual(r_l13["status"], "handoff_to_cloud")
-                self.assertEqual(r_l13.get("max_files"), 12)
+            # Tier L rejects 13 files cleanly at cap=12
+            with mock.patch.object(core, "discover_backend", return_value=prof_l):
+                r_l13 = core.run_review(repo=str(repo), files=files_13, focus="gpu", gpu_allowed=True)
+            self.assertEqual(r_l13["status"], "handoff_to_cloud")
+            self.assertEqual(r_l13.get("max_files"), 12)
 
     def test_03_read_map_deferred_even_in_wave4(self) -> None:
         self.assertEqual(active_read_modes("L"), ["auto", "answer", "outline", "extract", "sieve", "slice"])

@@ -37,9 +37,7 @@ class TestC04WireEnvelopeAndSpillExemption(unittest.TestCase):
     def setUp(self) -> None:
         self._cache_td = tempfile.TemporaryDirectory()
         self._old_cache = os.environ.get("APPRENTICE_CACHE_DIR")
-        self._old_wave = os.environ.get("APPRENTICE_WAVE_OVERRIDE")
         os.environ["APPRENTICE_CACHE_DIR"] = self._cache_td.name
-        os.environ["APPRENTICE_WAVE_OVERRIDE"] = "4"
         core.clear_read_cache()
 
     def tearDown(self) -> None:
@@ -47,10 +45,6 @@ class TestC04WireEnvelopeAndSpillExemption(unittest.TestCase):
             os.environ.pop("APPRENTICE_CACHE_DIR", None)
         else:
             os.environ["APPRENTICE_CACHE_DIR"] = self._old_cache
-        if self._old_wave is None:
-            os.environ.pop("APPRENTICE_WAVE_OVERRIDE", None)
-        else:
-            os.environ["APPRENTICE_WAVE_OVERRIDE"] = self._old_wave
         self._cache_td.cleanup()
 
     def test_single_task_multifile_wire_cap_and_floor_preservation(self) -> None:
@@ -178,7 +172,6 @@ class TestC04WireEnvelopeAndSpillExemption(unittest.TestCase):
             "session_id": "SES-testutf8",
             "status": "ok",
             "mode": "answer",
-            "wave": "4",
             "tier": "L",
             "coverage": "complete",
             "files": ["emoji.py", "cjk_box.md"],
@@ -325,7 +318,7 @@ class TestC04WireEnvelopeAndSpillExemption(unittest.TestCase):
     def test_jsonrpc_tools_call_envelope_and_additive_two_stage_cap(self) -> None:
         """End-to-end JSON-RPC tools/call text payload stays <=8,800 B even with large ready_jobs + ledger."""
         big_resp = {
-            "status": "ok", "mode": "answer", "wave": "4", "tier": "L", "model_id": "qwen4-35b",
+            "status": "ok", "mode": "answer", "tier": "L", "model_id": "qwen4-35b",
             "coverage": "complete", "files": ["a.py", "b.py"],
             "blocks": [
                 {"file": "a.py", "lines": "L1-L40", "labels": ["a1"], "text": "1: " + ("A" * 3400)},
@@ -363,7 +356,7 @@ class TestC04WireEnvelopeAndSpillExemption(unittest.TestCase):
         """Pathological 60-file response stays <=8,800 B and honestly reports any evicted file in unrepresented_files."""
         blocks = [{"file": f"pkg/mod_{i:02d}.py", "lines": "L1-L10", "labels": [f"sym_{i}"], "text": f"1: X_{i} = '" + ("z" * 240) + "'"} for i in range(60)]
         payload = {
-            "session_id": "SES-card60", "status": "ok", "mode": "answer", "wave": "4", "tier": "L",
+            "session_id": "SES-card60", "status": "ok", "mode": "answer", "tier": "L",
             "coverage": "complete", "files": [b["file"] for b in blocks], "blocks": blocks,
         }
         capped = wire_budget.trim_to_wire_budget(payload, max_bytes=wire_budget.WIRE_ENVELOPE_CAP_BYTES)

@@ -37,7 +37,6 @@ class TestWave2Brick2DSurfaceAndLocks(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self._old_cache = os.environ.get("APPRENTICE_CACHE_DIR")
-        self._old_wave = os.environ.pop("APPRENTICE_WAVE_OVERRIDE", None)
         os.environ["APPRENTICE_CACHE_DIR"] = str(Path(self._tmp.name) / "cache")
         self.repo = Path(self._tmp.name) / "repo"
         self.repo.mkdir()
@@ -51,10 +50,6 @@ class TestWave2Brick2DSurfaceAndLocks(unittest.TestCase):
             os.environ.pop("APPRENTICE_CACHE_DIR", None)
         else:
             os.environ["APPRENTICE_CACHE_DIR"] = self._old_cache
-        if self._old_wave is None:
-            os.environ.pop("APPRENTICE_WAVE_OVERRIDE", None)
-        else:
-            os.environ["APPRENTICE_WAVE_OVERRIDE"] = self._old_wave
         self._tmp.cleanup()
 
     def test_wave2_dynamic_mcp_surface_and_tier_aware_inline_contract(self) -> None:

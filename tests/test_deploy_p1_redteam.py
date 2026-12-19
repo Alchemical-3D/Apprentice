@@ -8,7 +8,7 @@ Covers:
   - BL-05: Same-delta chronological edit/review/commit timeline replay
   - BL-06: Tier L `L8_sync_tasks_160kb` immutable sealed fixture invariant (>80 KB)
   - C07:   Validator fail-closed focus matrix & config schema/size bounds
-  - Area:  Static verification of zero unguarded `git` subprocess calls & `_text_safety` zero-heavy-import boundary
+  - Area:  Static verification of zero unguarded `git` subprocess calls & `safety.py` zero-heavy-import boundary
 """
 from __future__ import annotations
 
@@ -426,7 +426,7 @@ class TestPhase1RedTeam(unittest.TestCase):
                     validators.load_user_validators_config(config_path=fp)
 
     # ------------------------------------------------------------------
-    # BL-06 + _text_safety isolation
+    # BL-06 + safety.py zero-heavy-import isolation
     # ------------------------------------------------------------------
     def test_bl06_tier_l_benchmark_l8_uses_sealed_immutable_fixtures_gt_80kb(self) -> None:
         bench_src = (REPO_ROOT / "extras" / "benchmarks" / "tier_l_benchmark.py").read_text(encoding="utf-8")

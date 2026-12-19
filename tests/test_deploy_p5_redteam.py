@@ -1,4 +1,4 @@
-"""Phase 5 unique adversarial red-team suite: C08a x C04 x safety.py x _text_safety x Dual-GPU 3-slot.
+"""Phase 5 unique adversarial red-team suite: C08a x C04 x safety.py x Dual-GPU 3-slot.
 
 Attacks:
   1. ReDoS glob & deep-directory bomb torture (85-120 levels, 2000-file monorepo, <80ms, 0 RecursionError, MAX_GLOB_FILES=40).
@@ -193,7 +193,7 @@ class TestPhase5C08aRedTeam(unittest.TestCase):
             if hasattr(os, "mkfifo"):
                 os.mkfifo(repo / "src" / "trap_fifo.py")
 
-            # Regular .py files including one with inline secrets (must be read AND scrubbed via _text_safety!)
+            # Regular .py files including one with inline secrets (must be read AND scrubbed via safety.py!)
             (repo / "src" / "sub" / "worker.py").write_text(
                 "def dispatch_job(payload):\n"
                 "    return {'ok': True, 'len': len(payload)}\n",

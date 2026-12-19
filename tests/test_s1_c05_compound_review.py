@@ -52,7 +52,6 @@ class TestS1C05CompoundReview(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self._old_cache = os.environ.get("APPRENTICE_CACHE_DIR")
         self._old_vcfg = os.environ.pop("APPRENTICE_VALIDATORS_CONFIG", None)
-        self._old_wave = os.environ.pop("APPRENTICE_WAVE_OVERRIDE", None)
         os.environ["APPRENTICE_CACHE_DIR"] = str(Path(self._tmp.name) / "cache")
 
         self.repo = Path(self._tmp.name) / "repo"
@@ -124,10 +123,6 @@ class TestS1C05CompoundReview(unittest.TestCase):
             os.environ.pop("APPRENTICE_VALIDATORS_CONFIG", None)
         else:
             os.environ["APPRENTICE_VALIDATORS_CONFIG"] = self._old_vcfg
-        if self._old_wave is None:
-            os.environ.pop("APPRENTICE_WAVE_OVERRIDE", None)
-        else:
-            os.environ["APPRENTICE_WAVE_OVERRIDE"] = self._old_wave
         self._tmp.cleanup()
 
     @staticmethod

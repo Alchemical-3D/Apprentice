@@ -261,7 +261,7 @@ def run_live_suite(*, api_url: str | None = None, output_path: Path | None = Non
             "apprentice/gpu_probe.py": "\ndef _l7_oob(items):\n    if not items:\n        return None\n    return items[len(items)]  # IndexError\n",
         }
         clean_mods = [
-            "apprentice/__init__.py", "apprentice/backend_probes.py", "apprentice/capabilities.py",
+            "apprentice/__init__.py", "apprentice/tiers.py", "apprentice/capabilities.py",
             "apprentice/draft_engine.py", "apprentice/extractors.py", "apprentice/grounding.py",
             "apprentice/hook.py", "apprentice/planner.py", "apprentice/sprint.py",
         ]

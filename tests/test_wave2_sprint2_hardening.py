@@ -110,8 +110,7 @@ class TestWave2Sprint2Hardening(unittest.TestCase):
             }),
             "finish_reason": "stop", "prompt_tokens": 200, "completion_tokens": 70, "elapsed_s": 0.1, "context_truncated_by_server": False,
         }
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "2"}), \
-             mock.patch("apprentice.core.get_sprint_manager", return_value=SprintManager()), \
+        with mock.patch("apprentice.core.get_sprint_manager", return_value=SprintManager()), \
              mock.patch("apprentice.core.discover_backend", return_value=_prof(tier="S", ctx=8192)):
             with mock.patch("apprentice.core.chat_completion", return_value=fake_read):
                 rd = run_read(task="Check MAX_LIMIT", mode="answer", files=["mod.py"], repo=str(repo))

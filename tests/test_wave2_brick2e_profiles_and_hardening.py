@@ -114,7 +114,7 @@ class TestWave2Brick2EProfilesAndHardening(unittest.TestCase):
             }
 
         ps = _prof(tier="S", ctx=8192, slots=1)
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "2", "APPRENTICE_CMD_UNLOAD": "echo NO"}), \
+        with mock.patch.dict(os.environ, {"APPRENTICE_CMD_UNLOAD": "echo NO"}), \
              mock.patch("apprentice.core.get_sprint_manager", return_value=mgr), \
              mock.patch("apprentice.core.discover_backend", return_value=ps), \
              mock.patch("apprentice.core.chat_completion", side_effect=fake_chat):
@@ -172,8 +172,7 @@ class TestWave2Brick2EProfilesAndHardening(unittest.TestCase):
             }
 
         pm = _prof(tier="M", ctx=49152, slots=2)
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "2"}), \
-             mock.patch("apprentice.core.get_sprint_manager", return_value=SprintManager()), \
+        with mock.patch("apprentice.core.get_sprint_manager", return_value=SprintManager()), \
              mock.patch("apprentice.core.discover_backend", return_value=pm), \
              mock.patch("apprentice.core.chat_completion", side_effect=fake_chat):
             # 1) D-2c: Targeted query on 48KB file micro-prefilters dropped chunks YET preserves referenced ALL_CAPS constants!
@@ -193,8 +192,7 @@ class TestWave2Brick2EProfilesAndHardening(unittest.TestCase):
         # 3) Offline mode='auto' on untargeted AST code file falls back cleanly to full AST outline (0 GPU)!
         clear_read_cache()
         p_off = ModelProfile("none", "", "OFFLINE", "none", 8192, "S", False, 1000.0, 55.0, 1, False)
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "2"}), \
-             mock.patch("apprentice.core.discover_backend", return_value=p_off):
+        with mock.patch("apprentice.core.discover_backend", return_value=p_off):
             r_off = run_read(task="Summarize the overall architecture", mode="auto", files=["service.py"], repo=str(repo))
             self.assertEqual((r_off["status"], r_off["mode"]), ("ok", "outline"))
             self.assertTrue(any("run_critical_job" in str(x) for x in (r_off.get("items") or [])))

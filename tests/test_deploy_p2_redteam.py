@@ -110,7 +110,6 @@ class TestPhase2RedTeam(unittest.TestCase):
         self.cache = Path(self._tmp.name)
         self._env_keys = (
             "APPRENTICE_CACHE_DIR",
-            "APPRENTICE_WAVE_OVERRIDE",
             "APPRENTICE_GPU_GATE",
             "APPRENTICE_HOOK_CACHE_TTL_S",
             "APPRENTICE_API_URL",

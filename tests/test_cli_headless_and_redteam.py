@@ -54,7 +54,7 @@ class TestExitCodeContractRedTeam(unittest.TestCase):
         bad_statuses = (
             "error", "blocked", "timeout", "handoff_to_cloud", "async_required",
             "invalid", "unavailable", "offline", "rejected", "busy",
-            "wave_disabled", "confirmation_required", "", "mystery_status",
+            "unsupported", "confirmation_required", "", "mystery_status",
         )
         for cmd in ("read", "review", "draft", "status", "calibrate", "lifecycle", "on"):
             for st in bad_statuses:
@@ -224,7 +224,7 @@ class TestGpuPolicyAndCliWiring(unittest.TestCase):
 
     def test_strict_exit_opt_in_and_env_var(self) -> None:
         buf = io.StringIO()
-        with mock.patch("apprentice.__main__.run_read", return_value={"status": "wave_disabled"}), \
+        with mock.patch("apprentice.__main__.run_read", return_value={"status": "unsupported"}), \
              redirect_stdout(buf):
             # Legacy plain CLI preserves rc=0
             self.assertEqual(main_mod.main(["read", "--file", "a.py"]), EXIT_OK)

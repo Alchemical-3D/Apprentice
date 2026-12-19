@@ -321,8 +321,7 @@ class TestWave2TierCutoffsAndMatrix(unittest.TestCase):
         }
 
         clear_read_cache()
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "2"}), \
-             mock.patch("apprentice.core.get_sprint_manager", return_value=SprintManager()):
+        with mock.patch("apprentice.core.get_sprint_manager", return_value=SprintManager()):
             # 1) P-1: Multi-chunk file targeted at 1 symbol prefilters down to 1 chunk on S_8K and PASSES GPU!
             with mock.patch("apprentice.core.discover_backend", return_value=ps_fast), \
                  mock.patch("apprentice.core.chat_completion", return_value=fake_llm) as m_chat:

@@ -73,7 +73,7 @@ class Wave3BBoundedDraftTests(unittest.TestCase):
             encoding="utf-8",
         )
         self._env_patch = mock.patch.dict(
-            os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3B", "APPRENTICE_CACHE_DIR": str(self.cache)},
+            os.environ, {"APPRENTICE_CACHE_DIR": str(self.cache)},
         )
         self._env_patch.start()
 

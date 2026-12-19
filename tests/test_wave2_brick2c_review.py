@@ -88,8 +88,7 @@ class TestWave2Brick2CReview(unittest.TestCase):
         # 2) End-to-end doc-only & comment-only diffs skip GPU with 0 discover_backend calls!
         (self.repo / "NOTES.md").write_text("# Notes\n\nUpdated markdown prose.\n", encoding="utf-8")
         (self.repo / "other.py").write_text("# just a comment\ndef untouched(v: int) -> int:\n    return v * 2\n", encoding="utf-8")
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "2"}), \
-             mock.patch("apprentice.core.discover_backend") as m_disc, \
+        with mock.patch("apprentice.core.discover_backend") as m_disc, \
              mock.patch("apprentice.core.get_sprint_manager", return_value=SprintManager()):
             r_doc = run_review(repo=str(self.repo), files=["NOTES.md"], focus="gpu")
             self.assertEqual((r_doc["status"], r_doc["all_passed"], r_doc["gpu_review"]["status"]), ("ok", True, "skipped"))
@@ -118,8 +117,7 @@ class TestWave2Brick2CReview(unittest.TestCase):
             }),
             "finish_reason": "stop", "prompt_tokens": 220, "completion_tokens": 95, "elapsed_s": 0.42, "context_truncated_by_server": False,
         }
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "2"}), \
-             mock.patch("apprentice.core.get_sprint_manager", return_value=mgr), \
+        with mock.patch("apprentice.core.get_sprint_manager", return_value=mgr), \
              mock.patch("apprentice.core.discover_backend", return_value=_prof(tier="M")), \
              mock.patch("apprentice.core.chat_completion", return_value=fake_critic) as m_chat:
             # 1) Multi-file dirty tree (buggy.py + other.py): explicit files=["buggy.py"] scopes cleanly and passes!
@@ -135,8 +133,7 @@ class TestWave2Brick2CReview(unittest.TestCase):
     def test_zero_turn_loss_inline_cpu_checks_on_tier_s_overflow_offline_degraded_and_scoped_pass(self) -> None:
         self._edit_buggy_and_other()
         mgr = SprintManager()
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "2"}), \
-             mock.patch("apprentice.core.get_sprint_manager", return_value=mgr):
+        with mock.patch("apprentice.core.get_sprint_manager", return_value=mgr):
             # OFFLINE and degraded_offload ALWAYS return handoff_to_cloud WITH inline cpu_checks + diff!
             for bad_prof in (
                 _prof(state="OFFLINE", tier="S", ctx=8192),
@@ -189,8 +186,7 @@ class TestWave2Brick2CReview(unittest.TestCase):
     def test_p4_submit_cpu_runs_tests_concurrently_while_gpu_slot_held_and_async_gpu_critic(self) -> None:
         self._edit_buggy_and_other()
         mgr = SprintManager()
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "2"}), \
-             mock.patch("apprentice.core.get_sprint_manager", return_value=mgr):
+        with mock.patch("apprentice.core.get_sprint_manager", return_value=mgr):
             # 1) Hold the ONLY GPU slot; submit_cpu async review(tests) MUST complete with 0 GPU contention!
             ok_g, _ = mgr.acquire_gpu_batch(priority=0, is_deep=False, timeout_s=2.0, slots=1, max_slots=1)
             self.assertTrue(ok_g)
@@ -252,8 +248,7 @@ class TestWave2Brick2CReview(unittest.TestCase):
             "+def helper_01(x: int) -> int:\n"
             + ("+x = 'a' * 100\n" * 12_500)
         )
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "2"}), \
-             mock.patch("apprentice.core.capture_git_diff", return_value=big_diff), \
+        with mock.patch("apprentice.core.capture_git_diff", return_value=big_diff), \
              mock.patch("apprentice.core.discover_backend", return_value=_prof(tier="M", ctx=131072)), \
              mock.patch("apprentice.core.chat_completion") as m_chat:
             r_m = run_review(repo=str(self.repo), files=["buggy.py"], focus="gpu")
@@ -275,8 +270,7 @@ class TestWave2Brick2CReview(unittest.TestCase):
             }),
             "finish_reason": "stop", "prompt_tokens": 180, "completion_tokens": 70, "elapsed_s": 0.2, "context_truncated_by_server": False,
         }
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "2"}), \
-             mock.patch("apprentice.core.get_sprint_manager", return_value=SprintManager()), \
+        with mock.patch("apprentice.core.get_sprint_manager", return_value=SprintManager()), \
              mock.patch("apprentice.core.discover_backend", return_value=_prof(tier="M")), \
              mock.patch("apprentice.core.chat_completion", return_value=fake_rem):
             r = run_review(repo=str(self.repo), files=["buggy.py"], focus="gpu")
