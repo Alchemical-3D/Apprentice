@@ -1060,6 +1060,19 @@ def _record_profile_timeout_locked(
     return profile
 
 
+def resolve_reasoning_effort(
+    profile: ModelProfile, *, deep: bool = False, reasoning_effort: str | None = None,
+) -> str | None:
+    """Resolve portable OpenAI `reasoning_effort`, guaranteeing `deep=True` steps above `reasoning_off_value`."""
+    off = str(profile.reasoning_off_value or "").strip().lower()
+    if not (profile.is_thinking_model and off):
+        return None
+    if not deep:
+        return off
+    req = str(reasoning_effort or "").strip().lower() or "high"
+    return "high" if (req in {"off", "none", "false"} or req == off) else req
+
+
 def chat_completion(
     profile: ModelProfile, *, system_prompt: str, user_prompt: str, max_tokens: int,
     deep: bool = False, reasoning_effort: str | None = None, temperature: float = 0.1,
@@ -1075,11 +1088,8 @@ def chat_completion(
         "messages": [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
         "max_tokens": int(max_tokens), "temperature": float(temperature), "stream": False,
     }
-    if profile.is_thinking_model and profile.reasoning_off_value:
-        if deep:
-            body["reasoning_effort"] = str(reasoning_effort).strip() if reasoning_effort else "high"
-        else:
-            body["reasoning_effort"] = profile.reasoning_off_value
+    if (eff := resolve_reasoning_effort(profile, deep=deep, reasoning_effort=reasoning_effort)) is not None:
+        body["reasoning_effort"] = eff
     if response_format is not None:
         body["response_format"] = response_format
 

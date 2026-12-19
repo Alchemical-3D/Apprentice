@@ -7,7 +7,6 @@ calibrated async ETA guidance, bounded self-healing, and high-confidence receipt
 from __future__ import annotations
 
 import ast
-import inspect
 import math
 import os
 import re
@@ -755,14 +754,6 @@ def _build_draft_outline(out_path: Path, stage_dir: Path, test_methods: list[str
     return out[:12]
 
 
-def _chat_accepts_kwarg(chat_fn: Callable[..., Any], kw: str) -> bool:
-    try:
-        params = inspect.signature(chat_fn).parameters.values()
-    except (TypeError, ValueError):
-        return True
-    return any(p.name == kw or p.kind is inspect.Parameter.VAR_KEYWORD for p in params)
-
-
 def execute_bounded_draft(
     *, prof: ModelProfile, prepared: dict[str, Any], smoke_cmd: list[str] | str | None,
     apply_on_ok: bool, is_async: bool, turn_budget_s: float, chat_fn: Callable[..., dict[str, Any]],
@@ -791,27 +782,22 @@ def execute_bounded_draft(
     out_path = stage_dir / safe_name
     gpu_elapsed_s, prompt_tok, comp_tok = 0.0, 0, 0
 
-    def _call_gpu(
-        u_prompt: str, *, use_deep: bool = False, reasoning_effort: str | None = None,
-    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    def _call_gpu(u_prompt: str, *, use_deep: bool = False) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
         nonlocal gpu_elapsed_s, prompt_tok, comp_tok
         rem = turn_budget_s - (time.perf_counter() - t0)
         if rem < 8.0:
             return None, {"status": "timeout", "tier": prof.tier, "model_id": prof.model_id, "error": "Draft turn budget exhausted before GPU call."}
         call_to = compute_call_timeout_s(prof, in_tokens=in_tok, max_output_tokens=draft_max_out, expected_out_tokens=float(draft_max_out), workers=max(1, mgr.active_slots()), is_async=is_async, deep=use_deep, rem_budget_s=rem)
         slot_wait = compute_gate_wait_s(prof, in_tok, out_tokens=float(draft_max_out), is_async=is_async, rem_budget_s=rem)
-        extra_kw: dict[str, Any] = {}
-        if hasattr(mgr, "peak_active_slots"):
-            extra_kw["workers_fn"] = mgr.peak_active_slots
-        if use_deep and reasoning_effort and _chat_accepts_kwarg(chat_fn, "reasoning_effort"):
-            extra_kw["reasoning_effort"] = reasoning_effort
         with mgr.gpu_slot(priority=(1 if is_async else 0), is_deep=(need_excl or use_deep), timeout_s=slot_wait, max_slots=eff_slots) as (acq, owner):
             if not acq:
                 return None, {"status": "busy", "tier": prof.tier, "owner": owner, "reason": f"Local GPU gate busy ({owner}); retry shortly or draft natively."}
             try:
                 comp = chat_fn(
                     prof, system_prompt=sys_prompt, user_prompt=u_prompt, max_tokens=draft_max_out, deep=use_deep, timeout_s=call_to,
-                    workers=max(1, mgr.active_slots()), **extra_kw,
+                    workers=max(1, mgr.active_slots()),
+                    **({"workers_fn": mgr.peak_active_slots} if hasattr(mgr, "peak_active_slots") else {}),
+                    **({"reasoning_effort": DRAFT_HEAL_REASONING_EFFORT} if use_deep else {}),
                 )
             except Exception as exc:
                 st = "timeout" if (isinstance(exc, TimeoutError) or "timed out" in str(exc).lower() or "timeout" in str(exc).lower()) else "error"
@@ -868,10 +854,7 @@ def execute_bounded_draft(
         )
         used_deep = used_deep or use_deep_h
         prev_code = code_text
-        comp_h, err_h = _call_gpu(
-            fix_prompt, use_deep=use_deep_h,
-            reasoning_effort=(DRAFT_HEAL_REASONING_EFFORT if use_deep_h else None),
-        )
+        comp_h, err_h = _call_gpu(fix_prompt, use_deep=use_deep_h)
         heal_idx += 1
         if comp_h is None:
             if err_h is not None:

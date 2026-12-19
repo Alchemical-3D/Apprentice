@@ -1559,8 +1559,22 @@ def _extract_block_lines(ctx_lines: list[str], start_idx: int, max_lines: int = 
     return "\n".join(ctx_lines[start_idx:end_idx])
 
 
+_CONST_ASSIGN_RE = re.compile(r"^([A-Z][A-Z0-9_]{2,})\s*(?::[^=]+)?=\s*")
+
+
+def _extract_const_lines(ctx_lines: list[str], start_idx: int, max_lines: int = 10) -> str:
+    raw0 = _LINE_NUM_PREFIX_RE.sub("", ctx_lines[start_idx])
+    pdepth = raw0.count("(") + raw0.count("[") + raw0.count("{") - raw0.count(")") - raw0.count("]") - raw0.count("}")
+    end_idx = start_idx + 1
+    while pdepth > 0 and end_idx < min(len(ctx_lines), start_idx + max_lines):
+        raw_j = _LINE_NUM_PREFIX_RE.sub("", ctx_lines[end_idx])
+        pdepth += raw_j.count("(") + raw_j.count("[") + raw_j.count("{") - raw_j.count(")") - raw_j.count("]") - raw_j.count("}")
+        end_idx += 1
+    return "\n".join(ctx_lines[start_idx:end_idx])
+
+
 def extract_failing_symbol_bodies(err_detail: str, code_text: str, ctx_text: str, max_chars: int = 7200) -> str:
-    """Extract verbatim def/async def/class bodies from ctx_text for symbols called in failing test methods."""
+    """Extract verbatim def/class bodies, 1-hop helpers, and referenced constants for failing test callees."""
     if not (err_detail and code_text and ctx_text):
         return ""
     import ast
@@ -1579,17 +1593,43 @@ def extract_failing_symbol_bodies(err_detail: str, code_text: str, ctx_text: str
     }
     if not called_syms:
         return ""
-    ctx_lines, defs_by_name = ctx_text.splitlines(), {}
+    ctx_lines = ctx_text.splitlines()
+    all_defs: dict[str, int] = {}
+    all_consts: dict[str, int] = {}
     for idx, ln in enumerate(ctx_lines):
-        if (m := _DEF_OR_CLASS_LINE_RE.match(ln)) and m.group(2) in called_syms and m.group(2) not in defs_by_name:
-            defs_by_name[m.group(2)] = idx
-    out_chunks, used = [], 0
-    for _, idx in sorted(defs_by_name.items(), key=lambda kv: (0 if kv[0] in imported_syms else 1, kv[1])):
+        if (m := _DEF_OR_CLASS_LINE_RE.match(ln)) and m.group(2) not in all_defs:
+            all_defs[m.group(2)] = idx
+        else:
+            raw = _LINE_NUM_PREFIX_RE.sub("", ln)
+            if (mc := _CONST_ASSIGN_RE.match(raw)) and mc.group(1) not in all_consts:
+                all_consts[mc.group(1)] = idx
+    primary = {nm: idx for nm, idx in all_defs.items() if nm in called_syms}
+    out_chunks: list[str] = []
+    seen_defs: set[str] = set()
+    used = 0
+    for nm, idx in sorted(primary.items(), key=lambda kv: (0 if kv[0] in imported_syms else 1, kv[1])):
         txt = _extract_block_lines(ctx_lines, idx, max_lines=120)
         if used + len(txt) <= max_chars:
-            out_chunks.append(txt); used += len(txt)
+            out_chunks.append(txt); used += len(txt); seen_defs.add(nm)
         elif not out_chunks:
-            out_chunks.append(txt[:max_chars]); used = max_chars
+            out_chunks.append(txt[:max_chars]); used = max_chars; seen_defs.add(nm)
+    if not out_chunks:
+        return ""
+    # 1-hop helper closure for callees referenced inside the primary failing body
+    helper_calls = set(re.findall(r"\b([A-Za-z_][A-Za-z0-9_]{1,64})\s*\(", "\n".join(out_chunks)))
+    for nm, idx in sorted(((k, all_defs[k]) for k in helper_calls if k in all_defs and k not in seen_defs), key=lambda kv: kv[1]):
+        txt = _extract_block_lines(ctx_lines, idx, max_lines=60)
+        if used + len(txt) + 2 <= max_chars:
+            out_chunks.append(txt); used += len(txt) + 2; seen_defs.add(nm)
+    # Referenced module-level constant closure (prevents blind heals when >16KB context is dropped)
+    ref_consts = set(re.findall(r"\b([A-Z][A-Z0-9_]{2,})\b", "\n".join(out_chunks)))
+    const_chunks: list[str] = []
+    for _, idx in sorted(((k, all_consts[k]) for k in ref_consts if k in all_consts), key=lambda kv: kv[1]):
+        ctxt = _extract_const_lines(ctx_lines, idx)
+        if used + len(ctxt) + 1 <= max_chars:
+            const_chunks.append(ctxt); used += len(ctxt) + 1
+    if const_chunks:
+        return "\n".join(const_chunks) + "\n\n" + "\n\n".join(out_chunks)
     return "\n\n".join(out_chunks)
 
 

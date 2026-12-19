@@ -690,16 +690,35 @@ class TestBackendsAndPlanner(unittest.TestCase):
             self.assertEqual(res_eff["finish_reason"], "stop")
             self.assertEqual([b.get("reasoning_effort") for b in seen_eff], ["low", "high", None])
 
-        # Non-deep calls keep profile.reasoning_off_value even if reasoning_effort is supplied.
-        seen_off: list[dict] = []
+        # Cross-family resolve_reasoning_effort matrix (Qwen4/none, Harmony/low, minimal, no-toggle, non-thinking, fail-safe).
+        p_harm = ModelProfile("lmstudio", "http://127.0.0.1:1234/v1", "ONLINE_READY", "gpt-oss-20b", 49152, "L", True, 1800.0, 70.0, 2, True, reasoning_off_value="low")
+        p_min = ModelProfile("llamacpp", "http://127.0.0.1:8080/v1", "ONLINE_READY", "min-think-32b", 49152, "L", True, 1800.0, 70.0, 2, True, reasoning_off_value="minimal")
+        p_notog = ModelProfile("llamacpp", "http://127.0.0.1:8080/v1", "ONLINE_READY", "obs-think-32b", 49152, "L", True, 1800.0, 70.0, 2, True, reasoning_off_value="")
+        p_inst = ModelProfile("llamacpp", "http://127.0.0.1:8080/v1", "ONLINE_READY", "qwen3-coder-30b", 49152, "L", False, 1800.0, 70.0, 2, True, reasoning_off_value="none")
 
-        def _fake_off_http(_url, payload=None, **_kw):
-            seen_off.append(dict(payload or {}))
+        self.assertEqual(bk.resolve_reasoning_effort(prof, deep=False, reasoning_effort="low"), "none")
+        self.assertEqual(bk.resolve_reasoning_effort(prof, deep=True, reasoning_effort="low"), "low")
+        self.assertEqual(bk.resolve_reasoning_effort(prof, deep=True, reasoning_effort=None), "high")
+        self.assertEqual(bk.resolve_reasoning_effort(prof, deep=True, reasoning_effort="none"), "high")
+        self.assertEqual(bk.resolve_reasoning_effort(prof, deep=True, reasoning_effort="off"), "high")
+        self.assertEqual(bk.resolve_reasoning_effort(p_harm, deep=False, reasoning_effort="low"), "low")
+        self.assertEqual(bk.resolve_reasoning_effort(p_harm, deep=True, reasoning_effort="low"), "high")
+        self.assertEqual(bk.resolve_reasoning_effort(p_min, deep=False), "minimal")
+        self.assertEqual(bk.resolve_reasoning_effort(p_min, deep=True, reasoning_effort="low"), "low")
+        self.assertIsNone(bk.resolve_reasoning_effort(p_notog, deep=True, reasoning_effort="low"))
+        self.assertIsNone(bk.resolve_reasoning_effort(p_inst, deep=True, reasoning_effort="low"))
+
+        seen_wire: list[dict] = []
+
+        def _fake_wire_http(_url, payload=None, **_kw):
+            seen_wire.append(dict(payload or {}))
             return {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 40, "completion_tokens": 10}}
 
-        with mock.patch("apprentice.backends.http_json", side_effect=_fake_off_http):
+        with mock.patch("apprentice.backends.http_json", side_effect=_fake_wire_http):
             chat_completion(prof, system_prompt="sys", user_prompt="hi", max_tokens=128, deep=False, reasoning_effort="low")
-            self.assertEqual(seen_off[0].get("reasoning_effort"), "none")
+            chat_completion(p_harm, system_prompt="sys", user_prompt="hi", max_tokens=128, deep=True, reasoning_effort="low")
+            chat_completion(p_notog, system_prompt="sys", user_prompt="hi", max_tokens=128, deep=True, reasoning_effort="low")
+            self.assertEqual([b.get("reasoning_effort") for b in seen_wire], ["none", "high", None])
 
     def test_v1_capability_discovery_cache_merge_and_reasoning_tags(self) -> None:
         v1_payload = {

@@ -299,6 +299,20 @@ class TestWave1QuotaHardening(unittest.TestCase):
         self.assertIn("QUOTE_TOO_SHORT", p_full)
         self.assertIn('"verified_count":', p_full)
 
+        # 4) 1-hop helper + referenced module constant closure (prevents blind heals on >16KB modules like wire_budget.py)
+        wb_lines = (Path(__file__).resolve().parent.parent / "apprentice" / "wire_budget.py").read_text(encoding="utf-8").splitlines()
+        wb_ctx = "\n".join(f"{i}: {ln}" for i, ln in enumerate(wb_lines, 1))
+        wb_code = (
+            "from apprentice.wire_budget import soft_read_char_budget\n"
+            "class T:\n    def test_soft(self):\n        soft_read_char_budget('extract', 1)\n"
+        )
+        p_wb = draft_engine._extract_failing_symbol_bodies("FAIL: test_soft (t.T)\nAssertionError: 10200 != 13200", wb_code, wb_ctx)
+        self.assertIn("WIRE_ENVELOPE_CAP_BYTES = 12_000", p_wb)
+        self.assertIn("WIRE_ENVELOPE_MAX_CAP_BYTES = 24_000", p_wb)
+        self.assertIn("def configured_wire_cap_bytes(", p_wb)
+        self.assertIn("WIRE_CAP_ENV_VAR =", p_wb)
+        self.assertNotIn("_SMOKE_UT_RAN_RE", p_wb)
+
     def test_a5b_focused_large_file_smoke_heal_drops_redundant_context_but_keeps_for_import_errors(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             repo = Path(td) / "repo"
@@ -462,20 +476,26 @@ class TestWave1QuotaHardening(unittest.TestCase):
             self.assertIn("TOO_SHORT", seen_l[1][1])
             self.assertIn("without weakening or inverting test assertions", seen_l[1][1])
 
-            # Strict chat_fn without reasoning_effort kwarg still works cleanly on Tier-L behavioral heal.
-            seen_strict: list[bool] = []
-            def _chat_strict(_p, *, system_prompt, user_prompt, max_tokens, deep, timeout_s, workers, workers_fn=None):
-                seen_strict.append(bool(deep))
-                return _mk(bad_assert if len(seen_strict) == 1 else good_assert)
+            # Tier-L Harmony model (reasoning_off_value="low") steps up to "high" on behavioral heal via resolve_reasoning_effort.
+            tier_l_harm = backends.ModelProfile(
+                backend="lmstudio", api_url="http://127.0.0.1:1234/v1", state="ONLINE_READY",
+                model_id="gpt-oss-120b", context_length=131072, tier="L", is_thinking_model=True,
+                pp_tok_s=1200.0, tg_tok_s=90.0, max_slots=2, allow_deep=True, effective_slots=2,
+                reasoning_off_value="low",
+            )
+            seen_harm_eff: list[str | None] = []
+            def _chat_harm(p, *, system_prompt, user_prompt, deep=False, reasoning_effort=None, **_kw):
+                seen_harm_eff.append(backends.resolve_reasoning_effort(p, deep=deep, reasoning_effort=reasoning_effort))
+                return _mk(bad_assert if len(seen_harm_eff) == 1 else good_assert)
 
-            with mock.patch.dict(os.environ, {"APPRENTICE_CACHE_DIR": str(root / "cs")}):
-                rs = draft_engine.execute_bounded_draft(
-                    prof=tier_l, prepared=prep_l,
+            with mock.patch.dict(os.environ, {"APPRENTICE_CACHE_DIR": str(root / "ch")}):
+                rh = draft_engine.execute_bounded_draft(
+                    prof=tier_l_harm, prepared=prep_l,
                     smoke_cmd=["python3", "-B", "-m", "unittest", "tests/test_sm.py"],
                     apply_on_ok=False, is_async=False, turn_budget_s=60.0,
-                    chat_fn=_chat_strict, mgr=sprint.SprintManager(), t0=time.perf_counter(),
+                    chat_fn=_chat_harm, mgr=sprint.SprintManager(), t0=time.perf_counter(),
                 )
-            self.assertEqual((rs["status"], seen_strict), ("ok", [False, True]))
+            self.assertEqual((rh["status"], seen_harm_eff), ("ok", ["low", "high"]))
 
             # Tier M (allow_deep=False) stays deep=False on Pass 2
             seen_m: list[tuple[bool, object]] = []
