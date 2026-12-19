@@ -26,26 +26,27 @@ try:
 except ImportError:  # Non-Windows
     winreg = None  # type: ignore[assignment]
 
-from ._fs_io import atomic_write_json as _io_atomic_write_json, read_json_dict, resolve_cache_dir
-from ._proc_utils import (
+from ._profile_schema import ctx_safety_margin, unified_slot_cap
+from ._telemetry_core import parse_utc_iso as _parse_utc_iso
+from .backend_probes import check_vram_weight_headroom as _bp_check_vram_headroom, detect_perf_regression as _bp_detect_perf_regression, extract_direct_timings as _bp_extract_timings, probe_openai_compat_endpoint as _bp_probe_openai_compat, probe_result as _bp_probe_result, sanitize_engine_build as _bp_sanitize_eng
+from .capabilities import TIER_PROFILES
+from .foundation import (
+    atomic_write_json as _io_atomic_write_json,
     env_float,
     env_int,
+    read_json_dict,
+    resolve_cache_dir,
     safe_subprocess_cwd,
     split_cmd_tokens,
     subprocess_isolation_kwargs,
 )
-from ._profile_schema import ctx_safety_margin, unified_slot_cap
-from ._telemetry_core import parse_utc_iso as _parse_utc_iso
-from ._text_safety import redact_extended_secrets
-from .backend_probes import check_vram_weight_headroom as _bp_check_vram_headroom, detect_perf_regression as _bp_detect_perf_regression, extract_direct_timings as _bp_extract_timings, probe_openai_compat_endpoint as _bp_probe_openai_compat, probe_result as _bp_probe_result, sanitize_engine_build as _bp_sanitize_eng
-from .capabilities import TIER_PROFILES
 from .gpu_probe import MIN_GPU_VRAM_BYTES as _MIN_GPU_VRAM_BYTES, MIN_GPU_VRAM_MIB as _MIN_GPU_VRAM_MIB, find_nvidia_smi as _gp_find_nvidia_smi, has_unprobed_drm_gpu as _gp_has_unprobed_drm_gpu, make_gpu_entry as _gp_make_gpu_entry, probe_macos_gpus as _gp_probe_macos_gpus, probe_windows_gpus as _gp_probe_windows_gpus, query_xe_vram_bytes as _gp_query_xe_vram_bytes
 from .lifecycle import (
     PROFILE_NAME_RE as _PROFILE_NAME_RE,
     run_lifecycle_action as _lc_run_lifecycle_action,
     validate_lifecycle_request as _lc_validate_lifecycle_request,
 )
-from .safety import SafetyFirewallError, validate_loopback_url
+from .safety import SafetyFirewallError, redact_extended_secrets, validate_loopback_url
 
 DEFAULT_ENDPOINTS: tuple[tuple[str, str], ...] = (
     ("llamacpp", "http://127.0.0.1:8080/v1"),

@@ -53,7 +53,7 @@ class TestWave21TasksHardening(unittest.TestCase):
             return {"status": "ok", "mode": "answer", "blocks": [], "grounding": {"verified_count": 1, "flagged_count": 0}, "metrics": {"raw_input_bytes": 1000}}
 
         prof = _fake_tier_m_profile()
-        with mock.patch.object(core, "discover_backend", return_value=prof), mock.patch.object(core, "_execute_wave1_arch_c_read", side_effect=fake_arch_c):
+        with mock.patch.object(core, "discover_backend", return_value=prof), mock.patch.object(core, "_execute_arch_c_read", side_effect=fake_arch_c):
             # 1) Mixed 2CPU + 2GPU -> GPU tasks get 7000 B (14_000 // 2 on Tier M, not 1800 B!)
             seen_budgets.clear()
             r_mix2 = core.run_read(
@@ -105,23 +105,23 @@ class TestWave21TasksHardening(unittest.TestCase):
         prof = _fake_tier_m_profile()
         ctx = safety.resolve_context_items(["a.py"], repo_root=self.repo, require_exists=True)
         bkey = f"ONLINE:{prof.tier}:{prof.model_id}:{prof.context_length}"
-        k2400 = orig_key_fn("3B", "answer:2400", "Explain alpha", ctx, self.repo, include_git_diff=False, diff_sha="", backend_key=bkey)
-        k4800 = orig_key_fn("3B", "answer", "Explain alpha", ctx, self.repo, include_git_diff=False, diff_sha="", backend_key=bkey)
+        k2400 = orig_key_fn("answer:2400", "Explain alpha", ctx, self.repo, include_git_diff=False, diff_sha="", backend_key=bkey)
+        k4800 = orig_key_fn("answer", "Explain alpha", ctx, self.repo, include_git_diff=False, diff_sha="", backend_key=bkey)
         self.assertNotEqual(k2400, k4800)
 
         core._cache_put(k2400, {"status": "ok", "mode": "answer", "coverage": "partial", "blocks": [], "grounding": {"verified_count": 1, "flagged_count": 0}})
         with mock.patch.object(core, "_read_cache_key", side_effect=spy_key):
             # Calling at max_hunk_budget=2400 hits cache
-            r24 = core._execute_wave1_arch_c_read(
-                task="Explain alpha", context_items=ctx, repo_root=self.repo, wave="3B",
+            r24 = core._execute_arch_c_read(
+                task="Explain alpha", context_items=ctx, repo_root=self.repo,
                 api_url=None, routed_from=None, route_reason="explicit:answer",
                 pre_prof=prof, max_hunk_budget=2400, emit_telemetry=False,
             )
             self.assertTrue(r24.get("cached"))
             # Calling at max_hunk_budget=4800 MUST NOT hit the 2400 cache entry
             with mock.patch.object(core, "build_execution_plan", return_value=mock.Mock(allowed=False, handoff_reason="stop_after_cache_miss", chunks=[])):
-                r48 = core._execute_wave1_arch_c_read(
-                    task="Explain alpha", context_items=ctx, repo_root=self.repo, wave="3B",
+                r48 = core._execute_arch_c_read(
+                    task="Explain alpha", context_items=ctx, repo_root=self.repo,
                     api_url=None, routed_from=None, route_reason="explicit:answer",
                     pre_prof=prof, max_hunk_budget=4800, emit_telemetry=False,
                 )
@@ -190,7 +190,7 @@ class TestWave21TasksHardening(unittest.TestCase):
         def fake_arch_c(**_kw):
             return {"status": "ok", "mode": "answer", "blocks": [], "grounding": {"verified_count": 1, "flagged_count": 0}, "metrics": {"raw_input_bytes": 100}}
 
-        with mock.patch.object(core, "discover_backend", return_value=prof), mock.patch.object(core, "_execute_wave1_arch_c_read", side_effect=fake_arch_c):
+        with mock.patch.object(core, "discover_backend", return_value=prof), mock.patch.object(core, "_execute_arch_c_read", side_effect=fake_arch_c):
             sub_big = core.run_read(
                 tasks=[
                     {"files": ["big1.py"], "mode": "answer", "task": "Explain big1"},

@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from apprentice import grounding, hook, mcp_stdio, read_cache, wire_budget
+from apprentice import foundation, grounding, hook, mcp_stdio, wire_budget
 from apprentice.backends import ModelProfile
 from apprentice.extractors import slice_files
 from apprentice.read_pipeline import build_bounded_outline_anchors
@@ -19,7 +19,7 @@ ANTIGRAVITY_SPILL_CLIFF = 10_240
 
 class TestInlineWireSweetSpotAndRedTeam(unittest.TestCase):
     def setUp(self) -> None:
-        read_cache.clear_read_cache()
+        foundation.clear_read_cache()
 
     def test_two_regime_soft_budgets_and_ll044_preservation(self) -> None:
         # 1-2 file slice/extract/answer stay in inline regime; 3-5+ preserve LL-044 completeness
@@ -145,9 +145,9 @@ class TestInlineWireSweetSpotAndRedTeam(unittest.TestCase):
         self.assertIn("targeted `#L` ranges", ag)
         self.assertIn("output.txt", ag)
         for tier_k in ("L", "M", "0-GPU"):
-            hint = get_tier_strategy(tier_k).build_routing_hint(wave="4", kb=36, eff_slots=2)
+            hint = get_tier_strategy(tier_k).build_routing_hint(kb=36, eff_slots=2)
             self.assertIn("skip MCP schema", hint)
-        self.assertIn("do NOT call `apprentice_draft`", get_tier_strategy("0-GPU").build_routing_hint(wave="4", kb=0, eff_slots=0))
+        self.assertIn("do NOT call `apprentice_draft`", get_tier_strategy("0-GPU").build_routing_hint(kb=0, eff_slots=0))
 
 
 if __name__ == "__main__":

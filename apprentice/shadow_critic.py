@@ -18,7 +18,8 @@ import time
 from pathlib import Path
 from typing import Any
 
-from ._fs_io import (
+from ._hook_state import safe_conv_id
+from .foundation import (
     atomic_write_json,
     has_symlink_component,
     is_path_within,
@@ -28,9 +29,7 @@ from ._fs_io import (
     safe_float,
     safe_int,
 )
-from ._hook_state import safe_conv_id
-from ._session_store import has_any_active_job_files, is_pid_alive, resolve_gpu_gate
-from ._text_safety import (
+from .safety import (
     INJECTION_TAG_RE,
     cap_utf8_bytes,
     has_prompt_injection,
@@ -38,6 +37,7 @@ from ._text_safety import (
     strip_ansi_and_ctrl,
     strip_bidi_and_invisible,
 )
+from .session_store import has_any_active_job_files, is_pid_alive, resolve_gpu_gate
 
 if os.name == "nt":
     import importlib
@@ -661,7 +661,7 @@ def run_shadow_critic_worker(
                 last_status = {"status": "stale_coalescing"}
                 continue
 
-            if not isinstance(rev_res, dict) or rev_res.get("status") in {"busy", "error", "handoff_to_cloud", "wave_disabled"}:
+            if not isinstance(rev_res, dict) or rev_res.get("status") in {"busy", "error", "handoff_to_cloud", "unsupported"}:
                 last_status = {"status": str((rev_res or {}).get("status") or "skipped")}
                 break
 

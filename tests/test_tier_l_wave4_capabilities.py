@@ -144,18 +144,17 @@ class TestWave4TierLCapabilities(unittest.TestCase):
                 self.assertEqual(r_l13.get("max_files"), 12)
 
     def test_03_read_map_deferred_even_in_wave4(self) -> None:
-        self.assertEqual(active_read_modes("4", "L"), ["auto", "answer", "outline", "extract", "sieve", "slice"])
-        self.assertNotIn("map", active_read_modes("4", None))
+        self.assertEqual(active_read_modes("L"), ["auto", "answer", "outline", "extract", "sieve", "slice"])
+        self.assertNotIn("map", active_read_modes(None))
         with tempfile.TemporaryDirectory() as td:
             f = Path(td) / "a.py"
             f.write_text("x = 1\n", encoding="utf-8")
-            with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "4"}):
-                res = core.run_read(task="map repo", mode="map", files=["a.py"], repo=td, gpu_allowed=True)
-            self.assertEqual(res["status"], "wave_disabled")
+            res = core.run_read(task="map repo", mode="map", files=["a.py"], repo=td, gpu_allowed=True)
+            self.assertEqual(res["status"], "unsupported")
 
     def test_04_mcp_surface_ceilings_and_zero_cross_tier_drift(self) -> None:
-        # INV:8 strict ceiling: <= 4 tools, <= 26 params on Wave 4 Tier L
-        w4_l = mcp_stdio.get_tool_definitions("4", "L")
+        # INV:8 strict ceiling: <= 4 tools, <= 26 params on Tier L
+        w4_l = mcp_stdio.get_tool_definitions("L")
         total_params = sum(len((t.get("inputSchema") or {}).get("properties") or {}) for t in w4_l)
         self.assertEqual(len(w4_l), 4)
         self.assertLessEqual(total_params, 26)
@@ -163,33 +162,28 @@ class TestWave4TierLCapabilities(unittest.TestCase):
 
         # Non-L tiers NEVER see `deep` in schema
         for t in ("0-GPU", "S", "M"):
-            defs = {d["name"]: d for d in mcp_stdio.get_tool_definitions("4", t)}
+            defs = {d["name"]: d for d in mcp_stdio.get_tool_definitions(t)}
             self.assertNotIn("deep", defs["apprentice_read"]["inputSchema"]["properties"])
             self.assertNotIn("deep", defs["apprentice_review"]["inputSchema"]["properties"])
 
-        # Wave 4 Tier L dynamic routing hint & inline contract advertise Wave 4 capabilities at 0 bytes to AGENTS.md
-        hint_l4 = build_tier_routing_hint(wave="4", tier="L", kb=43, eff_slots=2)
+        # Tier L dynamic routing hint & inline contract advertise deep/12f/130L capabilities at 0 bytes to AGENTS.md
+        hint_l4 = build_tier_routing_hint(tier="L", kb=43, eff_slots=2)
         self.assertIn("<=12f", hint_l4)
         self.assertIn("deep=True, async_job=True", hint_l4)
         self.assertIn("<=130L", hint_l4)
 
-        c_l4 = build_inline_contract("4", "L")
+        c_l4 = build_inline_contract("L")
         self.assertIn("deep", c_l4["tools"]["apprentice_read"])
         self.assertIn("deep", c_l4["tools"]["apprentice_review"])
         self.assertIn("<=130L", c_l4["tools"]["apprentice_draft"])
 
-        # Tier M Wave 4 contract & hints do NOT leak deep or 12f or 130L
-        hint_m4 = build_tier_routing_hint(wave="4", tier="M", kb=32, eff_slots=2)
-        c_m4 = build_inline_contract("4", "M")
+        # Tier M contract & hints do NOT leak deep or 12f or 130L
+        hint_m4 = build_tier_routing_hint(tier="M", kb=32, eff_slots=2)
+        c_m4 = build_inline_contract("M")
         self.assertNotIn("deep=True", hint_m4)
         self.assertIn("<=8f", hint_m4)
         self.assertNotIn("deep", c_m4["tools"]["apprentice_read"])
         self.assertIn("<=80L", c_m4["tools"]["apprentice_draft"])
-
-        # Tier L Wave 3B stays bit-for-bit aligned with MultiSlotTierStrategy
-        hint_l3b = get_tier_strategy("L").build_routing_hint(wave="3B", kb=43, eff_slots=2)
-        self.assertNotIn("deep=True", hint_l3b)
-        self.assertIn("<=8f", hint_l3b)
 
     def test_05_tier_l_benchmark_offline_check(self) -> None:
         import sys
@@ -216,12 +210,12 @@ class TestWave4TierLCapabilities(unittest.TestCase):
                     return str(steps[0]["systemMessage"]["systemMessage"])
                 return str(res.get("systemMessage") or "")
 
-            def _run_case(wave: str, tier: str, n_edits: int) -> str:
-                cid = f"c_se_{wave}_{tier}_{n_edits}"
+            def _run_case(tier: str, n_edits: int) -> str:
+                cid = f"c_se_{tier}_{n_edits}"
                 tr = tmp / f"{cid}.jsonl"
                 tr.write_text(json.dumps({"step_index": 0, "type": "USER_INPUT"}) + "\n", encoding="utf-8")
                 prof = _make_profile(tier, ctx=(65536 if tier == "L" else 32768), slots=2)
-                with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": wave, "APPRENTICE_GPU_GATE": "auto"}), \
+                with mock.patch.dict(os.environ, {"APPRENTICE_GPU_GATE": "auto"}), \
                      mock.patch.object(hook, "discover_backend", return_value=prof), \
                      mock.patch.object(hook, "read_live_active_jobs", return_value=[]):
                     hook.evaluate_hook_event({"hookEventName": "SessionStart", "conversationId": cid}, now_override=1000.0)
@@ -235,17 +229,15 @@ class TestWave4TierLCapabilities(unittest.TestCase):
                     out = hook.evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": cid, "model": "gemini-4-neon-high", "transcriptPath": str(tr), "initialNumSteps": 5}, now_override=1005.0)
                 return _extract_msg(out)
 
-            # Wave 4 Tier L: 9 files stays quiescent (<=12f); 13 files fires with <=12-file split guidance
-            self.assertEqual(_run_case("4", "L", 9), "")
-            m_l13 = _run_case("4", "L", 13)
+            # Tier L: 9 files stays quiescent (<=12f); 13 files fires with <=12-file split guidance
+            self.assertEqual(_run_case("L", 9), "")
+            m_l13 = _run_case("L", 13)
             self.assertIn("[APPRENTICE SECOND-EYES] 13 modified code file(s)", m_l13)
             self.assertIn("<=12-file batches", m_l13)
 
-            # Wave 4 Tier M & Wave 3B Tier L stay locked at <=8-file batches
-            m_m9 = _run_case("4", "M", 9)
+            # Tier M stays locked at <=8-file batches
+            m_m9 = _run_case("M", 9)
             self.assertIn("<=8-file batches", m_m9)
-            m_l3b9 = _run_case("3B", "L", 9)
-            self.assertIn("<=8-file batches", m_l3b9)
 
 
 if __name__ == "__main__":

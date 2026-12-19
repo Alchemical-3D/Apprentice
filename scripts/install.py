@@ -29,7 +29,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from apprentice._fs_io import (  # noqa: E402
+from apprentice.foundation import (  # noqa: E402
     has_symlink_component as _has_symlink_component,
     is_path_within as _is_within,
     replace_with_win_retry as _replace_with_win_retry,

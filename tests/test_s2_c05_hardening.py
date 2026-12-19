@@ -176,7 +176,7 @@ class TestS2C05Hardening(unittest.TestCase):
             ({"status": "skipped_0gpu", "findings": []}, "passed_0gpu", False, "partial", False, "gpu:skipped_0gpu"),
             ({"status": "degraded", "findings": []}, "degraded", False, "partial", False, "gpu:degraded"),
             ({"status": "handoff_to_cloud", "findings": []}, "degraded", False, "partial", False, "gpu:handoff_to_cloud"),
-            ({"status": "wave_disabled", "findings": []}, "degraded", False, "partial", False, "gpu:wave_disabled"),
+            ({"status": "unsupported", "findings": []}, "degraded", False, "partial", False, "gpu:unsupported"),
             ({"status": "partial", "findings": []}, "needs_attention", False, "partial", False, "gpu:partial"),
             ({"status": "busy", "findings": []}, "needs_attention", False, "partial", False, "gpu:busy"),
             ({"status": "timeout", "findings": []}, "failed", False, "partial", False, "gpu:timeout"),
@@ -278,7 +278,7 @@ class TestS2C05Hardening(unittest.TestCase):
 
         # A) Test branch raises TimeoutError while GPU catches real bug -> BOTH preserved, no deadlock
         r_a = execute_compound_review(
-            parsed=parsed_gt, wave="4", alerts=[], is_async=False, deep=False,
+            parsed=parsed_gt, alerts=[], is_async=False, deep=False,
             run_cpu_checks_fn=lambda: {"ok": True, "checked_files": 1},
             run_tests_fn=lambda: (_ for _ in ()).throw(TimeoutError("pytest timed out after 60s")),
             run_validators_fn=None,
@@ -296,7 +296,7 @@ class TestS2C05Hardening(unittest.TestCase):
 
         # B) GPU branch raises TimeoutError while tests fail -> sibling test failure NOT swallowed
         r_b = execute_compound_review(
-            parsed=parsed_gt, wave="4", alerts=[], is_async=False, deep=False,
+            parsed=parsed_gt, alerts=[], is_async=False, deep=False,
             run_cpu_checks_fn=lambda: {"ok": True, "checked_files": 1},
             run_tests_fn=lambda: {"ok": False, "runner": "unittest", "ran": True, "returncode": 1, "receipt": "FAIL (unittest): AssertionError", "failures": ["AssertionError: 4 != 5"]},
             run_validators_fn=None,
@@ -309,7 +309,7 @@ class TestS2C05Hardening(unittest.TestCase):
 
         # C) Validator raises RuntimeError while tests pass & GPU clean -> fails closed cleanly
         r_c = execute_compound_review(
-            parsed=parsed_tri, wave="4", alerts=[], is_async=False, deep=False,
+            parsed=parsed_tri, alerts=[], is_async=False, deep=False,
             run_cpu_checks_fn=lambda: {"ok": True, "checked_files": 1},
             run_tests_fn=lambda: {"ok": True, "runner": "unittest", "ran": True, "returncode": 0, "receipt": "PASS (unittest)"},
             run_validators_fn=lambda: (_ for _ in ()).throw(RuntimeError("validator crash")),
@@ -335,7 +335,7 @@ class TestS2C05Hardening(unittest.TestCase):
         )
         t0 = time.perf_counter()
         r_d = execute_compound_review(
-            parsed=parse_review_focus("gpu+tests:tests/test_hung.py"), wave="4", alerts=[],
+            parsed=parse_review_focus("gpu+tests:tests/test_hung.py"), alerts=[],
             is_async=False, deep=False,
             run_cpu_checks_fn=lambda: {"ok": True, "checked_files": 1},
             run_tests_fn=lambda: run_test_distiller(self.repo, focus="tests:tests/test_hung.py", timeout_s=0.4),
@@ -376,7 +376,6 @@ class TestS2C05Hardening(unittest.TestCase):
         ]
         res = execute_compound_review(
             parsed=parse_review_focus("gpu+tests:tests/test_huge.py+validators:v1,v2,v3+diff"),
-            wave="4",
             alerts=[f"[REPO_VALIDATOR_BLOCKED] Untrusted repo validator with secret {sec_sk}"],
             is_async=False, deep=False,
             run_cpu_checks_fn=lambda: {"ok": False, "checked_files": 2},
@@ -535,7 +534,7 @@ class TestS2C05Hardening(unittest.TestCase):
 
         t0 = time.perf_counter()
         res = execute_compound_review(
-            parsed=parsed, wave="4", alerts=[], is_async=False, deep=False,
+            parsed=parsed, alerts=[], is_async=False, deep=False,
             run_cpu_checks_fn=lambda: {"ok": True, "checked_files": 1},
             run_tests_fn=_slow_tests, run_validators_fn=None, run_gpu_branch_fn=_slow_gpu,
         )

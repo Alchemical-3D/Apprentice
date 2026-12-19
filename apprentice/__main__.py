@@ -44,11 +44,10 @@ def run_review(*args: object, **kwargs: object) -> dict[str, object]:
 def build_parser() -> argparse.ArgumentParser:
     import argparse
     from . import __version__
-    from .capabilities import get_active_wave
 
     p = argparse.ArgumentParser(
         prog="apprentice",
-        description=f"Apprentice r{__version__} (Wave {get_active_wave()}) — Portable Local Engineering Sidecar",
+        description=f"Apprentice r{__version__} — Portable Local Engineering Sidecar",
     )
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -63,7 +62,7 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--quiet", action="store_true", help="Suppress stdout output (useful with --output or exit-code checks).")
         sp.add_argument("--strict-exit", action="store_true", help="Enforce deterministic 0/1/2 headless exit codes.")
 
-    p_on = sub.add_parser("on", help="Engage Apprentice for a session ID and return active wave contract.")
+    p_on = sub.add_parser("on", help="Engage Apprentice for a session ID and return active tier contract.")
     p_on.add_argument("--session-id", default=None)
     p_on.add_argument("--confirm", action="store_true", help="Mark explicit user override (e.g. fast model).")
     p_on.add_argument("--api-url", default=None)
@@ -77,24 +76,24 @@ def build_parser() -> argparse.ArgumentParser:
     p_off.add_argument("--session-id", default=None)
     _add_output_flags(p_off)
 
-    p_st = sub.add_parser("status", help="Show active wave, registered validators, and goal metrics.")
+    p_st = sub.add_parser("status", help="Show active profile, registered validators, and goal metrics.")
     p_st.add_argument("--api-url", default=None)
     p_st.add_argument("--check", action="store_true", help="Readiness check mode (exit 0 when ready, 2 when unavailable).")
     p_st.add_argument("--require-gpu", action="store_true", help="With status/--check, require ONLINE_READY non-degraded local GPU.")
     _add_output_flags(p_st)
 
-    p_cal = sub.add_parser("calibrate", help="Run 2-phase salted micro-probe to calibrate live decode, prefill, and bpt (Wave 1+).")
+    p_cal = sub.add_parser("calibrate", help="Run 2-phase salted micro-probe to calibrate live decode, prefill, and bpt.")
     p_cal.add_argument("--api-url", default=None)
     _add_output_flags(p_cal)
 
-    p_lc = sub.add_parser("lifecycle", help="Run user-confirmed backend lifecycle command (start|load|unload|stop; Wave 2+).")
+    p_lc = sub.add_parser("lifecycle", help="Run user-confirmed backend lifecycle command (start|load|unload|stop).")
     p_lc.add_argument("action", choices=["start", "load", "unload", "stop"])
     p_lc.add_argument("--profile", default="")
     p_lc.add_argument("--confirm", action="store_true", help="Required explicit user confirmation.")
     p_lc.add_argument("--api-url", default=None)
     _add_output_flags(p_lc)
 
-    p_rd = sub.add_parser("read", help="Read files via 0-GPU extract/outline/sieve/slice (Wave 0) or 1-file grounded auto/answer (Wave 1+).")
+    p_rd = sub.add_parser("read", help="Read files via 0-GPU extract/outline/sieve/slice or grounded local GPU auto/answer.")
     p_rd.add_argument("--task", default="")
     p_rd.add_argument("--mode", default=None, choices=["outline", "extract", "sieve", "slice", "auto", "answer", "map"])
     p_rd.add_argument("--file", dest="files", action="append", default=[])
@@ -105,7 +104,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_rd.add_argument("--api-url", default=None)
     _add_output_flags(p_rd)
 
-    p_dr = sub.add_parser("draft", help="Draft isolated scratch code/artifact with syntax + smoke check (Wave 3B+).")
+    p_dr = sub.add_parser("draft", help="Draft isolated scratch code/artifact with syntax + smoke check.")
     p_dr.add_argument("--target-file", required=True)
     p_dr.add_argument("--prompt", required=True)
     p_dr.add_argument("--context-file", dest="context_files", action="append", default=[])
@@ -202,7 +201,6 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "hook":
         return run_hook_cli()
 
-    from .capabilities import is_wave_enabled
     from .cli_headless import (
         EXIT_ERROR,
         EXIT_OK,
@@ -232,7 +230,7 @@ def main(argv: list[str] | None = None) -> int:
             if pol_err is not None:
                 res = pol_err
             else:
-                default_m = args.mode if args.mode else ("auto" if is_wave_enabled("1") else "extract")
+                default_m = args.mode if args.mode else "auto"
                 res = run_read(
                     task=args.task,
                     mode=default_m,

@@ -1,4 +1,4 @@
-"""Agile-Sprint parallel job pool, session control state & wave-aware goal telemetry for Apprentice."""
+"""Agile-Sprint parallel job pool, session control state & goal telemetry for Apprentice."""
 from __future__ import annotations
 
 import contextlib, json, os, tempfile, threading, time, uuid
@@ -12,9 +12,15 @@ if os.name == "nt":
 else:
     import fcntl
 
-from ._fs_io import atomic_write_json, is_symlink_or_junction, load_apprentice_config, resolve_cache_dir
-from ._proc_utils import current_user_tag
-from ._session_store import (
+from ._telemetry_core import (
+    format_conv_summary_clause,
+    format_conversation_ledger,
+    format_ledger_status_line,
+    summarize_goal_metrics as _core_summarize_goal_metrics,
+)
+from .foundation import atomic_write_json, current_user_tag, is_symlink_or_junction, load_apprentice_config, resolve_cache_dir
+from .safety import redact_extended_secrets
+from .session_store import (
     get_host_tier_gate as _io_get_host_tier_gate,
     get_session_control as _io_get_session_control,
     is_pid_alive,
@@ -23,14 +29,6 @@ from ._session_store import (
     resolve_gpu_gate as _io_resolve_gpu_gate,
     set_session_control as _io_set_session_control,
 )
-from ._telemetry_core import (
-    format_conv_summary_clause,
-    format_conversation_ledger,
-    format_ledger_status_line,
-    summarize_goal_metrics as _core_summarize_goal_metrics,
-)
-from ._text_safety import redact_extended_secrets
-from ._wave import get_active_wave
 
 
 @dataclass
@@ -81,7 +79,7 @@ class SprintManager:
         self._gate_cond = threading.Condition()
         self._gate_owner: str | None = None
         self._active_slots = 0
-        self._peak_slots_in_wave = 0
+        self._peak_slots_in_burst = 0
         self._running_gpu_jobs = 0
         self._deep_active = False
         self._proc_lock_acquiring = False
@@ -185,7 +183,7 @@ class SprintManager:
 
     def peak_active_slots(self) -> int:
         with self._gate_cond:
-            return max(1, self._peak_slots_in_wave, self._active_slots)
+            return max(1, self._peak_slots_in_burst, self._active_slots)
 
     def active_slots(self) -> int:
         with self._gate_cond:
@@ -264,7 +262,7 @@ class SprintManager:
                             self._deep_active = True
                         else:
                             self._active_slots += req
-                            self._peak_slots_in_wave = max(self._peak_slots_in_wave, self._active_slots)
+                            self._peak_slots_in_burst = max(self._peak_slots_in_burst, self._active_slots)
                         if need_proc_lock:
                             self._proc_lock_acquiring = True
                         self._sync_gate_owner()
@@ -305,7 +303,7 @@ class SprintManager:
             else:
                 self._active_slots = max(0, self._active_slots - max(1, int(slots)))
                 if self._active_slots == 0:
-                    self._peak_slots_in_wave = 0
+                    self._peak_slots_in_burst = 0
             self._sync_gate_owner()
             if (
                 self._active_slots == 0
@@ -529,7 +527,7 @@ def _telemetry_path() -> Path:
 
 
 def record_telemetry_event(event: dict[str, Any]) -> None:
-    """Append one compact wave- and tier-tagged telemetry event (0600, pure JSONL)."""
+    """Append one compact tier-tagged telemetry event (0600, pure JSONL)."""
     path = _telemetry_path()
     if is_symlink_or_junction(path):
         return
@@ -538,7 +536,6 @@ def record_telemetry_event(event: dict[str, Any]) -> None:
         "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_ep)),
         "ts_epoch": round(now_ep, 3),
         "session_id": _GLOBAL_SPRINT_MANAGER.session_id,
-        "wave": get_active_wave(),
         "tier": "0-GPU",
         **event,
     }

@@ -10,7 +10,7 @@ import re
 from pathlib import Path
 from typing import Any, Iterable
 
-from ._fs_io import is_path_within, safe_cwd, strip_dot_slash
+from .foundation import is_path_within, safe_cwd, strip_dot_slash
 from .safety import (
     BINARY_EXTENSIONS,
     FORBIDDEN_CAD_EXTENSIONS,

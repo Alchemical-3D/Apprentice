@@ -33,7 +33,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from apprentice import _hook_io, _telemetry_core, backend_probes, backends, hook, hook_cache, hook_fastpath
+from apprentice import _telemetry_core, backend_probes, backends, foundation, hook, hook_cache, hook_fastpath, session_store
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -234,7 +234,7 @@ class TestPhase2RedTeam(unittest.TestCase):
             self.assertEqual(cached.max_slots, 3)
             self.assertEqual(cached.effective_slots, 3)
             self.assertEqual(cached.tier, "L")
-            self.assertEqual(cached.to_dict(wave="4")["wave"], "4")
+            self.assertEqual(cached.to_dict()["tier"], "L")
 
             # Step C: Env alias / tier / GPU override invalidates cache immediately without waiting for TTL!
             for env_key, env_val in (
@@ -420,7 +420,7 @@ class TestPhase2RedTeam(unittest.TestCase):
             json.dumps({"ts_epoch": 1500.0, "session_id": "SES-p2", "tool": "read", "status": "ok", "net_tokens_saved": 321}) + "\n",
             encoding="utf-8",
         )
-        sig = _hook_io.stat_signature(tel)
+        sig = foundation.stat_signature(tel)
         tkey = "1000.000000|0.000000|SES-p2|"
         tc_path = self.cache / "hook_telemetry_cache.json"
         poison_tel_blobs = [
@@ -461,7 +461,7 @@ class TestPhase2RedTeam(unittest.TestCase):
                 self.skipTest("symlinks unavailable")
 
             self.assertIsNone(hook_cache.load_backend_probe_cache(cache_dir=sym_cache, api_url=None, now=2001.0))
-            self.assertEqual(_hook_io.get_session_control("SES-sym", cache_dir=sym_cache), {})
+            self.assertEqual(session_store.get_session_control("SES-sym", cache_dir=sym_cache), {})
             self.assertEqual(_telemetry_core.summarize_goal_metrics(since_ts=1000.0, now=1600.0, session_ids={"SES-sym"}, cache_dir=sym_cache)["calls"], 0)
             s_sym, _ = hook_cache.summarize_goal_metrics_cached(started_at=1000.0, last_reported_ts=0.0, now=1600.0, session_ids={"SES-sym"}, cache_dir=sym_cache)
             self.assertEqual(s_sym["calls"], 0)
@@ -470,7 +470,7 @@ class TestPhase2RedTeam(unittest.TestCase):
             prof_obj = hook_cache.CachedBackendProfile(base_prof)
             hook_cache.save_backend_probe_cache(cache_dir=sym_cache, api_url=None, now=2001.0, prof=prof_obj)
             hook_fastpath.try_fast_session_start({"hookEventName": "SessionStart", "conversationId": "c_sym"}, now_override=2001.0, cache_dir=sym_cache)
-            _hook_io.set_session_control("SES-sym", enabled=True, gpu_enabled=True, cache_dir=sym_cache)
+            session_store.set_session_control("SES-sym", enabled=True, gpu_enabled=True, cache_dir=sym_cache)
             self.assertEqual(victim_json.read_text(encoding="utf-8"), orig_victim_json)
             if os.name == "posix":
                 self.assertEqual(stat.S_IMODE(victim_json.stat().st_mode), 0o644)
@@ -553,7 +553,7 @@ class TestPhase2RedTeam(unittest.TestCase):
                 ]
                 for step in range(25):
                     m = modes[(step + idx) % len(modes)]
-                    _hook_io.set_session_control("SES-race0001", cache_dir=self.cache, **m)
+                    session_store.set_session_control("SES-race0001", cache_dir=self.cache, **m)
             except Exception as exc:  # pragma: no cover
                 errors.append(exc)
 
@@ -561,7 +561,7 @@ class TestPhase2RedTeam(unittest.TestCase):
             try:
                 for step in range(20):
                     if (step + idx) % 2 == 0:
-                        _hook_io.atomic_write_json(ws_cfg, {"gpu_gate": "off"})
+                        foundation.atomic_write_json(ws_cfg, {"gpu_gate": "off"})
                     else:
                         try:
                             ws_cfg.unlink()
@@ -588,10 +588,10 @@ class TestPhase2RedTeam(unittest.TestCase):
             ws_cfg.unlink()
         except OSError:
             pass
-        _hook_io.set_session_control("SES-race0001", enabled=True, gpu_enabled=False, declined=True, cache_dir=self.cache)
+        session_store.set_session_control("SES-race0001", enabled=True, gpu_enabled=False, declined=True, cache_dir=self.cache)
         self.assertIsNone(hook_fastpath.try_fast_midturn_noop(payload, now_override=now + 2.0, cache_dir=self.cache))
         # Also verify off state fails closed
-        _hook_io.set_session_control("SES-race0001", enabled=False, gpu_enabled=False, cache_dir=self.cache)
+        session_store.set_session_control("SES-race0001", enabled=False, gpu_enabled=False, cache_dir=self.cache)
         self.assertIsNone(hook_fastpath.try_fast_midturn_noop(payload, now_override=now + 2.0, cache_dir=self.cache))
 
     # ------------------------------------------------------------------

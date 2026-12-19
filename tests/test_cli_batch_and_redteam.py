@@ -153,7 +153,7 @@ class TestBatchExecutionConcurrencyAndRedTeam(unittest.TestCase):
             "apprentice/capabilities.py",
             "apprentice/gpu_probe.py",
             "apprentice/mcp_stdio.py",
-            "apprentice/_text_safety.py",
+            "apprentice/safety.py",
         ]
         jobs = []
         for i, fp in enumerate(target_files):

@@ -79,7 +79,6 @@ class TestWave1QuotaHardening(unittest.TestCase):
                 changed_lines={10},
                 cpu_checks={"ok": True},
                 alerts=[],
-                wave="3B",
                 is_async=False,
                 t0=time.perf_counter(),
                 chat_fn=lambda *a, **k: {"content": '{"items": []}', "prompt_tokens": 50, "completion_tokens": 5, "elapsed_s": 0.01},
@@ -157,7 +156,6 @@ class TestWave1QuotaHardening(unittest.TestCase):
                 res = draft_engine.execute_bounded_draft(
                     prof=_tier_m_profile(),
                     prepared=prep,
-                    wave="3B",
                     smoke_cmd=["python3", "-m", "unittest", "tests/test_evil_mut.py"],
                     apply_on_ok=False,
                     is_async=False,
@@ -241,7 +239,7 @@ class TestWave1QuotaHardening(unittest.TestCase):
             prep, _ = draft_engine.prepare_draft_request(prof=_tier_m_profile(), validated=val)
             with mock.patch.dict(os.environ, {"APPRENTICE_CACHE_DIR": str(Path(td) / "cache")}):
                 res = draft_engine.execute_bounded_draft(
-                    prof=_tier_m_profile(), prepared=prep, wave="3B",
+                    prof=_tier_m_profile(), prepared=prep,
                     smoke_cmd=["python3", "-m", "unittest", "tests/test_broken.py"],
                     apply_on_ok=True, is_async=False, turn_budget_s=60.0,
                     chat_fn=_chat, mgr=sprint.SprintManager(), t0=time.perf_counter(),
@@ -345,7 +343,7 @@ class TestWave1QuotaHardening(unittest.TestCase):
 
             with mock.patch.dict(os.environ, {"APPRENTICE_CACHE_DIR": str(Path(td) / "c1")}):
                 r1 = draft_engine.execute_bounded_draft(
-                    prof=_tier_m_profile(), prepared=prep, wave="4",
+                    prof=_tier_m_profile(), prepared=prep,
                     smoke_cmd=["python3", "-B", "-m", "unittest", "tests/test_big.py"],
                     apply_on_ok=False, is_async=False, turn_budget_s=60.0,
                     chat_fn=_chat_assert, mgr=sprint.SprintManager(), t0=time.perf_counter(),
@@ -364,7 +362,7 @@ class TestWave1QuotaHardening(unittest.TestCase):
 
             with mock.patch.dict(os.environ, {"APPRENTICE_CACHE_DIR": str(Path(td) / "c2")}):
                 r2 = draft_engine.execute_bounded_draft(
-                    prof=_tier_m_profile(), prepared=prep, wave="4",
+                    prof=_tier_m_profile(), prepared=prep,
                     smoke_cmd=["python3", "-B", "-m", "unittest", "tests/test_big.py"],
                     apply_on_ok=False, is_async=False, turn_budget_s=60.0,
                     chat_fn=_chat_imp, mgr=sprint.SprintManager(), t0=time.perf_counter(),
@@ -452,7 +450,7 @@ class TestWave1QuotaHardening(unittest.TestCase):
 
             with mock.patch.dict(os.environ, {"APPRENTICE_CACHE_DIR": str(root / "cl")}):
                 rl = draft_engine.execute_bounded_draft(
-                    prof=tier_l, prepared=prep_l, wave="4",
+                    prof=tier_l, prepared=prep_l,
                     smoke_cmd=["python3", "-B", "-m", "unittest", "tests/test_sm.py"],
                     apply_on_ok=False, is_async=False, turn_budget_s=60.0,
                     chat_fn=_chat_l, mgr=sprint.SprintManager(), t0=time.perf_counter(),
@@ -470,7 +468,7 @@ class TestWave1QuotaHardening(unittest.TestCase):
 
             with mock.patch.dict(os.environ, {"APPRENTICE_CACHE_DIR": str(root / "cm")}):
                 rm = draft_engine.execute_bounded_draft(
-                    prof=_tier_m_profile(), prepared=prep_m, wave="4",
+                    prof=_tier_m_profile(), prepared=prep_m,
                     smoke_cmd=["python3", "-B", "-m", "unittest", "tests/test_sm.py"],
                     apply_on_ok=False, is_async=False, turn_budget_s=60.0,
                     chat_fn=_chat_m, mgr=sprint.SprintManager(), t0=time.perf_counter(),
@@ -486,7 +484,7 @@ class TestWave1QuotaHardening(unittest.TestCase):
 
             with mock.patch.dict(os.environ, {"APPRENTICE_CACHE_DIR": str(root / "ci")}):
                 ri = draft_engine.execute_bounded_draft(
-                    prof=tier_l, prepared=prep_l, wave="4",
+                    prof=tier_l, prepared=prep_l,
                     smoke_cmd=["python3", "-B", "-m", "unittest", "tests/test_sm.py"],
                     apply_on_ok=False, is_async=False, turn_budget_s=60.0,
                     chat_fn=_chat_imp, mgr=sprint.SprintManager(), t0=time.perf_counter(),

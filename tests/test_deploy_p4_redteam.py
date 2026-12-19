@@ -41,7 +41,7 @@ HEAVY_FORBIDDEN_MODULES = (
     "apprentice.capabilities",
     "apprentice.extractors",
     "apprentice.grounding",
-    "apprentice.safety",
+    "apprentice.git_diff",
     "ast",
     "subprocess",
     "urllib.request",
@@ -503,7 +503,7 @@ class TestP4C02C03ZeroImportAndLatency(_P4Base):
             self.assertEqual(leaked, [], f"{label} leaked heavy imports: {leaked}")
             if label == "agy_read_file_noop":
                 self.assertNotIn("apprentice.post_tool_sieve", loaded)
-                self.assertNotIn("apprentice._hook_io", loaded)
+                self.assertNotIn("apprentice.safety", loaded)
 
     def test_posttool_clean_command_real_cli_p50_latency_n11(self) -> None:
         self._write_step(51, "Command exited with code 0.\n\nCommand output:\nAll clean.\n")

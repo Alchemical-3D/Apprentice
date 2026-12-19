@@ -11,7 +11,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from ._syntax_patterns import (
+from .git_diff import (
     DIFF_HUNK_RE as _DIFF_HUNK_RE,
     GENERIC_SYM_RE as _GENERIC_SYM_RE,
     INI_SEC_RE as _INI_SEC_RE,
@@ -201,7 +201,7 @@ def _subsplit_oversized_unit(
         for i in range(ps, pe):
             lb = len(body_lines[i].encode("utf-8", errors="ignore")) + 1
             if lb > cap_bytes:
-                raise ValueError(f"[UNSPLITTABLE_LINE] Single line exceeds chunk cap ({lb:,}B > {cap_bytes:,}B); use Wave 0 extract or handle natively.")
+                raise ValueError(f"[UNSPLITTABLE_LINE] Single line exceeds chunk cap ({lb:,}B > {cap_bytes:,}B); use 0-GPU extract or handle natively.")
             if acc + lb > sub_cap and i > cur:
                 refined.append((cur, i))
                 cur, acc = i, lb

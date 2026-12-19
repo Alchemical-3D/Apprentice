@@ -290,7 +290,7 @@ class TestSafetyFirewalls(unittest.TestCase):
                 self.assertFalse(stale_f.exists(), "install.sh failed to clean stale file inside target_dir")
 
     def test_colon_and_hash_slice_parsing_windows_literal_colons_and_firewalls(self) -> None:
-        from apprentice._fs_io import strip_context_slice
+        from apprentice.foundation import strip_context_slice
         from apprentice.core import _resolve_repo
         from apprentice.hook import _extract_mapped_files
 

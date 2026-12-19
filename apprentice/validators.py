@@ -16,29 +16,6 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from ._fs_io import (
-    MAX_CONFIG_FILE_BYTES,
-    has_symlink_component,
-    is_path_within,
-    is_symlink_or_junction,
-    read_bounded_json_file,
-    safe_cwd,
-)
-from ._proc_utils import (
-    build_scrubbed_env as _build_scrubbed_env,
-    env_float,
-    env_int,
-    safe_subprocess_cwd,
-    sanitize_exec_path as _sanitize_exec_path,
-    smoke_rlimits as _smoke_rlimits,
-    split_cmd_tokens,
-    subprocess_isolation_kwargs,
-)
-from ._text_safety import (
-    SECRET_PATTERN_RE,
-    cap_utf8_bytes as _cap_utf8_bytes,
-    clean_wire_text as _clean_wire_text,
-)
 from .diff_triage import (
     classify_diff_risk,
     classify_path_diff_skip,
@@ -46,10 +23,29 @@ from .diff_triage import (
     count_diff_lines,
     triage_diff_manifest,
 )
+from .foundation import (
+    MAX_CONFIG_FILE_BYTES,
+    build_scrubbed_env as _build_scrubbed_env,
+    env_float,
+    env_int,
+    has_symlink_component,
+    is_path_within,
+    is_symlink_or_junction,
+    read_bounded_json_file,
+    safe_cwd,
+    safe_subprocess_cwd,
+    sanitize_exec_path as _sanitize_exec_path,
+    smoke_rlimits as _smoke_rlimits,
+    split_cmd_tokens,
+    subprocess_isolation_kwargs,
+)
 from .git_diff import capture_git_diff, format_diff_with_real_lines
 from .safety import (
     BINARY_EXTENSIONS,
+    SECRET_PATTERN_RE,
     SafetyFirewallError,
+    cap_utf8_bytes as _cap_utf8_bytes,
+    clean_wire_text as _clean_wire_text,
     detect_text_encoding_from_bytes,
     inspect_path_security,
     load_forbidden_segments,

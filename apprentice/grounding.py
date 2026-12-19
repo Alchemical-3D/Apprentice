@@ -14,21 +14,14 @@ import time
 from pathlib import Path
 from typing import Any
 
-from ._fs_io import is_path_within, strip_dot_slash
-from ._proc_utils import split_cmd_tokens
-from ._syntax_patterns import (
+from .foundation import is_path_within, split_cmd_tokens, strip_dot_slash
+from .git_diff import (
     INI_SEC_RE as _INI_SEC_RE,
     MD_TABLE_SEP_RE as _MD_TABLE_SEP_RE,
     NUM_LINE_PFX_RE as _NUM_LINE_PFX_RE,
     is_definition_line as _is_definition_line,
     parent_header_line as _parent_header_line,
     water_fill_caps as _water_fill_caps,
-)
-from ._text_safety import (
-    SECRET_PATTERN_RE,
-    redact_extended_secrets,
-    redact_secrets,
-    sanitize_untrusted_label,
 )
 from .draft_validation import (
     ALLOWED_PYTHON_BINS,
@@ -42,7 +35,14 @@ from .draft_validation import (
     unlink_smoke_junctions as _unlink_smoke_junctions,
     validate_staged_file,
 )
-from .safety import BINARY_EXTENSIONS, detect_text_encoding_from_bytes
+from .safety import (
+    BINARY_EXTENSIONS,
+    SECRET_PATTERN_RE,
+    detect_text_encoding_from_bytes,
+    redact_extended_secrets,
+    redact_secrets,
+    sanitize_untrusted_label,
+)
 from .validators import check_text_syntax as _check_text_syntax, run_deterministic_review_checks
 from .wire_budget import (
     WIRE_ENVELOPE_CAP_BYTES,

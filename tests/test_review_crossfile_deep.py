@@ -87,7 +87,7 @@ class TestReviewCrossFileDeep(unittest.TestCase):
 
             res = run_gpu_crossfile_deep_critic(
                 prof=_prof(), repo_root=repo, risky_items=risky, skipped_files=[],
-                cpu_checks={"ok": True}, alerts=[], wave="4", is_async=True, t0=0.0,
+                cpu_checks={"ok": True}, alerts=[], is_async=True, t0=0.0,
                 chat_fn=fake_chat, emit_telemetry=False,
             )
             fnds = res["gpu_review"]["findings"]
@@ -125,7 +125,7 @@ class TestReviewCrossFileDeep(unittest.TestCase):
 
             res = run_gpu_crossfile_deep_critic(
                 prof=_prof(), repo_root=repo, risky_items=risky, skipped_files=[],
-                cpu_checks={"ok": True}, alerts=[], wave="4", is_async=True, t0=0.0,
+                cpu_checks={"ok": True}, alerts=[], is_async=True, t0=0.0,
                 chat_fn=fake_chat, emit_telemetry=False,
             )
             self.assertEqual(res["status"], "partial")
@@ -236,7 +236,7 @@ class TestReviewCrossFileDeep(unittest.TestCase):
 
             res = run_gpu_crossfile_deep_critic(
                 prof=_prof(), repo_root=repo, risky_items=risky, skipped_files=[],
-                cpu_checks={"ok": True}, alerts=[], wave="4", is_async=True, t0=0.0,
+                cpu_checks={"ok": True}, alerts=[], is_async=True, t0=0.0,
                 chat_fn=fake_chat, emit_telemetry=False,
             )
             fnds = res["gpu_review"]["findings"]

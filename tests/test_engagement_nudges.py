@@ -151,18 +151,17 @@ class TestEngagementNudges(unittest.TestCase):
                   "tool_calls": [{"name": "edit_file", "args": {"Path": "/repo/f4.py"}}]}]
         self.assertEqual(self._step(tr, "c_se4", fifth, step=10, now=1025.0), "")
 
-        # Red-team negative gates: Tier S, Wave 2, degraded_offload, and gpu_busy MUST stay silent on >=4 files
+        # Red-team negative gates: Tier S, degraded_offload, and gpu_busy MUST stay silent on >=4 files
         four_edits = [{"step_index": 2, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high",
                        "tool_calls": [{"name": "edit_file", "args": {"Path": f"/repo/g{i}.py"}} for i in range(4)]}]
         for label, kw in (
             ("tier_s", {"tier": "S", "slots": 1}),
-            ("wave_2", {"wave": "2"}),
             ("degraded", {"vram": "degraded_offload"}),
             ("gpu_busy", {"live_jobs": [{"job_id": "SPR-11112222", "status": "running", "kind": "read"}]}),
         ):
             cid = f"c_rt_{label}"
             tr_n = self._init_conv(cid, tier=kw.get("tier", "M"), slots=kw.get("slots", 2),
-                                   vram=kw.get("vram", "full_vram"), wave=kw.get("wave", "3B"))
+                                   vram=kw.get("vram", "full_vram"))
             msg = self._step(tr_n, cid, four_edits, step=3, **kw)
             self.assertNotIn("[APPRENTICE SECOND-EYES]", msg, f"Leaked Second-Eyes under {label}")
 
@@ -282,13 +281,13 @@ class TestEngagementNudges(unittest.TestCase):
         for req in ('focus:"gpu"', "pagination", "user_confirmed=True", "apprentice_draft", "GPU-only", "async_job=True"):
             self.assertIn(req, agents_txt)
 
-        # Tier M/L Wave 3A/3B routing hints expose focus='tests:<path>' | 'gpu' <=8f without advertising apprentice_draft
-        hm = hook._build_routing_hint(_mk_prof("M", slots=2), wave="3B")
+        # Tier M/L routing hints expose focus='tests:<path>' | 'gpu' <=8f without advertising apprentice_draft
+        hm = hook._build_routing_hint(_mk_prof("M", slots=2))
         self.assertIn("tasks=[<= 2 sync]", hm)
         self.assertIn("focus='tests:<path>' | 'gpu' <=8f", hm)
         self.assertIn("full-file audits/edits -> `read_file`", hm)
         self.assertNotIn("apprentice_draft", hm)
-        hs = hook._build_routing_hint(_mk_prof("S", slots=1), wave="3B")
+        hs = hook._build_routing_hint(_mk_prof("S", slots=1))
         self.assertNotIn("tasks=[", hs)
 
     def test_item_a2_review_focus_split_and_file_scoped_clear(self) -> None:

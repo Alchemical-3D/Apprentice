@@ -1,4 +1,4 @@
-"""Portable, user-engaged, wave-aware lifecycle hook adapter for Apprentice."""
+"""Portable, user-engaged lifecycle hook adapter for Apprentice."""
 from __future__ import annotations
 
 import os
@@ -7,15 +7,6 @@ import time
 from pathlib import Path
 from typing import Any
 
-from ._fs_io import (
-    atomic_write_json,
-    is_symlink_or_junction,
-    load_apprentice_config,
-    read_json_dict,
-    resolve_cache_dir,
-    safe_float as _safe_float,
-    safe_int as _safe_int,
-)
 from ._hook_state import (
     COMPACT_CEILING_CTX_FLOOR,
     COMPACT_CEILING_MIN_DELTA,
@@ -62,21 +53,29 @@ from ._hook_transcript import (
     parse_json_args as _parse_json_args,
     scan_transcript_delta,
 )
-from ._session_store import (
+from ._telemetry_core import format_conversation_ledger as _format_conversation_ledger
+from .foundation import (
+    atomic_write_json,
+    is_symlink_or_junction,
+    load_apprentice_config,
+    read_json_dict,
+    resolve_cache_dir,
+    safe_float as _safe_float,
+    safe_int as _safe_int,
+)
+from .hook_cache import (
+    CachedBackendProfile,
+    load_backend_probe_cache,
+    save_backend_probe_cache,
+    summarize_goal_metrics_cached,
+)
+from .session_store import (
     get_session_control as _io_get_session_control,
     is_pid_alive,
     read_live_active_jobs as _io_read_live_active_jobs,
     resolve_gpu_gate,
     set_host_tier_gate as _io_set_host_tier_gate,
     set_session_control as _io_set_session_control,
-)
-from ._telemetry_core import format_conversation_ledger as _format_conversation_ledger
-from ._wave import get_active_wave, is_wave_enabled, wave0_profile_dict
-from .hook_cache import (
-    CachedBackendProfile,
-    load_backend_probe_cache,
-    save_backend_probe_cache,
-    summarize_goal_metrics_cached,
 )
 
 NUDGE_BASE_COOLDOWN = 10
@@ -157,13 +156,13 @@ def _is_exhaustive_multifile_audit(prompt: str) -> bool:
     return len(files_named) >= 3
 
 
-def _format_work_nudge(*, wave: str, zero_gpu_only: bool, reads_due: bool, draft_due: bool, tests_due: bool) -> str:
+def _format_work_nudge(*, zero_gpu_only: bool, reads_due: bool, draft_due: bool, tests_due: bool) -> str:
     if tests_due and not reads_due and not draft_due:
         return "[APPRENTICE NUDGE] Native test runs detected: offload via 0-GPU `apprentice_review(repo=..., focus='tests:<path>')`."
     r_hint = (
         "offload via 0-GPU `apprentice_read(mode='extract'|'outline'|'sieve')`"
         if zero_gpu_only
-        else ("offload via Wave 0 `apprentice_read(mode='outline'|'extract'|'sieve')`" if wave == "0" else "offload via `apprentice_read`")
+        else "offload via `apprentice_read`"
     )
     hints = (
         ([r_hint] if reads_due else [])
@@ -272,25 +271,24 @@ def _single_chunk_hint_kb(prof: Any) -> int:
     return max(4, min(128, int((cap_tok * bpt * 0.85) / 1024.0)))
 
 
-def _build_routing_hint(prof: Any | None, *, wave: str | None = None) -> str:
+def _build_routing_hint(prof: Any | None) -> str:
     from .capabilities import build_tier_routing_hint
 
-    cur = get_active_wave() if wave is None else wave
-    if cur == "0" or prof is None:
-        return build_tier_routing_hint(wave=cur, tier="0-GPU", kb=0, eff_slots=0)
+    if prof is None:
+        return build_tier_routing_hint(tier="0-GPU", kb=0, eff_slots=0)
     from .backends import get_effective_slots
 
     kb, eff_slots = _single_chunk_hint_kb(prof), max(1, get_effective_slots(prof, deep=False))
-    return build_tier_routing_hint(wave=cur, tier=prof.tier, kb=kb, eff_slots=eff_slots, vram_regime=prof.vram_regime)
+    return build_tier_routing_hint(tier=prof.tier, kb=kb, eff_slots=eff_slots, vram_regime=prof.vram_regime)
 
 
-def _build_compaction_recap(prof: Any | None, *, wave: str) -> str:
-    base = _build_routing_hint(prof, wave=wave)
-    if wave == "0" or prof is None or prof.state != "ONLINE_READY" or prof.vram_regime == "degraded_offload":
+def _build_compaction_recap(prof: Any | None) -> str:
+    base = _build_routing_hint(prof)
+    if prof is None or prof.state != "ONLINE_READY" or prof.vram_regime == "degraded_offload":
         return base
     from .capabilities import build_inline_contract
 
-    tools = build_inline_contract(wave=wave, tier=prof.tier, vram_regime=prof.vram_regime).get("tools") or {}
+    tools = build_inline_contract(tier=prof.tier, vram_regime=prof.vram_regime).get("tools") or {}
     sigs = " | ".join(f"{k}: {v}" for k, v in tools.items() if k != "apprentice_runtime")
     return f"{base}\n[CONTRACT RECAP] {sigs} | collect: apprentice_runtime(action='collect')"
 
@@ -479,18 +477,18 @@ def _evaluate_zero_gpu_turn(
     *, conv_id: str, dialect: str, prev: dict[str, Any], delta: dict[str, Any],
     norm: dict[str, Any], bound_sids: list[str], owned_jids: list[str],
     tr_path: str, host_tier: str, host_model: str, gpu_gate: str,
-    offered: bool, declined: bool, compacted: bool, wave: str, now: float,
+    offered: bool, declined: bool, compacted: bool, now: float,
     turn_read_calls: int = 0, pagination_breaker_fired: bool = False,
     prewarm_msg: str | None = None, prewarmed_files: dict[str, int] | None = None,
     base_fn: Any,
 ) -> dict[str, Any]:
     mapped_files, missed_reads, ignored_nudges, inv_nudge = _update_read_tracking(prev, delta)
-    used_any = bool(prev.get("used_any", False)) or bool(delta["apprentice_used"]) or bool(mapped_files)
-    live_jobs = read_live_active_jobs(now=now, session_ids=set(bound_sids) if bound_sids else None, job_ids=set(owned_jids) if tr_path else None) if is_wave_enabled("2", wave=wave) else []
+    used_any = bool(prev.get("used_any", False)) or bool(delta["apprentice_used"]) or bool(delta.get("on_contract_seen")) or bool(mapped_files)
+    live_jobs = read_live_active_jobs(now=now, session_ids=set(bound_sids) if bound_sids else None, job_ids=set(owned_jids) if tr_path else None)
     announced_done, newly_done = _partition_done_jobs(prev, live_jobs)
     msg = None
     if compacted and used_any:
-        msg = f"[COMPACTION RE-SYNC] {_build_routing_hint(None, wave='0')}"
+        msg = f"[COMPACTION RE-SYNC] {_build_routing_hint(None)}"
     elif newly_done:
         done_txt = ", ".join(f"{j['job_id']} ({j['kind']}:{j['status']})" for j in newly_done[:4])
         msg = f"[APPRENTICE READY] Uncollected sprint job(s) finished: {done_txt}. Call `apprentice_runtime(action='collect')` to retrieve."
@@ -498,7 +496,7 @@ def _evaluate_zero_gpu_turn(
     elif not pagination_breaker_fired and turn_read_calls >= PAGINATION_BREAKER_THRESHOLD:
         msg = _format_pagination_breaker(turn_read_calls, zero_gpu=True)
         pagination_breaker_fired = True
-    elif host_tier == "mid_deep" and not offered and not declined and wave != "0" and gpu_gate == "ask" and _should_offer_apprentice(norm["prompt"], delta):
+    elif host_tier == "mid_deep" and not offered and not declined and gpu_gate == "ask" and _should_offer_apprentice(norm["prompt"], delta):
         offered = True
         msg = (
             f'[APPRENTICE 0-GPU ACTIVE | GPU OFF] Mid-Deep host ({host_model}): 0-GPU `apprentice_read`/`apprentice_review` are LIVE now (0 ask-first). '
@@ -512,7 +510,7 @@ def _evaluate_zero_gpu_turn(
     tests_due_0 = missed_tests_0 >= NATIVE_TEST_NUDGE_THRESHOLD
     if msg is None:
         if inv_nudge >= NUDGE_BASE_COOLDOWN * (2 ** min(ignored_nudges, 2)) and (missed_reads >= 3 or tests_due_0):
-            msg = _format_work_nudge(wave=wave, zero_gpu_only=True, reads_due=(missed_reads >= 3), draft_due=False, tests_due=tests_due_0)
+            msg = _format_work_nudge(zero_gpu_only=True, reads_due=(missed_reads >= 3), draft_due=False, tests_due=tests_due_0)
             missed_reads = missed_tests_0 = 0
             ignored_nudges += 1
             inv_nudge = 0
@@ -540,38 +538,37 @@ def _evaluate_zero_gpu_turn(
 
 
 def _probe_active_backend(
-    *, wave: str, api_url: str | None, now: float,
+    *, api_url: str | None, now: float,
     first_or_pending: bool, compacted: bool, newly_done: list[dict[str, Any]],
     runtime_used: bool, step_due: bool, cur_step: int | None, inv_since: int,
     idle_elapsed: bool,
 ) -> tuple[Any | None, dict[str, Any]]:
-    """Probe or retrieve cached backend profile for Wave 1+ hook notices."""
+    """Probe or retrieve cached backend profile for hook notices."""
     prof: Any | None = None
-    if wave != "0":
-        cache_dir = resolve_cache_dir()
-        discover_is_patched = (discover_backend is not _default_discover_backend)
-        can_use_backend_cache = (
-            not discover_is_patched
-            and not first_or_pending
-            and not compacted
-            and not newly_done
-            and not runtime_used
-            and not step_due
-            and not ((cur_step is None) and inv_since >= 25)
-            and not idle_elapsed
-        )
-        if can_use_backend_cache:
-            prof = load_backend_probe_cache(cache_dir=cache_dir, api_url=api_url, now=now)
-        if prof is None:
-            prof = discover_backend(api_url=api_url, timeout_s=0.25)
-            if not discover_is_patched and prof is not None:
-                save_backend_probe_cache(cache_dir=cache_dir, api_url=api_url, now=now, prof=prof)
+    cache_dir = resolve_cache_dir()
+    discover_is_patched = (discover_backend is not _default_discover_backend)
+    can_use_backend_cache = (
+        not discover_is_patched
+        and not first_or_pending
+        and not compacted
+        and not newly_done
+        and not runtime_used
+        and not step_due
+        and not ((cur_step is None) and inv_since >= 25)
+        and not idle_elapsed
+    )
+    if can_use_backend_cache:
+        prof = load_backend_probe_cache(cache_dir=cache_dir, api_url=api_url, now=now)
     if prof is None:
-        return None, wave0_profile_dict("0")
+        prof = discover_backend(api_url=api_url, timeout_s=0.25)
+        if not discover_is_patched and prof is not None:
+            save_backend_probe_cache(cache_dir=cache_dir, api_url=api_url, now=now, prof=prof)
+    if prof is None:
+        return None, {"state": "0GPU_READY", "tier": "0-GPU", "model_id": "0-gpu-python", "context_length": 0}
     if isinstance(prof, CachedBackendProfile):
-        return prof, prof.to_dict(wave=wave)
+        return prof, prof.to_dict()
     from dataclasses import asdict
-    return prof, {**asdict(prof), "wave": wave}
+    return prof, asdict(prof)
 
 
 def _pop_shadow_alert_if_any(conv_id: str, *, now: float) -> tuple[str | None, str | None]:
@@ -622,11 +619,11 @@ def _maybe_build_turn0_prewarm(
     return pw_msg, updated_pw
 
 
-def _update_unreviewed_code_files(prev: dict[str, Any], delta: dict[str, Any], *, wave: str) -> set[str]:
+def _update_unreviewed_code_files(prev: dict[str, Any], delta: dict[str, Any]) -> set[str]:
     raw_prev_cf = prev.get("unreviewed_code_files") if isinstance(prev.get("unreviewed_code_files"), list) else []
     prev_cf = (
         set()
-        if (delta["code_review_all"] or delta["committed"] or not is_wave_enabled("3A", wave=wave))
+        if (delta["code_review_all"] or delta["committed"])
         else {str(x) for x in raw_prev_cf if isinstance(x, str)}
     )
     if delta.get("code_review_file_specs"):
@@ -634,7 +631,7 @@ def _update_unreviewed_code_files(prev: dict[str, Any], delta: dict[str, Any], *
     elif delta["code_review_files"]:
         prev_cf = {fp for fp in prev_cf if not any(_matches_path_ref(fp, rf) for rf in delta["code_review_files"])}
     pending_edits = delta.get("pending_code_edits", delta["code_edits"])
-    return prev_cf | (set(pending_edits) if is_wave_enabled("3A", wave=wave) else set())
+    return prev_cf | set(pending_edits)
 
 
 def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, now_override: float | None = None) -> dict[str, Any]:
@@ -675,7 +672,7 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
     host_tier, host_model = classify_host_model(raw_model)
     gpu_gate = resolve_gpu_gate()
     enabled, gpu_enabled, forced, declined, ctrl_ts = _sync_session_control(prev, bound_sids, gpu_gate=gpu_gate)
-    offered, compacted, wave = bool(prev.get("offered", False)), delta["compacted"] or bool(prev.get("pending_compaction")), get_active_wave()
+    offered, compacted = bool(prev.get("offered", False)), delta["compacted"] or bool(prev.get("pending_compaction"))
     prev_gpu_enabled = bool(prev.get("gpu_enabled", False))
     cloud_usage = _merge_cloud_usage(prev, delta)
     turn_read_calls, turn_read_rounds, pag_fired = _update_pagination_state(prev, delta, inv_num=norm.get("inv_num"))
@@ -714,19 +711,19 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
             _save_state(conv_id, _base(state=None, pending_notice=True, rebind_notified_key=rb_key))
             return _format_hook_output(dialect, msg=rebind_msg)
 
-    if not (gpu_enabled or (wave == "0" and ctrl_ts > 0.0 and enabled)):
+    if not gpu_enabled:
         return _evaluate_zero_gpu_turn(
             conv_id=conv_id, dialect=dialect, prev=prev, delta=delta, norm=norm,
             bound_sids=bound_sids, owned_jids=owned_jids, tr_path=tr_path,
             host_tier=host_tier, host_model=host_model, gpu_gate=gpu_gate,
-            offered=offered, declined=declined, compacted=compacted, wave=wave,
+            offered=offered, declined=declined, compacted=compacted,
             now=now, turn_read_calls=turn_read_calls, pagination_breaker_fired=pag_fired,
             prewarm_msg=prewarm_msg, prewarmed_files=prewarmed_files,
             base_fn=_base,
         )
 
     # Always check live sprint jobs first (os.scandir, never TTL-cached) so ready_jobs is never missed.
-    all_live_jobs = read_live_active_jobs(now=now) if is_wave_enabled("2", wave=wave) else []
+    all_live_jobs = read_live_active_jobs(now=now)
     live_jobs = _filter_owned_jobs(all_live_jobs, session_ids=set(bound_sids) if bound_sids else None, job_ids=set(owned_jids) if tr_path else None)
     announced_done, newly_done = _partition_done_jobs(prev, live_jobs)
 
@@ -742,7 +739,7 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
     idle_elapsed = (last_notified_at > 0.0) and ((now - last_notified_at) >= IDLE_RENOTIFY_S)
 
     prof, p_dict = _probe_active_backend(
-        wave=wave, api_url=api_url, now=now, first_or_pending=first_or_pending,
+        api_url=api_url, now=now, first_or_pending=first_or_pending,
         compacted=compacted, newly_done=newly_done, runtime_used=bool(delta.get("runtime_used")),
         step_due=step_due, cur_step=cur_step, inv_since=inv_since, idle_elapsed=idle_elapsed,
     )
@@ -778,10 +775,10 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
     else:
         from .capabilities import check_allowed
 
-        can_draft = check_allowed("draft.bounded", tier=eff_tier, wave=wave, vram_regime=eff_vram)[0]
+        can_draft = check_allowed("draft.bounded", tier=eff_tier, vram_regime=eff_vram)[0]
         missed_drafts = 0 if not can_draft else prev_missed_drafts + delta["scratch_drafts"]
     missed_tests = 0 if delta["test_review_used"] else _safe_int(prev.get("missed_tests"), 0) + int(delta.get("native_test_runs") or 0)
-    code_files = _filter_shadow_clean_code_files(conv_id, _update_unreviewed_code_files(prev, delta, wave=wave))
+    code_files = _filter_shadow_clean_code_files(conv_id, _update_unreviewed_code_files(prev, delta))
 
     prev_slots = prev.get("slots")
     slots_changed = prof is not None and prev_slots is not None and _safe_int(prev_slots, -1) != int(prof.max_slots)
@@ -806,12 +803,12 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
     new_unreviewed = max(0, len(code_files) - nudged_count)
     se_max_files = SECOND_EYES_MAX_BATCH_FILES
     can_se = False
-    if code_files and is_wave_enabled("3A", wave=wave) and not degraded and prof is not None:
+    if code_files and not degraded and prof is not None:
         from .capabilities import get_tier_profile
 
         se_spec = get_tier_profile(prof.tier)
         if se_spec is not None:
-            if is_wave_enabled("4", wave=wave) and se_spec.review_max_gpu_files:
+            if se_spec.review_max_gpu_files:
                 se_max_files = int(se_spec.review_max_gpu_files)
             can_se = bool(se_spec.allow_second_eyes_nudge)
     se_force = can_se and ((bool(delta["precommit_seen"]) and len(code_files) >= 1) or (len(code_files) > se_max_files and new_unreviewed >= 1))
@@ -819,7 +816,7 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
     second_eyes_urgent = se_force or (second_eyes_due and ((dialect != "agy") or not delta["code_edits"]) and new_unreviewed >= SECOND_EYES_IMMEDIATE_FILES)
     draft_due = False  # Disabled: empirical A/B proved 30-80L draft delegation adds cloud round-trips (+47-72% WTok5x).
     tests_due = missed_tests >= NATIVE_TEST_NUDGE_THRESHOLD
-    exhaustive_now = bool(first_or_pending and wave != "0" and _is_exhaustive_multifile_audit(norm.get("prompt") or ""))
+    exhaustive_now = bool(first_or_pending and _is_exhaustive_multifile_audit(norm.get("prompt") or ""))
     exhaustive_audit = exhaustive_now or (bool(prev.get("exhaustive_audit")) and not delta["apprentice_used"])
     reads_nudge_due = (missed_reads >= 3) and (not exhaustive_audit)
     nudge_candidate = state_ready and not degraded and ((inv_nudge >= cooldown_inv and (reads_nudge_due or draft_due or tests_due or second_eyes_due)) or second_eyes_urgent)
@@ -836,7 +833,7 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
     new_adv = prev_adv
     compact_msg, cand_adv = (None, prev_adv) if compacted else _compact_hint_msg(eff_ctx, committed=bool(delta["committed"]), prev_advised=prev_adv)
     par_inv = 999 if prev.get("invocations_since_parallel_hint") is None else _safe_int(prev.get("invocations_since_parallel_hint"), 0) + 1
-    can_parallel = state_ready and (not degraded) and is_wave_enabled("3A", wave=wave) and (prof is not None and int(prof.max_slots) >= 2)
+    can_parallel = state_ready and (not degraded) and (prof is not None and int(prof.max_slots) >= 2)
     parallel_due = can_parallel and int(delta.get("serial_multi_reads") or 0) >= 1 and par_inv >= 10
     research_sub_due = can_parallel and int(delta.get("local_research_subagents") or 0) >= 1 and par_inv >= 10
 
@@ -851,10 +848,10 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
         job_sfx = (" | Uncollected sprint jobs: " + ", ".join(f"{j['job_id']} ({j['kind']}:{j['status']})" for j in live_jobs[:4])) if live_jobs else ""
         emitted_notice = emitted_conv_ledger = False
         if not state_ready and prof is not None:
-            out_msg, emitted_notice = f"APPRENTICE={prof.state} ({prof.backend} at {prof.api_url}). Wave 0 0-GPU tools remain active; start/load model for GPU waves.", True
+            out_msg, emitted_notice = f"APPRENTICE={prof.state} ({prof.backend} at {prof.api_url}). 0-GPU tools remain active; start/load model for local GPU.", True
         elif compacted:
             out_user_md = f"APPRENTICE={_get_ledger_line()}{job_sfx}"
-            out_msg, emitted_notice, emitted_conv_ledger = f"[COMPACTION RE-SYNC] {_build_compaction_recap(prof, wave=wave)}{job_sfx}", True, True
+            out_msg, emitted_notice, emitted_conv_ledger = f"[COMPACTION RE-SYNC] {_build_compaction_recap(prof)}{job_sfx}", True, True
         elif first_or_pending or cap_changed:
             ex_sfx = (
                 " [EXHAUSTIVE AUDIT: use native `read_file` directly — do not run exploratory `apprentice_read` first.]"
@@ -862,7 +859,7 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
                 else ""
             )
             out_user_md = f"APPRENTICE={_get_ledger_line()}{job_sfx}"
-            out_msg, emitted_notice, emitted_conv_ledger = f"{_build_routing_hint(prof, wave=wave)}{ex_sfx}{job_sfx}", True, True
+            out_msg, emitted_notice, emitted_conv_ledger = f"{_build_routing_hint(prof)}{ex_sfx}{job_sfx}", True, True
         elif newly_done:
             done_txt = ", ".join(f"{j['job_id']} ({j['kind']}:{j['status']})" for j in newly_done[:4])
             emitted_notice = emitted_conv_ledger = drift_due
@@ -882,7 +879,7 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
                     ignored_nudges += 1
                     inv_nudge = 0
             else:
-                out_msg = _format_work_nudge(wave=wave, zero_gpu_only=False, reads_due=reads_nudge_due, draft_due=draft_due, tests_due=tests_due)
+                out_msg = _format_work_nudge(zero_gpu_only=False, reads_due=reads_nudge_due, draft_due=draft_due, tests_due=tests_due)
                 missed_reads = missed_drafts = missed_tests = 0
                 ignored_nudges += 1
                 inv_nudge = 0

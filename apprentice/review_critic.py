@@ -1,4 +1,4 @@
-"""Modular tier-governed GPU diff critic (`S`/`M`/`L`, Wave 2 1-file -> Wave 3A per-file fan-out -> Wave 4).
+"""Modular tier-governed GPU diff critic (`S`/`M`/`L`: 1-file, parallel multi-file & Tier L cross-file deep).
 
 Separates Class-2 un-oracled diff critique cleanly from `core.py` so every tier
 (`S` scoped `<=80L/8KB`, `M` `<=160KB`, `L` `<=320KB`) shares deterministic
@@ -13,14 +13,6 @@ import time
 from pathlib import Path
 from typing import Any
 
-from ._text_safety import (
-    INJECTION_TAG_RE,
-    has_prompt_injection,
-    redact_extended_secrets,
-    strip_ansi_and_ctrl,
-    strip_bidi_and_invisible,
-    strip_private_key_blocks_bytes,
-)
 from .backends import chat_completion, record_profile_timeout
 from .capabilities import TIER_PROFILES, get_tier_profile, get_tier_strategy
 from .grounding import (
@@ -32,6 +24,14 @@ from .grounding import (
     redact_secrets,
     sanitize_untrusted_label,
     verify_grounded_items,
+)
+from .safety import (
+    INJECTION_TAG_RE,
+    has_prompt_injection,
+    redact_extended_secrets,
+    strip_ansi_and_ctrl,
+    strip_bidi_and_invisible,
+    strip_private_key_blocks_bytes,
 )
 from .sprint import record_telemetry_event
 from .validators import compact_cpu_checks_diff, count_diff_lines
@@ -220,7 +220,7 @@ def review_max_out_tokens(spec: Any, deep: bool = False) -> int:
 def _invoke_critic_chat(
     *, prof: Any, sys_p: str, user_p: str, max_out: int, response_format: dict[str, Any],
     scope: dict[str, Any], diff_bytes: int, cpu_checks: dict[str, Any], eff_alerts: list[str],
-    wave: str, mode: str, is_async: bool, deep: bool, t0: float, timeout_s: float,
+    mode: str, is_async: bool, deep: bool, t0: float, timeout_s: float,
     chat_fn: Any, mgr: Any, gate_wait_s: float, max_slots: int, workers: int, emit_telemetry: bool,
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     """Acquire GPU slot, execute critic chat call, and return `(res, None)` or `(None, busy/error_resp)`."""
@@ -235,7 +235,7 @@ def _invoke_critic_chat(
     with slot_cm as (acquired, owner):
         if not acquired:
             return None, {
-                "status": "busy", "wave": wave, "tier": prof.tier, "all_passed": bool(cpu_checks.get("ok")),
+                "status": "busy", "tier": prof.tier, "all_passed": bool(cpu_checks.get("ok")),
                 "cpu_checks": cpu_checks, "owner": owner,
                 "gpu_review": {"status": "busy", **scope, "owner": owner, "reason": f"Local GPU gate busy ({owner}).", "findings": []},
                 "reason": f"Local GPU gate busy ({owner}); retry shortly or inspect inline cpu_checks/git_diff.",
@@ -258,12 +258,12 @@ def _invoke_critic_chat(
             st = "timeout" if is_to else "error"
             if emit_telemetry:
                 record_telemetry_event({
-                    "tool": "review", "mode": mode, "status": st, "wave": wave, "tier": prof.tier,
+                    "tool": "review", "mode": mode, "status": st, "tier": prof.tier,
                     "model_id": prof.model_id, "deep": bool(deep), "elapsed_s": round(time.perf_counter() - t0, 4),
                     "gpu_elapsed_s": dt, **({"async_job": True} if is_async else {}),
                 })
             return None, {
-                "status": st, "wave": wave, "tier": prof.tier, "model_id": prof.model_id,
+                "status": st, "tier": prof.tier, "model_id": prof.model_id,
                 "all_passed": bool(cpu_checks.get("ok")), "cpu_checks": cpu_checks,
                 "gpu_review": {"status": st, **scope, "error": err_s[:240], "findings": []},
                 **({"security_alerts": eff_alerts} if eff_alerts else {}),
@@ -274,7 +274,7 @@ def _finalize_multifile_review(
     *, prof: Any, file_rels: list[str], agg_status: str, findings: list[dict[str, Any]],
     clean_files: list[str], diff_stats: dict[str, str], file_results: list[dict[str, Any]],
     skipped_files: list[dict[str, Any]], cpu_checks: dict[str, Any], eff_alerts: list[str],
-    wave: str, is_async: bool, deep: bool, t0: float, gpu_elapsed_s: float, slots_used: int,
+    is_async: bool, deep: bool, t0: float, gpu_elapsed_s: float, slots_used: int,
     ver_c: int, flag_c: int, verify_ms: float, dropped_hunk: int, dropped_sev: int,
     raw_b: int, prompt_tok: int, comp_tok: int, emit_telemetry: bool, crossfile_deep: bool = False,
 ) -> dict[str, Any]:
@@ -293,7 +293,7 @@ def _finalize_multifile_review(
     out_cpu_checks = cpu_checks if (agg_status != "ok" or keep_prev) else compact_cpu_checks_diff(cpu_checks)
     eff_gpu_s = gpu_elapsed_s if crossfile_deep else min(gpu_elapsed_s, elapsed_s)
     resp: dict[str, Any] = {
-        "status": agg_status, "wave": wave, "tier": prof.tier, "model_id": prof.model_id,
+        "status": agg_status, "tier": prof.tier, "model_id": prof.model_id,
         "all_passed": all_passed, "cpu_checks": out_cpu_checks,
         "gpu_review": {
             "status": agg_status, "files": file_rels, "summary": summary_txt,
@@ -321,7 +321,7 @@ def _finalize_multifile_review(
     }
     if emit_telemetry:
         record_telemetry_event({
-            "tool": "review", "mode": "gpu_multifile", "status": agg_status, "wave": wave, "tier": prof.tier,
+            "tool": "review", "mode": "gpu_multifile", "status": agg_status, "tier": prof.tier,
             "model_id": prof.model_id, "deep": bool(deep), "elapsed_s": elapsed_s, "gpu_elapsed_s": eff_gpu_s,
             "verified_count": ver_c, "flagged_count": flag_c, "findings_count": len(findings),
             "dropped_out_of_hunk": dropped_hunk, **({"async_job": True} if is_async else {}),
@@ -335,7 +335,7 @@ def _finalize_multifile_review(
 def run_gpu_1file_critic(
     *, prof: Any, repo_root: Path, target_path: Path, target_rel: str, diff_lines: list[str],
     diff_bytes: int, changed_lines: set[int], cpu_checks: dict[str, Any], alerts: list[str],
-    wave: str, is_async: bool, t0: float, sync_budget_s: float = 65.0, error_only: bool = False,
+    is_async: bool, t0: float, sync_budget_s: float = 65.0, error_only: bool = False,
     chat_fn: Any = None, mgr: Any = None, gate_wait_s: float = 15.0,
     max_slots: int = 1, workers: int = 1, emit_telemetry: bool = True,
     skipped_files: list[dict[str, Any]] | None = None, deep: bool = False,
@@ -353,7 +353,7 @@ def run_gpu_1file_critic(
         prof=prof, sys_p=strat.build_review_1file_system(), user_p=user_p,
         max_out=review_max_out_tokens(spec, deep), response_format=strat.build_review_1file_schema(error_only=False),
         scope={"file": target_rel}, diff_bytes=diff_bytes, cpu_checks=cpu_checks, eff_alerts=eff_alerts,
-        wave=wave, mode="gpu_1file", is_async=is_async, deep=deep, t0=t0, timeout_s=timeout_s,
+        mode="gpu_1file", is_async=is_async, deep=deep, t0=t0, timeout_s=timeout_s,
         chat_fn=chat_fn, mgr=mgr, gate_wait_s=gate_wait_s, max_slots=max_slots, workers=workers, emit_telemetry=emit_telemetry,
     )
     if err_resp is not None or res is None:
@@ -379,7 +379,7 @@ def run_gpu_1file_critic(
     out_cpu_checks = cpu_checks if (status != "ok" or keep_prev) else compact_cpu_checks_diff(cpu_checks)
     add_n, rem_n = _diff_line_counts(diff_lines)
     resp: dict[str, Any] = {
-        "status": status, "wave": wave, "tier": prof.tier, "model_id": prof.model_id,
+        "status": status, "tier": prof.tier, "model_id": prof.model_id,
         "all_passed": all_passed, "cpu_checks": out_cpu_checks,
         "gpu_review": {
             "status": status, "file": target_rel, "summary": summary_txt, "findings": kept,
@@ -404,7 +404,7 @@ def run_gpu_1file_critic(
     }
     if emit_telemetry:
         record_telemetry_event({
-            "tool": "review", "mode": "gpu_1file", "status": status, "wave": wave, "tier": prof.tier,
+            "tool": "review", "mode": "gpu_1file", "status": status, "tier": prof.tier,
             "model_id": prof.model_id, "deep": bool(deep), "elapsed_s": elapsed_s, "gpu_elapsed_s": gpu_s,
             "verified_count": ver_c, "flagged_count": flag_c, "findings_count": len(kept),
             "dropped_out_of_hunk": dropped_hunk, **({"async_job": True} if is_async else {}),
@@ -418,11 +418,11 @@ def run_gpu_1file_critic(
 def run_gpu_multifile_critic(
     *, prof: Any, repo_root: Path, risky_items: list[tuple[str, Path, list[str], int, set[int]]],
     skipped_files: list[dict[str, Any]], cpu_checks: dict[str, Any], alerts: list[str],
-    wave: str, is_async: bool, t0: float, eff_slots: int = 2, sync_budget_s: float = 65.0,
+    is_async: bool, t0: float, eff_slots: int = 2, sync_budget_s: float = 65.0,
     error_only: bool = False, chat_fn: Any = None, mgr: Any = None, gate_wait_s: float = 15.0, deep: bool = False,
     emit_telemetry: bool = True, gpu_focus: str | None = None,
 ) -> dict[str, Any]:
-    """Wave 3A/4 Tier M/L multi-file diff critic: fans out verified 1-file critics across `eff_slots` (serial exclusive when deep)."""
+    """Tier M/L multi-file diff critic: fans out verified 1-file critics across `eff_slots` (serial exclusive when deep)."""
     slots = 1 if deep else max(1, min(int(eff_slots), len(risky_items)))
     clean_focus, eff_alerts = _resolve_gpu_focus_with_alerts(gpu_focus, alerts)
     gpu_t0 = time.perf_counter()
@@ -433,7 +433,7 @@ def run_gpu_multifile_critic(
         rem_raw = sync_budget_s - (time.perf_counter() - batch_t0)
         if not is_async and rem_raw < 10.0:
             return {
-                "status": "timeout", "wave": wave, "tier": prof.tier, "model_id": prof.model_id,
+                "status": "timeout", "tier": prof.tier, "model_id": prof.model_id,
                 "all_passed": bool(cpu_checks.get("ok")), "cpu_checks": cpu_checks,
                 "gpu_review": {"status": "timeout", "file": rel, "error": f"Sync review budget ({sync_budget_s:.0f}s) exhausted before `{rel}`.", "findings": []},
             }
@@ -442,7 +442,7 @@ def run_gpu_multifile_critic(
         return run_gpu_1file_critic(
             prof=prof, repo_root=repo_root, target_path=fpath, target_rel=rel,
             diff_lines=d_lines, diff_bytes=d_bytes, changed_lines=chg,
-            cpu_checks=cpu_checks, alerts=eff_alerts, wave=wave, is_async=is_async,
+            cpu_checks=cpu_checks, alerts=eff_alerts, is_async=is_async,
             t0=batch_t0, sync_budget_s=rem_b, error_only=error_only,
             chat_fn=chat_fn, mgr=mgr, gate_wait_s=eff_gw,
             max_slots=slots, workers=slots, emit_telemetry=False, deep=deep, gpu_focus=clean_focus or None,
@@ -505,7 +505,7 @@ def run_gpu_multifile_critic(
         prof=prof, file_rels=[it[0] for it in risky_items], agg_status=agg_status, findings=findings,
         clean_files=clean_files, diff_stats=diff_stats, file_results=file_results,
         skipped_files=skipped_files, cpu_checks=cpu_checks, eff_alerts=eff_alerts,
-        wave=wave, is_async=is_async, deep=deep, t0=t0, gpu_elapsed_s=wall_gpu_s, slots_used=slots,
+        is_async=is_async, deep=deep, t0=t0, gpu_elapsed_s=wall_gpu_s, slots_used=slots,
         ver_c=ver_c, flag_c=flag_c, verify_ms=verify_ms, dropped_hunk=dropped_hunk, dropped_sev=dropped_sev,
         raw_b=raw_b, prompt_tok=prompt_tok, comp_tok=comp_tok, emit_telemetry=emit_telemetry,
     )
@@ -514,11 +514,11 @@ def run_gpu_multifile_critic(
 def run_gpu_crossfile_deep_critic(
     *, prof: Any, repo_root: Path, risky_items: list[tuple[str, Path, list[str], int, set[int]]],
     skipped_files: list[dict[str, Any]], cpu_checks: dict[str, Any], alerts: list[str],
-    wave: str, is_async: bool, t0: float, sync_budget_s: float = 65.0,
+    is_async: bool, t0: float, sync_budget_s: float = 65.0,
     error_only: bool = False, chat_fn: Any = None, mgr: Any = None, gate_wait_s: float = 15.0,
     emit_telemetry: bool = True, gpu_focus: str | None = None,
 ) -> dict[str, Any]:
-    """Wave 4 Tier-L combined cross-file deep diff critic (2..4 files in 1 exclusive pass with strict per-file grounding)."""
+    """Tier-L combined cross-file deep diff critic (2..4 files in 1 exclusive pass with strict per-file grounding)."""
     file_rels = [it[0] for it in risky_items]
     raw_b = sum(int(it[3]) for it in risky_items)
     diff_payload = "\n\n".join("\n".join(it[2]) for it in risky_items)
@@ -536,7 +536,7 @@ def run_gpu_crossfile_deep_critic(
         prof=prof, sys_p=strat.build_review_multifile_system(), user_p=user_p,
         max_out=review_max_out_tokens(spec, deep=True), response_format=strat.build_review_multifile_schema(file_rels, error_only=False),
         scope={"files": file_rels}, diff_bytes=raw_b, cpu_checks=cpu_checks, eff_alerts=eff_alerts,
-        wave=wave, mode="gpu_multifile", is_async=is_async, deep=True, t0=t0, timeout_s=timeout_s,
+        mode="gpu_multifile", is_async=is_async, deep=True, t0=t0, timeout_s=timeout_s,
         chat_fn=chat_fn, mgr=mgr, gate_wait_s=gate_wait_s, max_slots=1, workers=1, emit_telemetry=emit_telemetry,
     )
     if err_resp is not None or res is None:
@@ -599,7 +599,7 @@ def run_gpu_crossfile_deep_critic(
         prof=prof, file_rels=file_rels, agg_status=agg_status, findings=findings,
         clean_files=clean_files, diff_stats=diff_stats, file_results=file_results,
         skipped_files=skipped_files, cpu_checks=cpu_checks, eff_alerts=eff_alerts,
-        wave=wave, is_async=is_async, deep=True, t0=t0, gpu_elapsed_s=gpu_s, slots_used=1,
+        is_async=is_async, deep=True, t0=t0, gpu_elapsed_s=gpu_s, slots_used=1,
         ver_c=ver_c, flag_c=flag_c, verify_ms=verify_ms, dropped_hunk=dropped_hunk, dropped_sev=dropped_sev,
         raw_b=raw_b, prompt_tok=int(res.get("prompt_tokens") or 0), comp_tok=int(res.get("completion_tokens") or 0),
         emit_telemetry=emit_telemetry, crossfile_deep=True,

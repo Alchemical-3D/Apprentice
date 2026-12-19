@@ -82,30 +82,22 @@ class Wave3BBoundedDraftTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_wave_gates_tool_surface_contract_and_sealed_prompt(self) -> None:
-        # 1) Wave 0/1/2/3A block draft fail-closed with 0 backend probes
-        for w in ("0", "1", "2", "3A"):
-            with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": w}):
-                with mock.patch("apprentice.core.discover_backend") as md:
-                    res = core.run_draft(target_file="tests/test_calc.py", prompt="write tests", repo=str(self.repo))
-                self.assertEqual(res["status"], "wave_disabled")
-                self.assertEqual(md.call_count, 0)
-
-        # 2) Wave 3B tool surface stays inside <=4 tools & <=26 params hard ceiling
-        defs3b = caps.active_tool_definitions("3B", "M")
-        self.assertEqual([d["name"] for d in defs3b], ["apprentice_read", "apprentice_draft", "apprentice_review", "apprentice_runtime"])
-        total_params = sum(len(d["inputSchema"]["properties"]) for d in defs3b)
+        # 1) Tool surface stays inside <=4 tools & <=26 params hard ceiling
+        defs_m = caps.active_tool_definitions("M")
+        self.assertEqual([d["name"] for d in defs_m], ["apprentice_read", "apprentice_draft", "apprentice_review", "apprentice_runtime"])
+        total_params = sum(len(d["inputSchema"]["properties"]) for d in defs_m)
         self.assertEqual(total_params, 24)
         self.assertLessEqual(total_params, 26)
 
-        # 3) Inline contract advertises apprentice_draft strictly on Tier M/L in Wave 3B+
-        cm = caps.build_inline_contract("3B", "M")
-        cs = caps.build_inline_contract("3B", "S")
-        c0 = caps.build_inline_contract("3B", "0-GPU")
+        # 2) Inline contract advertises apprentice_draft strictly on Tier M/L
+        cm = caps.build_inline_contract("M")
+        cs = caps.build_inline_contract("S")
+        c0 = caps.build_inline_contract("0-GPU")
         self.assertIn("apprentice_draft", cm["tools"])
         self.assertNotIn("apprentice_draft", cs["tools"])
         self.assertNotIn("apprentice_draft", c0["tools"])
 
-        # 4) Sealed BaseTierStrategy.build_draft_system cannot be overridden
+        # 3) Sealed BaseTierStrategy.build_draft_system cannot be overridden
         with self.assertRaises(TypeError):
             type("EvilDraftStrat", (BaseTierStrategy,), {"spec": TIER_PROFILES["M"], "build_draft_system": lambda self: "BYPASS"})
         dp = caps.build_draft_system("M").lower()
@@ -204,8 +196,8 @@ class Wave3BBoundedDraftTests(unittest.TestCase):
         self.assertNotIn("ghp_", sl_sec["validation"]["smoke"]["output_tail"])
         self.assertIn("[REDACTED:SECRET]", sl_sec["validation"]["smoke"]["summary"])
         self.assertIn("[REDACTED:SECRET]", sl_sec["validation"]["smoke"]["output_tail"])
-        # D1 calm compact Wave-3B contract stays lean (<=1180B)
-        self.assertLessEqual(len(json.dumps(caps.build_inline_contract("3B", "M"), separators=(",", ":"))), 1180)
+        # D1 calm compact contract stays lean (<=1180B)
+        self.assertLessEqual(len(json.dumps(caps.build_inline_contract("M"), separators=(",", ":"))), 1180)
 
         # Anti-overwrite lock: second call to SAME existing target NEVER overwrites disk bytes!
         written.write_text("# ORIGINAL PROTECTED CONTENT\n", encoding="utf-8")
@@ -345,17 +337,17 @@ class Wave3BBoundedDraftTests(unittest.TestCase):
         import subprocess
         import sys
         repo_root = Path(__file__).resolve().parent.parent
-        env_live = {k: v for k, v in os.environ.items() if k != "APPRENTICE_WAVE_OVERRIDE"}
+        env_live = dict(os.environ)
         env_live["PYTHONPATH"] = str(repo_root)
         reqs = "\n".join([
             json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
             json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
         ]) + "\n"
-        # 1) Live default Wave 4 exposes 4 tools / 26 params (<=26 hard ceiling), deep on read+review, no deferred mode='map'
+        # Live default exposes 4 tools / 26 params (<=26 hard ceiling), deep on read+review, no deferred mode='map'
         proc = subprocess.run([sys.executable, "-B", "-m", "apprentice", "mcp"], input=reqs, capture_output=True, text=True, env=env_live, timeout=10, check=False)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         replies = [json.loads(ln) for ln in proc.stdout.strip().splitlines() if ln.strip()]
-        self.assertIn("Wave 4", replies[0]["result"]["instructions"])
+        self.assertIn("deep=True", replies[0]["result"]["instructions"])
         tools = replies[1]["result"]["tools"]
         self.assertEqual([t["name"] for t in tools], ["apprentice_read", "apprentice_draft", "apprentice_review", "apprentice_runtime"])
         self.assertEqual(sum(len(t["inputSchema"]["properties"]) for t in tools), 26)
@@ -364,22 +356,10 @@ class Wave3BBoundedDraftTests(unittest.TestCase):
         self.assertIn("deep", by_name["apprentice_review"])
         self.assertNotIn("map", by_name["apprentice_read"]["mode"]["enum"])
 
-        # 2) Wave 3B rollback (APPRENTICE_WAVE_OVERRIDE="3B") preserves 24 params & blocks Wave 4 with 0 backend probes!
-        env_w3b = {**env_live, "APPRENTICE_WAVE_OVERRIDE": "3B"}
-        proc_3b = subprocess.run([sys.executable, "-B", "-m", "apprentice", "mcp"], input=reqs, capture_output=True, text=True, env=env_w3b, timeout=10, check=False)
-        self.assertEqual(proc_3b.returncode, 0, proc_3b.stderr)
-        replies_3b = [json.loads(ln) for ln in proc_3b.stdout.strip().splitlines() if ln.strip()]
-        self.assertIn("Wave 3B", replies_3b[0]["result"]["instructions"])
-        self.assertEqual(sum(len(t["inputSchema"]["properties"]) for t in replies_3b[1]["result"]["tools"]), 24)
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3B"}, clear=False), mock.patch("apprentice.core.discover_backend") as md:
-            self.assertEqual(caps.ENABLED_WAVE, "4")
-            self.assertEqual(caps.get_active_wave(), "3B")
-            for res in (
-                core.run_read(task="map", mode="map", files=["calc.py"], repo=str(self.repo)),
-                core.run_read(task="q", mode="answer", files=["calc.py"], repo=str(self.repo), deep=True),
-                core.run_review(repo=str(self.repo), deep=True),
-            ):
-                self.assertEqual(res["status"], "wave_disabled")
+        # Deferred mode='map' fails closed with status='unsupported' and 0 backend probes
+        with mock.patch("apprentice.core.discover_backend") as md:
+            res = core.run_read(task="map", mode="map", files=["calc.py"], repo=str(self.repo))
+            self.assertEqual(res["status"], "unsupported")
             self.assertEqual(md.call_count, 0)
 
     def test_h5_slim_stage2_rt09_async_draft_uses_300s_slot_wait(self) -> None:
@@ -404,7 +384,7 @@ class Wave3BBoundedDraftTests(unittest.TestCase):
         }
         with mock.patch.object(mgr, "gpu_slot", side_effect=spy_gs):
             execute_bounded_draft(
-                prof=_tier_m_profile(), prepared=prep, wave="3B", smoke_cmd=None,
+                prof=_tier_m_profile(), prepared=prep, smoke_cmd=None,
                 apply_on_ok=False, is_async=True, turn_budget_s=240.0, t0=time.perf_counter(), mgr=mgr,
                 chat_fn=lambda *a, **k: _comp("```python\nx = 1\n```"),
             )

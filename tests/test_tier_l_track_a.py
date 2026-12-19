@@ -146,7 +146,7 @@ class TestTrackATierLFoundation(unittest.TestCase):
             # 110 KB sync batch accepted on Tier L (<=160KB)
             fake_ok = {"status": "ok", "mode": "answer", "blocks": [], "grounding": {"verified_count": 0}}
             with mock.patch("apprentice.core.discover_backend", return_value=_make_profile("L", ctx=65536)), \
-                 mock.patch("apprentice.core._execute_wave1_arch_c_read", return_value=fake_ok) as m_exec:
+                 mock.patch("apprentice.core._execute_arch_c_read", return_value=fake_ok) as m_exec:
                 rl = core.run_read(tasks=tasks, repo=td, gpu_allowed=True)
                 self.assertEqual(rl["status"], "ok")
                 self.assertEqual(m_exec.call_count, 2)

@@ -398,7 +398,7 @@ class TestDeployP6RedTeam(unittest.TestCase):
             "degraded",
             "skipped_0gpu",
             "handoff_to_cloud",
-            "wave_disabled",
+            "unsupported",
             "error",
             "timeout",
             "busy",
@@ -425,7 +425,6 @@ class TestDeployP6RedTeam(unittest.TestCase):
             # Full execute_compound_review integration check
             res = execute_compound_review(
                 parsed=parsed,
-                wave="4",
                 alerts=[],
                 is_async=False,
                 deep=False,
@@ -952,7 +951,6 @@ class TestDeployP6RedTeam(unittest.TestCase):
 
         res = execute_compound_review(
             parsed=parsed,
-            wave="4",
             alerts=[f"ALERT {s_sk} {s_uri} {s_bearer} {bidi}{ansi}{inj_close}"],
             is_async=False,
             deep=False,

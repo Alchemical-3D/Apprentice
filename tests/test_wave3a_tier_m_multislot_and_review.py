@@ -88,26 +88,21 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_wave3a_dynamic_surface_inline_contract_and_wave3b_4_locks(self) -> None:
-        # 1) Live default cutover is Wave 4; Wave 3A rollback stays verifiable via APPRENTICE_WAVE_OVERRIDE=3A
-        self.assertEqual(capabilities.ENABLED_WAVE, "4")
-        self.assertEqual(capabilities.get_active_wave(), "4")
-
-        # 2) Wave 3A MCP tools/list exposes strictly 3 tools / 17 params (omits apprentice_draft, deep, mode='map')
-        w3a_defs = mcp_stdio.get_tool_definitions("3A", "M")
-        self.assertEqual([t["name"] for t in w3a_defs], ["apprentice_read", "apprentice_review", "apprentice_runtime"])
-        by_n = {t["name"]: t["inputSchema"]["properties"] for t in w3a_defs}
-        self.assertEqual(sum(len(p) for p in by_n.values()), 17)
+        # 1) Tier M MCP tools/list exposes 4 tools / 24 params (omits Tier-L `deep` and deferred mode='map')
+        m_defs = mcp_stdio.get_tool_definitions("M")
+        self.assertEqual([t["name"] for t in m_defs], ["apprentice_read", "apprentice_draft", "apprentice_review", "apprentice_runtime"])
+        by_n = {t["name"]: t["inputSchema"]["properties"] for t in m_defs}
+        self.assertEqual(sum(len(p) for p in by_n.values()), 24)
         self.assertIn("tasks", by_n["apprentice_read"])
         self.assertIn("include_git_diff", by_n["apprentice_read"])
         self.assertNotIn("deep", by_n["apprentice_read"])
         self.assertNotIn("map", by_n["apprentice_read"]["mode"]["enum"])
         self.assertNotIn("deep", by_n["apprentice_review"])
-        self.assertIn("Wave 3A", capabilities.server_instructions("3A"))
-        self.assertNotIn("apprentice_draft", capabilities.server_instructions("3A"))
+        self.assertIn("Tier M/L", capabilities.server_instructions())
 
-        # 3) Tier-M Wave-3A inline contract stays <=1450B; Tier S remains frozen & unaffected
-        cm = capabilities.build_inline_contract("3A", "M")
-        cs = capabilities.build_inline_contract("3A", "S")
+        # 2) Tier-M inline contract stays <=1450B; Tier S remains isolated
+        cm = capabilities.build_inline_contract("M")
+        cs = capabilities.build_inline_contract("S")
         self.assertLessEqual(len(json.dumps(cm)), 1450)
         self.assertIn("tasks", cm["tools"]["apprentice_read"])
         self.assertIn("include_git_diff", cm["tools"]["apprentice_read"])
@@ -115,16 +110,10 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
         self.assertNotIn("tasks", cs["tools"]["apprentice_read"])
         self.assertIn("1-15 lines", capabilities.build_arch_c_system("S"))
 
-        # 4) Under Wave 3A, Wave 3B & Wave 4 ops remain hard-locked wave_disabled with 0 backend probes!
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3A"}), \
-             mock.patch("apprentice.core.discover_backend") as m_disc:
-            for res in (
-                run_draft(target_file="new.py", prompt="write", repo=str(self.repo)),
-                run_read(task="map all", mode="map", files=["alpha.py"], repo=str(self.repo)),
-                run_read(task="deep", mode="answer", files=["alpha.py"], repo=str(self.repo), deep=True),
-                run_review(repo=str(self.repo), deep=True),
-            ):
-                self.assertEqual(res.get("status"), "wave_disabled", res)
+        # 3) Deferred mode='map' stays fail-closed unsupported with 0 backend probes!
+        with mock.patch("apprentice.core.discover_backend") as m_disc:
+            res = run_read(task="map all", mode="map", files=["alpha.py"], repo=str(self.repo))
+            self.assertEqual(res.get("status"), "unsupported", res)
             m_disc.assert_not_called()
 
     def test_wave3a_multi_file_gpu_read_parallel_chunks_and_tier_s_fallback(self) -> None:
@@ -314,8 +303,9 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
             (self.repo / ".env").write_text("API_KEY=secret\n", encoding="utf-8")
             with self.assertRaises(SafetyFirewallError):
                 run_read(repo=str(self.repo), tasks=[{"task": "read", "files": [".env"]}])
-            self.assertEqual(run_read(repo=str(self.repo), tasks=[{"task": "q", "mode": "map", "files": ["alpha.py"]}])["status"], "wave_disabled")
-            self.assertEqual(run_read(repo=str(self.repo), tasks=[{"task": "q", "deep": True, "files": ["alpha.py"]}])["status"], "wave_disabled")
+            self.assertEqual(run_read(repo=str(self.repo), tasks=[{"task": "q", "mode": "map", "files": ["alpha.py"]}])["status"], "unsupported")
+            with self.assertRaises(ValueError):
+                run_read(repo=str(self.repo), tasks=[{"task": "q", "deep": True, "files": ["alpha.py"]}])
 
     def test_wave3a_multifile_gpu_review_triage_2slot_parallel_async_and_caps(self) -> None:
         grepo = self.root / "rev_repo"
@@ -565,23 +555,23 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
             if not meta["gpu"]:
                 continue
             tier_t = "L" if ("L" in meta["tiers"] and "M" not in meta["tiers"]) else "M"
-            ok_d, _ = capabilities.check_allowed(op, tier=tier_t, wave=str(meta["min_wave"]), vram_regime="degraded_offload")
+            ok_d, _ = capabilities.check_allowed(op, tier=tier_t, vram_regime="degraded_offload")
             if op in {"read.auto", "runtime.calibrate"}:
                 self.assertTrue(ok_d, f"{op} should remain allow_degraded=True")
             else:
                 self.assertFalse(ok_d, f"{op} MUST fail closed under degraded_offload!")
 
-        # --- 1C (PR-02 + hook.py#L463 + Wave-gated tools/list): Wave 3A schema complete, Wave 2 byte-parity, hook Second-Eyes includes focus='gpu' ---
-        w3a_defs = {d["name"]: d for d in mcp_stdio.get_tool_definitions("3A")}
-        tasks_item_props = w3a_defs["apprentice_read"]["inputSchema"]["properties"]["tasks"]["items"]["properties"]
+        # --- 1C (PR-02 + hook.py#L463): schema complete & hook Second-Eyes includes focus='gpu' ---
+        m_defs = {d["name"]: d for d in mcp_stdio.get_tool_definitions("M")}
+        tasks_item_props = m_defs["apprentice_read"]["inputSchema"]["properties"]["tasks"]["items"]["properties"]
         self.assertIn("include_git_diff", tasks_item_props)
-        self.assertNotIn("1-file", w3a_defs["apprentice_review"]["description"])
-        self.assertNotIn("Wave-2", w3a_defs["apprentice_review"]["inputSchema"]["properties"]["files"]["description"])
-        # Wave 4 default get_tool_definitions("4") (tier=None) advertises deep (map deferred per GPU-L Charter Option 3) without probing GPU!
-        w4_defs = {d["name"]: d for d in mcp_stdio.get_tool_definitions("4")}
-        self.assertNotIn("map", w4_defs["apprentice_read"]["inputSchema"]["properties"]["mode"]["enum"])
-        self.assertIn("deep", w4_defs["apprentice_read"]["inputSchema"]["properties"])
-        self.assertIn("deep", w4_defs["apprentice_review"]["inputSchema"]["properties"])
+        self.assertNotIn("1-file", m_defs["apprentice_review"]["description"])
+        self.assertNotIn("Wave-2", m_defs["apprentice_review"]["inputSchema"]["properties"]["files"]["description"])
+        # Default get_tool_definitions() (tier=None) advertises deep (map deferred) without probing GPU!
+        all_defs = {d["name"]: d for d in mcp_stdio.get_tool_definitions()}
+        self.assertNotIn("map", all_defs["apprentice_read"]["inputSchema"]["properties"]["mode"]["enum"])
+        self.assertIn("deep", all_defs["apprentice_read"]["inputSchema"]["properties"])
+        self.assertIn("deep", all_defs["apprentice_review"]["inputSchema"]["properties"])
         # Hook Second-Eyes message explicitly instructs focus='gpu'
         tr_se = self.root / "tr_d1_se.jsonl"
         sid_se = "SES-d1second"
@@ -607,7 +597,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
             return orig_gpu_slot(**kw)
 
         mgr.gpu_slot = _spy_slot  # type: ignore[method-assign]
-        orig_w0 = __import__("apprentice.core", fromlist=["_execute_wave0_read"])._execute_wave0_read
+        orig_w0 = __import__("apprentice.core", fromlist=["_execute_0gpu_read"])._execute_0gpu_read
 
         def _sleep_cpu(**kw):
             _time.sleep(0.20)
@@ -618,10 +608,9 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
             return {"content": json.dumps({"items": [{"file": "d1_big.py", "start_line": 1, "end_line": 2, "quote": "def fn_0(x: int) -> int:", "finding": "fn_0"}]}), "elapsed_s": 0.20, "prompt_tokens": 200, "completion_tokens": 30, "context_truncated_by_server": False}
 
         clear_read_cache()
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3A"}), \
-             mock.patch("apprentice.core.discover_backend", return_value=p_m), \
+        with mock.patch("apprentice.core.discover_backend", return_value=p_m), \
              mock.patch("apprentice.core.get_sprint_manager", return_value=mgr), \
-             mock.patch("apprentice.core._execute_wave0_read", side_effect=_sleep_cpu), \
+             mock.patch("apprentice.core._execute_0gpu_read", side_effect=_sleep_cpu), \
              mock.patch("apprentice.core.chat_completion", side_effect=_sleep_chat):
             t0 = _time.perf_counter()
             r_mix = run_read(repo=str(self.repo), tasks=[
@@ -857,7 +846,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
 
         # 3) PR-05b (mixed batch = 1 telemetry event) + PR-05c (1 CPU sub-task crash isolates cleanly -> status='partial', preserving sibling CPU & GPU results!)
         clear_read_cache()
-        orig_w0 = __import__("apprentice.core", fromlist=["_execute_wave0_read"])._execute_wave0_read
+        orig_w0 = __import__("apprentice.core", fromlist=["_execute_0gpu_read"])._execute_0gpu_read
 
         def _flaky_w0(**kw):
             if kw["eff_mode"] == "outline":
@@ -868,9 +857,8 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
             return {"content": json.dumps({"items": [{"start_line": 422, "end_line": 423, "quote": "def alpha_entry(v: int) -> int:", "finding": "alpha"}]}), "finish_reason": "stop", "prompt_tokens": 400, "completion_tokens": 40, "elapsed_s": 0.05, "context_truncated_by_server": False}
 
         m_b2 = summarize_goal_metrics()
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3A"}), \
-             mock.patch("apprentice.core.discover_backend", return_value=pm), \
-             mock.patch("apprentice.core._execute_wave0_read", side_effect=_flaky_w0), \
+        with mock.patch("apprentice.core.discover_backend", return_value=pm), \
+             mock.patch("apprentice.core._execute_0gpu_read", side_effect=_flaky_w0), \
              mock.patch("apprentice.core.chat_completion", side_effect=_ok_chat), \
              mock.patch("apprentice.core.get_sprint_manager", return_value=mgr):
             r_part = run_read(repo=str(self.repo), tasks=[
@@ -886,10 +874,9 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
         self.assertEqual(r_part["results"][2]["status"], "ok")
         self.assertEqual(m_a2["calls"] - m_b2["calls"], 1)  # Still exactly 1 telemetry event!
 
-        # 4) PR-05d: Unimplemented GPU mode ('map') under Wave 4 returns wave_disabled and NEVER leaks into 0-GPU extract!
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "4"}):
-            r_map = run_read(repo=str(self.repo), tasks=[{"task": "map", "mode": "map", "files": ["alpha.py"]}])
-        self.assertEqual(r_map["status"], "wave_disabled")
+        # 4) PR-05d: Unimplemented GPU mode ('map') returns unsupported and NEVER leaks into 0-GPU extract!
+        r_map = run_read(repo=str(self.repo), tasks=[{"task": "map", "mode": "map", "files": ["alpha.py"]}])
+        self.assertEqual(r_map["status"], "unsupported")
 
     def test_decision4_pr06_git_diff_pin_truncation_and_scheduler_fixes(self) -> None:
         """Decision 4 (PR-06 Option A + PR-06a/b + SCH-01/02): diff chunk pinned on large files, fail-closed >160KB diff, 1-file review Slot-2 concurrency, & req_workers."""
@@ -1264,9 +1251,9 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
         from apprentice.review_critic import run_gpu_multifile_critic
 
         # 1) [EFF-03]: exact-symbol extract guidance on M/L; Tier S & Arch-C system prompts untouched!
-        self.assertIn("exact-symbol", capabilities.build_inline_contract("3B", "M")["rules"][1])
-        self.assertIn("exact-symbol", capabilities.build_inline_contract("3B", "L")["rules"][1])
-        self.assertNotIn("exact-symbol", capabilities.build_inline_contract("3B", "S")["rules"][1])
+        self.assertIn("exact-symbol", capabilities.build_inline_contract("M")["rules"][1])
+        self.assertIn("exact-symbol", capabilities.build_inline_contract("L")["rules"][1])
+        self.assertNotIn("exact-symbol", capabilities.build_inline_contract("S")["rules"][1])
 
         # 2) [BUG-03]: mixed code/prose EMA (3.40) stays in 2.60 bucket (zero mid-session chunk flip); 3.50 -> 3.00
         p_bpt = _prof(tier="M", ctx=49152, max_slots=2)
@@ -1328,7 +1315,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
         with mock.patch("apprentice.review_critic.run_gpu_1file_critic", side_effect=_rec_one):
             res_lpt = run_gpu_multifile_critic(
                 prof=p_bpt, repo_root=self.root, risky_items=risky, skipped_files=[],
-                cpu_checks={"ok": True}, alerts=[], wave="3A", is_async=False, t0=0.0, eff_slots=2,
+                cpu_checks={"ok": True}, alerts=[], is_async=False, t0=0.0, eff_slots=2,
             )
         self.assertEqual(order_seen[0], "b_large.py")
         self.assertEqual([r["file"] for r in res_lpt["gpu_review"]["file_results"]], ["a_small.py", "b_large.py"])
@@ -1434,7 +1421,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
         res_o = run_gpu_1file_critic(
             prof=_prof(tier="M", ctx=49152, max_slots=2), repo_root=self.root, target_path=t_file, target_rel="outlet.py",
             diff_lines=["=== FILE: outlet.py (git diff) ===", "# @@ -1,1 +1,2 @@", "1:  value_alpha = 1", "2: +result_beta = 1 / 0"],
-            diff_bytes=80, changed_lines={2}, cpu_checks={"ok": True}, alerts=[], wave="3B", is_async=False, t0=0.0,
+            diff_bytes=80, changed_lines={2}, cpu_checks={"ok": True}, alerts=[], is_async=False, t0=0.0,
             chat_fn=_outlet_chat, emit_telemetry=False,
         )
         self.assertEqual(seen_schema_enums, [["warn", "error"]])
@@ -1463,17 +1450,16 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
                 ("clean_helper.py", clean_f, ["=== FILE: clean_helper.py (git diff) ===", "# @@ -1,1 +1,2 @@", "1:  def ok_fn(x: int) -> int:", "2: +    return x + 1"], 70, {2}),
             ],
             skipped_files=[], cpu_checks={"ok": True, "git_diff": {"has_changes": True, "files": ["outlet.py", "clean_helper.py"], "added_lines": 2, "removed_lines": 0}},
-            alerts=[], wave="3B", is_async=False, t0=0.0, eff_slots=2, error_only=True, chat_fn=_mf_chat,
+            alerts=[], is_async=False, t0=0.0, eff_slots=2, error_only=True, chat_fn=_mf_chat,
         )
         slim_mf = mcp_mod._slim_wire_dict(mf)
         self.assertEqual(slim_mf["gpu_review"]["clean_files"], ["clean_helper.py"])
         self.assertEqual(slim_mf["gpu_review"]["diff_stats"], {"outlet.py": "+1/-0", "clean_helper.py": "+1/-0"})
         self.assertIn("1 clean", slim_mf["gpu_review"]["summary"])
-        for w_chk in ("2", "3A", "3B"):
-            for t_chk in ("0-GPU", "S", "M", "L"):
-                c_chk = cap_mod.build_inline_contract(w_chk, t_chk)
-                self.assertLessEqual(len(json.dumps(c_chk)), 1450, (w_chk, t_chk, len(json.dumps(c_chk))))
-        c3b = cap_mod.build_inline_contract("3B", "M")
+        for t_chk in ("0-GPU", "S", "M", "L"):
+            c_chk = cap_mod.build_inline_contract(t_chk)
+            self.assertLessEqual(len(json.dumps(c_chk)), 1450, (t_chk, len(json.dumps(c_chk))))
+        c3b = cap_mod.build_inline_contract("M")
         self.assertTrue(any("contract.tools" in r for r in c3b["rules"]))
         self.assertIn("context_files internally", c3b["tools"]["apprentice_draft"])
 
@@ -1577,7 +1563,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
         # 2) Tier M/L 8-span prompt alignment + anti-chasing & smoke-trust contract stays <=1180B
         for t in ("M", "L"):
             self.assertIn("up to 8 concise", get_tier_strategy(t).arch_c_task_rules())
-            c3b = cap_mod.build_inline_contract("3B", t)
+            c3b = cap_mod.build_inline_contract(t)
             self.assertLessEqual(len(json.dumps(c3b, separators=(",", ":"))), 1180)
             rules_j = " ".join(c3b["rules"])
             self.assertIn("Never double-call one file", rules_j)
@@ -1782,14 +1768,14 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
             # Case A: sync rem_raw < 10.0s -> 0 GPU calls, clean timeout
             r_ex = rev_mod.run_gpu_multifile_critic(
                 prof=pm, repo_root=REPO_ROOT, risky_items=items, skipped_files=[],
-                cpu_checks={"ok": True}, alerts=[], wave="3B", is_async=False,
+                cpu_checks={"ok": True}, alerts=[], is_async=False,
                 t0=940.0, sync_budget_s=65.0, mgr=mgr, gate_wait_s=35.0, eff_slots=1,
             )
             self.assertEqual((len(calls_seen), r_ex.get("status")), (0, "timeout"))
             # Case B: sync tight (~18s left < 35s gate_wait) -> eff_gw clamped <= 11.0s
             rev_mod.run_gpu_multifile_critic(
                 prof=pm, repo_root=REPO_ROOT, risky_items=items[:1], skipped_files=[],
-                cpu_checks={"ok": True}, alerts=[], wave="3B", is_async=False,
+                cpu_checks={"ok": True}, alerts=[], is_async=False,
                 t0=953.0, sync_budget_s=65.0, mgr=mgr, gate_wait_s=35.0, eff_slots=1,
             )
             self.assertEqual(len(calls_seen), 1)
@@ -1798,7 +1784,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
             calls_seen.clear()
             r_as = rev_mod.run_gpu_multifile_critic(
                 prof=pm, repo_root=REPO_ROOT, risky_items=items, skipped_files=[],
-                cpu_checks={"ok": True}, alerts=[], wave="3B", is_async=True,
+                cpu_checks={"ok": True}, alerts=[], is_async=True,
                 t0=940.0, sync_budget_s=65.0, mgr=mgr, gate_wait_s=35.0, eff_slots=1,
             )
             self.assertEqual((len(calls_seen), r_as.get("status"), calls_seen[0][1]), (2, "ok", 35.0))
@@ -1829,7 +1815,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
             # RT-03, RT-04a/b, RT-05, RT-22 under full 2-slot saturation
             clear_read_cache()
             seen_mw: list[int | None] = []
-            orig_w0 = core_mod._execute_wave0_read
+            orig_w0 = core_mod._execute_0gpu_read
 
             def spy_w0(*a: object, **kw: object) -> dict[str, object]:
                 seen_mw.append(kw.get("max_wire_chars"))  # type: ignore[arg-type]
@@ -1847,7 +1833,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
                     # RT-05: explicit mode="answer" stays busy
                     r_ans = run_read(task="locate discover_backend", mode="answer", files=["apprentice/backends.py"], repo=str(REPO_ROOT), gpu_allowed=True)
                     # RT-22: saturated tasks=[2] forwards per_wire=[3500, 3500] and stays < 9500 B
-                    with mock.patch.object(core_mod, "_execute_wave0_read", side_effect=spy_w0):
+                    with mock.patch.object(core_mod, "_execute_0gpu_read", side_effect=spy_w0):
                         r_t2 = run_read(
                             repo=str(REPO_ROOT), async_job=False, gpu_allowed=True,
                             tasks=[
@@ -2106,7 +2092,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
             with mock.patch("apprentice.core._exec_arch_c_chunk_batch", side_effect=_fake_batch):
                 _run_arch_c_chunks(
                     prof=p, plan=pl, task="t", context_items=[(f_src, None)], repo_root=self.root,
-                    wave="3B", cache_key=None, routed_from=None, route_reason="x",
+                    cache_key=None, routed_from=None, route_reason="x",
                     turn_budget_s=90.0, is_async=False, t0=_time.perf_counter(),
                     pre_chunks=chs, eff_slots=slots, workers_hint=workers_hint, emit_telemetry=False,
                 )
@@ -2141,19 +2127,19 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
             return {"content": json.dumps({"items": []}), "elapsed_s": 0.1, "prompt_tokens": 100, "completion_tokens": 10}
 
         with mock.patch("apprentice.core.chat_completion", side_effect=_cap_chat):
-            _exec_arch_c_chunk_batch(prof=p3, strat=get_tier_strategy("M"), active_chunks=[ch_a], task="t", context_items=[(f_src, None)], wave="3B", route_reason="x", turn_budget_s=90.0, is_async=False, t0=_time.perf_counter(), mgr=None, gate_wait_s=15.0, use_parallel=False, chunk_workers=1, gate_max_slots=1, req_workers=1, emit_telemetry=False)
-            _exec_arch_c_chunk_batch(prof=p3, strat=get_tier_strategy("M"), active_chunks=[ch_a], task="t", context_items=[(f_src, None)], wave="3B", route_reason="x", turn_budget_s=180.0, is_async=True, t0=_time.perf_counter(), mgr=None, gate_wait_s=15.0, use_parallel=False, chunk_workers=1, gate_max_slots=1, req_workers=1, emit_telemetry=False)
+            _exec_arch_c_chunk_batch(prof=p3, strat=get_tier_strategy("M"), active_chunks=[ch_a], task="t", context_items=[(f_src, None)], route_reason="x", turn_budget_s=90.0, is_async=False, t0=_time.perf_counter(), mgr=None, gate_wait_s=15.0, use_parallel=False, chunk_workers=1, gate_max_slots=1, req_workers=1, emit_telemetry=False)
+            _exec_arch_c_chunk_batch(prof=p3, strat=get_tier_strategy("M"), active_chunks=[ch_a], task="t", context_items=[(f_src, None)], route_reason="x", turn_budget_s=180.0, is_async=True, t0=_time.perf_counter(), mgr=None, gate_wait_s=15.0, use_parallel=False, chunk_workers=1, gate_max_slots=1, req_workers=1, emit_telemetry=False)
         self.assertEqual(seen_tos, [55.0, 75.0])
 
         # V3b: Tail chunk truncated to rem_exec=15s (<25s) timing out MUST NOT poison safe_chunk_tokens or timeout_ceiling
         with mock.patch("apprentice.core.chat_completion", side_effect=RuntimeError("Connection failed: timed out")):
-            b_tail = _exec_arch_c_chunk_batch(prof=p3, strat=get_tier_strategy("M"), active_chunks=[ch_a], task="t", context_items=[(f_src, None)], wave="3B", route_reason="x", turn_budget_s=15.0, is_async=False, t0=_time.perf_counter(), mgr=None, gate_wait_s=15.0, use_parallel=False, chunk_workers=1, gate_max_slots=1, req_workers=1, emit_telemetry=False)
+            b_tail = _exec_arch_c_chunk_batch(prof=p3, strat=get_tier_strategy("M"), active_chunks=[ch_a], task="t", context_items=[(f_src, None)], route_reason="x", turn_budget_s=15.0, is_async=False, t0=_time.perf_counter(), mgr=None, gate_wait_s=15.0, use_parallel=False, chunk_workers=1, gate_max_slots=1, req_workers=1, emit_telemetry=False)
         self.assertTrue(b_tail["had_timeout"])
         self.assertEqual((p3.safe_chunk_tokens, p3.timeout_ceiling), (0, 0))
 
         # V3c: Real >=25s chunk timeout STILL calls record_profile_timeout cleanly
         with mock.patch("apprentice.core.chat_completion", side_effect=RuntimeError("Connection failed: timed out")):
-            b_real = _exec_arch_c_chunk_batch(prof=p3, strat=get_tier_strategy("M"), active_chunks=[ch_a], task="t", context_items=[(f_src, None)], wave="3B", route_reason="x", turn_budget_s=90.0, is_async=False, t0=_time.perf_counter(), mgr=None, gate_wait_s=15.0, use_parallel=False, chunk_workers=1, gate_max_slots=1, req_workers=1, emit_telemetry=False)
+            b_real = _exec_arch_c_chunk_batch(prof=p3, strat=get_tier_strategy("M"), active_chunks=[ch_a], task="t", context_items=[(f_src, None)], route_reason="x", turn_budget_s=90.0, is_async=False, t0=_time.perf_counter(), mgr=None, gate_wait_s=15.0, use_parallel=False, chunk_workers=1, gate_max_slots=1, req_workers=1, emit_telemetry=False)
         self.assertTrue(b_real["had_timeout"])
         self.assertGreater(p3.safe_chunk_tokens, 0)
         self.assertEqual(p3.timeout_ceiling, 8500)
@@ -2181,7 +2167,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
         self.assertEqual(compute_effective_chunk_cap(p_ceil, input_budget=45000, deep=False, multi_slot=True, concurrent_chunks=False, max_output_tokens=1536), 12000)
 
     def test_issue4_post_prefilter_serial_replan_and_no_oscillation(self) -> None:
-        from apprentice.core import _execute_wave1_arch_c_read
+        from apprentice.core import _execute_arch_c_read
 
         big = self.root / "issue4_big_core.py"
         big.write_text("\n".join(f"def fn_{i:04d}(x: int) -> int:\n    return x * {i} + 123456789\n" for i in range(740)), encoding="utf-8")
@@ -2195,9 +2181,9 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
         def _exec(p_in: ModelProfile, items: list[tuple[Path, None]], **kw: object) -> None:
             clear_read_cache()
             with mock.patch("apprentice.core._run_arch_c_chunks", side_effect=_cap_chunks):
-                _execute_wave1_arch_c_read(
+                _execute_arch_c_read(
                     task="Audit every function in this module", context_items=items, repo_root=self.root,
-                    wave="3B", api_url=None, routed_from="auto", route_reason="in:arch_c_gpu",
+                    api_url=None, routed_from="auto", route_reason="in:arch_c_gpu",
                     pre_prof=p_in, emit_telemetry=False, **kw,
                 )
 
@@ -2219,7 +2205,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
         self.assertGreater(sum(sorted(seen[-1][1], reverse=True)[:2]) / 650.0, 18.0)
 
     def test_issue4_serial_replan_negative_guards_tasks_backoff_and_tierl(self) -> None:
-        from apprentice.core import _execute_wave1_arch_c_read
+        from apprentice.core import _execute_arch_c_read
 
         big = self.root / "issue4_guard_big.py"
         big.write_text("\n".join(f"def gfn_{i:04d}(x: int) -> int:\n    return x * {i} + 123456789\n" for i in range(740)), encoding="utf-8")
@@ -2233,9 +2219,9 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
         def _exec(p_in: ModelProfile, items: list[tuple[Path, None]], **kw: object) -> None:
             clear_read_cache()
             with mock.patch("apprentice.core._run_arch_c_chunks", side_effect=_cap_chunks):
-                _execute_wave1_arch_c_read(
+                _execute_arch_c_read(
                     task="Audit every function in this module", context_items=items, repo_root=self.root,
-                    wave="3B", api_url=None, routed_from="auto", route_reason="in:arch_c_gpu",
+                    api_url=None, routed_from="auto", route_reason="in:arch_c_gpu",
                     pre_prof=p_in, emit_telemetry=False, **kw,
                 )
 

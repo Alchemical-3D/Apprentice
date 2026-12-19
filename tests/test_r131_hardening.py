@@ -74,10 +74,9 @@ class TestR131Hardening(unittest.TestCase):
         self.assertIn("focus='gpu'", msg)
         self.assertNotIn("action='0gpu'", msg)
 
-        w4_hint = get_tier_strategy("0-GPU").build_routing_hint(wave="4", kb=0, eff_slots=0)
-        w0_hint = get_tier_strategy("0-GPU").build_routing_hint(wave="0", kb=0, eff_slots=0)
-        self.assertIn("do NOT call `apprentice_draft`", w4_hint)
-        self.assertNotIn("apprentice_draft", w0_hint)
+        hint = get_tier_strategy("0-GPU").build_routing_hint(kb=0, eff_slots=0)
+        self.assertIn("do NOT call `apprentice_draft`", hint)
+        self.assertIn("focus='gpu'", hint)
 
     def test_draft_task_rules_line_bounds_and_sealed_firewall(self) -> None:
         for tier in ("M", "L"):

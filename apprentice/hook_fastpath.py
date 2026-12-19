@@ -82,7 +82,7 @@ def try_fast_session_start(
     if raw_ev != "SessionStart":
         return None
     import time
-    from ._fs_io import atomic_write_json, is_symlink_or_junction, read_json_dict, resolve_cache_dir
+    from .foundation import atomic_write_json, is_symlink_or_junction, read_json_dict, resolve_cache_dir
 
     conv_id = str(payload.get("conversationId") or payload.get("session_id") or "default")
     try:
@@ -115,10 +115,9 @@ def try_fast_midturn_noop(
 
     import os
     import time
-    from ._fs_io import atomic_write_json, is_symlink_or_junction, read_json_dict, resolve_cache_dir, safe_float, safe_int
-    from ._session_store import get_session_control, has_any_active_job_files, resolve_gpu_gate, set_host_tier_gate
-    from ._wave import get_active_wave
+    from .foundation import atomic_write_json, is_symlink_or_junction, read_json_dict, resolve_cache_dir, safe_float, safe_int
     from .hook_cache import load_backend_probe_cache
+    from .session_store import get_session_control, has_any_active_job_files, resolve_gpu_gate, set_host_tier_gate
 
     if os.environ.get("APPRENTICE_MODEL_DENYLIST") or os.environ.get("APPRENTICE_MODEL_ALLOWLIST"):
         return None
@@ -132,9 +131,6 @@ def try_fast_midturn_noop(
     except OSError:
         pass
 
-    wave = get_active_wave()
-    if wave == "0":
-        return None
     if resolve_gpu_gate() != "auto":
         return None
 

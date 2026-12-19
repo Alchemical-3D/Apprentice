@@ -10,10 +10,9 @@ import re
 import subprocess
 from typing import Any
 
-from ._fs_io import resolve_cache_dir
-from ._proc_utils import safe_subprocess_cwd, split_cmd_tokens, subprocess_isolation_kwargs
-from ._text_safety import redact_extended_secrets
+from .foundation import resolve_cache_dir, safe_subprocess_cwd, split_cmd_tokens, subprocess_isolation_kwargs
 from .hook_cache import invalidate_backend_probe_cache
+from .safety import redact_extended_secrets
 
 PROFILE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
 

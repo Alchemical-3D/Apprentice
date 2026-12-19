@@ -1,7 +1,7 @@
 """Layer-0 zero-heavy-import session control, GPU gate & live active-jobs store.
 
-Single source of truth shared by `hook_fastpath`, `hook`, `sprint`, and `mcp_stdio`
-without cross-layer `sys.modules` probes or duplicated wrapper chains.
+Single source of truth shared by `hook_fastpath`, `hook`, `shadow_critic`, `sprint`,
+and `mcp_stdio` — imports strictly stdlib + `foundation.py`.
 """
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from ._fs_io import (
+from .foundation import (
     MAX_JSON_DICT_BYTES,
     atomic_write_json,
     is_symlink_or_junction,

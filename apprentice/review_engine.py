@@ -1,4 +1,4 @@
-"""Wave 0..4 review orchestration engine (CPU checks, tests, validators, 1-file/multifile/deep GPU critic & compound).
+"""Review orchestration engine (CPU checks, tests, validators, 1-file/multifile/deep GPU critic & compound).
 
 Extracted from `core.py` so `apprentice_review` routing and GPU diff-critic planning
 live in one dedicated module while `core.run_review` stays the stable public facade.
@@ -9,13 +9,12 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from ._text_safety import clean_wire_text, redact_secrets
 from .backends import (
     chat_completion as _default_chat_completion,
     discover_backend as _default_discover_backend,
     tier_effective_slots,
 )
-from .capabilities import check_allowed, get_active_wave, get_tier_profile, is_wave_enabled
+from .capabilities import check_allowed, get_tier_profile
 from .diff_triage import (
     classify_diff_risk,
     classify_path_diff_skip,
@@ -43,7 +42,7 @@ from .review_critic import (
     run_gpu_crossfile_deep_critic,
     run_gpu_multifile_critic,
 )
-from .safety import SafetyFirewallError, detect_text_encoding, resolve_context_items
+from .safety import SafetyFirewallError, clean_wire_text, detect_text_encoding, redact_secrets, resolve_context_items
 from .sprint import get_sprint_manager as _default_get_sprint_manager, is_session_gpu_allowed
 from .validators import (
     has_untrusted_repo_validators,
@@ -114,7 +113,7 @@ def _triage_review_diff_sections(
 def _dispatch_gpu_review_1file(
     *, prof: Any, spec: Any, repo_root: Path, risky_item: tuple[str, Path, list[str], int, set[int], int],
     risky_diff_b: int, ok_diff_b: bool, tier_diff_cap: int, skipped_files: list[dict[str, Any]],
-    cpu_checks: dict[str, Any], alerts: list[str], wave: str, async_job: bool,
+    cpu_checks: dict[str, Any], alerts: list[str], async_job: bool,
     mgr: Any, t0: float, inline_return: Any, sync_turn_budget_s: float,
     build_plan_fn: Callable[..., Any], chat_fn: Callable[..., Any],
     estimate_gate_wait_fn: Callable[..., float], effective_deep_input_cap_fn: Callable[..., int],
@@ -159,7 +158,7 @@ def _dispatch_gpu_review_1file(
             extra={"capability": "deep", "reason": msg, "est_input_tokens": plan.est_input_tokens, "max_input_tokens": deep_in_cap},
         )
     gate_wait_s = estimate_gate_wait_fn(prof, max(256, sec_bytes // 3), out_tokens=250.0)
-    rev_eff_slots = 1 if deep else (tier_effective_slots(prof, spec.max_slots) if is_wave_enabled("3A", wave=wave) else 1)
+    rev_eff_slots = 1 if deep else tier_effective_slots(prof, spec.max_slots)
     if rev_eff_slots > 1:
         two_slot_cap = compute_effective_chunk_cap(
             prof, input_budget=plan.single_shot_input_budget, deep=False, multi_slot=True,
@@ -170,7 +169,7 @@ def _dispatch_gpu_review_1file(
     critic_kw: dict[str, Any] = {
         "prof": prof, "repo_root": repo_root, "target_path": target_path, "target_rel": target_rel,
         "diff_lines": sec_lines, "diff_bytes": sec_bytes, "changed_lines": chg_lines,
-        "cpu_checks": cpu_checks, "alerts": alerts, "wave": wave,
+        "cpu_checks": cpu_checks, "alerts": alerts,
         "sync_budget_s": sync_turn_budget_s, "error_only": bool(spec.review_error_only),
         "chat_fn": chat_fn, "mgr": mgr, "gate_wait_s": gate_wait_s,
         "max_slots": rev_eff_slots, "skipped_files": (skipped_files or None), "deep": bool(deep),
@@ -178,7 +177,7 @@ def _dispatch_gpu_review_1file(
     }
     if async_job and not execute_inline_as_async:
         sub = mgr.submit_gpu_managed("review[deep]" if deep else "review", lambda: run_gpu_1file_critic(**critic_kw, is_async=True, t0=time.perf_counter()), max_slots=rev_eff_slots)
-        return {**sub, "wave": wave, "tier": prof.tier, "focus": "gpu", "file": target_rel, **({"deep": True} if deep else {})}
+        return {**sub, "tier": prof.tier, "focus": "gpu", "file": target_rel, **({"deep": True} if deep else {})}
     if execute_inline_as_async:
         return run_gpu_1file_critic(**critic_kw, is_async=True, t0=t0)
     with mgr.track_gpu_job():
@@ -188,14 +187,14 @@ def _dispatch_gpu_review_1file(
 def _dispatch_gpu_review_multifile(
     *, prof: Any, spec: Any, repo_root: Path, risky_items: list[tuple[str, Path, list[str], int, set[int], int]],
     risky_diff_b: int, ok_diff_b: bool, tier_diff_cap: int, skipped_files: list[dict[str, Any]],
-    cpu_checks: dict[str, Any], alerts: list[str], wave: str, async_job: bool,
+    cpu_checks: dict[str, Any], alerts: list[str], async_job: bool,
     mgr: Any, t0: float, inline_return: Any, sync_turn_budget_s: float,
     build_plan_fn: Callable[..., Any], chat_fn: Callable[..., Any],
     estimate_gate_wait_fn: Callable[..., float], effective_deep_input_cap_fn: Callable[..., int],
     deep: bool = False, emit_telemetry: bool = True, execute_inline_as_async: bool = False,
     gpu_focus: str | None = None,
 ) -> dict[str, Any]:
-    """Wave 3A/4 Tier M/L multi-file diff critic: validate per-file single-shot plans & fan out across slots (serial exclusive when deep)."""
+    """Tier M/L multi-file diff critic: validate per-file single-shot plans & fan out across slots (serial exclusive when deep)."""
     if not ok_diff_b:
         msg = f"Multi-file code diff ({risky_diff_b:,} B) exceeds Tier {prof.tier} review ceiling ({tier_diff_cap:,} B); narrow `files` or inspect inline cpu_checks/diff."
         return inline_return(
@@ -225,14 +224,14 @@ def _dispatch_gpu_review_multifile(
             cf_items = [(r[0], r[1], r[2], r[3], r[4]) for r in risky_items]
             cf_kw: dict[str, Any] = {
                 "prof": prof, "repo_root": repo_root, "risky_items": cf_items, "skipped_files": skipped_files,
-                "cpu_checks": cpu_checks, "alerts": alerts, "wave": wave,
+                "cpu_checks": cpu_checks, "alerts": alerts,
                 "sync_budget_s": sync_turn_budget_s, "error_only": bool(spec.review_error_only),
                 "chat_fn": chat_fn, "mgr": mgr, "gate_wait_s": comb_gw, "emit_telemetry": emit_telemetry,
                 "gpu_focus": gpu_focus,
             }
             if async_job and not execute_inline_as_async:
                 sub = mgr.submit_gpu_managed("review[deep]", lambda: run_gpu_crossfile_deep_critic(**cf_kw, is_async=True, t0=time.perf_counter()), max_slots=1)
-                return {**sub, "wave": wave, "tier": prof.tier, "focus": "gpu", "files": [r[0] for r in risky_items], "deep": True}
+                return {**sub, "tier": prof.tier, "focus": "gpu", "files": [r[0] for r in risky_items], "deep": True}
             if execute_inline_as_async:
                 return run_gpu_crossfile_deep_critic(**cf_kw, is_async=True, t0=t0)
             with mgr.track_gpu_job():
@@ -272,14 +271,14 @@ def _dispatch_gpu_review_multifile(
     mf_items = [(r[0], r[1], r[2], r[3], r[4]) for r in risky_items]
     mf_kw: dict[str, Any] = {
         "prof": prof, "repo_root": repo_root, "risky_items": mf_items, "skipped_files": skipped_files,
-        "cpu_checks": cpu_checks, "alerts": alerts, "wave": wave, "eff_slots": eff_slots,
+        "cpu_checks": cpu_checks, "alerts": alerts, "eff_slots": eff_slots,
         "sync_budget_s": sync_turn_budget_s, "error_only": bool(spec.review_error_only),
         "chat_fn": chat_fn, "mgr": mgr, "gate_wait_s": gate_wait_s, "deep": bool(deep),
         "emit_telemetry": emit_telemetry, "gpu_focus": gpu_focus,
     }
     if async_job and not execute_inline_as_async:
         sub = mgr.submit_gpu_managed("review[deep]" if deep else "review[gpu]", lambda: run_gpu_multifile_critic(**mf_kw, is_async=True, t0=time.perf_counter()), max_slots=eff_slots)
-        return {**sub, "wave": wave, "tier": prof.tier, "focus": "gpu", "files": [r[0] for r in risky_items], **({"deep": True} if deep else {})}
+        return {**sub, "tier": prof.tier, "focus": "gpu", "files": [r[0] for r in risky_items], **({"deep": True} if deep else {})}
     if execute_inline_as_async:
         return run_gpu_multifile_critic(**mf_kw, is_async=True, t0=t0)
     with mgr.track_gpu_job():
@@ -291,23 +290,11 @@ def _prepare_gpu_review_plan(
     repo_root: Path,
     target_paths: list[Path],
     explicit_files: bool,
-    wave: str,
     capture_diff_fn: Callable[..., str],
     max_diff_chars: int = 4000,
 ) -> dict[str, Any]:
-    """Shared diff-triage, capture, CPU-check, and Wave-3A scope plan for single & compound GPU review."""
+    """Shared diff-triage, capture, CPU-check, and scope plan for single & compound GPU review."""
     base_targets = list(target_paths)
-    if explicit_files and len(base_targets) > 1 and not is_wave_enabled("3A", wave=wave):
-        cc = run_builtin_cpu_checks(
-            repo_root, base_targets, include_git_diff=True, include_diff_preview=True,
-            max_diff_chars=max_diff_chars, scope_diff_to_targets=True,
-        )
-        _, rej_mf = check_allowed("review.gpu", tier="M", wave=wave)
-        return {
-            "outcome": "early", "status": "wave_disabled", "mode": "gpu_multifile", "cpu_checks": cc,
-            "gpu_review": {"status": "wave_disabled", "reason": "Multi-file GPU diff review requires Wave 3A; pass 1 file in `files`.", "findings": []},
-            "extra": {k: v for k, v in (rej_mf or {}).items() if k != "status"},
-        }
 
     code_diff_paths, _doc_diff_paths, pre_skipped, had_manifest = triage_diff_manifest(
         repo_root, paths=(base_targets if explicit_files else None),
@@ -350,17 +337,6 @@ def _prepare_gpu_review_plan(
             "outcome": "early", "status": "ok", "instant_async": True, "cpu_checks": cc,
             "gpu_review": {"status": "skipped", "reason": "no_git_diff_changes", "findings": []},
         }
-    if len(diff_secs) > 1 and not is_wave_enabled("3A", wave=wave):
-        _, rej_mf = check_allowed("review.gpu", tier="M", wave=wave)
-        return {
-            "outcome": "early", "status": "wave_disabled", "cpu_checks": cc,
-            "gpu_review": {
-                "status": "wave_disabled",
-                "reason": f"Working tree code diff spans {len(diff_secs)} files (Wave 2 GPU critic is 1-file only); pass 1 file in `files`.",
-                "changed_files": [s[0] for s in diff_secs], "findings": [],
-            },
-            "extra": {k: v for k, v in (rej_mf or {}).items() if k != "status"},
-        }
 
     risky_items, skipped_files = _triage_review_diff_sections(repo_root, diff_secs, pre_skipped)
     if not risky_items:
@@ -385,7 +361,7 @@ def _dispatch_gpu_review_items(
     *,
     prof: Any, repo_root: Path, risky_items: list[tuple[str, Path, list[str], int, set[int], int]],
     skipped_files: list[dict[str, Any]], cpu_checks: dict[str, Any], alerts: list[str],
-    wave: str, async_job: bool, mgr: Any, t0: float, inline_return: Any, sync_turn_budget_s: float,
+    async_job: bool, mgr: Any, t0: float, inline_return: Any, sync_turn_budget_s: float,
     build_plan_fn: Callable[..., Any], chat_fn: Callable[..., Any],
     estimate_gate_wait_fn: Callable[..., float], effective_deep_input_cap_fn: Callable[..., int],
     deep: bool = False, emit_telemetry: bool = True, execute_inline_as_async: bool = False,
@@ -406,7 +382,7 @@ def _dispatch_gpu_review_items(
     common_kw: dict[str, Any] = {
         "prof": prof, "spec": spec, "repo_root": repo_root, "risky_diff_b": risky_diff_b,
         "ok_diff_b": ok_diff_b, "tier_diff_cap": tier_diff_cap, "skipped_files": skipped_files,
-        "cpu_checks": cpu_checks, "alerts": alerts, "wave": wave, "async_job": async_job,
+        "cpu_checks": cpu_checks, "alerts": alerts, "async_job": async_job,
         "mgr": mgr, "t0": t0, "inline_return": inline_return, "sync_turn_budget_s": sync_turn_budget_s,
         "build_plan_fn": build_plan_fn, "chat_fn": chat_fn,
         "estimate_gate_wait_fn": estimate_gate_wait_fn, "effective_deep_input_cap_fn": effective_deep_input_cap_fn,
@@ -430,7 +406,7 @@ def execute_review(
     gpu_allowed: bool | None = None,
     sync_turn_budget_s: float = 90.0,
     resolve_repo_fn: Callable[..., Path | None],
-    finalize_wave0_fn: Callable[..., dict[str, Any]],
+    finalize_0gpu_fn: Callable[..., dict[str, Any]],
     gpu_gate_handoff_fn: Callable[..., dict[str, Any]],
     reject_sync_deep_fn: Callable[..., dict[str, Any]],
     effective_deep_input_cap_fn: Callable[..., int],
@@ -442,29 +418,18 @@ def execute_review(
     get_sprint_manager_fn: Callable[..., Any] = _default_get_sprint_manager,
     run_test_distiller_fn: Callable[..., dict[str, Any]] = _default_run_test_distiller,
 ) -> dict[str, Any]:
-    """Wave 0 CPU verification + Wave 2/3A/4 hardened 1-file & multi-file diff GPU critic & CPU/GPU async jobs."""
-    wave = get_active_wave()
-    if deep and not is_wave_enabled("4", wave=wave):
-        _, rej = check_allowed("deep", tier="0-GPU", wave=wave)
-        return rej  # type: ignore[return-value]
-    if async_job:
-        ok, rej = check_allowed("runtime.async_pool", tier="0-GPU", wave=wave)
-        if not ok:
-            return rej  # type: ignore[return-value]
+    """0-GPU CPU verification + hardened 1-file & multi-file diff GPU critic & CPU/GPU async jobs."""
     if deep and not async_job:
-        return reject_sync_deep_fn("apprentice_review", wave)
+        return reject_sync_deep_fn("apprentice_review")
     parsed = parse_review_focus(focus, deep=deep)
     f_clean = parsed.raw
     f_low = parsed.normalized_focus.lower()
     wants_gpu_critic = parsed.wants_gpu
     if deep and not wants_gpu_critic:
         return {
-            "status": "invalid_request", "capability": "deep", "active_wave": wave, "focus": f_clean,
+            "status": "invalid_request", "capability": "deep", "focus": f_clean,
             "reason": f"deep=True is only supported for GPU diff review (focus='gpu' or ''), not focus='{f_clean}'.",
         }
-    if wants_gpu_critic and not parsed.is_compound and not is_wave_enabled("2", wave=wave):
-        _, rej = check_allowed("review.gpu_1file", tier="0-GPU", wave=wave)
-        return rej  # type: ignore[return-value]
 
     repo_root = resolve_repo_fn(repo, files)
     if repo_root is None:
@@ -486,20 +451,9 @@ def execute_review(
 
         def _compound_gpu_branch(is_async_run: bool, alerts_in: list[str]) -> dict[str, Any]:
             gpu_t0 = time.perf_counter()
-            if not is_wave_enabled("2", wave=wave):
-                cc = run_builtin_cpu_checks(
-                    repo_root, list(target_paths), include_git_diff=(include_git_diff or parsed.wants_diff),
-                    include_diff_preview=True, max_diff_chars=MAX_COMPOUND_DIFF_PREVIEW_CHARS,
-                    scope_diff_to_targets=explicit_files,
-                )
-                return {
-                    "tier": "0-GPU", "cpu_checks": cc, "raw_diff_bytes": 0, "gpu_elapsed_s": 0.0,
-                    "gpu_review": {"status": "skipped_0gpu", "reason": f"GPU diff review requires Wave 2 (active: Wave {wave}); deterministic checks completed.", "findings": []},
-                }
-
             plan = _prepare_gpu_review_plan(
                 repo_root=repo_root, target_paths=list(target_paths), explicit_files=explicit_files,
-                wave=wave, capture_diff_fn=capture_diff_fn, max_diff_chars=MAX_COMPOUND_DIFF_PREVIEW_CHARS,
+                capture_diff_fn=capture_diff_fn, max_diff_chars=MAX_COMPOUND_DIFF_PREVIEW_CHARS,
             )
             cc = plan["cpu_checks"]
             if plan["outcome"] == "early":
@@ -512,7 +466,7 @@ def execute_review(
             req_cap, risky_scope = plan["req_cap"], plan["risky_scope"]
             eff_gpu_ok = is_session_gpu_allowed(mgr.session_id, via_mcp=False) if gpu_allowed is None else bool(gpu_allowed)
             if not eff_gpu_ok:
-                ho = gpu_gate_handoff_fn("deep" if deep else req_cap, wave=wave)
+                ho = gpu_gate_handoff_fn("deep" if deep else req_cap)
                 return {
                     "tier": "0-GPU", "cpu_checks": cc, "raw_diff_bytes": 0, "gpu_elapsed_s": 0.0,
                     "gpu_review": {"status": "skipped_0gpu", **risky_scope, "reason": ho["reason"], "findings": []},
@@ -526,7 +480,7 @@ def execute_review(
                 }
             eff_tier = prof.tier
             for cap_chk in (("deep", req_cap) if deep else (req_cap,)):
-                ok_cap, rej_cap = check_allowed(cap_chk, tier=eff_tier, wave=wave, vram_regime=prof.vram_regime)
+                ok_cap, rej_cap = check_allowed(cap_chk, tier=eff_tier, vram_regime=prof.vram_regime)
                 if not ok_cap:
                     return {
                         "tier": eff_tier, "cpu_checks": cc, "raw_diff_bytes": 0, "gpu_elapsed_s": 0.0,
@@ -541,7 +495,7 @@ def execute_review(
                 if extra:
                     for k, v in extra.items():
                         gr_copy.setdefault(k, v)
-                if status_in in {"handoff_to_cloud", "wave_disabled"}:
+                if status_in in {"handoff_to_cloud", "unsupported"}:
                     gr_copy["status"] = "degraded"
                 return {
                     "tier": tier, "cpu_checks": (cpu_override if cpu_override is not None else cc),
@@ -550,7 +504,7 @@ def execute_review(
 
             g_res = _dispatch_gpu_review_items(
                 prof=prof, repo_root=repo_root, risky_items=risky_items, skipped_files=skipped_files,
-                cpu_checks=cc, alerts=alerts_in, wave=wave, async_job=False, mgr=mgr, t0=gpu_t0,
+                cpu_checks=cc, alerts=alerts_in, async_job=False, mgr=mgr, t0=gpu_t0,
                 inline_return=_compound_inline_return, sync_turn_budget_s=sync_turn_budget_s,
                 build_plan_fn=build_plan_fn, chat_fn=chat_fn,
                 estimate_gate_wait_fn=estimate_gate_wait_fn, effective_deep_input_cap_fn=effective_deep_input_cap_fn,
@@ -574,7 +528,7 @@ def execute_review(
             c_alerts = repo_validator_alerts(repo_root)
             test_to = min(300.0, max(120.0, sync_turn_budget_s * 3.0)) if is_async_run else sync_turn_budget_s
             return execute_compound_review(
-                parsed=parsed, wave=wave, alerts=c_alerts, is_async=is_async_run, deep=bool(deep),
+                parsed=parsed, alerts=c_alerts, is_async=is_async_run, deep=bool(deep),
                 run_cpu_checks_fn=_compound_cpu_checks,
                 run_tests_fn=(lambda: run_test_distiller_fn(repo_root, focus=parsed.tests_focus or "tests", timeout_s=test_to)) if parsed.wants_tests else None,
                 run_validators_fn=(lambda: run_user_validators(repo_root, list(target_paths), focus=parsed.validators_focus or "validators")) if parsed.wants_validators else None,
@@ -584,20 +538,20 @@ def execute_review(
         if async_job:
             eff_gpu_ok = is_session_gpu_allowed(mgr.session_id, via_mcp=False) if gpu_allowed is None else bool(gpu_allowed)
             safe_focus = " ".join(clean_wire_text(parsed.normalized_focus, keep_newlines=False).split())[:280]
-            if parsed.wants_gpu and eff_gpu_ok and is_wave_enabled("2", wave=wave):
+            if parsed.wants_gpu and eff_gpu_ok:
                 async_slots = 1
-                if not deep and is_wave_enabled("3A", wave=wave):
+                if not deep:
                     cached_p = discover_backend_fn(api_url=api_url)
                     if cached_p.state == "ONLINE_READY":
                         async_slots = tier_effective_slots(cached_p, get_tier_profile(cached_p.tier).max_slots)
                 sub = mgr.submit_gpu_managed("review[deep+compound]" if deep else "review[compound]", lambda: _run_compound(True), max_slots=async_slots)
                 return {
-                    **sub, "wave": wave, "mode": "compound", "focus": safe_focus,
+                    **sub, "mode": "compound", "focus": safe_focus,
                     "sub_focuses": list(parsed.sub_focuses), **({"deep": True} if deep else {}),
                 }
             sub = mgr.submit_cpu("review[compound]", lambda: _run_compound(True))
             return {
-                **sub, "wave": wave, "tier": "0-GPU", "mode": "compound", "focus": safe_focus,
+                **sub, "tier": "0-GPU", "mode": "compound", "focus": safe_focus,
                 "sub_focuses": list(parsed.sub_focuses),
             }
         return _run_compound(False)
@@ -623,20 +577,20 @@ def execute_review(
             diff_b = sum(int(s.get("bytes") or 0) for s in gd_secs)
             raw_b = diff_b if diff_b > 0 else (sum((p.stat().st_size for p in target_paths if p.is_file()), 0) if explicit_files else 0)
         resp: dict[str, Any] = {
-            "status": "ok", "wave": wave, "tier": "0-GPU", "all_passed": all_passed, "cpu_checks": cpu_checks,
+            "status": "ok", "tier": "0-GPU", "all_passed": all_passed, "cpu_checks": cpu_checks,
             **({"tests": tests_res} if tests_res is not None else {}),
             **({"validators": val_res} if val_res is not None else {}),
             **({"security_alerts": alerts} if alerts else {}),
         }
-        return finalize_wave0_fn(
-            resp, tool="review", mode=(f_low.split(":", 1)[0] or "cpu"), status="ok", wave=wave, tier="0-GPU",
+        return finalize_0gpu_fn(
+            resp, tool="review", mode=(f_low.split(":", 1)[0] or "cpu"), status="ok", tier="0-GPU",
             raw_bytes=raw_b, elapsed_s=elapsed_s, verified_count=1 if all_passed else 0,
         )
 
     if not wants_gpu_critic:
         if async_job:
             sub = mgr.submit_cpu("review", _run_cpu_only)
-            return {**sub, "wave": wave, "tier": "0-GPU", "focus": f_low or "cpu"}
+            return {**sub, "tier": "0-GPU", "focus": f_low or "cpu"}
         return _run_cpu_only()
 
     t0 = time.perf_counter()
@@ -653,19 +607,19 @@ def execute_review(
         raw_b = sum(int(s.get("bytes") or 0) for s in gd_secs_in)
         eff_mode = mode or ("gpu_skipped" if gpu_review.get("status") == "skipped" else ("gpu_multifile" if any(isinstance(v := gpu_review.get(k), (list, tuple, set)) and len(v) > 1 for k in ("files", "changed_files", "skipped_files")) else "gpu_1file"))
         resp: dict[str, Any] = {
-            "status": status, "wave": wave, "tier": tier, "all_passed": bool(eff_cpu.get("ok")),
+            "status": status, "tier": tier, "all_passed": bool(eff_cpu.get("ok")),
             "cpu_checks": eff_cpu, "gpu_review": gpu_review,
             **({"security_alerts": alerts} if alerts else {}),
             **(extra or {}),
         }
-        return finalize_wave0_fn(
-            resp, tool="review", mode=eff_mode, status=status, wave=wave, tier=tier,
+        return finalize_0gpu_fn(
+            resp, tool="review", mode=eff_mode, status=status, tier=tier,
             raw_bytes=raw_b, elapsed_s=elapsed_s, verified_count=1 if resp["all_passed"] else 0,
         )
 
     plan = _prepare_gpu_review_plan(
         repo_root=repo_root, target_paths=list(target_paths), explicit_files=explicit_files,
-        wave=wave, capture_diff_fn=capture_diff_fn,
+        capture_diff_fn=capture_diff_fn,
     )
     cpu_checks = plan["cpu_checks"]
     if plan["outcome"] == "early":
@@ -676,14 +630,14 @@ def execute_review(
             mode=plan.get("mode"),
         )
         if plan.get("instant_async") and async_job:
-            return {**mgr.register_instant_job("review", resp_early), "wave": wave, "tier": "0-GPU", "focus": "gpu"}
+            return {**mgr.register_instant_job("review", resp_early), "tier": "0-GPU", "focus": "gpu"}
         return resp_early
 
     risky_items, skipped_files = plan["risky_items"], plan["skipped_files"]
     req_cap, risky_scope = plan["req_cap"], plan["risky_scope"]
     eff_gpu_ok = is_session_gpu_allowed(mgr.session_id, via_mcp=False) if gpu_allowed is None else bool(gpu_allowed)
     if not eff_gpu_ok:
-        ho = gpu_gate_handoff_fn("deep" if deep else req_cap, wave=wave)
+        ho = gpu_gate_handoff_fn("deep" if deep else req_cap)
         return _inline_return(
             "handoff_to_cloud", tier="0-GPU",
             gpu_review={"status": "handoff_to_cloud", **risky_scope, "reason": ho["reason"], "findings": []},
@@ -693,7 +647,7 @@ def execute_review(
     prof = discover_backend_fn(api_url=api_url)
     eff_tier = prof.tier if prof.state == "ONLINE_READY" else "0-GPU"
     for cap_chk in (("deep", req_cap) if deep else (req_cap,)):
-        ok_cap, rej_cap = check_allowed(cap_chk, tier=eff_tier, wave=wave, vram_regime=prof.vram_regime)
+        ok_cap, rej_cap = check_allowed(cap_chk, tier=eff_tier, vram_regime=prof.vram_regime)
         if not ok_cap:
             rej_d = dict(rej_cap or {"status": "handoff_to_cloud", "capability": cap_chk})
             st_out = str(rej_d.pop("status", "handoff_to_cloud"))
@@ -705,7 +659,7 @@ def execute_review(
 
     return _dispatch_gpu_review_items(
         prof=prof, repo_root=repo_root, risky_items=risky_items, skipped_files=skipped_files,
-        cpu_checks=cpu_checks, alerts=alerts, wave=wave, async_job=async_job, mgr=mgr, t0=t0,
+        cpu_checks=cpu_checks, alerts=alerts, async_job=async_job, mgr=mgr, t0=t0,
         inline_return=_inline_return, sync_turn_budget_s=sync_turn_budget_s,
         build_plan_fn=build_plan_fn, chat_fn=chat_fn,
         estimate_gate_wait_fn=estimate_gate_wait_fn, effective_deep_input_cap_fn=effective_deep_input_cap_fn,

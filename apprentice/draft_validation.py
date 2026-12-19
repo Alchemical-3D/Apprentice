@@ -18,17 +18,19 @@ from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
-from ._fs_io import has_symlink_component, is_path_within, resolve_cache_base, safe_cwd
-from ._proc_utils import (
+from .foundation import (
     build_scrubbed_env as _build_scrubbed_env,
     current_user_tag,
+    has_symlink_component,
+    is_path_within,
+    resolve_cache_base,
+    safe_cwd,
     safe_subprocess_cwd,
     smoke_rlimits as _smoke_rlimits,
     split_cmd_tokens,
     subprocess_isolation_kwargs,
 )
-from ._text_safety import redact_extended_secrets
-from .safety import SafetyFirewallError, inspect_path_security, load_forbidden_segments
+from .safety import SafetyFirewallError, inspect_path_security, load_forbidden_segments, redact_extended_secrets
 from .validators import check_text_syntax
 
 FENCED_BLOCK_RE = re.compile(r"```[a-zA-Z0-9_+-]*\s*\n(.*?)```", re.DOTALL)

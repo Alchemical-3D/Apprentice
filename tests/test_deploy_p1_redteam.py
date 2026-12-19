@@ -26,7 +26,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from apprentice import _text_safety, backends, core, grounding, hook, mcp_stdio, planner, safety, sprint, validators
+from apprentice import backends, core, grounding, hook, mcp_stdio, planner, safety, sprint, validators
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -533,15 +533,14 @@ class TestPhase1RedTeam(unittest.TestCase):
         self.assertGreater(f1.stat().st_size + f2.stat().st_size, 80_000)
 
     def test_text_safety_zero_heavy_imports_and_grounding_reexports(self) -> None:
-        self.assertIs(grounding.SECRET_PATTERN_RE, _text_safety.SECRET_PATTERN_RE)
-        self.assertIs(grounding.redact_secrets, _text_safety.redact_secrets)
-        self.assertIs(grounding.sanitize_untrusted_label, _text_safety.sanitize_untrusted_label)
+        self.assertIs(grounding.SECRET_PATTERN_RE, safety.SECRET_PATTERN_RE)
+        self.assertIs(grounding.redact_secrets, safety.redact_secrets)
+        self.assertIs(grounding.sanitize_untrusted_label, safety.sanitize_untrusted_label)
 
         probe = (
-            "import sys, importlib.util; "
-            f"spec = importlib.util.spec_from_file_location('_ts', {str(REPO_ROOT / 'apprentice' / '_text_safety.py')!r}); "
-            "mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); "
-            "heavy = [m for m in ('json','subprocess','urllib','concurrent','threading','apprentice.core','apprentice.backends','apprentice.grounding') if m in sys.modules]; "
+            f"import sys; sys.path.insert(0, {str(REPO_ROOT)!r}); "
+            "import apprentice.safety; "
+            "heavy = [m for m in ('subprocess','urllib','urllib.parse','urllib.request','ast','concurrent','threading','shlex','tempfile','apprentice.core','apprentice.backends','apprentice.grounding') if m in sys.modules]; "
             "assert not heavy, f'heavy imports loaded: {heavy}'"
         )
         proc = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=False)

@@ -69,22 +69,13 @@ class TestWave4DeepMode(unittest.TestCase):
             f = repo / "mod.py"
             f.write_text("def foo():\n    return 1\n", encoding="utf-8")
 
-            # Before Wave 4 -> wave_disabled with 0 probes
-            with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3B"}):
-                with mock.patch.object(core, "discover_backend", side_effect=AssertionError("should not probe")):
-                    r_rd = core.run_read(task="check foo", mode="auto", files=["mod.py"], repo=str(repo), deep=True, async_job=True, gpu_allowed=True)
-                    r_rv = core.run_review(repo=str(repo), files=["mod.py"], focus="gpu", deep=True, async_job=True, gpu_allowed=True)
-            self.assertEqual(r_rd["status"], "wave_disabled")
-            self.assertEqual(r_rv["status"], "wave_disabled")
-
-            # Wave 4 sync deep=True -> hard async_required fail-closed (Option 2A), 0 probes
-            with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "4"}):
-                with mock.patch.object(core, "discover_backend", side_effect=AssertionError("should not probe")):
-                    r_rd_sync = core.run_read(task="check foo", mode="auto", files=["mod.py"], repo=str(repo), deep=True, async_job=False, gpu_allowed=True)
-                    r_rv_sync = core.run_review(repo=str(repo), files=["mod.py"], focus="gpu", deep=True, async_job=False, gpu_allowed=True)
-                    r_rd_tasks = core.run_read(tasks=[{"task": "x", "files": ["mod.py"]}], repo=str(repo), deep=True, async_job=True, gpu_allowed=True)
-                    r_rd_0gpu = core.run_read(task="foo", mode="extract", files=["mod.py"], repo=str(repo), deep=True, async_job=True, gpu_allowed=True)
-                    r_rv_cpu = core.run_review(repo=str(repo), files=["mod.py"], focus="tests:mod.py", deep=True, async_job=True, gpu_allowed=True)
+            # Sync deep=True -> hard async_required fail-closed (Option 2A), 0 probes
+            with mock.patch.object(core, "discover_backend", side_effect=AssertionError("should not probe")):
+                r_rd_sync = core.run_read(task="check foo", mode="auto", files=["mod.py"], repo=str(repo), deep=True, async_job=False, gpu_allowed=True)
+                r_rv_sync = core.run_review(repo=str(repo), files=["mod.py"], focus="gpu", deep=True, async_job=False, gpu_allowed=True)
+                r_rd_tasks = core.run_read(tasks=[{"task": "x", "files": ["mod.py"]}], repo=str(repo), deep=True, async_job=True, gpu_allowed=True)
+                r_rd_0gpu = core.run_read(task="foo", mode="extract", files=["mod.py"], repo=str(repo), deep=True, async_job=True, gpu_allowed=True)
+                r_rv_cpu = core.run_review(repo=str(repo), files=["mod.py"], focus="tests:mod.py", deep=True, async_job=True, gpu_allowed=True)
             self.assertEqual(r_rd_sync["status"], "async_required")
             self.assertEqual(r_rv_sync["status"], "async_required")
             self.assertEqual(r_rd_tasks["status"], "invalid_request")

@@ -2,7 +2,7 @@
 
 Keeps mid-turn `PreInvocation` free of heavy eager imports (`core`, `backends`,
 `planner`, `sprint`, `capabilities`, `urllib`) by sharing leaf primitives from
-`_hook_io.py` and `_telemetry_core.py`.
+`foundation.py` and `_telemetry_core.py`.
 """
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import math
 import os
 from pathlib import Path
 
-from ._fs_io import (
+from .foundation import (
     atomic_write_json,
     is_symlink_or_junction,
     read_json_dict,
@@ -68,10 +68,8 @@ class CachedBackendProfile:
         if self.vram_regime not in _VALID_VRAM_REGIMES:
             raise ValueError(f"invalid vram_regime: {self.vram_regime!r}")
 
-    def to_dict(self, *, wave: str) -> dict[str, object]:
-        out: dict[str, object] = {name: getattr(self, name) for name, *_ in _PROFILE_FIELDS}
-        out["wave"] = wave
-        return out
+    def to_dict(self) -> dict[str, object]:
+        return {name: getattr(self, name) for name, *_ in _PROFILE_FIELDS}
 
 
 def _backend_cache_ttl_s(state: str) -> float:

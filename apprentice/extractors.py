@@ -5,13 +5,12 @@ import ast, json, re
 from pathlib import Path
 from typing import Any
 
-from ._fs_io import is_path_within, rel_posix_label as _rel_label
+from .foundation import env_int, is_path_within, rel_posix_label as _rel_label
 from ._log_sieve import (
     sieve_byte_lines as _sieve_byte_lines,
     sieve_log_bytes,
 )
-from ._proc_utils import env_int
-from ._syntax_patterns import (
+from .git_diff import (
     GENERIC_SYM_RE as _GENERIC_SYM_RE,
     INI_SEC_RE as _INI_SEC_RE,
     JSON_TOP_KEY_RE as _JSON_TOP_KEY_RE,
@@ -22,8 +21,7 @@ from ._syntax_patterns import (
     is_definition_line as _is_definition_line,
     parent_header_line as _parent_header_line,
 )
-from ._text_safety import redact_secrets
-from .safety import BINARY_EXTENSIONS, detect_text_encoding, detect_text_encoding_from_bytes, is_binary_file
+from .safety import BINARY_EXTENSIONS, detect_text_encoding, detect_text_encoding_from_bytes, is_binary_file, redact_secrets
 
 MAX_FILE_READ_BYTES = env_int("APPRENTICE_MAX_FILE_BYTES", 4 * 1024 * 1024, minimum=65536)
 SMALL_PASSTHROUGH_BYTES = 4096

@@ -13,24 +13,25 @@ import time
 from pathlib import Path
 from typing import Any
 
-from ._fs_io import (
+from .diff_triage import classify_path_diff_skip
+from .extractors import AST_OUTLINE_SUFFIXES, SMALL_PASSTHROUGH_BYTES, build_code_outline, extract_from_file, extract_query_terms
+from .foundation import (
     has_symlink_component,
     is_path_within,
     is_symlink_or_junction,
     safe_int,
 )
-from ._text_safety import (
+from .git_diff import capture_git_diff, format_diff_with_real_lines, git_porcelain_lines
+from .safety import (
     INJECTION_TAG_RE,
     cap_utf8_bytes,
+    check_path_name_security,
     has_prompt_injection,
+    load_forbidden_segments,
     redact_extended_secrets,
     strip_ansi_and_ctrl,
     strip_bidi_and_invisible,
 )
-from .diff_triage import classify_path_diff_skip
-from .extractors import AST_OUTLINE_SUFFIXES, SMALL_PASSTHROUGH_BYTES, build_code_outline, extract_from_file, extract_query_terms
-from .git_diff import capture_git_diff, format_diff_with_real_lines, git_porcelain_lines
-from .safety import check_path_name_security, load_forbidden_segments
 
 _TRUTHY = frozenset({"1", "true", "on", "yes"})
 _FALSY = frozenset({"0", "false", "off", "no"})

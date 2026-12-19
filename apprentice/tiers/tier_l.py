@@ -19,14 +19,12 @@ class TierLStrategy(MultiSlotTierStrategy):
         review_crossfile_deep=True,
     )
 
-    def build_routing_hint(self, *, wave: str, kb: int, eff_slots: int) -> str:
-        if wave != "4":
-            return super().build_routing_hint(wave=wave, kb=kb, eff_slots=eff_slots)
+    def build_routing_hint(self, *, kb: int, eff_slots: int) -> str:
         slot_lbl = f"{eff_slots} slots" if eff_slots > 1 else "1-file sync"
         cap_f = self.spec.review_max_gpu_files
         cap_kb = self.spec.tasks_sync_max_bytes // 1000
         parts = [
-            f"Wave 4 Tier L ({slot_lbl}, <~{kb}KB/chunk): triage/Q&A/diffs/multi-file >=4KB -> `apprentice_read` (`tasks=[<= {eff_slots} sync]` <={cap_kb}KB)",
+            f"Tier L ({slot_lbl}, <~{kb}KB/chunk): triage/Q&A/diffs/multi-file >=4KB -> `apprentice_read` (`tasks=[<= {eff_slots} sync]` <={cap_kb}KB)",
             f"dirty diffs/tests -> `apprentice_review(focus='tests:<path>' | 'gpu' <={cap_f}f)`",
             "native `read_file` ONLY for <4KB or active edits (full-file or targeted `#L` ranges)",
             "call tools directly (skip MCP schema `.json`)",
@@ -35,9 +33,7 @@ class TierLStrategy(MultiSlotTierStrategy):
         ]
         return "[APPRENTICE TIER L] " + "; ".join(parts) + "."
 
-    def build_contract_rule(self, *, wave: str) -> str:
-        if wave != "4":
-            return super().build_contract_rule(wave=wave)
+    def build_contract_rule(self) -> str:
         cap_f = self.spec.review_max_gpu_files
         cap_kb = self.spec.tasks_sync_max_bytes // 1000
         return (

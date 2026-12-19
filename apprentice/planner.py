@@ -9,9 +9,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from ._fs_io import rel_posix_label as _rel_label
 from ._profile_schema import ctx_safety_margin, unified_slot_cap
-from ._text_safety import redact_secrets
 from .backends import ModelProfile, get_effective_slots, tier_effective_slots
 from .capabilities import get_tier_profile
 from .chunking import (
@@ -24,6 +22,7 @@ from .chunking import (
     stable_fit_bpt,
 )
 from .extractors import MAX_FILE_READ_BYTES
+from .foundation import rel_posix_label as _rel_label
 from .git_diff import (
     capture_git_diff,
     discover_changed_files,
@@ -31,7 +30,7 @@ from .git_diff import (
     format_diff_with_real_lines,
     git_porcelain_lines,
 )
-from .safety import BINARY_EXTENSIONS, detect_text_encoding, detect_text_encoding_from_bytes
+from .safety import BINARY_EXTENSIONS, detect_text_encoding, detect_text_encoding_from_bytes, redact_secrets
 
 __all__ = [
     "ContextChunk", "ExecutionPlan", "MAX_FILE_READ_BYTES",
@@ -158,7 +157,7 @@ def build_execution_plan(
         return ExecutionPlan(False, reason, deep, profile.tier, max_out, in_b, est_in, chs or [], raw_b)
 
     if profile.state != "ONLINE_READY":
-        return _reject(f"Local backend '{profile.backend}' is {profile.state}; use Wave 0 0-GPU tools or handle natively.")
+        return _reject(f"Local backend '{profile.backend}' is {profile.state}; use 0-GPU tools or handle natively.")
 
     if deep and not profile.allow_deep:
         return _reject(

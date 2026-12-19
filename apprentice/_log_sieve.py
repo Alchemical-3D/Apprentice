@@ -1,7 +1,7 @@
-"""Layer-0 zero-heavy-import streaming log sieve (pure `re`, `collections`, `_text_safety`).
+"""Zero-heavy-import streaming log sieve (pure `re`, `collections`, `safety`).
 
 Extracted from `extractors.py` so `post_tool_sieve.py` (PostToolUse hook fast path)
-never pulls `extractors`, `grounding`, `safety`, `ast`, `subprocess`, `shutil`, or `tempfile`.
+never pulls `extractors`, `grounding`, `ast`, `subprocess`, `shutil`, or `tempfile`.
 """
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import re
 from collections import Counter, deque
 from typing import Any
 
-from ._text_safety import (
+from .safety import (
     ANSI_ESCAPE_RE,
     PRIVKEY_BEGIN_RE,
     PRIVKEY_END_RE,

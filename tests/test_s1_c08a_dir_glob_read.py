@@ -103,8 +103,12 @@ class TestC08aDirGlobRead(unittest.TestCase):
         self.assertIn("apprentice/extractors.py", block_files)
         # Single '*' must NOT match nested apprentice/tiers/*.py
         self.assertFalse(any(f.startswith("apprentice/tiers/") for f in block_files))
-        # Exact definition of redact_secrets present verbatim
-        self.assertTrue(any("def redact_secrets(" in b["text"] for b in blocks))
+        # Exact definition of redact_secrets present verbatim via narrowed glob
+        resp_s = dispatch_tool_call(
+            "apprentice_read",
+            {"files": ["apprentice/s*.py"], "mode": "extract", "task": "redact_secrets", "repo": str(REPO_ROOT)},
+        )
+        self.assertTrue(any("def redact_secrets(" in b["text"] for b in (resp_s.get("blocks") or [])))
 
     def test_auto_mode_structural_query_routes_0gpu_without_gpu_calls(self) -> None:
         with mock.patch("apprentice.core.discover_backend", side_effect=AssertionError("GPU backend must not be called")):
@@ -128,7 +132,7 @@ class TestC08aDirGlobRead(unittest.TestCase):
             resp = run_read(
                 files=["apprentice/*.py"],
                 mode="auto",
-                task="redact_secrets",
+                task="is_symlink_or_junction",
                 repo=str(REPO_ROOT),
                 gpu_allowed=True,
             )
@@ -138,7 +142,7 @@ class TestC08aDirGlobRead(unittest.TestCase):
         self.assertEqual(resp["routed_from"], "auto")
         self.assertEqual(resp["route_reason"], "in:dir_glob_extract")
         self.assertEqual(resp["metrics"]["gpu_elapsed_s"], 0.0)
-        self.assertTrue(any("def redact_secrets(" in b["text"] for b in (resp.get("blocks") or [])))
+        self.assertTrue(any("def is_symlink_or_junction(" in b["text"] for b in (resp.get("blocks") or [])))
 
     def test_adversarial_traversal_symlinks_secrets_and_ignored_dirs(self) -> None:
         with tempfile.TemporaryDirectory() as outer_tmp:
@@ -350,7 +354,7 @@ class TestC08aDirGlobRead(unittest.TestCase):
             run_read(files=["apprentice/no_such_file.py"], mode="outline", repo=str(REPO_ROOT))
 
         # Zero new MCP tools or parameters
-        w4_defs = get_tool_definitions("4", "L")
+        w4_defs = get_tool_definitions("L")
         self.assertEqual(len(w4_defs), 4)
         self.assertLessEqual(sum(len((t["inputSchema"].get("properties") or {})) for t in w4_defs), 26)
 

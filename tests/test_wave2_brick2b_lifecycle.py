@@ -54,38 +54,13 @@ class TestWave2Brick2BLifecycle(unittest.TestCase):
                 os.environ[k] = v
         self._tmp.cleanup()
 
-    def test_wave0_and_wave1_rollback_block_lifecycle_direct_rpc_and_cli_with_zero_probes(self) -> None:
-        self.assertEqual(capabilities.ENABLED_WAVE, "4")
-        os.environ["APPRENTICE_CMD_START"] = f"{sys.executable} -c 'print(1)'"
-        for wave_env in ({"APPRENTICE_WAVE_OVERRIDE": "0"}, {"APPRENTICE_WAVE_OVERRIDE": "1"}):
-            with mock.patch.dict(os.environ, wave_env), \
-                 mock.patch("apprentice.core.discover_backend") as m_disc, \
-                 mock.patch("apprentice.backends.subprocess.run") as m_sub:
-                for act in ("start", "load", "unload", "stop"):
-                    r = run_runtime(action=act, user_confirmed=True)
-                    self.assertEqual((r["status"], r["capability"], r["required_wave"]), ("wave_disabled", "runtime.lifecycle", "2"))
-                    rpc = mcp_stdio.dispatch_tool_call("apprentice_runtime", {"action": act, "user_confirmed": True})
-                    self.assertEqual(rpc["status"], "wave_disabled")
-                m_disc.assert_not_called()
-                m_sub.assert_not_called()
-
-        for ov in ("0", "1"):
-            env = {**os.environ, "APPRENTICE_WAVE_OVERRIDE": ov, "PYTHONPATH": str(REPO_ROOT)}
-            proc = subprocess.run(
-                [sys.executable, "-B", "-m", "apprentice", "lifecycle", "start", "--confirm"],
-                capture_output=True, text=True, env=env, timeout=10, check=False,
-            )
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assertEqual(json.loads(proc.stdout)["status"], "wave_disabled")
-
     def test_confirmation_not_configured_profile_firewall_and_repo_config_isolation(self) -> None:
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "2"}), \
-             mock.patch("apprentice.core.discover_backend") as m_disc, \
+        with mock.patch("apprentice.core.discover_backend") as m_disc, \
              mock.patch("apprentice.backends.subprocess.run") as m_sub:
             # 1) user_confirmed=False fails closed with 0 probes & 0 subprocesses
             for act in ("start", "load", "unload", "stop"):
                 r = run_runtime(action=act, user_confirmed=False)
-                self.assertEqual((r["status"], r["ok"], r["confirmation_required"], r["wave"]), ("confirmation_required", False, True, "2"))
+                self.assertEqual((r["status"], r["ok"], r["confirmation_required"]), ("confirmation_required", False, True))
                 self.assertNotIn("profile", r)
                 self.assertNotIn("backend", r)
 
@@ -138,10 +113,9 @@ class TestWave2Brick2BLifecycle(unittest.TestCase):
         os.environ["APPRENTICE_CMD_STOP"] = f"{sys.executable} -B {helper} {{profile}} 2"
         pm = _prof()
 
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "2"}), \
-             mock.patch("apprentice.core.discover_backend", return_value=pm):
+        with mock.patch("apprentice.core.discover_backend", return_value=pm):
             r_ok = mcp_stdio.dispatch_tool_call("apprentice_runtime", {"action": "load", "profile": "qwen3:8b", "user_confirmed": True})
-            self.assertEqual((r_ok["status"], r_ok["ok"], r_ok["returncode"], r_ok["wave"]), ("ok", True, 0, "2"))
+            self.assertEqual((r_ok["status"], r_ok["ok"], r_ok["returncode"]), ("ok", True, 0))
             self.assertIn("loaded=qwen3:8b", r_ok["stdout"])
             self.assertIn("[REDACTED:SECRET]", r_ok["stdout"])
             self.assertNotIn("sk-" + "ant-", r_ok["stdout"])

@@ -1,4 +1,4 @@
-"""Wave 3B Tier M/L Bounded File-Grounded Draft Engine (`apprentice_draft`).
+"""Tier M/L Bounded File-Grounded Draft Engine (`apprentice_draft`).
 
 Enforces `Accuracy & Truth > Simplicity = Portability > Efficiency > Speed`:
   1. Fail-closed single-shot context planning (`max_chunks=1` — never drafts blind on silently truncated context).
@@ -18,9 +18,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from ._fs_io import has_symlink_component as _has_unsafe_symlink_component, is_path_within
 from ._profile_schema import ctx_safety_margin, unified_slot_cap
-from ._text_safety import SECRET_PATTERN_RE, redact_extended_secrets, redact_secrets
 from .backends import ModelProfile, tier_effective_slots
 from .capabilities import build_draft_system, get_tier_profile
 from .draft_validation import (
@@ -33,12 +31,16 @@ from .draft_validation import (
     validate_staged_file,
 )
 from .extractors import AST_OUTLINE_SUFFIXES, build_code_outline, extract_failing_symbol_bodies as _extract_failing_symbol_bodies
+from .foundation import has_symlink_component as _has_unsafe_symlink_component, is_path_within
 from .wire_budget import _compact_smoke_summary, _extract_smoke_test_count, measure_slim_wire_bytes
 from .planner import build_execution_plan, estimate_tokens
 from .safety import (
+    SECRET_PATTERN_RE,
     SafetyFirewallError,
     inspect_path_security,
     load_forbidden_segments,
+    redact_extended_secrets,
+    redact_secrets,
     resolve_context_items,
 )
 from .sprint import record_telemetry_event
@@ -223,7 +225,7 @@ def _is_external_repo_env_error(smoke_stderr: str, staged_name: str) -> bool:
 
 
 def execute_bounded_draft(
-    *, prof: ModelProfile, prepared: dict[str, Any], wave: str, smoke_cmd: list[str] | str | None,
+    *, prof: ModelProfile, prepared: dict[str, Any], smoke_cmd: list[str] | str | None,
     apply_on_ok: bool, is_async: bool, turn_budget_s: float, chat_fn: Callable[..., dict[str, Any]],
     mgr: Any, t0: float,
 ) -> dict[str, Any]:
@@ -260,12 +262,12 @@ def execute_bounded_draft(
         nonlocal gpu_elapsed_s, prompt_tok, comp_tok
         rem_budget = turn_budget_s - (time.perf_counter() - t0)
         if rem_budget < 8.0:
-            return None, {"status": "timeout", "wave": wave, "tier": prof.tier, "model_id": prof.model_id, "error": "Draft turn budget exhausted before GPU call."}
+            return None, {"status": "timeout", "tier": prof.tier, "model_id": prof.model_id, "error": "Draft turn budget exhausted before GPU call."}
         call_to = max(15.0, min(rem_budget, max(45.0, est_s + 15.0)))
         slot_wait_s = min(300.0, rem_budget) if is_async else min(gate_wait_s, rem_budget)
         with mgr.gpu_slot(priority=(1 if is_async else 0), is_deep=(need_excl or use_deep), timeout_s=slot_wait_s, max_slots=eff_slots) as (acq, owner):
             if not acq:
-                return None, {"status": "busy", "wave": wave, "tier": prof.tier, "owner": owner, "reason": f"Local GPU gate busy ({owner}); retry shortly or draft natively."}
+                return None, {"status": "busy", "tier": prof.tier, "owner": owner, "reason": f"Local GPU gate busy ({owner}); retry shortly or draft natively."}
             try:
                 comp = chat_fn(
                     prof, system_prompt=sys_prompt, user_prompt=u_prompt,
@@ -275,7 +277,7 @@ def execute_bounded_draft(
                 )
             except Exception as exc:
                 st = "timeout" if (isinstance(exc, TimeoutError) or "timed out" in str(exc).lower() or "timeout" in str(exc).lower()) else "error"
-                return None, {"status": st, "wave": wave, "tier": prof.tier, "model_id": prof.model_id, "error": redact_extended_secrets(str(exc))}
+                return None, {"status": st, "tier": prof.tier, "model_id": prof.model_id, "error": redact_extended_secrets(str(exc))}
         gpu_elapsed_s += float(comp.get("elapsed_s") or 0.0)
         prompt_tok += int(comp.get("prompt_tokens") or 0)
         comp_tok += int(comp.get("completion_tokens") or 0)
@@ -298,9 +300,9 @@ def execute_bounded_draft(
 
     comp1, err1 = _call_gpu(user_msg)
     if err1 is not None or comp1 is None:
-        fail = err1 or {"status": "error", "wave": wave, "tier": prof.tier, "error": "Draft inference failed."}
+        fail = err1 or {"status": "error", "tier": prof.tier, "error": "Draft inference failed."}
         record_telemetry_event({
-            "tool": "draft", "status": fail.get("status", "error"), "wave": wave, "tier": prof.tier,
+            "tool": "draft", "status": fail.get("status", "error"), "tier": prof.tier,
             "model_id": prof.model_id, "deep": False, "elapsed_s": round(time.perf_counter() - t0, 4),
             "gpu_elapsed_s": round(gpu_elapsed_s, 3), **({"async_job": True} if is_async else {}),
         })
@@ -425,7 +427,7 @@ def execute_bounded_draft(
 
     resp: dict[str, Any] = {
         "status": "ok" if draft_ok else "needs_review",
-        "wave": wave, "tier": prof.tier, "model_id": prof.model_id,
+        "tier": prof.tier, "model_id": prof.model_id,
         "target_file": target_file, "staged_path": str(out_path),
         **({"written_path": written_path} if written_path else {}),
         **({"apply_skipped": apply_skip} if apply_skip else {}),
@@ -450,7 +452,7 @@ def execute_bounded_draft(
         **quota,
     }
     record_telemetry_event({
-        "tool": "draft", "status": resp["status"], "wave": wave, "tier": prof.tier, "model_id": prof.model_id,
+        "tool": "draft", "status": resp["status"], "tier": prof.tier, "model_id": prof.model_id,
         "deep": used_deep, "elapsed_s": elapsed_s, "gpu_elapsed_s": gpu_elapsed_s,
         "verified_count": 1 if draft_ok else 0, "flagged_count": 0 if draft_ok else 1,
         "healed": healed, **({"async_job": True} if is_async else {}),

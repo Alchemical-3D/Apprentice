@@ -132,17 +132,6 @@ class TestWave2Brick2CReview(unittest.TestCase):
             self.assertEqual((r_1f["grounding"]["verified_count"], r_1f["grounding"]["flagged_count"]), (2, 1))
             self.assertEqual(m_chat.call_count, 1)
 
-            # 2) Passing 2 files OR omitting files on 2-file dirty tree fails closed wave_disabled WITH inline cpu_checks!
-            r_2f = run_review(repo=str(self.repo), files=["buggy.py", "other.py"], focus="gpu")
-            self.assertEqual((r_2f["status"], r_2f["required_wave"]), ("wave_disabled", "3A"))
-            self.assertIn("cpu_checks", r_2f)
-            self.assertTrue(r_2f["cpu_checks"]["ok"])
-
-            r_all = run_review(repo=str(self.repo), focus="gpu")
-            self.assertEqual((r_all["status"], r_all["required_wave"]), ("wave_disabled", "3A"))
-            self.assertIn("cpu_checks", r_all)
-            self.assertEqual(m_chat.call_count, 1)
-
     def test_zero_turn_loss_inline_cpu_checks_on_tier_s_overflow_offline_degraded_and_scoped_pass(self) -> None:
         self._edit_buggy_and_other()
         mgr = SprintManager()
@@ -216,12 +205,12 @@ class TestWave2Brick2CReview(unittest.TestCase):
             finally:
                 mgr.release_gpu_batch(slots=1, is_deep=False)
 
-            # 2) Async 1-file GPU critic runs non-deadlock via 1-slot FIFO pool and collects cleanly
+            # 2) Async 1-file GPU critic runs non-deadlock via async pool and collects cleanly
             fake_clean = {"content": json.dumps({"summary": "Clean.", "items": []}), "finish_reason": "stop", "prompt_tokens": 150, "completion_tokens": 20, "elapsed_s": 0.12, "context_truncated_by_server": False}
             with mock.patch("apprentice.core.discover_backend", return_value=_prof(tier="M")), \
                  mock.patch("apprentice.core.chat_completion", return_value=fake_clean):
                 sub_gpu = run_review(repo=str(self.repo), files=["buggy.py"], focus="gpu", async_job=True)
-                self.assertEqual((sub_gpu["status"], sub_gpu["max_slots"], sub_gpu["file"]), ("submitted", 1, "buggy.py"))
+                self.assertEqual((sub_gpu["status"], sub_gpu["max_slots"], sub_gpu["file"]), ("submitted", 2, "buggy.py"))
                 col_gpu = run_runtime(action="collect", job_ids=[sub_gpu["job_id"]], wait_seconds=5.0)
                 self.assertEqual(col_gpu["completed_count"], 1)
                 res_gpu = col_gpu["results"][sub_gpu["job_id"]]

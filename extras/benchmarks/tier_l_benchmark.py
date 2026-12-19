@@ -65,10 +65,10 @@ def run_offline_check() -> dict[str, Any]:
 
     spec_l = get_tier_profile("L")
     spec_m = get_tier_profile("M")
-    w4_defs = active_tool_definitions("4", "L")
+    w4_defs = active_tool_definitions(tier="L")
     n_params = sum(len((t.get("inputSchema") or {}).get("properties") or {}) for t in w4_defs)
-    modes = active_read_modes("4", "L")
-    contract_l = build_inline_contract("4", "L")
+    modes = active_read_modes(tier="L")
+    contract_l = build_inline_contract(tier="L")
     scale = _check_autoscaling()
     checks = {
         "inv8_params_le_26": len(w4_defs) == 4 and n_params <= 26,

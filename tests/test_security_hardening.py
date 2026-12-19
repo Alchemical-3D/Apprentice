@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
-from apprentice._proc_utils import unquote_nonposix_token as _unquote_nonposix_token
+from apprentice.foundation import unquote_nonposix_token as _unquote_nonposix_token
 from apprentice.grounding import _build_allowlisted_smoke_cmd, validate_staged_file
 from apprentice.mcp_stdio import _MAX_FRAME_BYTES, serve_stdio
 from apprentice.validators import _parse_test_focus

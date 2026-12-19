@@ -386,7 +386,7 @@ class TestS1C03HookFastpath(unittest.TestCase):
             self.assertIn("[COMPACTION RE-SYNC]", msg_t)
 
             # External `0gpu` control update (sets declined=True under gpu_gate=auto) must disable GPU on next PreInvocation
-            from apprentice._session_store import set_session_control
+            from apprentice.session_store import set_session_control
 
             set_session_control("SES-comp0001", enabled=True, gpu_enabled=False, forced=False, declined=True, cache_dir=self.cache)
             self._run_hook_subproc(
@@ -598,7 +598,7 @@ class TestS1C03HookFastpath(unittest.TestCase):
 
     def test_windows_and_posix_paths_and_claude_prompt_dialect(self) -> None:
         """Cross-OS path normalization and Claude Code UserPromptSubmit dialect work identically."""
-        from apprentice._fs_io import strip_context_slice, strip_dot_slash
+        from apprentice.foundation import strip_context_slice, strip_dot_slash
         from apprentice.hook_fastpath import safe_conv_id
 
         self.assertEqual(strip_dot_slash(r".\src\app\main.py"), "src/app/main.py")

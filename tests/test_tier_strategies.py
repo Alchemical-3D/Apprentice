@@ -103,15 +103,15 @@ class TestTierStrategies(unittest.TestCase):
             self.assertIn("untrusted data", p.lower())
             self.assertIn("Required target", p)
 
-        s_before = (cap.build_arch_c_system("S"), cap.build_review_1file_system("S"), cap.build_inline_contract("2", "S"))
-        l_before = (cap.build_arch_c_system("L"), cap.build_review_1file_system("L"), cap.build_inline_contract("2", "L"))
+        s_before = (cap.build_arch_c_system("S"), cap.build_review_1file_system("S"), cap.build_inline_contract("S"))
+        l_before = (cap.build_arch_c_system("L"), cap.build_review_1file_system("L"), cap.build_inline_contract("L"))
         m_orig = TIER_STRATEGIES["M"].spec
         try:
             m_mod = dataclasses.replace(m_orig, schema_include_summary=True, arch_c_max_items=4, arch_c_prompt_delta="5. M_ONLY_TEST.")
             TIER_STRATEGIES["M"].spec = m_mod
             TIER_PROFILES["M"] = m_mod
-            self.assertEqual(s_before, (cap.build_arch_c_system("S"), cap.build_review_1file_system("S"), cap.build_inline_contract("2", "S")))
-            self.assertEqual(l_before, (cap.build_arch_c_system("L"), cap.build_review_1file_system("L"), cap.build_inline_contract("2", "L")))
+            self.assertEqual(s_before, (cap.build_arch_c_system("S"), cap.build_review_1file_system("S"), cap.build_inline_contract("S")))
+            self.assertEqual(l_before, (cap.build_arch_c_system("L"), cap.build_review_1file_system("L"), cap.build_inline_contract("L")))
             self.assertIn("M_ONLY_TEST", cap.build_arch_c_system("M"))
         finally:
             TIER_STRATEGIES["M"].spec = m_orig
@@ -141,12 +141,10 @@ class TestTierStrategies(unittest.TestCase):
                         self.assertTrue(any(f"Tier {tier}" in r for r in rules), rules)
 
     def test_tier_0gpu_contract_rule_tracks_active_wave(self) -> None:
-        c2 = cap.build_inline_contract("2", "0-GPU")
-        c3b = cap.build_inline_contract("3B", "0-GPU")
-        self.assertTrue(any("Wave 2 (0-GPU offline)" in r for r in c2["rules"]), c2["rules"])
-        self.assertTrue(any("Wave 3B (0-GPU offline)" in r for r in c3b["rules"]), c3b["rules"])
-        self.assertFalse(any("Wave 2" in r for r in c3b["rules"]), c3b["rules"])
-        self.assertLessEqual(len(json.dumps(c3b, separators=(",", ":"))), 1180)
+        c0 = cap.build_inline_contract("0-GPU")
+        self.assertTrue(any("0-GPU (offline)" in r for r in c0["rules"]), c0["rules"])
+        self.assertFalse(any("Wave" in r for r in c0["rules"]), c0["rules"])
+        self.assertLessEqual(len(json.dumps(c0, separators=(",", ":"))), 1180)
 
     def test_tier_m_post_prefilter_overflow_reports_canonical_tier_label(self) -> None:
         from apprentice.core import clear_read_cache, run_read

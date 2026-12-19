@@ -102,7 +102,7 @@ class TestWave2Brick2AAsync(unittest.TestCase):
             sub = mcp_stdio.dispatch_tool_call("apprentice_read", {
                 "task": "Find validate_loopback_url", "mode": "auto", "files": ["engine.py"], "repo": str(self.repo), "async_job": True,
             })
-            self.assertEqual((sub["status"], sub["wave"], sub["mode"], sub["max_slots"]), ("submitted", "2", "answer", 1))
+            self.assertEqual((sub["status"], sub["mode"], sub["max_slots"]), ("submitted", "answer", 2))
             jid = sub["job_id"]
             self.assertTrue(jid.startswith("SPR-"))
             self.assertNotIn("ledger", sub)
@@ -120,7 +120,7 @@ class TestWave2Brick2AAsync(unittest.TestCase):
             self.assertEqual((col["status"], col["completed_count"], col["pending_count"]), ("ok", 1, 0))
             self.assertIn("ledger", col)
             res = col["results"][jid]
-            self.assertEqual((res["status"], res["mode"], res["wave"], res["tier"], res["file"]), ("ok", "answer", "2", "M", "engine.py"))
+            self.assertEqual((res["status"], res["mode"], res["tier"], res["file"]), ("ok", "answer", "M", "engine.py"))
             self.assertEqual(res["grounding"]["verified_count"], 1)
             self.assertEqual(len(res["blocks"]), 1)
             self.assertIn("validate_loopback_url", res["blocks"][0]["text"])
@@ -179,12 +179,12 @@ class TestWave2Brick2AAsync(unittest.TestCase):
 
             # 4) Capability matrix blocks read.async & review.gpu_1file on degraded_offload
             for op in ("read.async", "review.gpu_1file"):
-                ok, rej = capabilities.check_allowed(op, tier="M", wave="2", vram_regime="degraded_offload")
+                ok, rej = capabilities.check_allowed(op, tier="M", vram_regime="degraded_offload")
                 self.assertFalse(ok, f"{op} should fail closed on degraded_offload")
                 self.assertEqual((rej or {}).get("status"), "handoff_to_cloud")
 
     def test_wave2_1slot_serialization_sync_preemption_and_hook_ready_wakeup(self) -> None:
-        pm = _prof(tier="M", max_slots=2)
+        pm = _prof(tier="M", max_slots=1)
         mgr = SprintManager()
         order: list[str] = []
         a1_started, a1_release = threading.Event(), threading.Event()
@@ -253,23 +253,6 @@ class TestWave2Brick2AAsync(unittest.TestCase):
                 self.assertEqual(h2, {})
             run_runtime(action="collect", job_ids=[j_done["job_id"]], wait_seconds=1.0)
             self.assertEqual(read_live_active_jobs(session_ids={mgr.session_id}), [])
-
-    def test_wave2_live_cutover_locks_wave3a_to_4(self) -> None:
-        self.assertEqual(capabilities.ENABLED_WAVE, "4")
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "2"}), mock.patch("apprentice.core.discover_backend") as m_disc:
-            self.assertEqual(capabilities.get_active_wave(), "2")
-            locked = [
-                run_read(task="cmp", mode="auto", files=["engine.py", "other.py"], repo=str(self.repo), async_job=True),
-                run_read(task="cmp", mode="answer", files=["engine.py", "other.py"], repo=str(self.repo), async_job=True),
-                run_read(tasks=[{"task": "q", "files": ["engine.py"]}], repo=str(self.repo)),
-                run_read(task="diff", mode="auto", files=["engine.py"], repo=str(self.repo), include_git_diff=True),
-                run_read(task="deep", mode="answer", files=["engine.py"], repo=str(self.repo), deep=True),
-                run_read(task="map", mode="map", files=["engine.py"], repo=str(self.repo)),
-                run_draft(target_file="x.py", prompt="write", repo=str(self.repo)),
-            ]
-            for idx, r in enumerate(locked):
-                self.assertEqual(r.get("status"), "wave_disabled", f"Wave 3A..4 case #{idx} escaped Wave 2: {r}")
-            m_disc.assert_not_called()
 
     def test_h5_slim_stage3_rt18_rt19_rt20_inline_ready_jobs_beacons(self) -> None:
         import apprentice.mcp_stdio as mcp_stdio

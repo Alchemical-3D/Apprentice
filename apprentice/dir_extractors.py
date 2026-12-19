@@ -10,8 +10,8 @@ import re
 from pathlib import Path
 from typing import Any
 
-from ._fs_io import rel_posix_label
-from ._syntax_patterns import (
+from .foundation import rel_posix_label
+from .git_diff import (
     GENERIC_SYM_RE as _GENERIC_SYM_RE,
     INI_SEC_RE as _INI_SEC_RE,
     JSON_TOP_KEY_RE as _JSON_TOP_KEY_RE,
@@ -20,7 +20,7 @@ from ._syntax_patterns import (
     SHELL_KW_FN_RE as _SHELL_KW_FN_RE,
     is_definition_line as _is_definition_line,
 )
-from ._text_safety import (
+from .safety import (
     find_private_key_line_numbers as _pem_secret_line_numbers,
     redact_extended_secrets,
     strip_ansi_and_ctrl,

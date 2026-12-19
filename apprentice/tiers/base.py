@@ -218,10 +218,10 @@ class BaseTierStrategy:
     ) -> dict[str, Any]:
         return self._build_review_schema(name="review_multifile_critic", files=files, error_only=error_only, include_summary=include_summary)
 
-    def build_routing_hint(self, *, wave: str, kb: int, eff_slots: int) -> str:
+    def build_routing_hint(self, *, kb: int, eff_slots: int) -> str:
         raise NotImplementedError
 
-    def build_contract_rule(self, *, wave: str) -> str:
+    def build_contract_rule(self) -> str:
         raise NotImplementedError
 
 
@@ -246,32 +246,20 @@ class MultiSlotTierStrategy(BaseTierStrategy):
             "or comment on style, type hints, docstrings, or untouched code."
         )
 
-    def build_routing_hint(self, *, wave: str, kb: int, eff_slots: int) -> str:
+    def build_routing_hint(self, *, kb: int, eff_slots: int) -> str:
         t = self.spec.tier
-        if wave == "1":
-            return f"[APPRENTICE TIER {t}] Wave 1 Tier {t} (1-file sync, <~{kb}KB/chunk): use `apprentice_read` (auto/answer 1-file >=4KB; extract multi-file 0-GPU)."
-        if wave == "2":
-            return (
-                f"[APPRENTICE TIER {t}] Wave 2 Tier {t} (1-slot async/sync, <~{kb}KB/chunk): "
-                "overlap `apprentice_read(async_job=True)` with `0-GPU extract`/`outline`/edits/`apprentice_review(focus='tests', async_job=True)`; "
-                f"use 1-file `apprentice_review(files=[f], focus='gpu')` (<={self.spec.review_1file_max_bytes // 1024}KB code diffs; never solo async+collect)."
-            )
         slot_lbl = f"{eff_slots} slots" if eff_slots > 1 else "1-file sync"
         parts = [
-            f"Wave {wave} Tier {t} ({slot_lbl}, <~{kb}KB/chunk): targeted Q&A/search/logs/diffs -> `apprentice_read` (`tasks=[<= {eff_slots} sync]`)",
+            f"Tier {t} ({slot_lbl}, <~{kb}KB/chunk): targeted Q&A/search/logs/diffs -> `apprentice_read` (`tasks=[<= {eff_slots} sync]`)",
             "full-file audits/edits -> `read_file` (or targeted `#L`); call tools directly (skip MCP schema `.json`)",
             "`apprentice_review(focus='tests:<path>' | 'gpu' <=8f)` (sync by default; `async_job=True` only for heavy overlap)",
         ]
         return f"[APPRENTICE TIER {t}] " + "; ".join(parts) + "."
 
-    def build_contract_rule(self, *, wave: str) -> str:
+    def build_contract_rule(self) -> str:
         t = self.spec.tier
-        cap_kb = self.spec.review_1file_max_bytes // 1024
-        if wave in {"3A", "3B", "4"}:
-            dr = ", draft(<=80L new files)" if wave in {"3B", "4"} else ""
-            return f"Tier {t} ({self.spec.max_slots}-slot parallel tasks=[<={self.spec.max_slots}]): mode='extract' for exact-symbol/table lookups, 'outline' for maps, 'auto' (+include_git_diff for diffs/conceptual), review(focus='gpu'|'tests:<path>'){dr}."
         return (
-            f"Wave {wave} Tier {t}: 1-file GPU reads (Prefilter-First; offline/degraded auto falls back to 0-GPU extract) & opt-in 1-file code diff critic "
-            f"focus='gpu' (pass files=[1_file], <={cap_kb}KB; non-code auto-skips). "
-            "Use mode='outline' (2ms, 100% symbols) for whole-file architecture maps, mode='extract' for multi-file batches; NEVER pair outline+extract."
+            f"Tier {t} ({self.spec.max_slots}-slot parallel tasks=[<={self.spec.max_slots}]): "
+            "mode='extract' for exact-symbol/table lookups, 'outline' for maps, 'auto' (+include_git_diff for diffs/conceptual), "
+            "review(focus='gpu'|'tests:<path>'), draft(<=80L new files)."
         )

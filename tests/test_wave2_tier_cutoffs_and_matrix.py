@@ -293,10 +293,10 @@ class TestWave2TierCutoffsAndMatrix(unittest.TestCase):
             self.assertNotIn(forbidden, txt)
 
         # Brick 2E (D-1): review.gpu_1file promoted to GPU_TIERS (S scoped <=80L/<=8KB, M <=160KB, L <=320KB); 0-GPU & degraded still blocked!
-        self.assertFalse(capabilities.check_allowed("review.gpu_1file", tier="0-GPU", wave="2")[0])
-        self.assertFalse(capabilities.check_allowed("review.gpu_1file", tier="S", wave="2", vram_regime="degraded_offload")[0])
+        self.assertFalse(capabilities.check_allowed("review.gpu_1file", tier="0-GPU")[0])
+        self.assertFalse(capabilities.check_allowed("review.gpu_1file", tier="S", vram_regime="degraded_offload")[0])
         for t_ok in ("S", "M", "L"):
-            self.assertTrue(capabilities.check_allowed("review.gpu_1file", tier=t_ok, wave="2")[0])
+            self.assertTrue(capabilities.check_allowed("review.gpu_1file", tier=t_ok)[0])
 
     def test_p1_p2_prefilter_first_tier_s_rescue_and_zero_turn_loss_auto_fallback(self) -> None:
         from apprentice.core import clear_read_cache, run_read, run_runtime

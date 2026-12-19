@@ -15,9 +15,8 @@ import time
 from pathlib import Path
 from typing import Any
 
-from ._fs_io import is_symlink_or_junction
-from ._text_safety import redact_extended_secrets
-from .safety import DEFAULT_FORBIDDEN_DIRS
+from .foundation import is_symlink_or_junction
+from .safety import DEFAULT_FORBIDDEN_DIRS, redact_extended_secrets
 
 EXIT_OK = 0
 EXIT_FINDINGS = 1
@@ -37,7 +36,7 @@ _HARD_ERROR_STATUSES = frozenset({
     "offline",
     "rejected",
     "busy",
-    "wave_disabled",
+    "unsupported",
     "confirmation_required",
 })
 _FINDING_STATUSES = frozenset({"partial", "needs_review"})
@@ -229,7 +228,6 @@ def _extract_summary_fields(res: dict[str, Any]) -> dict[str, Any]:
     return {
         "status": str(res.get("status") or "unknown"),
         "tier": str(res.get("tier") or prof.get("tier") or "0-GPU"),
-        "wave": str(res.get("wave") or prof.get("wave") or ""),
         "backend_state": str(res.get("backend_state") or prof.get("state") or ""),
         "model_id": str(res.get("model_id") or prof.get("model_id") or ""),
         "elapsed_s": metrics.get("elapsed_s"),

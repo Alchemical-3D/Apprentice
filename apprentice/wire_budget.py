@@ -13,7 +13,7 @@ import math
 import re
 from typing import Any
 
-from ._text_safety import redact_extended_secrets, redact_secrets
+from .safety import redact_extended_secrets, redact_secrets
 
 WIRE_ENVELOPE_CAP_BYTES = 12_000
 WIRE_ENVELOPE_MULTIFILE_STEP_BYTES = 3_000
@@ -360,14 +360,12 @@ def slim_wire_dict(obj: Any) -> Any:
             out["validators"] = {**out["validators"], "results": slim_vrows}
 
     if isinstance(out.get("results"), list):
-        parent_wave, parent_tier, parent_model = out.get("wave"), out.get("tier"), out.get("model_id")
+        parent_tier, parent_model = out.get("tier"), out.get("model_id")
         is_tasks = out.get("mode") == "tasks"
         slim_res = []
         for it in out["results"]:
             sub = slim_wire_dict(it)
             if is_tasks and isinstance(sub, dict):
-                if parent_wave is not None and sub.get("wave") == parent_wave:
-                    sub.pop("wave", None)
                 if parent_tier is not None and sub.get("tier") == parent_tier:
                     sub.pop("tier", None)
                 if parent_model is not None and sub.get("model_id") == parent_model:

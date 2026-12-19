@@ -520,8 +520,9 @@ class TestPhase5C08aRedTeam(unittest.TestCase):
         forbidden_heavy = [
             "apprentice.core",
             "apprentice.backends",
-            "apprentice.safety",
+            "apprentice.git_diff",
             "apprentice.extractors",
+            "ast",
             "urllib.request",
             "concurrent.futures",
             "subprocess",

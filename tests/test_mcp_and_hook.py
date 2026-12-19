@@ -48,15 +48,15 @@ class TestMcpAndHook(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_tool_surface_anti_bloat_budget(self) -> None:
-        # Wave 0 default: 3 tools, 10 params (apprentice_draft physically omitted)
-        w0_defs = get_tool_definitions("0", "0-GPU")
-        self.assertEqual([t["name"] for t in w0_defs], ["apprentice_read", "apprentice_review", "apprentice_runtime"])
-        self.assertEqual(sum(len((t["inputSchema"].get("properties") or {})) for t in w0_defs), 10)
+        # Tier M surface: 4 tools, 24 params (omits Tier-L-only `deep`)
+        m_defs = get_tool_definitions("M")
+        self.assertEqual([t["name"] for t in m_defs], ["apprentice_read", "apprentice_draft", "apprentice_review", "apprentice_runtime"])
+        self.assertEqual(sum(len((t["inputSchema"].get("properties") or {})) for t in m_defs), 24)
 
-        # Full Wave 4 Tier L ceiling: <= 4 tools, <= 26 params
-        w4_defs = get_tool_definitions("4", "L")
-        self.assertEqual([t["name"] for t in w4_defs], ["apprentice_read", "apprentice_draft", "apprentice_review", "apprentice_runtime"])
-        self.assertLessEqual(sum(len((t["inputSchema"].get("properties") or {})) for t in w4_defs), 26)
+        # Full Tier L ceiling: <= 4 tools, <= 26 params
+        l_defs = get_tool_definitions("L")
+        self.assertEqual([t["name"] for t in l_defs], ["apprentice_read", "apprentice_draft", "apprentice_review", "apprentice_runtime"])
+        self.assertLessEqual(sum(len((t["inputSchema"].get("properties") or {})) for t in l_defs), 26)
 
         # Hard prompt caps (total production LOC and per-tier module LOC are soft advisory telemetry only)
         self.assertLessEqual((REPO_ROOT / "plugin" / "rules" / "AGENTS.md").stat().st_size, 3500)
@@ -148,20 +148,20 @@ class TestMcpAndHook(unittest.TestCase):
 
     def test_hook_session_start_and_preinvocation_wave0_and_wave1(self) -> None:
         self.assertEqual(evaluate_hook_event({"hookEventName": "SessionStart", "conversationId": "c1"}), {})
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "0"}), mock.patch("apprentice.hook.discover_backend") as m_disc:
+        with mock.patch.dict(os.environ, {"APPRENTICE_GPU_GATE": "off"}), mock.patch("apprentice.hook.discover_backend") as m_disc:
             self.assertEqual(evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c1"}), {})
             m_disc.assert_not_called()
 
-            # At Wave 0, engaging NEVER calls discover_backend and reports WAVE_0_READY once
+            # Under 0-GPU gate, engaging NEVER calls discover_backend and stays quietly 0-GPU
             tr_w0 = Path(self._tmp.name) / "tr_w0.jsonl"
             tr_w0.write_text("", encoding="utf-8")
             self._engage_conv_via_transcript("c_w0", tr_w0, "SES-cw000001")
             r_w0 = evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_w0", "transcriptPath": str(tr_w0)})
-            self.assertIn("WAVE 0", r_w0["injectSteps"][0]["systemMessage"]["systemMessage"])
+            self.assertEqual(r_w0, {})
             self.assertEqual(evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_w0", "transcriptPath": str(tr_w0)}), {})
             m_disc.assert_not_called()
 
-        # Under live Wave 1 (default), reports OFFLINE cleanly once then stays quiet
+        # Under default auto gate, reports OFFLINE cleanly once then stays quiet
         tr_c1 = Path(self._tmp.name) / "tr_c1.jsonl"
         tr_c1.write_text("", encoding="utf-8")
         self._engage_conv_via_transcript("c1", tr_c1, "SES-c1000001")
@@ -239,19 +239,18 @@ class TestMcpAndHook(unittest.TestCase):
             srv.close()
 
     def test_mcp_compact_wire_framing_and_malformed_header_recovery(self) -> None:
-        # 1) Full Wave 4 schema exposes expected read modes (map deferred per GPU-L Charter Option 3) & typed arrays
-        w4_defs = get_tool_definitions("4", "L")
+        # 1) Full Tier L schema exposes expected read modes (map deferred per GPU-L Charter Option 3) & typed arrays
+        w4_defs = get_tool_definitions("L")
         rd_props = w4_defs[0]["inputSchema"]["properties"]
         self.assertEqual(rd_props["mode"]["enum"], ["auto", "answer", "outline", "extract", "sieve", "slice"])
         self.assertIn("mode", rd_props["tasks"]["items"]["properties"])
         self.assertEqual(w4_defs[1]["inputSchema"]["properties"]["smoke_cmd"]["items"]["type"], "string")
 
-        # 2) Missing required arg on Wave 3B draft gives clean isError
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "3B"}):
-            bad_draft = handle_jsonrpc_message({"jsonrpc": "2.0", "id": 99, "method": "tools/call", "params": {"name": "apprentice_draft", "arguments": {}}})
-            assert bad_draft is not None
-            self.assertTrue(bad_draft["result"]["isError"])
-            self.assertIn("target_file", bad_draft["result"]["content"][0]["text"])
+        # 2) Missing required arg on draft gives clean isError
+        bad_draft = handle_jsonrpc_message({"jsonrpc": "2.0", "id": 99, "method": "tools/call", "params": {"name": "apprentice_draft", "arguments": {}}})
+        assert bad_draft is not None
+        self.assertTrue(bad_draft["result"]["isError"])
+        self.assertIn("target_file", bad_draft["result"]["content"][0]["text"])
 
         with mock.patch.object(mcp_stdio, "dispatch_tool_call", return_value={"status": "ok", "items": ["L1: x"]}):
             ok_call = handle_jsonrpc_message({"jsonrpc": "2.0", "id": 100, "method": "tools/call", "params": {"name": "apprentice_read", "arguments": {"task": "t"}}})
@@ -282,11 +281,11 @@ class TestMcpAndHook(unittest.TestCase):
         p_32g = ModelProfile("lmstudio", "http://127.0.0.1:1234/v1", "ONLINE_READY", "qwen3-32b-q6", 131072, "L", True, 3000.0, 70.0, 3, True, effective_slots=3, kv_is_unified=True, bytes_per_token=2.8)
         p_deg = ModelProfile("lmstudio", "http://127.0.0.1:1234/v1", "ONLINE_READY", "gemma-4-26b-a4b-it", 49152, "M", True, 180.0, 14.0, 2, False, effective_slots=1, vram_regime="degraded_offload")
 
-        self.assertIn("WAVE 0", _build_routing_hint(None, wave="0"))
-        self.assertIn("DEGRADED OFFLOAD", _build_routing_hint(p_deg, wave="3A"))
-        self.assertIn(f"<~{_single_chunk_hint_kb(p_6g)}KB", _build_routing_hint(p_6g, wave="2"))
-        self.assertIn("tasks=[<= 2 sync]", _build_routing_hint(p_16g, wave="3A"))
-        self.assertIn("tasks=[<= 3 sync]", _build_routing_hint(p_32g, wave="4"))
+        self.assertIn("0-GPU", _build_routing_hint(None))
+        self.assertIn("DEGRADED OFFLOAD", _build_routing_hint(p_deg))
+        self.assertIn(f"<~{_single_chunk_hint_kb(p_6g)}KB", _build_routing_hint(p_6g))
+        self.assertIn("tasks=[<= 2 sync]", _build_routing_hint(p_16g))
+        self.assertIn("tasks=[<= 3 sync]", _build_routing_hint(p_32g))
 
         # Tier S Second-Eyes silence even at Wave 3A
         srv = _MockBackendServer("lmstudio", "gemma-4-e4b-it", 24576)
@@ -389,11 +388,11 @@ class TestMcpAndHook(unittest.TestCase):
             self.assertEqual(evaluate_hook_event({"hookEventName": "PreInvocation", "conversationId": "c_short", "modelName": "gemini-4-neon-high", "lastUserInput": "Fix another bug in hook.py"}), {})
             m_disc.assert_not_called()
 
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "0"}), mock.patch("apprentice.hook.discover_backend") as m_disc:
-            # Wave 0 action="on" returns inline contract + single ledger (0 GPU probes) -> Turn-1 hook deduplicates!
+        with mock.patch.dict(os.environ, {"APPRENTICE_GPU_GATE": "off"}), mock.patch("apprentice.hook.discover_backend") as m_disc:
+            # 0-GPU gate action="on" returns inline contract + single ledger (0 GPU probes) -> Turn-1 hook deduplicates!
             on_res = mcp_stdio.dispatch_tool_call("apprentice_runtime", {"action": "on"})
             self.assertTrue(on_res["enabled"])
-            self.assertEqual(on_res["wave"], "0")
+            self.assertEqual(on_res["tier"], "0-GPU")
             self.assertIn("contract", on_res)
             self.assertIn("ledger", on_res)
             self.assertNotIn("conversation_ledger", on_res)
@@ -471,13 +470,9 @@ class TestMcpAndHook(unittest.TestCase):
         delta = scan_transcript_delta(tr, 0)
         self.assertEqual(delta["wide_read_paths"], [str(mid_py)])
 
-        # 2) CLI --mode defaults cleanly to None so Wave 0 -> 'extract' and live Wave 1 -> 'auto'
+        # 2) CLI --mode defaults cleanly to None -> 'auto'
         args = cli_mod.build_parser().parse_args(["read", "--file", str(mid_py)])
         self.assertIsNone(args.mode)
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "0"}), \
-             mock.patch.object(cli_mod, "run_read", return_value={"status": "ok"}) as m_rd:
-            cli_mod.main(["read", "--file", str(mid_py)])
-            self.assertEqual(m_rd.call_args.kwargs["mode"], "extract")
         with mock.patch.object(cli_mod, "run_read", return_value={"status": "ok"}) as m_rd:
             cli_mod.main(["read", "--file", str(mid_py)])
             self.assertEqual(m_rd.call_args.kwargs["mode"], "auto")
@@ -571,7 +566,7 @@ class TestMcpAndHook(unittest.TestCase):
             mod_s = dataclasses.replace(orig_s, draft_max_out=1024)
             tiers_mod.TIER_STRATEGIES["S"].spec = mod_s
             tiers_mod.TIER_PROFILES["S"] = mod_s
-            self.assertNotIn("apprentice_draft", caps.build_inline_contract("3B", "S")["tools"])
+            self.assertNotIn("apprentice_draft", caps.build_inline_contract("S")["tools"])
         finally:
             tiers_mod.TIER_STRATEGIES["S"].spec = orig_s
             tiers_mod.TIER_PROFILES["S"] = orig_s
@@ -855,12 +850,12 @@ class TestMcpAndHook(unittest.TestCase):
         import apprentice.capabilities as cap_mod
         import apprentice.hook as hook_mod
 
-        # Contract size ceiling <= 1,180 B & MCP schema lock (4 tools / 24 W3B params / 26 W4 hard ceiling)
-        c3b_bytes = len(json.dumps(cap_mod.build_inline_contract("3B", "M"), separators=(",", ":")))
+        # Contract size ceiling <= 1,180 B & MCP schema lock (4 tools / 24 Tier-M params / 26 Tier-L hard ceiling)
+        c3b_bytes = len(json.dumps(cap_mod.build_inline_contract("M"), separators=(",", ":")))
         self.assertLessEqual(c3b_bytes, 1180, f"contract={c3b_bytes}B")
-        defs_3b = get_tool_definitions("3B", "M")
-        self.assertEqual(len(defs_3b), 4)
-        self.assertEqual(sum(len((d.get("inputSchema") or {}).get("properties") or {}) for d in defs_3b), 24)
+        defs_m = get_tool_definitions("M")
+        self.assertEqual(len(defs_m), 4)
+        self.assertEqual(sum(len((d.get("inputSchema") or {}).get("properties") or {}) for d in defs_m), 24)
         defs = get_tool_definitions()
         self.assertEqual(len(defs), 4)
         self.assertEqual(sum(len((d.get("inputSchema") or {}).get("properties") or {}) for d in defs), 26)
@@ -872,7 +867,7 @@ class TestMcpAndHook(unittest.TestCase):
 
         # DRY _build_compaction_recap restores [CONTRACT RECAP], async_job=True, and apprentice_draft
         pm = ModelProfile("lmstudio", "http://127.0.0.1:1234/v1", "ONLINE_READY", "gemma-4-26b", 49152, "M", False, 2800.0, 90.0, 2, False, effective_slots=2)
-        recap = hook_mod._build_compaction_recap(pm, wave="3B")
+        recap = hook_mod._build_compaction_recap(pm)
         self.assertIn("[CONTRACT RECAP]", recap)
         self.assertIn("async_job=True", recap)
         self.assertIn("apprentice_draft:", recap)

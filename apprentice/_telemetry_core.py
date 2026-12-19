@@ -1,6 +1,6 @@
 """Single-pass goal telemetry aggregation, mtime/size/inode cache, and ledger formatting.
 
-Zero heavy imports (`calendar`, `json`, `math`, `os`, `stat`, `time`, `pathlib`, `_hook_io` only).
+Zero heavy imports (`calendar`, `json`, `math`, `os`, `stat`, `time`, `pathlib`, `foundation` only).
 Shared by `sprint.py`, `hook.py`, and `hook_cache.py` so telemetry math and ledger rendering stay
 guaranteed identical without pulling `sprint.py` or `statistics` into hook fast paths.
 """
@@ -14,7 +14,7 @@ import stat
 import time
 from pathlib import Path
 
-from ._fs_io import (
+from .foundation import (
     is_symlink_or_junction,
     read_versioned_cache_entries,
     resolve_cache_dir,
@@ -65,24 +65,23 @@ def _new_metric_accum() -> dict[str, object]:
         "std_lat": [], "ok_cnt": 0, "part_cnt": 0, "err_cnt": 0, "deep_cnt": 0, "std_cnt": 0,
         "net_tok": 0, "w_tok": 0, "nat_base": 0, "net_with_base": 0, "ver_total": 0, "ver_ok": 0,
         "handoffs": 0, "gpu_s": 0.0, "by_tool": {"read": 0, "draft": 0, "review": 0},
-        "by_mode": {}, "by_wave": {}, "latest_fail_ts": None,
+        "by_mode": {}, "latest_fail_ts": None,
     }
 
 
 def _accum_row(acc: dict[str, object], r: dict[str, object], row_ts: float | None) -> None:
     st = str(r.get("status") or "ok")
-    if st in {"handoff", "handoff_to_cloud", "native_cheaper", "wave_disabled"}:
+    if st in {"handoff", "handoff_to_cloud", "native_cheaper", "unsupported"}:
         acc["handoffs"] = int(acc["handoffs"]) + 1  # type: ignore[arg-type]
         return
     tool = str(r.get("tool") or "")
     by_tool = acc["by_tool"]
     if isinstance(by_tool, dict) and tool in by_tool:
         by_tool[tool] += 1
-    for field, bucket in (("mode", "by_mode"), ("wave", "by_wave")):
-        tag = str(r.get(field) or "")
-        dst = acc[bucket]
-        if tag and isinstance(dst, dict):
-            dst[tag] = dst.get(tag, 0) + 1
+    mode_tag = str(r.get("mode") or "")
+    by_mode = acc["by_mode"]
+    if mode_tag and isinstance(by_mode, dict):
+        by_mode[mode_tag] = by_mode.get(mode_tag, 0) + 1
     if st in {"timeout", "error", "busy"}:
         acc["err_cnt"] = int(acc["err_cnt"]) + 1  # type: ignore[arg-type]
         if row_ts is not None:
@@ -132,7 +131,7 @@ def _finalize_accum(acc: dict[str, object], cur_ts: float) -> tuple[dict[str, ob
         "median_standard_s": round(_median_float(std_lat), 2) if std_lat else 0.0,
         "verified_pct": round(100.0 * ver_ok / ver_total, 1) if ver_total > 0 else None,
         "handoffs": int(acc["handoffs"]), "by_tool": acc["by_tool"],  # type: ignore[arg-type]
-        "by_mode": acc["by_mode"], "by_wave": acc["by_wave"],
+        "by_mode": acc["by_mode"],
         "recent_failure": bool(latest_f is not None and (cur_ts - latest_f) <= 300.0),
     }, latest_f
 
@@ -279,8 +278,8 @@ def fmt_tool_counts(by_tool: dict[str, int], *, plus: bool = False) -> str:
 
 
 def ledger_head_and_net(profile_dict: dict[str, object], metrics: dict[str, object]) -> tuple[str, int, int]:
-    if str(profile_dict.get("wave") or "") == "0" or profile_dict.get("tier") == "0-GPU":
-        head = "WAVE 0 (0-GPU)"
+    if profile_dict.get("tier") == "0-GPU":
+        head = "0-GPU"
     else:
         v_sfx = ", degraded_offload" if profile_dict.get("vram_regime") == "degraded_offload" else ""
         head = f"{profile_dict.get('state', 'OFFLINE')} ({profile_dict.get('model_id', 'none')}, Tier {profile_dict.get('tier', 'S')}, ctx={profile_dict.get('context_length', 0)}{v_sfx})"

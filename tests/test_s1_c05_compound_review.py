@@ -453,15 +453,7 @@ class TestS1C05CompoundReview(unittest.TestCase):
             self.assertIn("gpu:skipped_0gpu", r_off["failure_reasons"])
             self.assertTrue(r_off["tests"]["ok"])
 
-            # 3) Wave 0 -> compound gpu+tests STILL runs tests and reports skipped_0gpu (fail-closed all_passed=False)
-            with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "0"}), \
-                 mock.patch("apprentice.core.discover_backend") as m_disc:
-                r_w0 = run_review(repo=str(self.repo), files=["calc.py"], focus="gpu+tests:tests/test_ok.py", gpu_allowed=True)
-                m_disc.assert_not_called()
-            self.assertEqual((r_w0["status"], r_w0["verdict"], r_w0["all_passed"], r_w0["gpu_reviewed"], r_w0["gpu_review"]["status"]), ("partial", "passed_0gpu", False, False, "skipped_0gpu"))
-            self.assertTrue(r_w0["tests"]["ok"])
-
-            # 4) degraded_offload -> tests STILL run, gpu reports degraded (BUG-S1-03 fix: all_passed=False, gpu_reviewed=False!)
+            # 3) degraded_offload -> tests STILL run, gpu reports degraded (BUG-S1-03 fix: all_passed=False, gpu_reviewed=False!)
             with mock.patch("apprentice.core.discover_backend", return_value=_prof(tier="M", vram_regime="degraded_offload")):
                 r_deg = run_review(repo=str(self.repo), files=["calc.py"], focus="gpu+tests:tests/test_ok.py", gpu_allowed=True)
             self.assertEqual((r_deg["status"], r_deg["verdict"], r_deg["all_passed"], r_deg["gpu_reviewed"], r_deg["gpu_review"]["status"]), ("partial", "degraded", False, False, "degraded"))
@@ -470,7 +462,7 @@ class TestS1C05CompoundReview(unittest.TestCase):
 
     def test_async_job_compound_and_mcp_surface_and_wire_caps(self) -> None:
         # 1) Hard MCP surface cap unchanged: 4 tools / <= 26 params
-        defs = get_tool_definitions("4", "L")
+        defs = get_tool_definitions("L")
         self.assertEqual(len(defs), 4)
         self.assertLessEqual(sum(len((t["inputSchema"].get("properties") or {})) for t in defs), 26)
 

@@ -479,18 +479,17 @@ class TestS2C03Hardening(unittest.TestCase):
             self.assertIsInstance(r_pi, dict)
 
     def test_06_deduplicated_primitives_single_source_of_truth(self) -> None:
-        """backends, safety, capabilities, sprint, and hook all share _hook_io and _telemetry_core primitives."""
-        from apprentice import _fs_io, _hook_io, _telemetry_core, backends, capabilities, core, hook, safety, sprint
+        """backends, safety, sprint, and hook all share foundation, session_store, and _telemetry_core primitives."""
+        from apprentice import _telemetry_core, backends, core, foundation, hook, safety, session_store, sprint
 
-        self.assertIs(backends.resolve_cache_dir, _hook_io.resolve_cache_dir)
-        self.assertIs(hook.resolve_cache_dir, _hook_io.resolve_cache_dir)
-        self.assertIs(safety.resolve_cache_base, _hook_io.resolve_cache_base)
-        self.assertIs(safety.strip_dot_slash, _hook_io.strip_dot_slash)
-        self.assertIs(core.strip_context_slice, _fs_io.strip_context_slice)
-        self.assertIs(safety.load_apprentice_config, _hook_io.load_apprentice_config)
-        self.assertIs(capabilities.wave0_profile_dict, _hook_io.wave0_profile_dict)
-        self.assertIs(sprint.is_pid_alive, _hook_io.is_pid_alive)
-        self.assertIs(hook.is_pid_alive, _hook_io.is_pid_alive)
+        self.assertIs(backends.resolve_cache_dir, foundation.resolve_cache_dir)
+        self.assertIs(hook.resolve_cache_dir, foundation.resolve_cache_dir)
+        self.assertIs(safety.resolve_cache_base, foundation.resolve_cache_base)
+        self.assertIs(safety.strip_dot_slash, foundation.strip_dot_slash)
+        self.assertIs(core.strip_context_slice, foundation.strip_context_slice)
+        self.assertIs(safety.load_apprentice_config, foundation.load_apprentice_config)
+        self.assertIs(sprint.is_pid_alive, session_store.is_pid_alive)
+        self.assertIs(hook.is_pid_alive, session_store.is_pid_alive)
         self.assertIs(sprint.format_conversation_ledger, _telemetry_core.format_conversation_ledger)
         self.assertIs(sprint.format_ledger_status_line, _telemetry_core.format_ledger_status_line)
         self.assertIs(sprint.format_conv_summary_clause, _telemetry_core.format_conv_summary_clause)

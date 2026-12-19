@@ -13,7 +13,7 @@ import stat
 from pathlib import Path
 from typing import Any
 
-from ._fs_io import strip_context_slice, strip_dot_slash
+from .foundation import strip_context_slice, strip_dot_slash
 from ._review_focus import parse_review_focus
 
 DRAFT_MIN_BYTES = 1200
@@ -85,9 +85,9 @@ _NATIVE_TEST_CMD_RE = re.compile(
 _NATIVE_TEST_EXEMPT_RE = re.compile(r"\b(?:sandbox_runner\.py|bwrap|benchmark_suite\.py)\b", re.IGNORECASE)
 
 _NON_CLEARING_GPU_STATUSES = frozenset(
-    {"degraded", "skipped_0gpu", "handoff_to_cloud", "wave_disabled", "error", "timeout", "busy", "partial"}
+    {"degraded", "skipped_0gpu", "handoff_to_cloud", "unsupported", "error", "timeout", "busy", "partial"}
 )
-_NON_CLEARING_TOP_STATUSES = frozenset({"error", "degraded", "handoff_to_cloud", "wave_disabled"})
+_NON_CLEARING_TOP_STATUSES = frozenset({"error", "degraded", "handoff_to_cloud", "unsupported"})
 
 
 def clean_arg(val: Any) -> str:
@@ -653,7 +653,7 @@ def scan_transcript_delta(transcript_path: str | Path | None, prev_offset: int) 
                     or (b"gpu_review" in raw)
                     or (b"compound_results" in raw)
                     or (b"handoff_to_cloud" in raw)
-                    or (b"wave_disabled" in raw)
+                    or (b"unsupported" in raw)
                 )
                 if not (is_comp or is_user_inp or is_pr or is_mcp or is_rev_res):
                     continue

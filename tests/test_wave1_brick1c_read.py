@@ -81,47 +81,23 @@ class TestWave1Brick1CRead(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_v1_to_v7_strict_wave1_aperture_and_surface_locks(self) -> None:
-        # V1: uniform 4KB floor; legacy dynamic_roi_floor_bytes removed; Wave 4 cutover live (Wave 1 rollback intact)
-        self.assertEqual(capabilities.ENABLED_WAVE, "4")
+        # V1: uniform 4KB floor; legacy dynamic_roi_floor_bytes removed
         self.assertEqual(capabilities.MIN_READ_FLOOR_BYTES, 4096)
         self.assertFalse(hasattr(capabilities, "dynamic_roi_floor_bytes"))
 
-        # V2/V3/V4: Wave 1 advertises strictly 3 tools / 10 params (0 new params vs Wave 0!)
-        w1_defs = capabilities.active_tool_definitions("1", "M")
-        self.assertEqual([t["name"] for t in w1_defs], ["apprentice_read", "apprentice_review", "apprentice_runtime"])
-        self.assertEqual(sum(len(t["inputSchema"]["properties"]) for t in w1_defs), 10)
-        by_n = {t["name"]: t for t in w1_defs}
-        self.assertNotIn("include_git_diff", by_n["apprentice_read"]["inputSchema"]["properties"])
-        self.assertNotIn("profile", by_n["apprentice_runtime"]["inputSchema"]["properties"])
-        self.assertEqual(by_n["apprentice_runtime"]["inputSchema"]["properties"]["action"]["enum"], ["status", "on", "off", "0gpu", "calibrate"])
-        self.assertNotIn("collect", by_n["apprentice_runtime"]["description"].lower())
-        self.assertNotIn("lifecycle", by_n["apprentice_runtime"]["description"].lower())
-
-        # All 12 future Wave 2..4 capabilities hard-locked wave_disabled under Wave 1!
-        for op in (
-            "read.multi_file_gpu", "read.git_diff", "runtime.lifecycle", "read.async", "review.gpu_1file",
-            "runtime.async_pool", "read.tasks", "review.gpu", "draft.bounded", "read.map", "draft.large", "deep",
-        ):
-            ok, rej = capabilities.check_allowed(op, tier="L", wave="1")
-            self.assertFalse(ok, f"{op} leaked into Wave 1")
-            self.assertEqual((rej or {}).get("status"), "wave_disabled")
-
-        # V7: Wave 1 hook advertises 1-file sync (NOT 2 slots); Wave 3A advertises 2 slots
+        # Routing hint advertises 2 slots on Tier M
         pm = _make_prof(tier="M", max_slots=2)
-        self.assertIn("1-file sync", hook._build_routing_hint(pm, wave="1"))
-        self.assertNotIn("2 slots", hook._build_routing_hint(pm, wave="1"))
-        self.assertIn("2 slots", hook._build_routing_hint(pm, wave="3A"))
+        self.assertIn("2 slots", hook._build_routing_hint(pm))
 
-        # V6: runtime(calibrate) checks real backend state at Wave 1 (OFFLINE -> handoff_to_cloud)
-        with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "1"}):
-            with mock.patch("apprentice.core.discover_backend", return_value=_make_prof(state="OFFLINE", tier="S")):
-                cal_off = run_runtime(action="calibrate")
-                self.assertEqual((cal_off["status"], cal_off["backend_state"]), ("handoff_to_cloud", "OFFLINE"))
-            with mock.patch("apprentice.core.discover_backend", return_value=pm), \
-                 mock.patch("apprentice.core.calibrate_profile", return_value={"ok": True, "elapsed_s": 0.4}) as m_cal:
-                cal_on = run_runtime(action="calibrate")
-                self.assertTrue(cal_on["ok"])
-                m_cal.assert_called_once()
+        # V6: runtime(calibrate) checks real backend state (OFFLINE -> handoff_to_cloud)
+        with mock.patch("apprentice.core.discover_backend", return_value=_make_prof(state="OFFLINE", tier="S")):
+            cal_off = run_runtime(action="calibrate")
+            self.assertEqual((cal_off["status"], cal_off["backend_state"]), ("handoff_to_cloud", "OFFLINE"))
+        with mock.patch("apprentice.core.discover_backend", return_value=pm), \
+             mock.patch("apprentice.core.calibrate_profile", return_value={"ok": True, "elapsed_s": 0.4}) as m_cal:
+            cal_on = run_runtime(action="calibrate")
+            self.assertTrue(cal_on["ok"])
+            m_cal.assert_called_once()
 
     def test_d1_arch_b_strict_routing_non_hijack_and_wave1_single_file_lock(self) -> None:
         pm = _make_prof(tier="M")
@@ -176,22 +152,7 @@ class TestWave1Brick1CRead(unittest.TestCase):
                 self.assertNotIn("routed_from", r_ex)
                 m_disc.assert_not_called()
 
-            # 5) Multi-file GPU in Wave 1 is hard-locked wave_disabled with 0 backend probes!
-            with mock.patch("apprentice.core.discover_backend") as m_disc:
-                r_mf = run_read(task="Compare both files", mode="auto", files=["engine.py", "other.py"], repo=str(self.repo))
-                self.assertEqual((r_mf["status"], r_mf["capability"], r_mf["required_wave"]), ("wave_disabled", "read.multi_file_gpu", "3A"))
-                r_mf_exp = run_read(task="Compare both files", mode="answer", files=["engine.py", "other.py"], repo=str(self.repo))
-                self.assertEqual((r_mf_exp["status"], r_mf_exp["capability"]), ("wave_disabled", "read.multi_file_gpu"))
-                m_disc.assert_not_called()
-
-            # 6) Wave 1 blocks include_git_diff=True, async_job=True, tasks=[...], deep=True, runtime lifecycle
-            self.assertEqual(run_read(task="q", mode="auto", files=["engine.py"], repo=str(self.repo), include_git_diff=True)["status"], "wave_disabled")
-            self.assertEqual(run_read(task="q", mode="auto", files=["engine.py"], repo=str(self.repo), async_job=True)["status"], "wave_disabled")
-            self.assertEqual(run_read(tasks=[{"task": "q", "files": ["engine.py"]}], repo=str(self.repo))["status"], "wave_disabled")
-            self.assertEqual(run_read(task="q", mode="answer", files=["engine.py"], repo=str(self.repo), deep=True)["status"], "wave_disabled")
-            self.assertEqual(run_runtime(action="start", user_confirmed=True)["status"], "wave_disabled")
-
-            # 7) Binary .py slice fails closed without crashing
+            # 5) Binary .py slice fails closed without crashing
             bad_py = self.repo / "corrupt.py"
             bad_py.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00\xff" * 2500)
             r_bin = run_read(task="read", mode="auto", files=["corrupt.py#L1-L5"], repo=str(self.repo))

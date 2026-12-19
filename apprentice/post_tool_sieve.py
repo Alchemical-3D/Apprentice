@@ -22,7 +22,8 @@ import time
 from pathlib import Path
 from typing import Any
 
-from ._fs_io import (
+from ._log_sieve import sieve_log_bytes
+from .foundation import (
     atomic_write_json,
     has_symlink_component as _fs_has_symlink_component,
     is_path_within,
@@ -31,8 +32,7 @@ from ._fs_io import (
     resolve_cache_dir,
     safe_optional_int as _coerce_int,
 )
-from ._log_sieve import sieve_log_bytes
-from ._text_safety import (
+from .safety import (
     CTRL_CHARS_RE as _CTRL_CHARS_RE,
     INJECTION_TAG_RE as _INJECTION_TAG_RE,
     cap_utf8_bytes as _cap_utf8_bytes,

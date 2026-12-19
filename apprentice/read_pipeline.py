@@ -5,12 +5,10 @@ import json, math, re
 from pathlib import Path
 from typing import Any
 
-from ._fs_io import rel_posix_label as _rel_label
-from ._syntax_patterns import is_definition_line as _is_definition_line
-from ._text_safety import redact_secrets
 from .backends import tier_effective_slots
 from .capabilities import get_tier_profile
 from .extractors import AST_OUTLINE_SUFFIXES, MAX_FILE_READ_BYTES, build_code_outline
+from .foundation import rel_posix_label as _rel_label
 from .grounding import (
     RECALL_CALLSITE_RE as _RECALL_CALLSITE_RE,
     INLINE_SOFT_TARGET_BYTES,
@@ -25,8 +23,9 @@ from .chunking import (
     section_fit_bpt as _section_fit_bpt,
     stable_fit_bpt,
 )
-from .git_diff import format_diff_with_real_lines
+from .git_diff import format_diff_with_real_lines, is_definition_line as _is_definition_line
 from .planner import compute_effective_chunk_cap, format_line_numbered_block
+from .safety import redact_secrets
 
 _ALL_CAPS_REF_RE = re.compile(r"\b([A-Z][A-Z0-9_]{3,})\b")
 _ALL_CAPS_DEF_RE = re.compile(r"^\s*\d+:\s*([A-Z][A-Z0-9_]{3,})\s*(?::[^=]+)?=(?!=)")
@@ -340,7 +339,7 @@ def micro_prefilter_and_repack(
     repo_root: Path | None, exclude_names: list[str], has_targets: bool, include_git_diff: bool = False,
     diff_txt: str = "",
 ) -> tuple[list[Any], int]:
-    """D-2c / Wave 3A: Granular ~4.5K-tok 0-GPU prefilter + per-file ALL_CAPS preservation + tier repack."""
+    """Granular ~4.5K-tok 0-GPU prefilter + per-file ALL_CAPS preservation + tier repack."""
     excl_set = set(exclude_names)
     if (
         include_git_diff and diff_txt.strip() and not has_targets

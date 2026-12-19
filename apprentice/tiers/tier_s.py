@@ -29,26 +29,18 @@ class TierSStrategy(BaseTierStrategy):
             + ARCH_C_RULE_2_TABLES
         )
 
-    def build_routing_hint(self, *, wave: str, kb: int, eff_slots: int) -> str:
-        if wave == "1":
-            return f"[APPRENTICE TIER S] Wave 1 Tier S (1-file <=1 chunk, <~{kb}KB/chunk): use `apprentice_read` (auto/answer 1-file >=4KB; extract multi-file 0-GPU)."
+    def build_routing_hint(self, *, kb: int, eff_slots: int) -> str:
         return (
-            f"[APPRENTICE TIER S] Wave {wave} Tier S (1-slot async/sync, Prefilter-First <={self.spec.max_post_pf_targeted} targeted ch, <~{kb}KB/chunk): "
+            f"[APPRENTICE TIER S] Tier S (1-slot async/sync, Prefilter-First <={self.spec.max_post_pf_targeted} targeted ch, <~{kb}KB/chunk): "
             "overlap `apprentice_read(async_job=True)` with `0-GPU extract`/`outline` or `apprentice_review(focus='tests', async_job=True)`; "
             f"opt-in 1-file `focus='gpu'` (<={self.spec.review_1file_max_lines}L/{self.spec.review_1file_max_bytes // 1024}KB code diffs); never solo async+collect."
         )
 
-    def build_contract_rule(self, *, wave: str) -> str:
-        if wave in {"3A", "3B", "4"}:
-            return (
-                f"Tier S (1-slot, <={self.spec.max_post_pf_targeted} targeted / <={self.spec.max_post_pf_untargeted} untargeted ch): "
-                "mode='extract' for multi-file/symbol lookups, 'outline' for maps, 'auto' (1-file GPU w/ 2ms 0-GPU fallback), "
-                f"1-file review(focus='gpu' <={self.spec.review_1file_max_lines}L/{self.spec.review_1file_max_bytes // 1024}KB | 'tests:<path>')."
-            )
+    def build_contract_rule(self) -> str:
         return (
-            f"Wave {wave} Tier S: 1-file GPU reads (Prefilter-First <={self.spec.max_post_pf_targeted} targeted / <={self.spec.max_post_pf_untargeted} untargeted ch; "
-            f"mode='auto' overflow & offline/degraded fall back in 2ms to 0-GPU extract/outline) & scoped 1-file diff critic focus='gpu' (<={self.spec.review_1file_max_lines}L/{self.spec.review_1file_max_bytes // 1024}KB; non-code auto-skips). "
-            "Use mode='outline' for module maps, mode='extract' for multi-file batches; NEVER pair outline+extract."
+            f"Tier S (1-slot, <={self.spec.max_post_pf_targeted} targeted / <={self.spec.max_post_pf_untargeted} untargeted ch): "
+            "mode='extract' for multi-file/symbol lookups, 'outline' for maps, 'auto' (1-file GPU w/ 2ms 0-GPU fallback), "
+            f"1-file review(focus='gpu' <={self.spec.review_1file_max_lines}L/{self.spec.review_1file_max_bytes // 1024}KB | 'tests:<path>')."
         )
 
 

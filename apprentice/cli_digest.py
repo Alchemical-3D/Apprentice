@@ -11,7 +11,7 @@ import secrets
 import time
 from typing import Any
 
-from ._text_safety import (
+from .safety import (
     INJECTION_TAG_RE,
     clean_wire_text,
     has_prompt_injection,

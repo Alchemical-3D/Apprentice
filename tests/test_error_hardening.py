@@ -76,7 +76,7 @@ class TestErrorHardening(unittest.TestCase):
             for exc in (TimeoutError("socket wait"), RuntimeError("Read timeout from backend")):
                 with mock.patch.object(draft_engine, "record_telemetry_event"):
                     res = draft_engine.execute_bounded_draft(
-                        prof=prof, prepared=prepared, wave="3B", smoke_cmd=None, apply_on_ok=False,
+                        prof=prof, prepared=prepared, smoke_cmd=None, apply_on_ok=False,
                         is_async=False, turn_budget_s=60.0, chat_fn=mock.Mock(side_effect=exc),
                         mgr=_FakeMgr(), t0=time.perf_counter(),
                     )
@@ -87,7 +87,7 @@ class TestErrorHardening(unittest.TestCase):
             with mock.patch.object(draft_engine, "record_telemetry_event"), \
                  mock.patch.object(draft_engine, "build_code_outline", side_effect=OSError("gone")):
                 res_ok = draft_engine.execute_bounded_draft(
-                    prof=prof, prepared=prepared, wave="3B", smoke_cmd=None, apply_on_ok=False,
+                    prof=prof, prepared=prepared, smoke_cmd=None, apply_on_ok=False,
                     is_async=False, turn_budget_s=60.0, chat_fn=mock.Mock(return_value=ok_comp),
                     mgr=_FakeMgr(), t0=time.perf_counter(),
                 )

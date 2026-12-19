@@ -191,7 +191,6 @@ class TestPhase0BugFixes(unittest.TestCase):
                 task="find x and y",
                 active_chunks=[ch0, ch1],
                 context_items=[(Path("a.py"), None), (Path("b.py"), None)],
-                wave="4",
                 route_reason="explicit:answer",
                 use_parallel=True,
                 chunk_workers=1,
@@ -278,7 +277,7 @@ class TestPhase0BugFixes(unittest.TestCase):
 
     def test_b13_hook_fastpath_ro_session_start_nudged_second_eyes_and_compact(self) -> None:
         # Read-only / OSError in try_fast_session_start returns {} instead of raising
-        with mock.patch("apprentice._hook_io.resolve_cache_dir", side_effect=PermissionError("read-only")):
+        with mock.patch("apprentice.foundation.resolve_cache_dir", side_effect=PermissionError("read-only")):
             self.assertEqual(hook_fastpath.try_fast_session_start({"hookEventName": "SessionStart", "conversationId": "c1"}), {})
 
         # Empty payload aligned in evaluate_hook_event
@@ -364,10 +363,10 @@ class TestPhase0BugFixes(unittest.TestCase):
             self.assertNotIn("MIIEpAIBAAKCAQEASECRETBODYLINE", joined)
 
     def test_b16_wave4_contract_rules_restored_under_1180b_and_dynamic_slots(self) -> None:
-        for w, t in (("3B", "M"), ("4", "M"), ("4", "L")):
-            contract = capabilities.build_inline_contract(wave=w, tier=t)
+        for t in ("M", "L"):
+            contract = capabilities.build_inline_contract(tier=t)
             raw = json.dumps(contract, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-            self.assertLessEqual(len(raw), 1180, f"Wave {w} Tier {t} contract exceeded 1180 B: {len(raw)} B")
+            self.assertLessEqual(len(raw), 1180, f"Tier {t} contract exceeded 1180 B: {len(raw)} B")
             blob = json.dumps(contract)
             self.assertIn("never pre-read", blob)
             self.assertIn("context_files internally", blob)
@@ -376,9 +375,9 @@ class TestPhase0BugFixes(unittest.TestCase):
     def test_b17_trim_before_quota_real_tier_telemetry_and_tasks_deep(self) -> None:
         recorded: list[dict] = []
         with mock.patch.object(core, "record_telemetry_event", side_effect=recorded.append):
-            core._finalize_wave0_response(
+            core._finalize_0gpu_response(
                 {"status": "handoff_to_cloud", "items": []},
-                tool="review", mode="gpu", status="handoff_to_cloud", wave="4", tier="M",
+                tool="review", mode="gpu", status="handoff_to_cloud", tier="M",
                 raw_bytes=1000, elapsed_s=0.01, verified_count=0, emit_telemetry=True,
             )
         self.assertEqual(len(recorded), 1)
@@ -387,19 +386,18 @@ class TestPhase0BugFixes(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             f = Path(td) / "a.py"
             f.write_text("X = 1\n", encoding="utf-8")
-            with mock.patch.dict(os.environ, {"APPRENTICE_WAVE_OVERRIDE": "4"}):
-                with self.assertRaises(ValueError):
-                    core.run_read(tasks=[{"files": ["a.py"], "repo": td, "task": "x", "deep": True}], repo=td)
+            with self.assertRaises(ValueError):
+                core.run_read(tasks=[{"files": ["a.py"], "repo": td, "task": "x", "deep": True}], repo=td)
 
     def test_b18_precision_fixes_utf8_distill_read_map_batch_and_sieve_space(self) -> None:
         # UTF-8 byte cap on multibyte output
         s = validators._distill_validator_pass("v1", "ok " + ("é" * 50), 1.2, max_bytes=30)
         self.assertLessEqual(len(s.encode("utf-8")), 30)
 
-        # read.map fail-closed on Wave 4
-        ok, rej = capabilities.check_allowed("read.map", tier="L", wave="4")
+        # read.map fail-closed
+        ok, rej = capabilities.check_allowed("read.map", tier="L")
         self.assertFalse(ok)
-        self.assertEqual((rej or {}).get("status"), "wave_disabled")
+        self.assertEqual((rej or {}).get("status"), "unsupported")
 
         # stable_fit_bpt normalizes lowercase tier
         p_low = _make_profile("s")

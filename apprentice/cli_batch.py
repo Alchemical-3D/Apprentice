@@ -226,7 +226,6 @@ def _execute_single_job(
     default_api_url: str | None,
     prechecked_gpu_ok: bool | None,
 ) -> dict[str, Any]:
-    from .capabilities import is_wave_enabled
     from .core import run_read, run_review, run_runtime
 
     t0 = time.perf_counter()
@@ -248,7 +247,7 @@ def _execute_single_job(
     else:
         try:
             if cmd == "read":
-                eff_mode = spec["mode"] if spec["mode"] else ("auto" if is_wave_enabled("1") else "extract")
+                eff_mode = spec["mode"] if spec["mode"] else "auto"
                 res = run_read(
                     task=spec["task"],
                     mode=eff_mode,

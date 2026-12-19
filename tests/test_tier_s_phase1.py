@@ -21,13 +21,11 @@ class TestTierSPhase1(unittest.TestCase):
             self.assertTrue(hasattr(spec, "repack_chunk_tokens"))
 
     def test_tier_s_wave3b_routing_hint_and_compaction_recap(self) -> None:
-        h_w2 = build_tier_routing_hint(tier="S", wave="2", kb=18, eff_slots=1)
-        h_w3b = build_tier_routing_hint(tier="S", wave="3B", kb=18, eff_slots=1)
-        self.assertIn("Wave 2 Tier S (1-slot async/sync", h_w2)
-        self.assertIn("Wave 3B Tier S (1-slot async/sync", h_w3b)
-        self.assertIn("async_job=True", h_w3b)
-        self.assertIn("<=80L/8KB", h_w3b)
-        self.assertNotIn("1-file sync", h_w3b)
+        h_s = build_tier_routing_hint(tier="S", kb=18, eff_slots=1)
+        self.assertIn("Tier S (1-slot async/sync", h_s)
+        self.assertIn("async_job=True", h_s)
+        self.assertIn("<=80L/8KB", h_s)
+        self.assertNotIn("1-file sync", h_s)
 
         p_s = ModelProfile(
             state="ONLINE_READY", backend="lmstudio", api_url="http://127.0.0.1:1234",
@@ -35,13 +33,13 @@ class TestTierSPhase1(unittest.TestCase):
             tier="S", max_slots=1, effective_slots=1, allow_deep=False,
             pp_tok_s=1000.0, tg_tok_s=55.0, vram_regime="full_vram", kv_is_unified=True,
         )
-        recap = _build_compaction_recap(p_s, wave="3B")
-        self.assertIn("Wave 3B Tier S (1-slot async/sync", recap)
+        recap = _build_compaction_recap(p_s)
+        self.assertIn("Tier S (1-slot async/sync", recap)
         self.assertIn("[CONTRACT RECAP]", recap)
         self.assertLessEqual(len(recap.encode("utf-8")), 1180)
 
     def test_tier_s_wave3b_contract_no_leak_and_tier_m_preserved(self) -> None:
-        c_s = build_inline_contract(wave="3B", tier="S")
+        c_s = build_inline_contract(tier="S")
         self.assertNotIn("apprentice_draft", c_s["tools"])
         self.assertLessEqual(len(c_s["rules"][1]), 260)
         self.assertIn("Tier S (1-slot", c_s["rules"][1])
@@ -49,7 +47,7 @@ class TestTierSPhase1(unittest.TestCase):
         self.assertNotIn("multi-file GPU", c_s["rules"][2])
         self.assertIn("heavy GPU calls via async_job=True", c_s["rules"][2])
 
-        c_m = build_inline_contract(wave="3B", tier="M")
+        c_m = build_inline_contract(tier="M")
         self.assertIn("apprentice_draft", c_m["tools"])
         self.assertIn("passing draft.validation.smoke", c_m["rules"][2])
         self.assertIn("heavy/multi-file GPU via async_job=True", c_m["rules"][2])
@@ -70,7 +68,7 @@ class TestTierSPhase1(unittest.TestCase):
         self.assertEqual(spec_s.max_slots, 1)
         self.assertFalse(spec_s.allow_second_eyes_nudge)
         self.assertTrue(spec_s.multi_file_auto_fallback)
-        ok_d, rej_d = check_allowed("draft.bounded", tier="S", wave="3B")
+        ok_d, rej_d = check_allowed("draft.bounded", tier="S")
         self.assertFalse(ok_d)
         self.assertEqual((rej_d or {}).get("status"), "handoff_to_cloud")
 

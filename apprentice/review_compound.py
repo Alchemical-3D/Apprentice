@@ -23,10 +23,6 @@ from ._review_focus import (
     TEST_RUNNERS as _TEST_RUNNERS,
     parse_review_focus,
 )
-from ._text_safety import (
-    clean_wire_text as _clean_wire_text,
-    sanitize_untrusted_label,
-)
 from .grounding import (
     WIRE_ENVELOPE_CAP_BYTES,
     WIRE_ENVELOPE_COMPOUND_MAX_BYTES,
@@ -38,10 +34,14 @@ from .grounding import (
     slim_wire_dict,
     trim_to_wire_budget,
 )
+from .safety import (
+    clean_wire_text as _clean_wire_text,
+    sanitize_untrusted_label,
+)
 from .sprint import record_telemetry_event
 from .validators import compact_cpu_checks_diff
 
-_DEGRADED_GPU_STATUSES = frozenset({"degraded", "handoff_to_cloud", "wave_disabled"})
+_DEGRADED_GPU_STATUSES = frozenset({"degraded", "handoff_to_cloud", "unsupported"})
 
 MAX_COMPOUND_WIRE_BYTES = WIRE_ENVELOPE_COMPOUND_MAX_BYTES
 MAX_COMPOUND_FINDINGS_WIRE = 16
@@ -269,7 +269,7 @@ def compute_compound_verdict(
 
     Fail-closed honesty (`BUG-S1-03` / `TD-05`): whenever `gpu` was explicitly requested
     (`gpu_review is not None`) and did NOT complete review (`degraded`, `handoff_to_cloud`,
-    `wave_disabled`, `skipped_0gpu`, `partial`, `busy`, `timeout`, `error`, or unknown status),
+    `unsupported`, `skipped_0gpu`, `partial`, `busy`, `timeout`, `error`, or unknown status),
     `all_passed` is strictly `False` so an unreviewed risky diff is NEVER masked as cleared.
     Only `status == 'ok'` (clean) or `status == 'skipped'` (no risky code diff to review)
     can clear `all_passed=True`.
@@ -491,7 +491,6 @@ def enforce_compound_wire_budget(
 def execute_compound_review(
     *,
     parsed: ParsedReviewFocus,
-    wave: str,
     alerts: list[str],
     is_async: bool,
     deep: bool,
@@ -644,7 +643,6 @@ def execute_compound_review(
         "mode": "compound",
         "focus": _trim_text(parsed.normalized_focus, 280),
         "sub_focuses": list(parsed.sub_focuses),
-        "wave": wave,
         "tier": gpu_tier,
         **({"model_id": gpu_model_id} if gpu_model_id else {}),
         "verdict": verdict,
@@ -686,7 +684,6 @@ def execute_compound_review(
         "status": top_status,
         "verdict": verdict,
         "sub_focuses": list(parsed.sub_focuses),
-        "wave": wave,
         "tier": gpu_tier,
         **({"model_id": gpu_model_id} if gpu_model_id else {}),
         "deep": bool(deep),
