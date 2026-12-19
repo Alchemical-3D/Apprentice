@@ -481,6 +481,7 @@ def _evaluate_zero_gpu_turn(
     tr_path: str, host_tier: str, host_model: str, gpu_gate: str,
     offered: bool, declined: bool, compacted: bool, wave: str, now: float,
     turn_read_calls: int = 0, pagination_breaker_fired: bool = False,
+    prewarm_msg: str | None = None, prewarmed_files: dict[str, int] | None = None,
     base_fn: Any,
 ) -> dict[str, Any]:
     mapped_files, missed_reads, ignored_nudges, inv_nudge = _update_read_tracking(prev, delta)
@@ -526,10 +527,16 @@ def _evaluate_zero_gpu_turn(
             missed_reads=missed_reads, missed_tests=missed_tests_0, ignored_nudges=ignored_nudges,
             invocations_since_nudge=inv_nudge, last_ctx_tokens=eff_ctx_0, compact_advised_at_ctx=new_adv_0,
             pagination_breaker_fired=pagination_breaker_fired,
+            prewarmed_files=prewarmed_files,
             mapped_files=sorted(mapped_files)[-32:], announced_done_jobs=sorted(announced_done)[-32:],
         ),
     )
-    return _format_hook_output(dialect, msg=msg)
+    if prewarm_msg:
+        msg = f"{msg}\n{prewarm_msg}" if msg else prewarm_msg
+    sh_msg, sh_umd = _pop_shadow_alert_if_any(conv_id, now=now)
+    if sh_msg:
+        msg = f"{msg}\n{sh_msg}" if msg else sh_msg
+    return _format_hook_output(dialect, msg=msg, user_markdown=sh_umd)
 
 
 def _probe_active_backend(
@@ -565,6 +572,54 @@ def _probe_active_backend(
         return prof, prof.to_dict(wave=wave)
     from dataclasses import asdict
     return prof, {**asdict(prof), "wave": wave}
+
+
+def _pop_shadow_alert_if_any(conv_id: str, *, now: float) -> tuple[str | None, str | None]:
+    cdir = resolve_cache_dir()
+    if not os.path.exists(os.path.join(str(cdir), "shadow_critic", f"{_safe_conv_id(conv_id)}.alert.json")):
+        return None, None
+    from .shadow_critic import pop_shadow_critic_alert
+
+    return pop_shadow_critic_alert(conv_id, cache_dir=cdir, now=now)
+
+
+def _filter_shadow_clean_code_files(conv_id: str, code_files: set[str]) -> set[str]:
+    if not code_files:
+        return code_files
+    cdir = resolve_cache_dir()
+    if not os.path.exists(os.path.join(str(cdir), "shadow_critic", f"{_safe_conv_id(conv_id)}.state.json")):
+        return code_files
+    from .shadow_critic import get_shadow_clean_paths
+
+    clean = get_shadow_clean_paths(conv_id, cache_dir=cdir)
+    if not clean:
+        return code_files
+    return {fp for fp in code_files if fp not in clean and fp.replace("\\", "/") not in clean}
+
+
+def _maybe_build_turn0_prewarm(
+    payload: dict[str, Any], norm: dict[str, Any], prev: dict[str, Any], delta: dict[str, Any], *, compacted: bool, host_tier: str = "unknown",
+) -> tuple[str | None, dict[str, int]]:
+    prev_pw = {} if compacted else (prev.get("prewarmed_files") if isinstance(prev.get("prewarmed_files"), dict) else {})
+    is_turn0 = (norm.get("inv_num") == 0) or (norm.get("dialect") == "claude" and norm.get("event") == "PrePrompt")
+    if not is_turn0 or os.environ.get("APPRENTICE_TURN0_PREWARM", "on").strip().lower() in {"0", "false", "off", "no"}:
+        return None, dict(prev_pw)
+    prompt = str(norm.get("prompt") or "")
+    from ._hook_state import has_turn0_prewarm_signal
+
+    if not has_turn0_prewarm_signal(prompt) or _is_exhaustive_multifile_audit(prompt):
+        return None, dict(prev_pw)
+    from .hook_fastpath import extract_workspace_candidates
+    from .turn0_prewarm import build_turn0_prewarm
+
+    prev_mapped = prev.get("mapped_files") if isinstance(prev.get("mapped_files"), list) else []
+    mapped = {str(x) for x in prev_mapped if isinstance(x, str)} | set(delta.get("mapped_files") or [])
+    ws_paths = [p for p in extract_workspace_candidates(payload) if p]
+    cwd = str(payload.get("cwd") or "").strip()
+    pw_msg, updated_pw, _meta = build_turn0_prewarm(
+        prompt, workspace_paths=ws_paths, cwd=cwd, prev_prewarmed=prev_pw, mapped_files=mapped, host_tier=host_tier,
+    )
+    return pw_msg, updated_pw
 
 
 def _update_unreviewed_code_files(prev: dict[str, Any], delta: dict[str, Any], *, wave: str) -> set[str]:
@@ -641,14 +696,17 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
         _save_state(conv_id, _base(gpu_enabled=False, state=None, pending_notice=True))
         return {}
 
+    prewarm_msg, prewarmed_files = _maybe_build_turn0_prewarm(payload, norm, prev, delta, compacted=compacted, host_tier=host_tier)
+
     gpu_enabled, forced, ctrl_ts, early_extra, early_msg = _apply_host_tier_policy(
         host_tier=host_tier, host_model=host_model, gpu_gate=gpu_gate, gpu_enabled=gpu_enabled,
         forced=forced, declined=declined, prev_gpu_enabled=prev_gpu_enabled, ctrl_ts=ctrl_ts,
         bound_sids=bound_sids, prev=prev,
     )
     if early_extra is not None:
-        _save_state(conv_id, _base(**early_extra))
-        return _format_hook_output(dialect, msg=early_msg) if early_msg else {}
+        _save_state(conv_id, _base(prewarmed_files=prewarmed_files, **early_extra))
+        merged_early = f"{early_msg}\n{prewarm_msg}" if (early_msg and prewarm_msg) else (early_msg or prewarm_msg)
+        return _format_hook_output(dialect, msg=merged_early) if merged_early else {}
 
     if gpu_enabled and gpu_gate == "ask" and bound_sids:
         rb_key, rebind_msg = _check_ask_gpu_rebind(prev=prev, bound_sids=bound_sids, ctrl_ts=ctrl_ts, forced=forced)
@@ -663,6 +721,7 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
             host_tier=host_tier, host_model=host_model, gpu_gate=gpu_gate,
             offered=offered, declined=declined, compacted=compacted, wave=wave,
             now=now, turn_read_calls=turn_read_calls, pagination_breaker_fired=pag_fired,
+            prewarm_msg=prewarm_msg, prewarmed_files=prewarmed_files,
             base_fn=_base,
         )
 
@@ -722,7 +781,7 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
         can_draft = check_allowed("draft.bounded", tier=eff_tier, wave=wave, vram_regime=eff_vram)[0]
         missed_drafts = 0 if not can_draft else prev_missed_drafts + delta["scratch_drafts"]
     missed_tests = 0 if delta["test_review_used"] else _safe_int(prev.get("missed_tests"), 0) + int(delta.get("native_test_runs") or 0)
-    code_files = _update_unreviewed_code_files(prev, delta, wave=wave)
+    code_files = _filter_shadow_clean_code_files(conv_id, _update_unreviewed_code_files(prev, delta, wave=wave))
 
     prev_slots = prev.get("slots")
     slots_changed = prof is not None and prev_slots is not None and _safe_int(prev_slots, -1) != int(prof.max_slots)
@@ -760,7 +819,10 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
     second_eyes_urgent = se_force or (second_eyes_due and ((dialect != "agy") or not delta["code_edits"]) and new_unreviewed >= SECOND_EYES_IMMEDIATE_FILES)
     draft_due = False  # Disabled: empirical A/B proved 30-80L draft delegation adds cloud round-trips (+47-72% WTok5x).
     tests_due = missed_tests >= NATIVE_TEST_NUDGE_THRESHOLD
-    nudge_candidate = state_ready and not degraded and ((inv_nudge >= cooldown_inv and (missed_reads >= 3 or draft_due or tests_due or second_eyes_due)) or second_eyes_urgent)
+    exhaustive_now = bool(first_or_pending and wave != "0" and _is_exhaustive_multifile_audit(norm.get("prompt") or ""))
+    exhaustive_audit = exhaustive_now or (bool(prev.get("exhaustive_audit")) and not delta["apprentice_used"])
+    reads_nudge_due = (missed_reads >= 3) and (not exhaustive_audit)
+    nudge_candidate = state_ready and not degraded and ((inv_nudge >= cooldown_inv and (reads_nudge_due or draft_due or tests_due or second_eyes_due)) or second_eyes_urgent)
     if nudge_candidate:
         gpu_busy = any(j.get("status") in {"queued", "running"} for j in all_live_jobs)
         if not gpu_busy:
@@ -796,7 +858,7 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
         elif first_or_pending or cap_changed:
             ex_sfx = (
                 " [EXHAUSTIVE AUDIT: use native `read_file` directly — do not run exploratory `apprentice_read` first.]"
-                if (first_or_pending and wave != "0" and _is_exhaustive_multifile_audit(norm.get("prompt") or ""))
+                if exhaustive_now
                 else ""
             )
             out_user_md = f"APPRENTICE={_get_ledger_line()}{job_sfx}"
@@ -820,7 +882,7 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
                     ignored_nudges += 1
                     inv_nudge = 0
             else:
-                out_msg = _format_work_nudge(wave=wave, zero_gpu_only=False, reads_due=(missed_reads >= 3), draft_due=draft_due, tests_due=tests_due)
+                out_msg = _format_work_nudge(wave=wave, zero_gpu_only=False, reads_due=reads_nudge_due, draft_due=draft_due, tests_due=tests_due)
                 missed_reads = missed_drafts = missed_tests = 0
                 ignored_nudges += 1
                 inv_nudge = 0
@@ -851,6 +913,8 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
         out_msg = f"[APPRENTICE RESEARCH HINT] Local-codebase `research` subagent detected while {eff_slots}-slot Tier {tier_lbl} GPU is ONLINE_READY — for known local files, pack 2-{min(4, eff_slots + 1)} sub-tasks into `apprentice_read(tasks=[...], async_job=True)` (keep cloud subagents for web search, blind discovery, or >8-file synthesis)."
         par_inv = 0
 
+    if prewarm_msg:
+        out_msg = f"{out_msg}\n{prewarm_msg}" if out_msg else prewarm_msg
     _save_state(
         conv_id,
         _base(
@@ -860,11 +924,17 @@ def evaluate_hook_event(payload: dict[str, Any], *, api_url: str | None = None, 
             invocations_since_nudge=inv_nudge, missed_reads=missed_reads, missed_drafts=missed_drafts,
             missed_tests=missed_tests, ignored_nudges=ignored_nudges, last_ctx_tokens=eff_ctx,
             compact_advised_at_ctx=new_adv, invocations_since_parallel_hint=par_inv,
-            second_eyes_nudged_count=nudged_count, pagination_breaker_fired=pag_fired,
+            second_eyes_nudged_count=nudged_count, pagination_breaker_fired=pag_fired, exhaustive_audit=exhaustive_audit,
+            prewarmed_files=prewarmed_files,
             unreviewed_code_files=sorted(code_files)[-32:],
             mapped_files=sorted(mapped_files)[-32:], announced_done_jobs=sorted(announced_done)[-32:],
         ),
     )
+    sh_msg, sh_umd = _pop_shadow_alert_if_any(conv_id, now=now)
+    if sh_msg:
+        out_msg = f"{out_msg}\n{sh_msg}" if out_msg else sh_msg
+    if sh_umd:
+        out_user_md = f"{out_user_md}\n{sh_umd}" if out_user_md else sh_umd
     return _format_hook_output(dialect, msg=out_msg, user_markdown=out_user_md)
 
 

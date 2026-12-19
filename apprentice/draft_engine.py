@@ -388,10 +388,20 @@ def execute_bounded_draft(
         try:
             if out_path.suffix.lower() == ".py":
                 receipt_details = extract_draft_receipt_details(code_text)
-                imp_lines = extract_draft_import_summary(code_text)
-            else:
-                imp_lines = []
-            outline = (imp_lines + list(build_code_outline(out_path, repo_root=stage_dir, include_doc=False).get("items") or []))[:28]
+            raw_ol = list(build_code_outline(out_path, repo_root=stage_dir, include_doc=False).get("items") or [])
+            t_set = set(receipt_details.get("test_methods") or [])
+            if t_set:
+                compact_ol: list[str] = []
+                for it in raw_ol:
+                    if any(f"def {tm}(" in it for tm in t_set):
+                        continue
+                    if ": class " in it and any(f"{tm}(" in it for tm in t_set):
+                        head_cls = it.split(": class ", 1)[0] + ": class " + it.split(": class ", 1)[1].split(":", 1)[0]
+                        compact_ol.append(head_cls)
+                    else:
+                        compact_ol.append(it)
+                raw_ol = compact_ol
+            outline = raw_ol[:12]
         except (ValueError, OSError):
             outline = []
 
@@ -409,8 +419,8 @@ def execute_bounded_draft(
             sm_sum = _compact_smoke_summary(sm_final)
             smoke_clause = f", smoke passed ({sm_sum})" if sm_sum else ", smoke passed"
         receipt_note = (
-            f"Verified & written to {target_file} ({line_count}L, 0 secret hits, {priv_leak_count} private import leak(s){smoke_clause}). "
-            "Receipt is authoritative; do not re-read the written file or re-run the same smoke_cmd unless modifying it."
+            f"Receipt is authoritative ({line_count}L, 0 secrets, {priv_leak_count} priv-leaks{smoke_clause}); "
+            "skip re-read/re-smoke unless editing."
         )
 
     resp: dict[str, Any] = {

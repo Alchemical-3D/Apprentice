@@ -20,6 +20,9 @@ WIRE_ENVELOPE_MULTIFILE_STEP_BYTES = 3_000
 WIRE_ENVELOPE_MAX_CAP_BYTES = 24_000
 WIRE_ENVELOPE_COMPOUND_MAX_BYTES = 16_000
 WIRE_ENVELOPE_RESERVE_BYTES = 260
+# Antigravity inline MCP spill cliff is empirically 10,240 B (10 KiB); target <=9,600 B on 1-2 file reads
+# (640 B safety buffer for session_id + ledger + escaping) while preserving LL-044 12-24 KB for 3-5+ file traces.
+INLINE_SOFT_TARGET_BYTES = 9_600
 _WIRE_CAP_SUFFIX = "\n... [wire-capped]"
 _WIRE_KEEP_METRIC_KEYS = frozenset({"elapsed_s", "net_tokens_saved", "cached"})
 _MIRROR_ITEM_RE = re.compile(
@@ -69,6 +72,59 @@ def _compact_smoke_output_tail(smoke: dict[str, Any], *, max_bytes: int = _SMOKE
     return "...\n" + tail
 
 
+def soft_read_char_budget(
+    mode: str,
+    n_items: int,
+    *,
+    raw_input_bytes: int = 0,
+    base_budget: int = 4_800,
+) -> int:
+    """Two-regime soft payload budget: inline-first (<=9.6 KB wire) for 1-2 items, LL-044 completeness for 3-5+ items."""
+    n = max(1, int(n_items))
+    if mode == "slice":
+        if n <= 2:
+            return 8_800
+        if n == 3:
+            return 11_400
+        return min(21_000, 11_400 + 3_200 * (n - 3))
+    if mode == "extract":
+        if n <= 2:
+            return 8_600
+        if n == 3:
+            return 11_400
+        return min(21_000, 11_400 + 4_500 * (n - 3))
+    # mode == "answer"
+    if n == 1:
+        if base_budget >= 4_000 and raw_input_bytes > 20_480:
+            extra_b = int(((raw_input_bytes - 20_480) / 16_384.0) * 1_600)
+            return min(8_400, max(base_budget, 5_600) + extra_b)
+        return base_budget
+    if n == 2 and base_budget >= 4_000:
+        return max(base_budget, 8_400)
+    if base_budget >= 4_000:
+        return min(21_600, max(base_budget, 6_400) + 3_200 * (n - 1))
+    return base_budget
+
+
+def inline_soft_wire_cap_bytes(payload: Any) -> int:
+    """Return 9,600 B inline ceiling for 1-2 file extract/slice & 1-file answer; preserve LL-044 12-24 KB for 3-5+ files/tasks/reviews."""
+    hard = effective_wire_cap_bytes(payload)
+    if not isinstance(payload, dict) or _is_review_container(payload):
+        return hard
+    mode = str(payload.get("mode") or "")
+    if mode not in {"slice", "extract", "answer"}:
+        return hard
+    if int(payload.get("expanded_files_count") or 0) > 2:
+        return hard
+    files_v = payload.get("files")
+    n_files = len(files_v) if isinstance(files_v, list) and files_v else (1 if payload.get("file") else 0)
+    if mode == "answer":
+        return min(hard, INLINE_SOFT_TARGET_BYTES) if n_files <= 2 else hard
+    n_slices = len(payload["slices"]) if (mode == "slice" and isinstance(payload.get("slices"), list)) else 0
+    scope = max(1, n_files, n_slices)
+    return min(hard, INLINE_SOFT_TARGET_BYTES) if scope <= 2 else hard
+
+
 def effective_wire_cap_bytes(payload: Any) -> int:
     """Scale wire envelope cap by workload scope (12 KB single-file -> up to 24 KB multi-file/tasks; 12-16 KB review)."""
     if not isinstance(payload, dict):
@@ -104,7 +160,8 @@ def effective_wire_cap_bytes(payload: Any) -> int:
                         blk_files.add(str(entry["file"]))
         exp_cnt = int(payload.get("expanded_files_count") or 0)
         n_exp = min(3, exp_cnt) if exp_cnt > 1 else 0
-        n_scope = max(1, n_files, len(blk_files), n_exp)
+        n_slices = len(payload["slices"]) if (payload.get("mode") == "slice" and isinstance(payload.get("slices"), list)) else 0
+        n_scope = max(1, n_files, len(blk_files), n_exp, n_slices)
 
     return min(
         WIRE_ENVELOPE_MAX_CAP_BYTES,
@@ -220,6 +277,22 @@ def slim_wire_dict(obj: Any) -> Any:
                 out.pop("healed", None)
             if out.get("written_path"):
                 out.pop("staged_path", None)
+            if isinstance(out.get("outline"), list) and (out.get("imports") or out.get("test_methods")):
+                tm_set = {str(t) for t in (out.get("test_methods") or []) if t}
+                dedup_ol: list[Any] = []
+                for it in out["outline"]:
+                    if not isinstance(it, str):
+                        dedup_ol.append(it)
+                        continue
+                    if it.startswith("imports: ") or any(f"def {tm}(" in it for tm in tm_set):
+                        continue
+                    if ": class " in it and any(f"{tm}(" in it for tm in tm_set):
+                        it = it.split(": class ", 1)[0] + ": class " + it.split(": class ", 1)[1].split(":", 1)[0]
+                    dedup_ol.append(it)
+                if dedup_ol:
+                    out["outline"] = dedup_ol
+                else:
+                    out.pop("outline", None)
 
     gpu_rev_st = out["gpu_review"].get("status") if isinstance(out.get("gpu_review"), dict) else None
     if isinstance(out.get("cpu_checks"), dict):

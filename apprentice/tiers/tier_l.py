@@ -26,9 +26,10 @@ class TierLStrategy(MultiSlotTierStrategy):
         cap_f = self.spec.review_max_gpu_files
         cap_kb = self.spec.tasks_sync_max_bytes // 1000
         parts = [
-            f"Wave 4 Tier L ({slot_lbl}, <~{kb}KB/chunk): targeted Q&A/search/logs/diffs -> `apprentice_read` (`tasks=[<= {eff_slots} sync]` <={cap_kb}KB)",
-            "full-file audits/edits -> `read_file`",
-            f"`apprentice_review(focus='tests:<path>' | 'gpu' <={cap_f}f)`",
+            f"Wave 4 Tier L ({slot_lbl}, <~{kb}KB/chunk): triage/Q&A/diffs/multi-file >=4KB -> `apprentice_read` (`tasks=[<= {eff_slots} sync]` <={cap_kb}KB)",
+            f"dirty diffs/tests -> `apprentice_review(focus='tests:<path>' | 'gpu' <={cap_f}f)`",
+            "native `read_file` ONLY for <4KB or active edits (full-file or targeted `#L` ranges)",
+            "call tools directly (skip MCP schema `.json`)",
             "exclusive high-reasoning -> `deep=True, async_job=True` (read/review)",
             "`apprentice_draft(<=130L brand-new; async_job=True >100L)`",
         ]

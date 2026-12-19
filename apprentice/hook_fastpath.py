@@ -19,6 +19,7 @@ from ._hook_state import (
     allow_tool,
     build_session_start_state,
     format_hook_output,
+    has_turn0_prewarm_signal,
     normalize_hook_payload,
     read_hook_stdin,
     safe_conv_id,
@@ -213,6 +214,8 @@ def try_fast_midturn_noop(
 
     if has_any_active_job_files(cdir):  # type: ignore[arg-type]
         return None
+    if os.path.exists(os.path.join(str(cdir), "shadow_critic", f"{safe_conv_id(conv_id)}.alert.json")):
+        return None
 
     now = now_override if now_override is not None else time.time()
     cur_step, last_step = norm["cur_step"], prev.get("last_notified_step")
@@ -231,6 +234,9 @@ def try_fast_midturn_noop(
         return None
     if norm.get("inv_num") == 0 and safe_int(prev.get("turn_read_calls"), 0) > 0:
         return None
+    if (norm.get("inv_num") == 0 or norm.get("dialect") == "claude") and os.environ.get("APPRENTICE_TURN0_PREWARM", "on").strip().lower() not in {"0", "false", "off", "no"}:
+        if has_turn0_prewarm_signal(str(norm.get("prompt") or "")):
+            return None
     unrev = prev.get("unreviewed_code_files")
     if isinstance(unrev, list) and len(unrev) >= 2:
         nudged = min(safe_int(prev.get("second_eyes_nudged_count"), 0), len(unrev))

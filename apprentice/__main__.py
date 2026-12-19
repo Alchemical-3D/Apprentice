@@ -176,6 +176,10 @@ def main(argv: list[str] | None = None) -> int:
     raw_argv = sys.argv[1:] if argv is None else list(argv)
     if raw_argv == ["hook"]:
         return run_hook_cli()
+    if raw_argv[:1] == ["_shadow-critic"]:
+        from .shadow_critic import run_shadow_worker_cli
+
+        return run_shadow_worker_cli(raw_argv[1:])
 
     args = build_parser().parse_args(_normalize_argv(raw_argv))
     if args.cmd == "mcp":

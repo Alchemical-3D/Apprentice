@@ -18,6 +18,25 @@ RAW_LOOPBACK_INFERENCE_RE = re.compile(
     r"|8080/(?:v1/|api/|completion\b|props\b|slots\b|tokenize\b|embedding\b|infill\b))",
     re.IGNORECASE,
 )
+_PREWARM_URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
+_PREWARM_FILE_REF_RE = re.compile(
+    r"(?<![A-Za-z0-9_@.-])"
+    r"((?:[A-Za-z0-9_.-]+[/\\])*[A-Za-z0-9_.-]+\.(?:py|ts|tsx|js|jsx|mjs|cjs|rs|go|c|cc|cpp|h|hpp|java|json|toml|ini|cfg|conf|yaml|yml|sh|md))"
+    r"(?![A-Za-z0-9_.-])",
+    re.IGNORECASE,
+)
+_PREWARM_DIFF_INTENT_RE = re.compile(
+    r"\b(?:git\s+diff|uncommitted|working\s+tree|dirty\s+(?:diff|files|tree)|review\b[^\n]{0,40}\bdiff|changed\s+files)\b",
+    re.IGNORECASE,
+)
+
+
+def has_turn0_prewarm_signal(prompt: str) -> bool:
+    """Sub-0.2 ms zero-heavy-import check so Turn-0 hooks skip turn0_prewarm when no file/diff ref exists."""
+    if not prompt or len(prompt) < 4:
+        return False
+    cleaned = _PREWARM_URL_RE.sub(" ", prompt)
+    return bool(_PREWARM_FILE_REF_RE.search(cleaned) or _PREWARM_DIFF_INTENT_RE.search(cleaned))
 
 LOOPBACK_DENY_REASON = (
     "[APPRENTICE_REQUIRED] Direct HTTP calls to local inference ports "
@@ -160,7 +179,7 @@ def try_fast_pretooluse(payload: dict[str, object]) -> dict[str, object] | None:
 
 
 def try_fast_posttooluse(payload: dict[str, object]) -> dict[str, object] | None:
-    """Route PostToolUse directly onto zero-heavy-import shell auto-sieve handler."""
+    """Route PostToolUse directly onto zero-heavy-import shell/read sieves & shadow critic."""
     raw_ev = str(payload.get("hookEventName") or payload.get("hook_event_name") or "").strip()
     if raw_ev != "PostToolUse":
         return None
@@ -171,11 +190,41 @@ def try_fast_posttooluse(payload: dict[str, object]) -> dict[str, object] | None
         from .post_tool_sieve import evaluate_post_tool_use
 
         return evaluate_post_tool_use(payload, dialect=dialect)
+    if tool_name in {"edit_file", "write_file", "Edit", "Write"}:
+        import os
+
+        if os.environ.get("APPRENTICE_SHADOW_CRITIC", "on").strip().lower() not in {"0", "false", "off", "no"}:
+            from .shadow_critic import enqueue_shadow_critic
+
+            return enqueue_shadow_critic(payload)
+    if tool_name in {"read_file", "view_file"} and dialect == "agy":
+        import os
+
+        if os.environ.get("APPRENTICE_POST_TOOL_READ_SIEVE", "on").strip().lower() not in {"0", "false", "off", "no"}:
+            tc = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
+            tc_args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
+            if (
+                tc_args.get("StartLine") is not None
+                or tc_args.get("EndLine") is not None
+                or tc_args.get("start_line") is not None
+                or tc_args.get("end_line") is not None
+                or (safe_step_int(tc_args.get("ByteOffset")) or 0) > 0
+                or (safe_step_int(tc_args.get("byte_offset")) or 0) > 0
+            ):
+                return {}
+            raw_p = str(tc_args.get("Path") or tc_args.get("path") or tc_args.get("AbsolutePath") or "").strip()
+            if len(raw_p) >= 2 and raw_p[0] in {'"', "'"} and raw_p[-1] == raw_p[0]:
+                raw_p = raw_p[1:-1].strip()
+            if not raw_p.lower().endswith((".log", ".jsonl", ".out", ".txt")):
+                return {}
+            from .post_tool_sieve import evaluate_post_tool_read_sieve
+
+            return evaluate_post_tool_read_sieve(payload, dialect=dialect)
     return {}
 
 
 def try_fast_extension_or_unknown(payload: dict[str, object]) -> dict[str, object] | None:
-    """Route PostToolUse, registered extensions, and unknown events without eager imports."""
+    """Route PostToolUse, Stop, registered extensions, and unknown events without eager imports."""
     raw_ev = str(payload.get("hookEventName") or payload.get("hook_event_name") or "").strip()
     if not raw_ev:
         return None
@@ -187,6 +236,17 @@ def try_fast_extension_or_unknown(payload: dict[str, object]) -> dict[str, objec
         return None
     if raw_ev == "PostToolUse":
         return try_fast_posttooluse(payload)
+    if raw_ev == "Stop":
+        import os
+
+        if (
+            os.environ.get("APPRENTICE_SHADOW_CRITIC", "on").strip().lower() not in {"0", "false", "off", "no"}
+            and os.environ.get("APPRENTICE_SHADOW_CRITIC_STOP", "").strip().lower() in {"1", "true", "on", "yes"}
+        ):
+            from .shadow_critic import evaluate_shadow_critic_stop
+
+            return evaluate_shadow_critic_stop(payload)
+        return {}
     if raw_ev in CORE_HOOK_EVENTS:
         return None
     return {}

@@ -341,11 +341,14 @@ class TestPostToolAutoSieve(unittest.TestCase):
 
             agy_bundle = inst.build_bundle("antigravity", repo_root=REPO_ROOT, target_os="posix")
             agy_hooks = json.loads(agy_bundle["hooks.json"].decode("utf-8"))
-            self.assertEqual(agy_hooks["apprentice-guard"]["PostToolUse"][0]["matcher"], "run_command")
+            self.assertEqual(
+                agy_hooks["apprentice-guard"]["PostToolUse"][0]["matcher"],
+                "run_command|edit_file|write_file|read_file",
+            )
 
             cl_bundle = inst.build_bundle("claude", repo_root=REPO_ROOT, target_os="windows")
             cl_hooks = json.loads(cl_bundle["hooks.json"].decode("utf-8"))
-            self.assertEqual(cl_hooks["hooks"]["PostToolUse"][0]["matcher"], "Bash")
+            self.assertEqual(cl_hooks["hooks"]["PostToolUse"][0]["matcher"], "Bash|Edit|Write")
         finally:
             sys.path.pop(0)
 
@@ -356,6 +359,48 @@ class TestPostToolAutoSieve(unittest.TestCase):
         sv = run_read(task="Check errors", mode="sieve", files=["run.log"], repo=str(repo))
         self.assertEqual((sv["status"], sv["mode"]), ("ok", "sieve"))
         self.assertTrue(any("disk full" in it for it in sv["items"]))
+
+    def test_clean_code_json_passthrough_and_compact_small_failures(self) -> None:
+        # 1. Clean exit=0 code listing containing an Error class name passes through verbatim ({}).
+        code_out = "Command exited with code 0.\n\nCommand output:\n" + "\n".join(
+            [f"{i:4d}: def check_item_{i}(val): return val + {i}" for i in range(1, 140)]
+            + [" 140: class SafetyFirewallError(Exception): pass"]
+            + [f"{i:4d}: def helper_{i}(x): return x * 2" for i in range(141, 200)]
+        )
+        self._write_agy_step(41, code_out)
+        self.assertEqual(evaluate_hook_event(self._agy_payload(41, error="", cmd="nl -ba sample.py")), {})
+
+        # 2. Clean exit=0 nested pretty-JSON (even with "error"/"violation" keys and low line shape ratio) passes through.
+        nested = {"status": "ok", "items": [{"id": i, "meta": {"error_budget": i, "violation_count": 0}} for i in range(45)]}
+        self._write_agy_step(42, "Command exited with code 0.\n\nCommand output:\n" + json.dumps(nested, indent=2) + "\n")
+        self.assertEqual(evaluate_hook_event(self._agy_payload(42, error="", cmd="python3 tool.py --json")), {})
+
+        # 3. Swallowed real Traceback inside an exit=0 output STILL sieves.
+        swallow = (
+            "Command exited with code 0.\n\nCommand output:\n"
+            + "\n".join(f"step_{i}: unique_tag_{i}" for i in range(1, 180))
+            + "\nTraceback (most recent call last):\n  File \"run.py\", line 12, in main\n    boom()\nRuntimeError: swallowed crash\n"
+        )
+        self._write_agy_step(43, swallow)
+        res_sw = evaluate_hook_event(self._agy_payload(43, error="", cmd="bash wrap.sh"))
+        self.assertIn("RuntimeError: swallowed crash", res_sw.get("overwriteResult", ""))
+
+        # 4. Tiny zero-signal exit=1 ("No output.") stays silent instead of 7.75x bloat.
+        self._write_agy_step(44, "Command exited with code 1.\n\nCommand output:\nNo output.\n")
+        self.assertEqual(evaluate_hook_event(self._agy_payload(44, error="", cmd="rg -n miss file.log")), {})
+
+        # 5. Small real failure stays framed cleanly without [x1] line duplication or "sieved (-0.0%)".
+        small_err = (
+            "Command exited with code 1.\n\nCommand output:\n"
+            "Traceback (most recent call last):\n  File \"<stdin>\", line 5, in <module>\nKeyError: 'results'\n"
+        )
+        self._write_agy_step(45, small_err)
+        res_sm = evaluate_hook_event(self._agy_payload(45, error="", cmd="python3 -c '...'"))
+        dig_sm = res_sm.get("overwriteResult", "")
+        self.assertIn("FAILED(exit=1)", dig_sm)
+        self.assertIn("KeyError: 'results'", dig_sm)
+        self.assertNotIn("[x1] ", dig_sm)
+        self.assertNotIn("-0.0%", dig_sm)
 
 
 if __name__ == "__main__":

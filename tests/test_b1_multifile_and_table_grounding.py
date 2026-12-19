@@ -53,7 +53,9 @@ def _run_mocked(repo: Path, files: list[str], task: str, fake_fn, *, include_git
             "context_truncated_by_server": False,
         }
 
-    with mock.patch.object(core, "discover_backend", return_value=_mock_prof()), \
+    with tempfile.TemporaryDirectory(prefix="apprentice_t_b1_") as cache_td, \
+         mock.patch.dict(os.environ, {"APPRENTICE_CACHE_DIR": cache_td}), \
+         mock.patch.object(core, "discover_backend", return_value=_mock_prof()), \
          mock.patch.object(core, "chat_completion", side_effect=_fake_chat):
         res = core.run_read(
             task=task, mode="answer", files=files, repo=str(repo),

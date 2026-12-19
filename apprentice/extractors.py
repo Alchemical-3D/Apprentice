@@ -824,6 +824,9 @@ def sieve_log_text(
         )
     res.pop("hard_head", None)
     res.pop("hard_tail", None)
+    res.pop("primary_head", None)
+    res.pop("primary_tail", None)
+    res.pop("ctx_lines", None)
     res.pop("steps", None)
     res.pop("top_shapes", None)
     return res
@@ -833,9 +836,11 @@ def slice_files(
     context_items: list[tuple[Path, tuple[int, int] | None]], *, repo_root: Path | None = None,
     max_total_chars: int = 7400, unsliced_cap_lines: int = 120, max_file_bytes: int | None = None,
 ) -> dict[str, Any]:
-    """Exact multi-range `#L` disk slicer & `< 4 KB` 0-GPU pass-through."""
+    """Exact multi-range `#L` disk slicer & `< 4 KB` 0-GPU pass-through with fair water-fill budgeting."""
+    from .wire_budget import json_str_bytes
     cap = max_file_bytes if max_file_bytes is not None else MAX_FILE_READ_BYTES
-    slices_out, total_raw, used_chars, any_partial = [], 0, 0, False
+    staged: list[tuple[str, int, int, int, bool, bool, list[str], str, int]] = []
+    total_raw = 0
     for p, lslice in context_items:
         rel, st_size = _rel_label(p, repo_root), p.stat().st_size
         enc = detect_text_encoding(p)
@@ -871,10 +876,35 @@ def slice_files(
             e_eff, raw_b = el, st_size
         total_raw += raw_b
         txt = "\n".join(sel)
-        if used_chars + len(txt) > max_total_chars:
-            txt, partial = txt[: max(0, max_total_chars - used_chars)] + "\n... [wire cap reached; narrow #L range]", True
-        used_chars += len(txt); any_partial = any_partial or partial
-        slices_out.append({"file": rel, "start_line": sl, "end_line": e_eff, "total_lines": tot, "lines": f"L{sl}-L{e_eff}", "passthrough": lslice is None and st_size <= SMALL_PASSTHROUGH_BYTES, "truncated": partial, "text": txt})
+        staged.append((rel, sl, e_eff, tot, lslice is None and st_size <= SMALL_PASSTHROUGH_BYTES, partial, sel, txt, json_str_bytes(txt)))
+
+    rem_b, rem_n = max(160, int(max_total_chars)), len(staged)
+    fair_caps: dict[int, int] = {}
+    for idx_s, row in sorted(enumerate(staged), key=lambda pair: pair[1][8]):
+        share = rem_b // max(1, rem_n)
+        alloc = min(row[8], share)
+        fair_caps[idx_s] = alloc
+        rem_b = max(0, rem_b - alloc)
+        rem_n -= 1
+
+    slices_out, any_partial = [], False
+    for idx_s, (rel, sl, e_eff, tot, is_pt, partial, sel, txt, sz_i) in enumerate(staged):
+        cap_i = fair_caps[idx_s]
+        if sz_i > cap_i:
+            kept, acc = [], 0
+            limit_b = max(120, cap_i - 54)
+            for ln in sel:
+                ln_b = json_str_bytes(ln)
+                if kept and acc + ln_b + 2 > limit_b:
+                    break
+                kept.append(ln)
+                acc += ln_b + 2
+            if not kept and sel:
+                kept.append(sel[0][: max(64, limit_b // 2)])
+            txt = "\n".join(kept) + "\n... [wire cap reached; narrow #L range]"
+            partial = True
+        any_partial = any_partial or partial
+        slices_out.append({"file": rel, "start_line": sl, "end_line": e_eff, "total_lines": tot, "lines": f"L{sl}-L{e_eff}", "passthrough": is_pt, "truncated": partial, "text": txt})
     return {"slices": slices_out, "raw_bytes": total_raw, "coverage": "partial" if any_partial else "complete", "summary": f"CPU slice across {len(slices_out)} range(s) ({total_raw:,}B)."}
 
 

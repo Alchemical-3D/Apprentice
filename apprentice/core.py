@@ -43,6 +43,8 @@ from .grounding import (
     build_verbatim_hunks,
     compute_quota_metrics,
     effective_wire_cap_bytes,
+    inline_soft_wire_cap_bytes,
+    soft_read_char_budget,
     extract_recall_terms as _extract_recall_terms,
     ground_diff_removed_fallbacks as _ground_diff_removed_fallbacks,
     parse_structured_response,
@@ -149,9 +151,10 @@ def _finalize_wave0_response(
     if expanded_wire_cap is not None:
         _enforce_expanded_wire_cap(resp, max_wire_bytes=expanded_wire_cap)
     if tool in {"read", "review"}:
+        cap_b = inline_soft_wire_cap_bytes(resp) if tool == "read" else effective_wire_cap_bytes(resp)
         resp = trim_to_wire_budget(
             resp,
-            max_bytes=effective_wire_cap_bytes(resp),
+            max_bytes=cap_b,
             measure_slim=True,
             envelope_overhead=WIRE_ENVELOPE_RESERVE_BYTES,
         )
@@ -296,7 +299,7 @@ def _execute_wave0_read(
         )
 
     if eff_mode == "slice":
-        slice_cap = max_wire_chars or min(21_000, 10_400 + 2_600 * max(0, len(context_items) - 1))
+        slice_cap = max_wire_chars or soft_read_char_budget("slice", len(context_items))
         try:
             sl_res = slice_files(context_items, repo_root=repo_root, max_total_chars=slice_cap)
         except ValueError as exc:
@@ -322,7 +325,7 @@ def _execute_wave0_read(
 
     items_out, blocks_out, summaries, seen_files, total_raw, total_more, any_partial = [], [], [], [], 0, 0, False
     if eff_mode == "extract" and (max_wire_chars or len(context_items) > 1):
-        tot_ex_cap = max_wire_chars if max_wire_chars else min(21_000, 10_000 + 2_600 * (len(context_items) - 1))
+        tot_ex_cap = max_wire_chars if max_wire_chars else soft_read_char_budget("extract", len(context_items))
         per_ex: int | None = max(1800 if max_wire_chars else 2400, tot_ex_cap // len(context_items))
     else:
         per_ex = None
@@ -788,7 +791,7 @@ def _assemble_arch_c_response(
     }
     resp = trim_to_wire_budget(
         resp,
-        max_bytes=effective_wire_cap_bytes(resp),
+        max_bytes=inline_soft_wire_cap_bytes(resp),
         measure_slim=True,
         envelope_overhead=WIRE_ENVELOPE_RESERVE_BYTES,
     )
@@ -880,13 +883,10 @@ def _run_arch_c_chunks(
 
     if in_tasks_batch:
         eff_hunk_budget = max_hunk_budget
-    elif len(context_items) > 1 and max_hunk_budget >= 4000:
-        eff_hunk_budget = min(21_600, max(max_hunk_budget, 6_400) + 3_200 * (len(context_items) - 1))
-    elif len(context_items) == 1 and max_hunk_budget >= 4000 and plan.raw_input_bytes > 20_480:
-        extra_b = int(((plan.raw_input_bytes - 20_480) / 16_384.0) * 1_600)
-        eff_hunk_budget = min(10_400, max(max_hunk_budget, 5_600) + extra_b)
     else:
-        eff_hunk_budget = max_hunk_budget
+        eff_hunk_budget = soft_read_char_budget(
+            "answer", len(context_items), raw_input_bytes=plan.raw_input_bytes, base_budget=max_hunk_budget,
+        )
     return _assemble_arch_c_response(
         prof=prof, plan=plan, task=task, context_items=context_items, repo_root=repo_root, wave=wave,
         cache_key=cache_key, routed_from=routed_from, route_reason=route_reason, is_async=is_async,

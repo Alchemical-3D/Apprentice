@@ -259,7 +259,7 @@ class MultiSlotTierStrategy(BaseTierStrategy):
         slot_lbl = f"{eff_slots} slots" if eff_slots > 1 else "1-file sync"
         parts = [
             f"Wave {wave} Tier {t} ({slot_lbl}, <~{kb}KB/chunk): targeted Q&A/search/logs/diffs -> `apprentice_read` (`tasks=[<= {eff_slots} sync]`)",
-            "full-file audits/edits -> `read_file`",
+            "full-file audits/edits -> `read_file` (or targeted `#L`); call tools directly (skip MCP schema `.json`)",
             "`apprentice_review(focus='tests:<path>' | 'gpu' <=8f)` (sync by default; `async_job=True` only for heavy overlap)",
         ]
         return f"[APPRENTICE TIER {t}] " + "; ".join(parts) + "."

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -35,6 +36,15 @@ def _git_two_files(root: Path, base: dict[str, str], updated: dict[str, str]) ->
 
 
 class TestReviewCrossFileDeep(unittest.TestCase):
+    def setUp(self) -> None:
+        self._cache_tmp = tempfile.TemporaryDirectory(prefix='apprentice_t_crossfile_')
+        self._cache_patch = patch.dict(os.environ, {'APPRENTICE_CACHE_DIR': self._cache_tmp.name})
+        self._cache_patch.start()
+
+    def tearDown(self) -> None:
+        self._cache_patch.stop()
+        self._cache_tmp.cleanup()
+
     def test_sealed_multifile_security_method_cannot_be_overridden(self) -> None:
         with self.assertRaises(TypeError):
             type("RogueMulti", (BaseTierStrategy,), {

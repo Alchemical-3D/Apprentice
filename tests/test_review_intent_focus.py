@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from apprentice._hook_transcript import scan_transcript_delta
 from apprentice._review_focus import parse_review_focus
@@ -24,6 +26,15 @@ def _prof(tier: str = "L") -> ModelProfile:
 
 
 class TestReviewIntentFocus(unittest.TestCase):
+    def setUp(self) -> None:
+        self._cache_tmp = tempfile.TemporaryDirectory(prefix='apprentice_t_intent_')
+        self._cache_patch = patch.dict(os.environ, {'APPRENTICE_CACHE_DIR': self._cache_tmp.name})
+        self._cache_patch.start()
+
+    def tearDown(self) -> None:
+        self._cache_patch.stop()
+        self._cache_tmp.cleanup()
+
     def test_parser_single_aliases_empty_quotes_and_compound(self) -> None:
         p1 = parse_review_focus("gpu:no external network calls")
         self.assertTrue(p1.wants_gpu)

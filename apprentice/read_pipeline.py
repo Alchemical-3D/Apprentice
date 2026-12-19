@@ -13,6 +13,7 @@ from .capabilities import get_tier_profile
 from .extractors import AST_OUTLINE_SUFFIXES, MAX_FILE_READ_BYTES, build_code_outline
 from .grounding import (
     RECALL_CALLSITE_RE as _RECALL_CALLSITE_RE,
+    INLINE_SOFT_TARGET_BYTES,
     WIRE_ENVELOPE_CAP_BYTES,
     extract_recall_terms as _extract_recall_terms,
     term_pattern as _term_pattern,
@@ -432,7 +433,8 @@ def build_bounded_outline_anchors(
         )
         raw_ol = list(ol.get("items") or [])
         approx_b = len(json.dumps(hunks["blocks"]).encode("utf-8")) + 900
-        rem_ol_b = min(2200, max(0, WIRE_ENVELOPE_CAP_BYTES - approx_b)) if has_targets else max(0, WIRE_ENVELOPE_CAP_BYTES - approx_b)
+        ol_ceil = min(WIRE_ENVELOPE_CAP_BYTES, INLINE_SOFT_TARGET_BYTES)
+        rem_ol_b = min(2200, max(0, ol_ceil - approx_b)) if has_targets else max(0, ol_ceil - approx_b)
         if not raw_ol or rem_ol_b < 120:
             return []
         if len(json.dumps(raw_ol).encode("utf-8")) <= rem_ol_b:

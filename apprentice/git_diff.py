@@ -55,7 +55,7 @@ def _git_safe_args(repo_root: Path) -> list[str]:
     return args
 
 
-def git_porcelain_lines(repo_root: Path) -> list[str]:
+def git_porcelain_lines(repo_root: Path, *, timeout: float = 10.0) -> list[str]:
     """Return `git status --porcelain -uall` lines safely (empty on non-git or error)."""
     if not (repo_root / ".git").exists():
         return []
@@ -67,7 +67,7 @@ def git_porcelain_lines(repo_root: Path) -> list[str]:
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=10,
+            timeout=max(0.01, float(timeout)),
             check=False,
             **subprocess_isolation_kwargs(),
         )

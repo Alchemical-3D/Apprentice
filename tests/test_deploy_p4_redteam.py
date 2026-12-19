@@ -576,9 +576,9 @@ class TestP4C02C04SpillAndTemplates(_P4Base):
             {"SessionStart", "PreInvocation", "PreToolUse", "PostToolUse"},
         )
         self.assertEqual([e["matcher"] for e in agy_events["PreToolUse"]], ["run_command"])
-        self.assertEqual([e["matcher"] for e in agy_events["PostToolUse"]], ["run_command"])
+        self.assertEqual([e["matcher"] for e in agy_events["PostToolUse"]], ["run_command|edit_file|write_file|read_file"])
         agy_raw = json.dumps(agy_tpl)
-        for forbidden in ("edit_file", "Stop", "PreCompact"):
+        for forbidden in ("Stop", "PreCompact"):
             self.assertNotIn(forbidden, agy_raw)
 
         cl_tpl = json.loads((REPO_ROOT / "plugin" / "claude_hooks.json.template").read_text(encoding="utf-8"))
@@ -589,9 +589,9 @@ class TestP4C02C04SpillAndTemplates(_P4Base):
             {"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse"},
         )
         self.assertEqual([e["matcher"] for e in cl_events["PreToolUse"]], ["Bash"])
-        self.assertEqual([e["matcher"] for e in cl_events["PostToolUse"]], ["Bash"])
+        self.assertEqual([e["matcher"] for e in cl_events["PostToolUse"]], ["Bash|Edit|Write"])
         cl_raw = json.dumps(cl_tpl)
-        for forbidden in ("edit_file", '"Edit"', "Stop", "PreCompact"):
+        for forbidden in ("edit_file", "Read", "Stop", "PreCompact"):
             self.assertNotIn(forbidden, cl_raw)
 
         # scripts/install.py CLI --dry-run in temp dir for BOTH Antigravity and Claude (writes 0 files)
@@ -623,8 +623,8 @@ class TestP4C02C04SpillAndTemplates(_P4Base):
             import install as inst
 
             for client, expected_key, expected_matcher in (
-                ("antigravity", "apprentice-guard", "run_command"),
-                ("claude", "hooks", "Bash"),
+                ("antigravity", "apprentice-guard", "run_command|edit_file|write_file|read_file"),
+                ("claude", "hooks", "Bash|Edit|Write"),
             ):
                 for target_os in ("posix", "windows"):
                     bundle = inst.build_bundle(client, repo_root=REPO_ROOT, target_os=target_os)

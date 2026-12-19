@@ -25,7 +25,7 @@ class Tier0GpuStrategy(BaseTierStrategy):
         return (
             f"[APPRENTICE WAVE {wave} — 0-GPU] Keep ALL <4KB single files native{gpu_ban}. "
             "For >=4KB files/logs/batches, use 1-call OR-matched `apprentice_read(mode='extract'|'outline'|'sieve'|'slice')` (never pair outline+extract). "
-            "Use `apprentice_review(repo, focus=''|'tests:<a.py b.py>'|'validators:<a,b>')` for 1-call checks+receipts."
+            "Call tools directly (skip MCP schema `.json`). Use `apprentice_review(repo, focus=''|'tests:<a.py b.py>'|'validators:<a,b>')` for 1-call checks+receipts."
         )
 
     def build_contract_rule(self, *, wave: str) -> str:
