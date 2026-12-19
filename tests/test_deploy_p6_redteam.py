@@ -38,10 +38,10 @@ from unittest import mock
 import apprentice.wire_budget as wire_budget
 import apprentice.hook as hook
 import apprentice.mcp_stdio as mcp_stdio
-import apprentice.review_compound as review_compound
+import apprentice.review_engine as review_engine
 from apprentice.backends import ModelProfile
 from apprentice.core import run_review
-from apprentice.review_compound import (
+from apprentice.review_engine import (
     MAX_COMPOUND_WIRE_BYTES,
     compute_compound_verdict,
     execute_compound_review,
@@ -315,7 +315,7 @@ class TestDeployP6RedTeam(unittest.TestCase):
 
         # Spy pre-MCP compound response bytes AND verify zero double-trimming in mcp_stdio!
         pre_mcp_meta: list[tuple[int, int, bool]] = []
-        orig_enforce = review_compound.enforce_compound_wire_budget
+        orig_enforce = review_engine.enforce_compound_wire_budget
 
         def _spy_enforce(resp: dict, *, max_bytes: int = MAX_COMPOUND_WIRE_BYTES) -> dict:
             out = orig_enforce(resp, max_bytes=max_bytes)
@@ -344,7 +344,7 @@ class TestDeployP6RedTeam(unittest.TestCase):
              mock.patch("apprentice.core.discover_backend", return_value=_dual_gpu_tier_l_profile()), \
              mock.patch("apprentice.core.chat_completion", side_effect=_fake_3slot_chat), \
              mock.patch("apprentice.core.run_test_distiller", side_effect=_wrapped_test_distiller), \
-             mock.patch("apprentice.review_compound.enforce_compound_wire_budget", side_effect=_spy_enforce), \
+             mock.patch("apprentice.review_engine.enforce_compound_wire_budget", side_effect=_spy_enforce), \
              mock.patch("apprentice.mcp_stdio._trim_to_wire_budget", side_effect=_spy_mcp_trim):
             final_mcp = mcp_stdio.dispatch_tool_call(
                 "apprentice_review",
@@ -816,7 +816,7 @@ class TestDeployP6RedTeam(unittest.TestCase):
                     "model": "claude-opus-4-6",
                 },
                 forbidden_heavy,
-                False,  # parse_review_focus lives in zero-heavy-import _review_focus.py (never loads review_compound)
+                False,  # parse_review_focus lives in zero-heavy-import review_engine.py (never loads concurrent.futures)
             ),
             "PreInvocation_retained": (
                 {
@@ -827,7 +827,7 @@ class TestDeployP6RedTeam(unittest.TestCase):
                     "model": "claude-opus-4-6",
                 },
                 [m for m in forbidden_heavy if m != "apprentice.capabilities"],
-                False,  # parse_review_focus lives in zero-heavy-import _review_focus.py (never loads review_compound)
+                False,  # parse_review_focus lives in zero-heavy-import review_engine.py (never loads concurrent.futures)
             ),
         }
         env = {
@@ -837,7 +837,7 @@ class TestDeployP6RedTeam(unittest.TestCase):
             "APPRENTICE_GPU_GATE": "auto",
             "APPRENTICE_HOOK_CACHE_TTL_S": "60",
         }
-        for ev_name, (ev_payload, ev_forbidden, expect_rc) in events.items():
+        for ev_name, (ev_payload, ev_forbidden, expect_cf) in events.items():
             probe_script = (
                 "import json, sys\n"
                 "from apprentice.hook import evaluate_hook_event\n"
@@ -845,8 +845,8 @@ class TestDeployP6RedTeam(unittest.TestCase):
                 "res = evaluate_hook_event(payload)\n"
                 f"forbidden = {ev_forbidden!r}\n"
                 "leaked = sorted(m for m in forbidden if m in sys.modules)\n"
-                "has_rc = 'apprentice.review_compound' in sys.modules\n"
-                "print(json.dumps({'leaked': leaked, 'has_rc': has_rc, 'ok': isinstance(res, dict)}))\n"
+                "has_cf = 'concurrent.futures' in sys.modules\n"
+                "print(json.dumps({'leaked': leaked, 'has_cf': has_cf, 'ok': isinstance(res, dict)}))\n"
             )
             proc = subprocess.run(
                 [sys.executable, "-B", "-c", probe_script],
@@ -862,9 +862,9 @@ class TestDeployP6RedTeam(unittest.TestCase):
             self.assertTrue(data["ok"])
             self.assertEqual(data["leaked"], [], f"{ev_name} leaked heavy modules: {data['leaked']}")
             self.assertEqual(
-                data["has_rc"],
-                expect_rc,
-                f"{ev_name} unexpected review_compound import state: {data['has_rc']} != {expect_rc}",
+                data["has_cf"],
+                expect_cf,
+                f"{ev_name} unexpected concurrent.futures import state: {data['has_cf']} != {expect_cf}",
             )
 
         # Verify warm PreInvocation actually cleared f_b on clean transcript AND retained f_a (degraded) on mixed transcript!

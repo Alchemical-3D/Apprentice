@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from .foundation import strip_context_slice, strip_dot_slash
-from ._review_focus import parse_review_focus
+from .review_engine import parse_review_focus
 
 DRAFT_MIN_BYTES = 1200
 DRAFT_MIN_LINES = 30

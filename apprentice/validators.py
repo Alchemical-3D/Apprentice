@@ -1,4 +1,4 @@
-"""0-GPU deterministic validators, syntax/secret checks, test receipt distiller, and user validator registry."""
+"""0-GPU deterministic review checks (AST/JSON/secrets), test distiller, and user validator registry."""
 from __future__ import annotations
 
 import ast
@@ -16,13 +16,6 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from .diff_triage import (
-    classify_diff_risk,
-    classify_path_diff_skip,
-    compact_cpu_checks_diff,
-    count_diff_lines,
-    triage_diff_manifest,
-)
 from .foundation import (
     MAX_CONFIG_FILE_BYTES,
     build_scrubbed_env as _build_scrubbed_env,
@@ -39,7 +32,7 @@ from .foundation import (
     split_cmd_tokens,
     subprocess_isolation_kwargs,
 )
-from .git_diff import capture_git_diff, format_diff_with_real_lines
+from .git_diff import capture_git_diff, count_diff_lines, format_diff_with_real_lines, triage_diff_manifest
 from .safety import (
     BINARY_EXTENSIONS,
     SECRET_PATTERN_RE,
@@ -61,14 +54,19 @@ _PY_MODULE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*$")
 _UNITTEST_RAN_RE = re.compile(r"Ran\s+(\d+)\s+tests?\s+in\s+([0-9.]+s)")
 _PYTEST_SUM_RE = re.compile(r"(\d+\s+(?:passed|failed|error|skipped)[^\n]{0,120})", re.I)
 _FAIL_HDR_RE = re.compile(r"^(?:={4,}\s*$|FAIL:|ERROR:|FAILED\b|Traceback\b|AssertionError\b|[A-Za-z_]*Error:|E\s{3,})")
+_RECEIPT_TAG_RE = re.compile(r"(VRF-[0-9a-fA-F]{6,24}|SBX-[0-9A-Za-z_-]{8,32})")
 
 
 def _clean_env(repo_root: Path) -> dict[str, str]:
     return _build_scrubbed_env(repo_root, isolated_home=None, include_cache_dir=True)
 
 
+def _clean_output(text: str) -> str:
+    return _clean_wire_text(text, keep_newlines=True)
+
+
 def check_text_syntax(text: str, suffix: str, filename: str) -> tuple[int | None, str] | None:
-    """Return (lineno, error_msg) if `.py` or `.json` text fails deterministic syntax parsing, else None."""
+    """Return `(lineno, error_msg)` if `.py` or `.json` text fails deterministic syntax parsing, else `None`."""
     if suffix == ".py":
         try:
             ast.parse(text, filename=filename)
@@ -82,19 +80,16 @@ def check_text_syntax(text: str, suffix: str, filename: str) -> tuple[int | None
     return None
 
 
-def run_deterministic_review_checks(
-    repo_root: Path,
-    target_files: list[Path],
-) -> dict[str, Any]:
+def run_deterministic_review_checks(repo_root: Path, target_files: list[Path]) -> dict[str, Any]:
     """Run portable sub-second CPU checks (Python AST, JSON syntax, and secret literal scan)."""
     t0 = time.perf_counter()
     py_errors: list[dict[str, Any]] = []
     json_errors: list[dict[str, Any]] = []
     secret_hits: list[dict[str, Any]] = []
-
     max_scan_bytes = env_int("APPRENTICE_MAX_FILE_BYTES", 4 * 1024 * 1024, minimum=65536)
     repo_res = repo_root.resolve(strict=False)
     checked_cnt = 0
+
     for fp in target_files:
         if not fp.is_file() or fp.suffix.lower() in BINARY_EXTENSIONS:
             continue
@@ -110,18 +105,15 @@ def run_deterministic_review_checks(
         text = raw_bytes.decode(enc, errors="replace")
         checked_cnt += 1
         rel = fp.resolve(strict=False).relative_to(repo_res).as_posix() if is_path_within(fp, repo_res) else fp.name
-
         suf = fp.suffix.lower()
         if suf in {".py", ".json"} and (err := check_text_syntax(text, suf, rel)) is not None:
             (py_errors if suf == ".py" else json_errors).append({"file": rel, "line": err[0], "error": err[1]})
-
         for ln_no, ln in enumerate(text.splitlines(), start=1):
             if SECRET_PATTERN_RE.search(ln):
                 secret_hits.append({"file": rel, "line": ln_no, "type": "POTENTIAL_SECRET_LITERAL"})
 
-    cpu_ok = not py_errors and not json_errors and not secret_hits
     return {
-        "ok": cpu_ok,
+        "ok": not py_errors and not json_errors and not secret_hits,
         "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
         "checked_files": checked_cnt,
         "py_syntax_errors": py_errors,
@@ -130,13 +122,83 @@ def run_deterministic_review_checks(
     }
 
 
+def run_builtin_cpu_checks(
+    repo_root: Path,
+    target_files: list[Path],
+    *,
+    include_git_diff: bool = True,
+    include_diff_preview: bool = True,
+    max_diff_chars: int = 4000,
+    scope_diff_to_targets: bool = False,
+    precomputed_diff: str | None = None,
+) -> dict[str, Any]:
+    """Run <250 ms AST/JSON/secret checks plus optional real-line `@@ +new @@` git diff summary."""
+    base = run_deterministic_review_checks(repo_root, target_files)
+    if not include_git_diff:
+        return base
+    skipped_summary: dict[str, int] = {}
+    if precomputed_diff is not None:
+        diff_txt = precomputed_diff
+    else:
+        scoped = target_files if (scope_diff_to_targets and target_files) else None
+        code_paths, doc_paths, skipped, had_manifest = triage_diff_manifest(repo_root, paths=scoped)
+        skip_filter = "non_code_diff:doc_only" if (not code_paths and doc_paths) else None
+        for s in skipped:
+            if s["reason"] != skip_filter:
+                skipped_summary[s["reason"]] = skipped_summary.get(s["reason"], 0) + 1
+        if code_paths or doc_paths:
+            diff_txt = capture_git_diff(repo_root, paths=(code_paths or doc_paths))
+        else:
+            diff_txt = "" if had_manifest else capture_git_diff(repo_root, paths=scoped)
+
+    if not diff_txt.strip():
+        return {
+            **base,
+            "git_diff": {
+                "has_changes": bool(skipped_summary), "files": [], "added_lines": 0, "removed_lines": 0,
+                **({"skipped_summary": skipped_summary} if skipped_summary else {}),
+            },
+        }
+    sections = format_diff_with_real_lines(diff_txt)
+    added = removed = 0
+    for _, lns, _ in sections:
+        a, r = count_diff_lines(lns[1:])
+        added += a
+        removed += r
+    all_files = [s[0] for s in sections]
+    gd_meta: dict[str, Any] = {
+        "has_changes": True,
+        "files": all_files[:20],
+        **({"files_more": len(all_files) - 20} if len(all_files) > 20 else {}),
+        **({"skipped_summary": skipped_summary} if skipped_summary else {}),
+        "added_lines": added,
+        "removed_lines": removed,
+    }
+    if not include_diff_preview:
+        return {**base, "git_diff": gd_meta}
+    previews, used, truncated = [], 0, False
+    for fname, lns, rbytes in sections:
+        body = "\n".join(lns[1:])
+        if used + len(body) > max_diff_chars:
+            if (room := max(0, max_diff_chars - used)) >= 120:
+                previews.append({"file": fname, "bytes": rbytes, "truncated": True, "diff": body[:room] + "\n... [diff preview truncated]"})
+            truncated = True
+            break
+        used += len(body)
+        previews.append({"file": fname, "bytes": rbytes, "truncated": False, "diff": body})
+    return {**base, "git_diff": {**gd_meta, "truncated": truncated or ("\n... [diff truncated at " in diff_txt), "sections": previews}}
+
+
+# ---------------------------------------------------------------------------
+# User-owned external validator registry (fail-closed; 0 repo-file trust)
+# ---------------------------------------------------------------------------
+
 def has_untrusted_repo_validators(repo_root: Path | None) -> bool:
-    """Return True if a repo attempts to declare forbidden validators (`.apprentice.json` or `.apprentice-validators.json`)."""
+    """Return True if a repo declares forbidden validators (`.apprentice.json` or `.apprentice-validators.json`)."""
     if repo_root is None:
         return False
-    for fname in UNTRUSTED_REPO_VALIDATOR_FILES:
-        if os.path.lexists(repo_root / fname):
-            return True
+    if any(os.path.lexists(repo_root / fname) for fname in UNTRUSTED_REPO_VALIDATOR_FILES):
+        return True
     cfg = repo_root / ".apprentice.json"
     if not os.path.lexists(cfg) or is_symlink_or_junction(cfg):
         return False
@@ -145,69 +207,46 @@ def has_untrusted_repo_validators(repo_root: Path | None) -> bool:
 
 
 def resolve_user_validators_path() -> Path:
-    """Return user-owned validator registry path (APPRENTICE_VALIDATORS_CONFIG or ~/.config/apprentice/validators.json)."""
-    env_p = os.environ.get("APPRENTICE_VALIDATORS_CONFIG", "").strip()
-    if env_p:
+    """Return user-owned validator registry path (`APPRENTICE_VALIDATORS_CONFIG` or `~/.config/apprentice/validators.json`)."""
+    if env_p := os.environ.get("APPRENTICE_VALIDATORS_CONFIG", "").strip():
         return Path(os.path.expanduser(env_p))
     return Path.home() / ".config" / "apprentice" / "validators.json"
 
 
 def load_user_validators_config(*, config_path: Path | None = None) -> dict[str, dict[str, Any]]:
-    """Load user-owned external validators strictly fail-closed (UID, non-symlink, mode 0600/0644 non-group/world-writable)."""
+    """Load user-owned external validators fail-closed (UID, non-symlink, non-group/world-writable)."""
     raw_path = config_path if config_path is not None else resolve_user_validators_path()
     if has_symlink_component(raw_path, cwd_fn=safe_cwd):
-        raise SafetyFirewallError(
-            f"[VALIDATOR_CONFIG_UNSAFE] Refusing symlinked validators config or ancestor: {raw_path}"
-        )
+        raise SafetyFirewallError(f"[VALIDATOR_CONFIG_UNSAFE] Refusing symlinked validators config or ancestor: {raw_path}")
     if not raw_path.exists():
         return {}
-
     try:
         st = os.lstat(raw_path)
     except OSError as exc:
         raise SafetyFirewallError(f"[VALIDATOR_CONFIG_UNSAFE] Cannot stat {raw_path}: {exc}") from exc
-
     if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
         raise SafetyFirewallError(f"[VALIDATOR_CONFIG_UNSAFE] Validators config is not a regular file: {raw_path}")
-
     if hasattr(os, "getuid"):
-        my_uid = os.getuid()
-        if st.st_uid != my_uid:
-            raise SafetyFirewallError(
-                f"[VALIDATOR_CONFIG_UNSAFE] Validators config owned by uid {st.st_uid} != {my_uid}: {raw_path}"
-            )
+        if st.st_uid != (my_uid := os.getuid()):
+            raise SafetyFirewallError(f"[VALIDATOR_CONFIG_UNSAFE] Validators config owned by uid {st.st_uid} != {my_uid}: {raw_path}")
         if (st.st_mode & 0o022) != 0:
-            raise SafetyFirewallError(
-                f"[VALIDATOR_CONFIG_UNSAFE] Validators config must not be group/world-writable (chmod 600): {raw_path}"
-            )
+            raise SafetyFirewallError(f"[VALIDATOR_CONFIG_UNSAFE] Validators config must not be group/world-writable (chmod 600): {raw_path}")
         try:
-            pst = os.lstat(raw_path.parent)
-            if (pst.st_mode & 0o002) != 0:
-                raise SafetyFirewallError(
-                    f"[VALIDATOR_CONFIG_UNSAFE] Validators config parent dir is world-writable: {raw_path.parent}"
-                )
+            if (os.lstat(raw_path.parent).st_mode & 0o002) != 0:
+                raise SafetyFirewallError(f"[VALIDATOR_CONFIG_UNSAFE] Validators config parent dir is world-writable: {raw_path.parent}")
         except OSError as exc:
             raise SafetyFirewallError(f"[VALIDATOR_CONFIG_UNSAFE] Cannot stat parent dir: {exc}") from exc
-
     if st.st_size > MAX_CONFIG_FILE_BYTES:
-        raise SafetyFirewallError(
-            f"[VALIDATOR_CONFIG_INVALID] Validators config exceeds {MAX_CONFIG_FILE_BYTES} bytes: {raw_path}"
-        )
-
+        raise SafetyFirewallError(f"[VALIDATOR_CONFIG_INVALID] Validators config exceeds {MAX_CONFIG_FILE_BYTES} bytes: {raw_path}")
     try:
         payload = json.loads(raw_path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
         raise SafetyFirewallError(f"[VALIDATOR_CONFIG_INVALID] Failed parsing {raw_path}: {exc}") from exc
-
     if not isinstance(payload, dict):
         raise SafetyFirewallError(f"[VALIDATOR_CONFIG_INVALID] Root must be JSON object: {raw_path}")
-
-    if "validators" in payload:
-        raw_map = payload["validators"]
-        if not isinstance(raw_map, dict):
-            raise SafetyFirewallError(f"[VALIDATOR_CONFIG_INVALID] 'validators' must be a JSON object: {raw_path}")
-    else:
-        raw_map = payload
+    raw_map = payload["validators"] if "validators" in payload else payload
+    if not isinstance(raw_map, dict):
+        raise SafetyFirewallError(f"[VALIDATOR_CONFIG_INVALID] 'validators' must be a JSON object: {raw_path}")
 
     out: dict[str, dict[str, Any]] = {}
     for name, spec in raw_map.items():
@@ -216,11 +255,7 @@ def load_user_validators_config(*, config_path: Path | None = None) -> dict[str,
         if not isinstance(spec, dict):
             raise SafetyFirewallError(f"[VALIDATOR_CONFIG_INVALID] Validator '{name}' spec must be an object.")
         cmd = spec.get("cmd")
-        if (
-            not isinstance(cmd, list)
-            or not cmd
-            or not all(isinstance(tok, str) and tok.strip() and "\x00" not in tok for tok in cmd)
-        ):
+        if not isinstance(cmd, list) or not cmd or not all(isinstance(t, str) and t.strip() and "\x00" not in t for t in cmd):
             raise SafetyFirewallError(f"[VALIDATOR_CONFIG_INVALID] Validator '{name}' requires non-empty string list `cmd`.")
         raw_to = spec.get("timeout_s", 30.0)
         try:
@@ -238,88 +273,102 @@ def load_user_validators_config(*, config_path: Path | None = None) -> dict[str,
             try:
                 pmb = int(raw_pmb)
             except (TypeError, ValueError) as exc:
-                raise SafetyFirewallError(
-                    f"[VALIDATOR_CONFIG_INVALID] Validator '{name}' invalid pass_max_bytes: {raw_pmb!r}"
-                ) from exc
-        exts = [str(e).lower() for e in (spec.get("file_extensions") or []) if isinstance(e, str) and e.startswith(".")]
+                raise SafetyFirewallError(f"[VALIDATOR_CONFIG_INVALID] Validator '{name}' invalid pass_max_bytes: {raw_pmb!r}") from exc
         out[name] = {
             "cmd": list(cmd),
             "timeout_s": max(1.0, min(120.0, to_s)),
             "description": str(spec.get("description") or "")[:140],
-            "file_extensions": exts,
+            "file_extensions": [str(e).lower() for e in (spec.get("file_extensions") or []) if isinstance(e, str) and e.startswith(".")],
             "pass_max_bytes": max(80, min(250, pmb)),
         }
     return out
 
 
-def run_builtin_cpu_checks(
-    repo_root: Path, target_files: list[Path], *, include_git_diff: bool = True,
-    include_diff_preview: bool = True, max_diff_chars: int = 4000, scope_diff_to_targets: bool = False,
-    precomputed_diff: str | None = None,
-) -> dict[str, Any]:
-    """Run <250 ms AST/JSON/secret checks plus optional real-line `@@ +new @@` git diff summary."""
-    base = run_deterministic_review_checks(repo_root, target_files)
-    if not include_git_diff:
-        return base
-    skipped_summary: dict[str, int] = {}
-    if precomputed_diff is not None:
-        diff_txt = precomputed_diff
-    else:
-        scoped = target_files if (scope_diff_to_targets and target_files) else None
-        code_paths, doc_paths, skipped, had_manifest = triage_diff_manifest(repo_root, paths=scoped)
-        if code_paths:
-            diff_txt = capture_git_diff(repo_root, paths=code_paths)
-            for s in skipped:
-                skipped_summary[s["reason"]] = skipped_summary.get(s["reason"], 0) + 1
-        elif doc_paths:
-            diff_txt = capture_git_diff(repo_root, paths=doc_paths)
-            for s in skipped:
-                if s["reason"] != "non_code_diff:doc_only":
-                    skipped_summary[s["reason"]] = skipped_summary.get(s["reason"], 0) + 1
-        elif not had_manifest:
-            diff_txt = capture_git_diff(repo_root, paths=scoped)
-        else:
-            diff_txt = ""
-            for s in skipped:
-                skipped_summary[s["reason"]] = skipped_summary.get(s["reason"], 0) + 1
-    if not diff_txt.strip():
-        gd_empty: dict[str, Any] = {
-            "has_changes": bool(skipped_summary), "files": [], "added_lines": 0, "removed_lines": 0,
-            **({"skipped_summary": skipped_summary} if skipped_summary else {}),
-        }
-        return {**base, "git_diff": gd_empty}
-    sections = format_diff_with_real_lines(diff_txt)
-    added = removed = 0
-    for _, lns, _ in sections:
-        a, r = count_diff_lines(lns[1:])
-        added += a
-        removed += r
-    all_files = [s[0] for s in sections]
-    files_meta: dict[str, Any] = {
-        "files": all_files[:20],
-        **({"files_more": len(all_files) - 20} if len(all_files) > 20 else {}),
-        **({"skipped_summary": skipped_summary} if skipped_summary else {}),
-    }
-    if not include_diff_preview:
-        return {**base, "git_diff": {"has_changes": True, **files_meta, "added_lines": added, "removed_lines": removed}}
-    previews, used, truncated = [], 0, False
-    for fname, lns, rbytes in sections:
-        body = "\n".join(lns[1:])
-        if used + len(body) > max_diff_chars:
-            if (room := max(0, max_diff_chars - used)) >= 120:
-                previews.append({"file": fname, "bytes": rbytes, "truncated": True, "diff": body[:room] + "\n... [diff preview truncated]"})
-            truncated = True
-            break
-        used += len(body)
-        previews.append({"file": fname, "bytes": rbytes, "truncated": False, "diff": body})
-    return {
-        **base,
-        "git_diff": {
-            "has_changes": True, **files_meta, "added_lines": added, "removed_lines": removed,
-            "truncated": truncated or ("\n... [diff truncated at " in diff_txt), "sections": previews,
-        },
-    }
+def list_registered_validators(*, config_path: Path | None = None) -> tuple[list[str], str | None]:
+    try:
+        return sorted(load_user_validators_config(config_path=config_path).keys()), None
+    except SafetyFirewallError as exc:
+        return [], str(exc)
 
+
+def _expand_validator_argv(cmd: list[str], repo_root: Path, files: list[Path]) -> list[str]:
+    out: list[str] = []
+    for tok in cmd:
+        if tok == "{files}":
+            out.extend(str(f) for f in files)
+        elif tok == "{python}":
+            out.append(sys.executable)
+        elif tok == "{repo}":
+            out.append(str(repo_root))
+        else:
+            out.append(tok.replace("{python}", sys.executable).replace("{repo}", str(repo_root)))
+    return out
+
+
+def _distill_validator_pass(name: str, combined: str, elapsed_ms: float, max_bytes: int) -> str:
+    clean = _clean_output(combined).strip()
+    if (m_tag := _RECEIPT_TAG_RE.search(clean)):
+        return _cap_utf8_bytes(f"PASS [{name}] ({elapsed_ms:.1f}ms) {m_tag.group(1)}", max_bytes, suffix="")
+    if (m_u := _UNITTEST_RAN_RE.search(clean)):
+        return _cap_utf8_bytes(f"PASS [{name}] ({elapsed_ms:.1f}ms): Ran {m_u.group(1)} test(s) in {m_u.group(2)}", max_bytes, suffix="")
+    tail = next((ln.strip() for ln in reversed(clean.splitlines()) if ln.strip()), "OK")
+    return _cap_utf8_bytes(f"PASS [{name}] ({elapsed_ms:.1f}ms): {tail}", max_bytes, suffix="")
+
+
+def run_user_validators(
+    repo_root: Path, target_files: list[Path], *, focus: str = "validators", config_path: Path | None = None,
+) -> dict[str, Any]:
+    """Run user-owned allowlisted validators from `~/.config/apprentice/validators.json` (0 repo-file trust)."""
+    try:
+        registry = load_user_validators_config(config_path=config_path)
+    except SafetyFirewallError as exc:
+        return {"ok": False, "error": str(exc), "results": []}
+    explicit_request = ":" in focus
+    rest = focus.split(":", 1)[1].strip() if explicit_request else ""
+    requested = [x.strip() for x in rest.split(",") if x.strip()] if rest else ([] if explicit_request else sorted(registry.keys()))
+    if explicit_request and not requested:
+        return {"ok": False, "configured": bool(registry), "error": f"Invalid empty validator selection in focus: {focus!r}", "results": []}
+    if not registry:
+        if requested:
+            return {"ok": False, "configured": False, "error": f"Unknown validator(s): {requested}. No user validators configured in ~/.config/apprentice/validators.json.", "results": []}
+        return {"ok": True, "configured": False, "message": "No user validators configured in ~/.config/apprentice/validators.json.", "results": []}
+    if unknown := [n for n in requested if n not in registry]:
+        return {"ok": False, "configured": True, "error": f"Unknown validator(s): {unknown}. Registered: {sorted(registry.keys())}", "results": []}
+
+    def _run_one(name: str) -> dict[str, Any]:
+        spec = registry[name]
+        exts = spec["file_extensions"]
+        matched = [f for f in target_files if f.suffix.lower() in exts] if exts else list(target_files)
+        if exts and not matched:
+            return {"name": name, "ok": True, "skipped": True, "receipt": f"SKIP [{name}]: no matching {exts} files."}
+        argv, t0 = _expand_validator_argv(spec["cmd"], repo_root, matched), time.perf_counter()
+        try:
+            proc = subprocess.run(
+                argv, cwd=safe_subprocess_cwd(repo_root), env=_clean_env(repo_root),
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=spec["timeout_s"], check=False, preexec_fn=_smoke_rlimits(spec["timeout_s"]),
+                **subprocess_isolation_kwargs(),
+            )
+            ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            comb = (proc.stdout + "\n" + proc.stderr).strip()
+            raw_b = len(comb.encode("utf-8", errors="ignore"))
+            if proc.returncode == 0:
+                return {"name": name, "ok": True, "returncode": 0, "elapsed_ms": ms, "raw_output_bytes": raw_b, "receipt": _distill_validator_pass(name, comb, ms, spec["pass_max_bytes"])}
+            return {"name": name, "ok": False, "returncode": proc.returncode, "elapsed_ms": ms, "raw_output_bytes": raw_b, "receipt": f"FAIL [{name}] (rc={proc.returncode}, {ms:.1f}ms)", "tail": _clean_output(comb)[-1200:]}
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            return {"name": name, "ok": False, "returncode": -1, "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2), "receipt": f"FAIL [{name}]: {_clean_output(str(exc))[:200]}"}
+
+    if len(requested) > 1:
+        with ThreadPoolExecutor(max_workers=min(4, len(requested)), thread_name_prefix="apprentice-val") as pool:
+            results = list(pool.map(_run_one, requested))
+    else:
+        results = [_run_one(name) for name in requested]
+    return {"ok": all(bool(r.get("ok")) for r in results), "configured": True, "results": results}
+
+
+# ---------------------------------------------------------------------------
+# Allowlisted unittest / pytest runner & output distiller
+# ---------------------------------------------------------------------------
 
 def _normalize_test_focus_backslashes(rest: str) -> str:
     """Convert unquoted Windows path backslashes (e.g. `tests\\test_a.py`) to `/` before POSIX shlex."""
@@ -416,10 +465,6 @@ def _parse_test_focus(repo_root: Path, focus: str) -> tuple[str, list[str] | Non
     return runner, [sys.executable, "-B", "-m", runner, *safe_args], None
 
 
-def _clean_output(text: str) -> str:
-    return _clean_wire_text(text, keep_newlines=True)
-
-
 def _distill_test_output(runner: str, rc: int, stdout: str, stderr: str, elapsed_s: float) -> tuple[str, list[str]]:
     combined = _clean_output((stdout + "\n" + stderr).strip())
     if rc == 0:
@@ -461,16 +506,9 @@ def run_test_distiller(repo_root: Path, *, focus: str = "tests", timeout_s: floa
             test_env = _clean_env(repo_root)
             test_env["APPRENTICE_CACHE_DIR"] = tmp_cache
             proc = subprocess.run(
-                argv,
-                cwd=safe_subprocess_cwd(repo_root),
-                env=test_env,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=eff_to,
-                check=False,
-                preexec_fn=_smoke_rlimits(eff_to),
+                argv, cwd=safe_subprocess_cwd(repo_root), env=test_env,
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=eff_to, check=False, preexec_fn=_smoke_rlimits(eff_to),
                 **subprocess_isolation_kwargs(),
             )
         elapsed_s = round(time.perf_counter() - t0, 3)
@@ -483,11 +521,10 @@ def run_test_distiller(repo_root: Path, *, focus: str = "tests", timeout_s: floa
         }
     except subprocess.TimeoutExpired as exc:
         elapsed_s = round(time.perf_counter() - t0, 3)
-        raw_parts = [
+        partial_txt = "\n".join(
             b.decode("utf-8", errors="replace") if isinstance(b, bytes) else (b or "")
-            for b in (exc.stdout, exc.stderr)
-        ]
-        partial_txt = "\n".join(p for p in raw_parts if p)
+            for b in (exc.stdout, exc.stderr) if b
+        )
         _, partial_failures = _distill_test_output(runner, -1, partial_txt, "", elapsed_s) if partial_txt.strip() else ("", [])
         hint = f"FAIL ({runner}): timed out after {eff_to:g}s; retry with targeted focus='tests:<file>' or async_job=True."
         return {
@@ -501,93 +538,3 @@ def run_test_distiller(repo_root: Path, *, focus: str = "tests", timeout_s: floa
             "elapsed_s": round(time.perf_counter() - t0, 3),
             "receipt": f"FAIL ({runner}): {clean_err[:200]}", "failures": [clean_err[:400]],
         }
-
-
-def list_registered_validators(*, config_path: Path | None = None) -> tuple[list[str], str | None]:
-    try:
-        return sorted(load_user_validators_config(config_path=config_path).keys()), None
-    except SafetyFirewallError as exc:
-        return [], str(exc)
-
-
-def _expand_validator_argv(cmd: list[str], repo_root: Path, files: list[Path]) -> list[str]:
-    out: list[str] = []
-    for tok in cmd:
-        if tok == "{files}":
-            out.extend(str(f) for f in files)
-        elif tok == "{python}":
-            out.append(sys.executable)
-        elif tok == "{repo}":
-            out.append(str(repo_root))
-        else:
-            out.append(tok.replace("{python}", sys.executable).replace("{repo}", str(repo_root)))
-    return out
-
-
-def _distill_validator_pass(name: str, combined: str, elapsed_ms: float, max_bytes: int) -> str:
-    clean = _clean_output(combined).strip()
-    if (m_vrf := re.search(r"(VRF-[0-9a-fA-F]{6,24}|SBX-[0-9A-Za-z_-]{8,32})", clean)):
-        return _cap_utf8_bytes(f"PASS [{name}] ({elapsed_ms:.1f}ms) {m_vrf.group(1)}", max_bytes, suffix="")
-    if (m_u := _UNITTEST_RAN_RE.search(clean)):
-        return _cap_utf8_bytes(f"PASS [{name}] ({elapsed_ms:.1f}ms): Ran {m_u.group(1)} test(s) in {m_u.group(2)}", max_bytes, suffix="")
-    tail = next((ln.strip() for ln in reversed(clean.splitlines()) if ln.strip()), "OK")
-    return _cap_utf8_bytes(f"PASS [{name}] ({elapsed_ms:.1f}ms): {tail}", max_bytes, suffix="")
-
-
-def run_user_validators(
-    repo_root: Path, target_files: list[Path], *, focus: str = "validators", config_path: Path | None = None,
-) -> dict[str, Any]:
-    """Run user-owned allowlisted validators from ~/.config/apprentice/validators.json (0 repo-file trust)."""
-    try:
-        registry = load_user_validators_config(config_path=config_path)
-    except SafetyFirewallError as exc:
-        return {"ok": False, "error": str(exc), "results": []}
-    rest = focus.split(":", 1)[1].strip() if ":" in focus else ""
-    explicit_request = ":" in focus
-    requested = [x.strip() for x in rest.split(",") if x.strip()] if rest else ([] if explicit_request else sorted(registry.keys()))
-    if explicit_request and not requested:
-        return {
-            "ok": False, "configured": bool(registry),
-            "error": f"Invalid empty validator selection in focus: {focus!r}", "results": [],
-        }
-    if not registry:
-        if requested:
-            return {
-                "ok": False, "configured": False,
-                "error": f"Unknown validator(s): {requested}. No user validators configured in ~/.config/apprentice/validators.json.",
-                "results": [],
-            }
-        return {"ok": True, "configured": False, "message": "No user validators configured in ~/.config/apprentice/validators.json.", "results": []}
-    if unknown := [n for n in requested if n not in registry]:
-        return {"ok": False, "configured": True, "error": f"Unknown validator(s): {unknown}. Registered: {sorted(registry.keys())}", "results": []}
-
-    def _run_one_validator(name: str) -> dict[str, Any]:
-        spec = registry[name]
-        exts = spec["file_extensions"]
-        matched = [f for f in target_files if f.suffix.lower() in exts] if exts else list(target_files)
-        if exts and not matched:
-            return {"name": name, "ok": True, "skipped": True, "receipt": f"SKIP [{name}]: no matching {exts} files."}
-        argv, t0 = _expand_validator_argv(spec["cmd"], repo_root, matched), time.perf_counter()
-        try:
-            proc = subprocess.run(
-                argv, cwd=safe_subprocess_cwd(repo_root), env=_clean_env(repo_root),
-                capture_output=True, text=True, encoding="utf-8", errors="replace",
-                timeout=spec["timeout_s"], check=False, preexec_fn=_smoke_rlimits(spec["timeout_s"]),
-                **subprocess_isolation_kwargs(),
-            )
-            ms = round((time.perf_counter() - t0) * 1000.0, 2)
-            comb = (proc.stdout + "\n" + proc.stderr).strip()
-            raw_b = len(comb.encode("utf-8", errors="ignore"))
-            if proc.returncode == 0:
-                return {"name": name, "ok": True, "returncode": 0, "elapsed_ms": ms, "raw_output_bytes": raw_b, "receipt": _distill_validator_pass(name, comb, ms, spec["pass_max_bytes"])}
-            return {"name": name, "ok": False, "returncode": proc.returncode, "elapsed_ms": ms, "raw_output_bytes": raw_b, "receipt": f"FAIL [{name}] (rc={proc.returncode}, {ms:.1f}ms)", "tail": _clean_output(comb)[-1200:]}
-        except (subprocess.TimeoutExpired, OSError) as exc:
-            return {"name": name, "ok": False, "returncode": -1, "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2), "receipt": f"FAIL [{name}]: {_clean_output(str(exc))[:200]}"}
-
-    if len(requested) > 1:
-        with ThreadPoolExecutor(max_workers=min(4, len(requested)), thread_name_prefix="apprentice-val") as pool:
-            results = list(pool.map(_run_one_validator, requested))
-    else:
-        results = [_run_one_validator(name) for name in requested]
-    all_ok = all(bool(r.get("ok")) for r in results)
-    return {"ok": all_ok, "configured": True, "results": results}

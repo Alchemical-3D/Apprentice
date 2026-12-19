@@ -13,7 +13,6 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .diff_triage import classify_path_diff_skip
 from .extractors import AST_OUTLINE_SUFFIXES, SMALL_PASSTHROUGH_BYTES, build_code_outline, extract_from_file, extract_query_terms
 from .foundation import (
     has_symlink_component,
@@ -21,7 +20,7 @@ from .foundation import (
     is_symlink_or_junction,
     safe_int,
 )
-from .git_diff import capture_git_diff, format_diff_with_real_lines, git_porcelain_lines
+from .git_diff import capture_git_diff, classify_path_diff_skip, format_diff_with_real_lines, git_porcelain_lines
 from .safety import (
     INJECTION_TAG_RE,
     cap_utf8_bytes,

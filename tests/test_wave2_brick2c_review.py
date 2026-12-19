@@ -14,7 +14,7 @@ from unittest import mock
 from apprentice.backends import ModelProfile
 from apprentice.core import run_review, run_runtime
 from apprentice.sprint import SprintManager
-from apprentice.validators import classify_diff_risk
+from apprentice.review_critic import classify_diff_risk
 
 
 def _git(repo: Path, *args: str) -> None:

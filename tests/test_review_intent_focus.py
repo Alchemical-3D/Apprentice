@@ -9,11 +9,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 from apprentice._hook_transcript import scan_transcript_delta
-from apprentice._review_focus import parse_review_focus
 from apprentice.backends import ModelProfile
 from apprentice.mcp_schemas import active_tool_definitions
-from apprentice.review_compound import execute_compound_review
 from apprentice.review_critic import MAX_GPU_FOCUS_CHARS, run_gpu_1file_critic, sanitize_gpu_focus
+from apprentice.review_engine import execute_compound_review, parse_review_focus
 from apprentice.tiers import get_tier_strategy
 
 

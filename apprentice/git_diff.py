@@ -381,3 +381,57 @@ def format_diff_with_real_lines(diff_txt: str) -> list[tuple[str, list[str], int
                 new_ln += 1
     _flush()
     return sections
+
+
+_DOC_ONLY_SUFFIXES = frozenset({".md", ".mdx", ".txt", ".rst"})
+_LOCKFILE_NAMES = frozenset({
+    "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock",
+    "cargo.lock", "uv.lock", "gemfile.lock", "composer.lock", "pipfile.lock",
+    "go.sum", "flake.lock",
+})
+_GENERATED_SUFFIXES = frozenset({".lock", ".svg", ".map"})
+_MINIFIED_ENDINGS = (".min.js", ".min.css")
+_ADDED_DIFF_LINE_RE = re.compile(r"^(\d+):\s*\+(.*)$")
+
+
+def count_diff_lines(diff_lines: list[str]) -> tuple[int, int]:
+    """Count (+added, -removed) lines in formatted real-line diff lines (<0.05 ms)."""
+    add_n = sum(1 for ln in diff_lines if _ADDED_DIFF_LINE_RE.match(ln))
+    rem_n = sum(1 for ln in diff_lines if ln.startswith("-: -"))
+    return add_n, rem_n
+
+
+def classify_path_diff_skip(fname: str) -> str | None:
+    """Single-source-of-truth path triage (<0.05 ms): return skip reason for docs/lockfiles/generated assets, else None."""
+    p = Path(fname)
+    low_name, suf = p.name.lower(), p.suffix.lower()
+    if suf in _DOC_ONLY_SUFFIXES:
+        return "doc_only"
+    if low_name in _LOCKFILE_NAMES or suf in _GENERATED_SUFFIXES or low_name.endswith(_MINIFIED_ENDINGS):
+        return "lockfile_or_generated"
+    return None
+
+
+def triage_diff_manifest(
+    repo_root: Path, *, paths: list[Path] | None = None,
+) -> tuple[list[Path], list[Path], list[dict[str, Any]], bool]:
+    """Fast (<3 ms) diff manifest partition into (code_paths, doc_paths, skipped_entries, had_manifest)."""
+    manifest = discover_diff_manifest(repo_root, paths=paths)
+    if not manifest:
+        return [], [], [], False
+    code_paths: list[Path] = []
+    doc_paths: list[Path] = []
+    skipped: list[dict[str, Any]] = []
+    for entry in manifest:
+        rel, cand, chg_n = str(entry["file"]), entry["path"], int(entry["changed_lines"])
+        if entry["is_binary"]:
+            skipped.append({"file": rel, "reason": "non_code_diff:binary", "changed_lines": 0})
+        elif not entry["exists"]:
+            skipped.append({"file": rel, "reason": "deleted_file", "changed_lines": chg_n})
+        elif (path_skip := classify_path_diff_skip(rel)) is not None:
+            skipped.append({"file": rel, "reason": f"non_code_diff:{path_skip}", "changed_lines": chg_n})
+            if path_skip == "doc_only":
+                doc_paths.append(cand)
+        else:
+            code_paths.append(cand)
+    return code_paths, doc_paths, skipped, True

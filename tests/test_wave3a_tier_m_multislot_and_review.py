@@ -636,7 +636,7 @@ class TestWave3ATierMMultiSlotAndReview(unittest.TestCase):
 
     def test_decision2_pr04_pre_diff_manifest_lockfiles_deleted_70docs_and_caps(self) -> None:
         """Decision 2 (PR-04 Option B + Option A observability): pre-diff numstat skips 600KB lockfiles/docs/binaries/deleted/70+ docs, enforces pure code caps & single diff spawn."""
-        from apprentice.validators import classify_path_diff_skip
+        from apprentice.review_critic import classify_path_diff_skip
 
         # 1) Single-source-of-truth path triage check
         self.assertEqual(classify_path_diff_skip("README.md"), "doc_only")

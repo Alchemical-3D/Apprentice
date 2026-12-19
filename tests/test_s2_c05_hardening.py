@@ -14,7 +14,7 @@ from apprentice.backends import ModelProfile
 from apprentice.core import run_review
 from apprentice.wire_budget import slim_wire_dict
 from apprentice.mcp_stdio import dispatch_tool_call
-from apprentice.review_compound import (
+from apprentice.review_engine import (
     MAX_COMPOUND_WIRE_BYTES,
     compute_compound_verdict,
     execute_compound_review,
