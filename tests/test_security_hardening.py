@@ -194,7 +194,7 @@ class TestSecurityHardening(unittest.TestCase):
         with mock.patch.object(sys, "stdin", bom_stdin), mock.patch.object(sys, "stdout", out):
             self.assertEqual(hook.run_hook_cli(), 0)
         parsed = json.loads(out.getvalue())
-        self.assertEqual(parsed.get("permissionDecision"), "deny")
+        self.assertEqual((parsed.get("hookSpecificOutput") or {}).get("permissionDecision"), "deny")
 
         # 2. Empty, malformed, non-dict, invalid UTF-8 bytes, RecursionError, and >4MiB stdin all fail closed cleanly
         cases: list[Any] = [

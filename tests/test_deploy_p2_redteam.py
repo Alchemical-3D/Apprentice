@@ -548,13 +548,12 @@ class TestPhase2RedTeam(unittest.TestCase):
             "xh POST http://[::1]:8080/completion prompt=hi",
         )
         for cmd in must_deny:
-            for payload in (
-                {"hookEventName": "PreToolUse", "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}},
-                {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": cmd}},
-            ):
-                res = hook.evaluate_hook_event(payload)
-                self.assertEqual(res.get("permissionDecision"), "deny", f"Failed to deny: {cmd}")
-                self.assertIn("[APPRENTICE_REQUIRED]", str(res.get("systemMessage")))
+            res_pj = hook.evaluate_hook_event({"hookEventName": "PreToolUse", "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}})
+            self.assertEqual(res_pj.get("decision"), "deny", f"Failed protojson deny: {cmd}")
+            self.assertIn("[APPRENTICE_REQUIRED]", str(res_pj.get("reason")))
+            res_cl = hook.evaluate_hook_event({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": cmd}})
+            self.assertEqual((res_cl.get("hookSpecificOutput") or {}).get("permissionDecision"), "deny", f"Failed claude deny: {cmd}")
+            self.assertIn("[APPRENTICE_REQUIRED]", str(res_cl.get("systemMessage")))
 
         must_allow = (
             "curl http://127.0.0.1:8080/healthz",
@@ -566,11 +565,16 @@ class TestPhase2RedTeam(unittest.TestCase):
             "git status --short",
         )
         for cmd in must_allow:
-            for payload in (
-                {"hookEventName": "PreToolUse", "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}},
-                {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": cmd}},
-            ):
-                self.assertEqual(hook.evaluate_hook_event(payload), {"permissionDecision": "allow"}, f"Falsely blocked: {cmd}")
+            self.assertEqual(
+                hook.evaluate_hook_event({"hookEventName": "PreToolUse", "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}),
+                {"decision": "allow"},
+                f"Falsely blocked protojson: {cmd}",
+            )
+            self.assertEqual(
+                hook.evaluate_hook_event({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": cmd}}),
+                {},
+                f"Falsely blocked claude: {cmd}",
+            )
 
     # ------------------------------------------------------------------
     # 5. Subprocess sys.modules Audit (0 Heavy Imports) + CLI p50 Benchmark

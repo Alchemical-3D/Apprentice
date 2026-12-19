@@ -63,11 +63,18 @@ def write_hook_stdout(result: dict[str, object]) -> int:
     return 0
 
 def normalize_hook_payload(payload: dict[str, object]) -> dict[str, str]:
-    """Normalize standard cross-host JSON hook payloads into one portable dict."""
+    """Normalize standard cross-host JSON hook payloads into one portable dict + wire schema."""
     tc = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
     tc_args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
     ti = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+    if "hookEventName" in payload or "conversationId" in payload or "toolCall" in payload:
+        wire_schema = "protojson"
+    elif "hook_event_name" in payload:
+        wire_schema = "claude_json"
+    else:
+        wire_schema = "generic"
     return {
+        "wire_schema": wire_schema,
         "event": str(payload.get("event") or payload.get("hook_event_name") or payload.get("hookEventName") or "").strip(),
         "session_id": str(payload.get("session_id") or payload.get("conversation_id") or payload.get("conversationId") or "default").strip() or "default",
         "model": str(payload.get("model") or payload.get("model_id") or payload.get("model_name") or payload.get("modelName") or "").strip(),
@@ -75,8 +82,18 @@ def normalize_hook_payload(payload: dict[str, object]) -> dict[str, str]:
         "tool_cmd": str(ti.get("command") or ti.get("CommandLine") or tc_args.get("CommandLine") or tc_args.get("command") or "").strip(),
     }
 
-def format_hook_output(*, msg: str | None = None, permission_decision: str | None = None, deny_reason: str | None = None) -> dict[str, object]:
-    """Build standard host-agnostic hook JSON (`permissionDecision` / `systemMessage`)."""
+def format_hook_output(*, msg: str | None = None, permission_decision: str | None = None, deny_reason: str | None = None, wire_schema: str = "generic") -> dict[str, object]:
+    """Serialize portable hook result to the caller's documented JSON wire schema."""
+    if wire_schema == "protojson":
+        if deny_reason is not None:
+            return {"decision": "deny", "reason": deny_reason}
+        if permission_decision is not None:
+            return {"decision": permission_decision}
+        return {"injectSteps": [{"systemMessage": {"systemMessage": msg}}]} if msg else {}
+    if wire_schema == "claude_json":
+        if deny_reason is not None:
+            return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny"}, "systemMessage": deny_reason}
+        return {"systemMessage": msg} if msg else {}
     if deny_reason is not None:
         return {"permissionDecision": "deny", "systemMessage": deny_reason}
     out: dict[str, object] = {}
@@ -210,11 +227,11 @@ def evaluate_hook_event(payload: dict[str, object], *, api_url: str | None = Non
     if not isinstance(payload, dict) or not payload:
         return {}
     norm = normalize_hook_payload(payload)
-    ev = norm["event"]
+    ev, ws = norm["event"], norm["wire_schema"]
     if ev == "PreToolUse":
         if norm["tool_name"] in _SHELL_TOOLS and RAW_LOOPBACK_INFERENCE_RE.search(norm["tool_cmd"]):
-            return format_hook_output(deny_reason=LOOPBACK_DENY_REASON)
-        return format_hook_output(permission_decision="allow")
+            return format_hook_output(deny_reason=LOOPBACK_DENY_REASON, wire_schema=ws)
+        return format_hook_output(permission_decision="allow", wire_schema=ws)
     if ev == "PostToolUse" or ev not in _PROMPT_EVENTS:
         return {}
 
@@ -292,7 +309,7 @@ def evaluate_hook_event(payload: dict[str, object], *, api_url: str | None = Non
             "tier": p_dict.get("tier"), "ctx": safe_int(p_dict.get("context_length"), 0), "slots": eff_slots, "vram_regime": eff_vram,
             "pending_notice": False, "announced_done_jobs": sorted(announced)[-32:], "updated_at": now,
         })
-    return format_hook_output(msg=msg)
+    return format_hook_output(msg=msg, wire_schema=ws)
 
 def run_hook_cli() -> int:
     return write_hook_stdout(evaluate_hook_event(read_hook_stdin()))

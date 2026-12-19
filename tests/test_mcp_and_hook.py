@@ -121,8 +121,8 @@ class TestMcpAndHook(unittest.TestCase):
             "http GET http://127.0.0.1:1234/v1/models",
         ):
             deny = evaluate_hook_event({"hookEventName": "PreToolUse", "toolCall": {"name": "run_command", "args": {"CommandLine": bad_cmd}}})
-            self.assertEqual(deny.get("permissionDecision"), "deny", f"Should deny: {bad_cmd}")
-            self.assertIn("[APPRENTICE_REQUIRED]", str(deny.get("systemMessage") or ""))
+            self.assertEqual(deny.get("decision"), "deny", f"Should deny: {bad_cmd}")
+            self.assertIn("[APPRENTICE_REQUIRED]", str(deny.get("reason") or ""))
 
         for ok_cmd in (
             "python3 -c \"import ast; print('ok')\"",
@@ -132,7 +132,7 @@ class TestMcpAndHook(unittest.TestCase):
             "curl -s http://localhost:8080/health",
         ):
             allow = evaluate_hook_event({"hookEventName": "PreToolUse", "toolCall": {"name": "run_command", "args": {"CommandLine": ok_cmd}}})
-            self.assertEqual(allow.get("permissionDecision"), "allow", f"False-blocked: {ok_cmd}")
+            self.assertEqual(allow.get("decision"), "allow", f"False-blocked: {ok_cmd}")
 
     def test_mcp_compact_wire_framing_and_malformed_header_recovery(self) -> None:
         w4_defs = get_tool_definitions("L")
