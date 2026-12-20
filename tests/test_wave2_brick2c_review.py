@@ -279,6 +279,17 @@ class TestWave2Brick2CReview(unittest.TestCase):
             self.assertEqual(r["gpu_review"]["findings"][0]["verify_note"], "EXACT_DIFF_REMOVED_QUOTE")
             self.assertEqual((r["grounding"]["verified_count"], r["grounding"]["flagged_count"]), (1, 1))
 
+    def test_port04_drops_self_contradictory_non_defects_preserves_real_bugs(self) -> None:
+        from apprentice.review_critic import filter_hunk_proximity
+        mixed = [
+            {"file": "a.py", "start_line": 4, "end_line": 4, "severity": "error", "quote": "if x:", "finding": "Intentional guard logic, not a defect.", "verified": True},
+            {"file": "a.py", "start_line": 5, "end_line": 5, "severity": "error", "quote": "return not ok", "finding": "Inverted auth check bypasses permission guard.", "verified": True},
+        ]
+        kept, _, dropped_sev = filter_hunk_proximity(mixed, {4, 5}, error_only=True)
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(kept[0]["start_line"], 5)
+        self.assertEqual(dropped_sev, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

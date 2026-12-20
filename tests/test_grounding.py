@@ -349,6 +349,20 @@ class TestGroundingAndOracles(unittest.TestCase):
                 self.assertTrue(v_cli["smoke"]["ok"], f"Option A smoke failed: {v_cli['smoke']}")
                 self.assertEqual(v_cli["smoke"]["stdout"], "OK")
 
+    def test_port03_salvage_trailing_clipped_item_and_fail_closed(self) -> None:
+        from apprentice.grounding import parse_structured_response
+        trunc = (
+            '{"items": ['
+            '{"start_line": 10, "end_line": 15, "quote": "def alpha():", "finding": "alpha"}, '
+            '{"start_line": 42, "end_line": 48, "quote": "review_1file_max_lines=80", "finding": "clipped mid-sent'
+        )
+        p = parse_structured_response(trunc)
+        self.assertEqual(len(p["items"]), 2)
+        self.assertEqual((p["items"][1]["start_line"], p["items"][1]["end_line"]), (42, 48))
+        self.assertEqual(p["items"][1]["quote"], "review_1file_max_lines=80")
+        bad = '{"items": [{"start_line": 10, "end_line": 15, "quote": "ok", "finding": "f"}, {"start_line": 99, "end_line": 100, "quote": "unclosed'
+        self.assertEqual(len(parse_structured_response(bad)["items"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

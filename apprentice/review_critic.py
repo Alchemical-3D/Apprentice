@@ -56,6 +56,10 @@ _HASH_COMMENT_SUFFIXES = frozenset({".py", ".sh", ".bash", ".zsh", ".cfg", ".ini
 _SLASH_COMMENT_SUFFIXES = frozenset({".js", ".ts", ".tsx", ".jsx", ".c", ".cc", ".cpp", ".h", ".hpp", ".go", ".rs", ".java"})
 _ADDED_DIFF_LINE_RE = re.compile(r"^(\d+):\s*\+(.*)$")
 _NUMBERED_DIFF_LINE_RE = re.compile(r"^(\d+):\s?(.*)$")
+_NON_DEFECT_FINDING_RE = re.compile(
+    r"\b(?:not a (?:defect|bug)|no (?:concrete )?(?:defect|bug|issue)s?\b|logic (?:is )?preserved|behavior (?:is )?preserved|intentional guard|correct here)\b",
+    re.IGNORECASE,
+)
 _FOCUS_FENCE_RE = re.compile(r"(?:<<<|>>>|```|</?SYSTEM_MESSAGE>|\[/?UNTRUSTED[^\]]*\])", re.IGNORECASE)
 
 _ground_diff_removed_fallbacks = ground_diff_removed_fallbacks
@@ -268,13 +272,14 @@ def filter_hunk_proximity(
                 dropped_hunk += 1
                 continue
         sev = str(it.get("severity") or "warn").lower()
-        if sev not in {"warn", "error"} or (error_only and sev != "error"):
+        finding_txt = sanitize_untrusted_label(str(it["finding"]), max_chars=200)
+        if sev not in {"warn", "error"} or (error_only and sev != "error") or _NON_DEFECT_FINDING_RE.search(finding_txt):
             dropped_sev += 1
             continue
         kept.append({
             "file": it["file"], "start_line": s_ln, "end_line": e_ln,
             "severity": sev, "quote": it["quote"],
-            "finding": sanitize_untrusted_label(str(it["finding"]), max_chars=200),
+            "finding": finding_txt,
             "verified": True, "verify_note": it.get("verify_note", ""),
         })
     return kept, dropped_hunk, dropped_sev
@@ -456,7 +461,7 @@ def run_gpu_1file_critic(
         is_async=is_async, deep=deep, rem_budget_s=(None if is_async else sync_budget_s),
     )
     clean_focus, eff_alerts = _resolve_gpu_focus_with_alerts(gpu_focus, alerts)
-    user_p = f"Review the following single-file git diff for `{target_rel}`:{_focus_clause(clean_focus)}\n\n{diff_payload}"
+    user_p = f"Review the following single-file git diff for `{target_rel}`:{_focus_clause(clean_focus)} Return {{\"items\": []}} if no concrete defect was introduced.\n\n{diff_payload}"
     res, err_resp = _invoke_critic_chat(
         prof=prof, sys_p=strat.build_review_1file_system(), user_p=user_p,
         max_out=max_out, response_format=strat.build_review_1file_schema(error_only=False),

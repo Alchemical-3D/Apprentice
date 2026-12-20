@@ -21,7 +21,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from typing import Any, Callable
 
-from .backends import ModelProfile, tier_effective_slots
+from .backends import ModelProfile, mark_low_reasoning_unbounded, tier_effective_slots
 from .extractors import AST_OUTLINE_SUFFIXES, build_code_outline, extract_failing_symbol_bodies as _extract_failing_symbol_bodies
 from .foundation import (
     build_scrubbed_env as _build_scrubbed_env, ctx_safety_margin, current_user_tag,
@@ -728,7 +728,7 @@ def _build_heal_prompt(
     prev_safe = "\n".join(redact_secrets(ln) for ln in code_text.splitlines()) if secret_lns else code_text
     pinned = _extract_failing_symbol_bodies(err_detail, code_text, ctx_text) if smoke_failed else ""
     behav = bool(smoke_failed and pinned and validation["syntax_ok"] and not facade_leaks and not secret_lns and not any(e in err_detail for e in ("ImportError", "ModuleNotFoundError", "AttributeError", "NameError")))
-    use_deep = bool(behav and prof.allow_deep and prof.is_thinking_model)
+    use_deep = bool(behav and prof.allow_deep and prof.is_thinking_model and not getattr(prof, "low_reasoning_unbounded", False))
     pin_ref = f"\nEXACT TARGET DEFINITIONS FOR FAILING TEST(S):\n{pinned}\n" if pinned else ""
     heal_ctx_ref = "\n" if (behav and len(ctx_text) > 16000) else ctx_ref
     return (
@@ -837,7 +837,7 @@ def execute_bounded_draft(
     pass0_presmoke_blocked = bool(smoke_cmd and (was_trunc or not validation["syntax_ok"]))
 
     healed, heal_err, used_deep = False, "", False
-    heal_limit, bonus_granted, heal_idx = max(0, int(max_heals)), False, 0
+    heal_limit, bonus_granted, think_fallback_used, heal_idx = max(0, int(max_heals)), False, False, 0
 
     while heal_idx < heal_limit and not _is_passing(validation, secret_lns, was_trunc):
         sm = validation.get("smoke") or {}
@@ -862,8 +862,29 @@ def execute_bounded_draft(
                 if not is_async and err_h.get("status") == "timeout" and prepared.get("recommend_async"):
                     heal_err = f"{heal_err} Retry with async_job=True."
             break
-        code_text, validation, secret_lns = _stage_and_validate(str(comp_h.get("content") or ""))
-        was_trunc = _is_draft_truncated(str(comp_h.get("finish_reason") or ""), int(comp_h.get("completion_tokens") or 0), draft_max_out)
+        raw_h = str(comp_h.get("content") or "")
+        trunc_h = _is_draft_truncated(str(comp_h.get("finish_reason") or ""), int(comp_h.get("completion_tokens") or 0), draft_max_out)
+        cand_h = extract_fenced_code(raw_h)
+        r_tok_h = int(comp_h.get("reasoning_tokens") or 0)
+        if use_deep_h and r_tok_h >= 1024:
+            mark_low_reasoning_unbounded(prof)
+        if use_deep_h and trunc_h and (not cand_h.strip() or r_tok_h >= 1024) and (comp_h.get("saw_thinking") or r_tok_h > 0):
+            mark_low_reasoning_unbounded(prof)
+            if not think_fallback_used and (turn_budget_s - (time.perf_counter() - t0)) > 12.0:
+                think_fallback_used = True
+                comp_fb, _ = _call_gpu(fix_prompt, use_deep=False)
+                if comp_fb is not None and extract_fenced_code(str(comp_fb.get("content") or "")).strip():
+                    code_text, validation, secret_lns = _stage_and_validate(str(comp_fb.get("content") or ""))
+                    was_trunc = _is_draft_truncated(str(comp_fb.get("finish_reason") or ""), int(comp_fb.get("completion_tokens") or 0), draft_max_out)
+                    if _is_passing(validation, secret_lns, was_trunc):
+                        healed = True
+                    break
+            heal_err = "reasoning_starved_heal"
+            break
+        if not cand_h.strip() and prev_code.strip():
+            break
+        code_text, validation, secret_lns = _stage_and_validate(raw_h)
+        was_trunc = trunc_h
         if _is_passing(validation, secret_lns, was_trunc):
             healed = True
             break

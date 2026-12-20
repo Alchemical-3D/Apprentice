@@ -108,6 +108,23 @@ def _salvage_truncated_items(txt: str) -> tuple[str, list[dict[str, Any]]]:
         try:
             obj, pos = dec.raw_decode(fixed, pos)
         except json.JSONDecodeError:
+            tail = fixed[pos:]
+            m_s, m_e = re.search(r'"start_line"\s*:\s*(\d+)', tail), re.search(r'"end_line"\s*:\s*(\d+)', tail)
+            m_q = re.search(r'"quote"\s*:\s*"((?:\\.|[^"\\])*)"', tail)
+            if m_s and m_e and m_q and m_q.group(1).strip():
+                try:
+                    q_txt = str(json.loads(f'"{m_q.group(1)}"'))
+                except json.JSONDecodeError:
+                    q_txt = m_q.group(1)
+                m_f = re.search(r'"file"\s*:\s*"((?:\\.|[^"\\])*)"', tail)
+                m_l = re.search(r'"finding"\s*:\s*"((?:\\.|[^"\\])*)"', tail)
+                tail_obj: dict[str, Any] = {
+                    "start_line": int(m_s.group(1)), "end_line": int(m_e.group(1)),
+                    "quote": q_txt, "finding": (m_l.group(1)[:80].strip() if m_l else "truncated span"),
+                }
+                if m_f:
+                    tail_obj["file"] = m_f.group(1)
+                recovered.append(tail_obj)
             break
         if isinstance(obj, dict) and ("start_line" in obj or "quote" in obj or "finding" in obj):
             recovered.append(obj)

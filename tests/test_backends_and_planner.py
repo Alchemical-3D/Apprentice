@@ -1172,6 +1172,51 @@ class TestBackendsAndPlanner(unittest.TestCase):
         record_profile_timeout(p_by, prompt_tokens=3000, elapsed_s=55.02, workers=2, now=3000.02)
         self.assertEqual(p_by.timeout_ceiling, ceil_1)
 
+    def test_port02_props_reasoning_discovery_and_cal_off_val_verification(self) -> None:
+        from apprentice import backends as bmod
+        with tempfile.TemporaryDirectory() as cdir:
+            old_cache = os.environ.get("APPRENTICE_CACHE_DIR")
+            os.environ["APPRENTICE_CACHE_DIR"] = cdir
+            try:
+                def fake_http_props(url, **_kw):
+                    if url.endswith("/v1/models"):
+                        return {"data": [{"id": "custom-mamba-30b", "status": {"value": "loaded"}}]}
+                    if "/props" in url:
+                        return {
+                            "default_generation_settings": {"n_ctx": 131072}, "total_slots": 2, "build_info": "b13417",
+                            "chat_template_caps": {"supports_reasoning_effort": True, "reasoning_effort_levels": ["low", "high"], "reasoning_effort_rejected": ["none"]},
+                        }
+                    raise RuntimeError("HTTP 404")
+
+                with mock.patch.object(bmod, "http_json", side_effect=fake_http_props), mock.patch.object(bmod, "probe_local_gpus", return_value=[]):
+                    p = bmod.discover_backend(api_url="http://127.0.0.1:8080/v1", backend="llamacpp")
+                self.assertTrue(p.is_thinking_model)
+                self.assertEqual(p.reasoning_off_value, "low")
+
+                # Silent-ignore 'none' caught in calibrate_profile and persisted across reload
+                prof = ModelProfile(
+                    "llamacpp", "http://127.0.0.1:8080/v1", "ONLINE_READY", "silent-think-30b", 131072, "L",
+                    True, 1000.0, 50.0, 2, True, runtime_sig="hw=test|slots=2", reasoning_off_value="none",
+                )
+                efforts = []
+
+                def fake_cal(_url, *, payload=None, **_kw):
+                    eff = (payload or {}).get("reasoning_effort")
+                    efforts.append(eff)
+                    if eff == "low":
+                        return {"choices": [{"message": {"content": "[1,2,3]", "reasoning_content": "ok"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 60, "completion_tokens": 25, "completion_tokens_details": {"reasoning_tokens": 8}}, "timings": {"prompt_per_second": 1000.0, "predicted_per_second": 50.0, "predicted_n": 25}}
+                    return {"choices": [{"message": {"content": "", "reasoning_content": "x" * 400}, "finish_reason": "length"}], "usage": {"prompt_tokens": 2000 if len(efforts) == 1 else 60, "completion_tokens": 192, "completion_tokens_details": {"reasoning_tokens": 192}}, "timings": {"prompt_per_second": 1000.0, "predicted_per_second": 50.0, "predicted_n": 192}}
+
+                with mock.patch.object(bmod, "http_json", side_effect=fake_cal):
+                    bmod.calibrate_profile(prof)
+                self.assertEqual(prof.reasoning_off_value, "low")
+                self.assertEqual(bmod._load_cached_profiles()[prof.cache_key()]["reasoning_off_value"], "low")
+            finally:
+                if old_cache is None:
+                    os.environ.pop("APPRENTICE_CACHE_DIR", None)
+                else:
+                    os.environ["APPRENTICE_CACHE_DIR"] = old_cache
+
 
 if __name__ == "__main__":
     unittest.main()

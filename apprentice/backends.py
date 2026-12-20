@@ -100,7 +100,7 @@ _DUAL_GPU_MIN_FREE_GIB = 0.50
 PARAM_SIZE_RE = re.compile(r"(?:^|[-_/:@])(e)?(\d+(?:\.\d+)?)b(?=$|[-_/:@.]|[-_]a\d)", re.IGNORECASE)
 ACTIVE_PARAM_RE = re.compile(r"(?:^|[-_/:@])a(\d+(?:\.\d+)?)b(?=$|[-_/:@.])", re.IGNORECASE)
 THINKING_HINT_RE = re.compile(
-    r"(?:qwen[34]|gemma-?4|glm-?4\.[567]|nemotron-?3|gpt-?oss|deepseek-r1|inkling|\bqwq\b|\br1\b|thinking|reasoner)",
+    r"(?:qwen[34]|gemma-?4|glm-?4\.[567]|nemotron[-_a-z0-9]*3|cascade-?3|glimmer|gpt-?oss|deepseek-r1|inkling|\bqwq\b|\br1\b|thinking|reasoner)",
     re.IGNORECASE,
 )
 _THINK_BLOCK_RE = re.compile(
@@ -144,6 +144,7 @@ class ModelProfile:
     vram_regime: str = "full_vram"  # full_vram | degraded_offload
     observed_thinking: bool = False
     reasoning_off_value: str = "none"  # "none" | "minimal" | "low" | "" (no backend toggle)
+    low_reasoning_unbounded: bool = False
     vram_warning: str | None = None
 
     def base_cache_key(self) -> str:
@@ -182,6 +183,28 @@ def probe_result(
     }
 
 
+def _extract_props_reasoning(props: Any) -> tuple[bool | None, str | None]:
+    """Extract portable (has_reasoning, reasoning_off_value) from llama-server /props metadata."""
+    if not isinstance(props, dict):
+        return None, None
+    caps = props.get("chat_template_caps") if isinstance(props.get("chat_template_caps"), dict) else {}
+    tmpl = str(props.get("chat_template") or "")
+    has_r = bool(
+        caps.get("supports_reasoning_effort")
+        or caps.get("supports_preserve_reasoning")
+        or (tmpl and any(tok in tmpl for tok in ("enable_thinking", "<think>", "<|thought|>", "reasoning_effort")))
+    )
+    if not has_r:
+        return None, None
+    rej = {str(x).strip().lower() for x in (caps.get("reasoning_effort_rejected") or []) if str(x).strip()}
+    lvls = [str(x).strip().lower() for x in (caps.get("reasoning_effort_levels") or []) if str(x).strip()]
+    if "none" in rej:
+        r_off = "minimal" if ("minimal" in lvls and "minimal" not in rej) else ("low" if "low" in lvls else "")
+    else:
+        r_off = "none"
+    return True, r_off
+
+
 def _extract_props_fields(props: Any) -> tuple[int | None, int | None, bool | None, str]:
     if not isinstance(props, dict):
         return None, None, None, ""
@@ -207,10 +230,13 @@ def probe_openai_compat_endpoint(
         return probe_result(v1_url, loaded=[], meta={})
 
     default_ctx, srv_slots, kv_unified_prop, engine_build, swap_running = None, None, True, "", None
+    default_has_r, default_r_off = None, None
     props_supported = True
     if backend in {"llamacpp", "openai_compat"}:
         try:
-            p_ctx, p_slots, p_kv, p_eng = _extract_props_fields(http_json_fn(f"{root}/props", timeout_s=timeout_s))
+            raw_props = http_json_fn(f"{root}/props", timeout_s=timeout_s)
+            p_ctx, p_slots, p_kv, p_eng = _extract_props_fields(raw_props)
+            default_has_r, default_r_off = _extract_props_reasoning(raw_props)
             default_ctx, srv_slots, engine_build = p_ctx or default_ctx, p_slots or srv_slots, p_eng or engine_build
             kv_unified_prop = kv_unified_prop if p_kv is None else p_kv
         except RuntimeError as exc:
@@ -234,13 +260,16 @@ def probe_openai_compat_endpoint(
         if (isinstance(st, dict) and st.get("value") is not None and str(st.get("value")).strip().lower() != "loaded") or (swap_running is not None and mid not in swap_running):
             continue
         row_ctx, row_slots, row_kv, row_eng = default_ctx, srv_slots, kv_unified_prop, engine_build
+        row_has_r, row_r_off = default_has_r, default_r_off
         if props_supported and backend in {"llamacpp", "openai_compat"} and (row_ctx is None or row_slots is None or not row_eng):
             try:
-                mp_ctx, mp_slots, mp_kv, mp_eng = _extract_props_fields(
-                    http_json_fn(f"{root}/props?model={urllib.parse.quote(mid, safe='')}&autoload=false", timeout_s=timeout_s)
-                )
+                m_props = http_json_fn(f"{root}/props?model={urllib.parse.quote(mid, safe='')}&autoload=false", timeout_s=timeout_s)
+                mp_ctx, mp_slots, mp_kv, mp_eng = _extract_props_fields(m_props)
+                mp_has_r, mp_r_off = _extract_props_reasoning(m_props)
                 row_ctx, row_slots, row_eng = row_ctx or mp_ctx, row_slots or mp_slots, row_eng or mp_eng
                 row_kv = row_kv if mp_kv is None else mp_kv
+                row_has_r = row_has_r if mp_has_r is None else mp_has_r
+                row_r_off = row_r_off if mp_r_off is None else mp_r_off
             except RuntimeError as exc:
                 err_s = str(exc)
                 if "HTTP " not in err_s or any(code in err_s for code in ("HTTP 404", "HTTP 405", "HTTP 501")):
@@ -253,6 +282,8 @@ def probe_openai_compat_endpoint(
             "kv_is_unified": row_kv,
             **({"server_slots": row_slots} if row_slots else {}),
             **({"engine_build": row_eng} if row_eng else {}),
+            **({"has_reasoning": row_has_r} if row_has_r is not None else {}),
+            **({"reasoning_off_value": row_r_off} if row_r_off is not None else {}),
             **({"model_size_bytes": int(sz)} if (isinstance(sz, (int, float)) and not isinstance(sz, bool) and sz > 0) else {}),
         }
     return probe_result(v1_url, loaded=loaded, meta=meta_by_id)
@@ -816,6 +847,10 @@ def discover_backend(
             prof.observed_thinking = True
         elif "is_thinking_model" in cached and not has_explicit_reasoning:
             prof.is_thinking_model = bool(prof.is_thinking_model or cached["is_thinking_model"])
+        if cached.get("low_reasoning_unbounded"):
+            prof.low_reasoning_unbounded = True
+        if isinstance(cached.get("reasoning_off_value"), str) and cached["reasoning_off_value"] and (not has_explicit_reasoning or prof.reasoning_off_value == "none"):
+            prof.reasoning_off_value = str(cached["reasoning_off_value"])
         prof.safe_chunk_tokens, prof.timeout_ceiling = int(cached.get("safe_chunk_tokens") or 0), int(cached.get("timeout_ceiling") or 0)
         prof.timeout_ceiling_at = float(cached.get("timeout_ceiling_at") or 0.0)
         if prof.timeout_ceiling_at > 0.0 and (time.time() - prof.timeout_ceiling_at) >= STEPDOWN_COOLDOWN_S:
@@ -865,6 +900,8 @@ def _persist_profile(profile: ModelProfile, *, now: float | None = None, all_cac
             "tier": profile.tier, "runtime_sig": write_sig, "bytes_per_token": profile.bytes_per_token,
             "pp_tok_s": profile.pp_tok_s, "tg_tok_s": profile.tg_tok_s, "is_thinking_model": profile.is_thinking_model,
             "observed_thinking": profile.observed_thinking,
+            "low_reasoning_unbounded": bool(profile.low_reasoning_unbounded),
+            "reasoning_off_value": profile.reasoning_off_value,
             "samples": profile.samples, "safe_chunk_tokens": profile.safe_chunk_tokens,
             "timeout_ceiling": profile.timeout_ceiling, "timeout_ceiling_at": profile.timeout_ceiling_at,
             "fast_streak": profile.fast_streak, "effective_slots": profile.effective_slots or profile.max_slots,
@@ -872,6 +909,13 @@ def _persist_profile(profile: ModelProfile, *, now: float | None = None, all_cac
             "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         }
         _save_cached_profiles(cached_map)
+
+
+def mark_low_reasoning_unbounded(profile: ModelProfile) -> None:
+    """Record that effort='low' maps to unbounded binary thinking on this profile and persist."""
+    if not getattr(profile, "low_reasoning_unbounded", False):
+        profile.low_reasoning_unbounded = True
+        _persist_profile(profile)
 
 
 def _std_chunk_bounds(profile: ModelProfile, *, workers: int = 1) -> tuple[int, int]:
@@ -1125,6 +1169,8 @@ def chat_completion(
     finish_reason = str((choices[0].get("finish_reason") if choices else None) or "unknown")
     usage = raw.get("usage") or {}
     r_tok = int(((usage.get("completion_tokens_details") or {}).get("reasoning_tokens")) or 0)
+    if not r_tok and reasoning:
+        r_tok = max(1, len(reasoning) // 3)
     saw_think = (
         bool(reasoning)
         or ("<think>" in content)
@@ -1153,7 +1199,7 @@ def chat_completion(
 
     return {
         "content": content.strip(), "finish_reason": finish_reason, "prompt_tokens": p_tok,
-        "completion_tokens": c_tok, "elapsed_s": elapsed_s, "saw_thinking": saw_think,
+        "completion_tokens": c_tok, "reasoning_tokens": r_tok, "elapsed_s": elapsed_s, "saw_thinking": saw_think,
         "context_truncated_by_server": ctx_trunc,
         "obs_pp_direct": obs_pp_direct if (obs_pp_direct and obs_pp_direct > 0) else None, "obs_tg_direct": obs_tg_direct,
     }
@@ -1183,6 +1229,7 @@ def calibrate_profile(profile: ModelProfile) -> dict[str, Any]:
     profile.pp_tok_s, profile.tg_tok_s, profile.samples = float(seeds["pp_tok_s"]), float(seeds["tg_tok_s"]), 0
     profile.safe_chunk_tokens, profile.timeout_ceiling, profile.timeout_ceiling_at = 0, 0, 0.0
     profile.fast_streak, profile.effective_slots, profile.slot_stepdown_at = 0, profile.max_slots, 0.0
+    profile.low_reasoning_unbounded = False
     profile.vram_regime = prev_regime
 
     in_budget, _ = _std_chunk_bounds(profile)
@@ -1196,7 +1243,20 @@ def calibrate_profile(profile: ModelProfile) -> dict[str, Any]:
         pf_error = str(exc)[:200]
 
     profile.samples = 0
-    res_dec = chat_completion(profile, system_prompt="Reply concisely with a JSON list of integers and nothing else.", user_prompt="Output integers 1 through 50 as a compact JSON array with all 50 integers and no ellipsis.", max_tokens=192, deep=False, timeout_s=30.0)
+    _dec_sys = "Reply concisely with a JSON list of integers and nothing else."
+    _dec_usr = "Output integers 1 through 50 as a compact JSON array with all 50 integers and no ellipsis."
+    res_dec = chat_completion(profile, system_prompt=_dec_sys, user_prompt=_dec_usr, max_tokens=192, deep=False, timeout_s=30.0)
+    if profile.is_thinking_model and profile.reasoning_off_value == "none" and res_dec.get("saw_thinking") and (int(res_dec.get("reasoning_tokens") or 0) >= 32 or not str(res_dec.get("content") or "").strip()):
+        try:
+            profile.reasoning_off_value = "low"
+            res_low = chat_completion(profile, system_prompt=_dec_sys, user_prompt=_dec_usr, max_tokens=192, deep=False, timeout_s=30.0)
+            r0, r1 = int(res_dec.get("reasoning_tokens") or 0), int(res_low.get("reasoning_tokens") or 0)
+            if (str(res_low.get("content") or "").strip() and not str(res_dec.get("content") or "").strip()) or (r0 > 0 and r1 < int(r0 * 0.5)):
+                res_dec = res_low
+            else:
+                profile.reasoning_off_value = "none"
+        except (RuntimeError, ValueError, OSError):
+            profile.reasoning_off_value = "none"
 
     if not pf_error and not pf_truncated and pf_prompt_tok >= 500 and pf_elapsed_s > 0.05:
         if isinstance(pf_obs_pp_dir, (int, float)) and pf_obs_pp_dir > 0:
