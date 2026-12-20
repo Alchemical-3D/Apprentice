@@ -87,8 +87,8 @@ class TierProfileSpec:
     review_crossfile_deep: bool = False
 
 
-_ARCH_C_HEADER_WITH_SUMMARY = "You are a precision span locator. Return JSON matching the schema ONLY.\nRules:"
-_ARCH_C_HEADER_NO_SUMMARY = "You are a precision span locator. Return JSON matching the schema ONLY (items array only; no summary).\nRules:"
+_ARCH_C_HEADER_WITH_SUMMARY = "You are a precision span locator. Return compact single-line JSON matching the schema ONLY.\nRules:"
+_ARCH_C_HEADER_NO_SUMMARY = "You are a precision span locator. Return compact single-line JSON matching the schema ONLY (items array only; no summary).\nRules:"
 
 ARCH_C_RULE_2_TABLES = (
     "2. For any named function, class, constant, or heading, set start_line on its `def`/`class`/assignment/heading header line. "
@@ -213,11 +213,11 @@ class BaseTierStrategy:
 
     def build_arch_c_schema(self, files_in_chunk: list[str], *, include_summary: bool | None = None, max_items: int | None = None) -> dict[str, Any]:
         cap_items = self.spec.arch_c_max_items if max_items is None else int(max_items)
-        props: dict[str, Any] = {"start_line": {"type": "integer"}, "end_line": {"type": "integer"}, "quote": {"type": "string"}, "finding": {"type": "string"}}
-        req = ["start_line", "end_line", "quote", "finding"]
-        if len(files_in_chunk) > 1:
-            props["file"] = {"type": "string", "enum": list(files_in_chunk)}
-            req = ["file", *req]
+        props: dict[str, Any] = {
+            **({"file": {"type": "string", "enum": list(files_in_chunk)}} if len(files_in_chunk) > 1 else {}),
+            "start_line": {"type": "integer"}, "end_line": {"type": "integer"}, "quote": {"type": "string"}, "finding": {"type": "string"},
+        }
+        req = list(props)
         items_schema = {
             "type": "array", "maxItems": cap_items,
             "items": {"type": "object", "properties": props, "required": req, "additionalProperties": False},

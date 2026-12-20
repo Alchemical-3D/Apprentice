@@ -1170,7 +1170,7 @@ def chat_completion(
     usage = raw.get("usage") or {}
     r_tok = int(((usage.get("completion_tokens_details") or {}).get("reasoning_tokens")) or 0)
     if not r_tok and reasoning:
-        r_tok = max(1, len(reasoning) // 3)
+        r_tok = max(1, len(reasoning) // 4)
     saw_think = (
         bool(reasoning)
         or ("<think>" in content)

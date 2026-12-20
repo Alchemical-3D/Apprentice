@@ -235,6 +235,7 @@ _normalize_ws = normalize_ws
 
 def quote_matches_in_order(
     quote: str, window_norm: str, *, strip_md_bold: bool = False, normalize_quotes: bool = False,
+    strip_inner_quotes: bool = False,
 ) -> tuple[bool, bool]:
     """Check exact contiguous match, or ordered verbatim match across `...`/`…` elided fragments."""
     q_norm = normalize_ws(_QUOTE_PREFIX_RE.sub("", quote or "").strip())
@@ -243,6 +244,11 @@ def quote_matches_in_order(
         window_norm = _MD_ITALIC_RE.sub(r"\1", window_norm.replace("**", ""))
     if normalize_quotes:
         q_norm, window_norm = q_norm.replace("'", '"'), window_norm.replace("'", '"')
+    if strip_inner_quotes:
+        q_norm = q_norm.replace('"', "").replace("'", "")
+        window_norm = window_norm.replace('"', "").replace("'", "")
+        if len(q_norm) < 16:
+            return False, False
     if not q_norm:
         return False, False
     if q_norm in window_norm:
@@ -356,6 +362,8 @@ def verify_grounded_items(
             entry["verified"], entry["verify_note"] = True, "EXACT_QUOTE_STYLE_NORMALIZED"
         elif is_md and quote_matches_in_order(red_quote, window_text, strip_md_bold=True)[0]:
             entry["verified"], entry["verify_note"] = True, "EXACT_MD_EMPHASIS_NORMALIZED"
+        elif quote_matches_in_order(red_quote, window_text, strip_md_bold=is_md, strip_inner_quotes=True)[0]:
+            entry["verified"], entry["verify_note"] = True, "EXACT_INNER_QUOTES_NORMALIZED"
         else:
             snap_pad = 12 if len(q_norm) >= 16 else 3
             lo, hi = max(1, s_ln - snap_pad), min(total, e_ln + snap_pad)

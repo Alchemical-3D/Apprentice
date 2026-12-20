@@ -866,7 +866,7 @@ def execute_bounded_draft(
         trunc_h = _is_draft_truncated(str(comp_h.get("finish_reason") or ""), int(comp_h.get("completion_tokens") or 0), draft_max_out)
         cand_h = extract_fenced_code(raw_h)
         r_tok_h = int(comp_h.get("reasoning_tokens") or 0)
-        if use_deep_h and r_tok_h >= 1024:
+        if use_deep_h and r_tok_h >= max(2048, int(draft_max_out * 0.65)):
             mark_low_reasoning_unbounded(prof)
         if use_deep_h and trunc_h and (not cand_h.strip() or r_tok_h >= 1024) and (comp_h.get("saw_thinking") or r_tok_h > 0):
             mark_low_reasoning_unbounded(prof)

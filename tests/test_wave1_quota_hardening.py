@@ -792,6 +792,55 @@ class TestWave1QuotaHardening(unittest.TestCase):
                 else:
                     os.environ["APPRENTICE_CACHE_DIR"] = old_cache
 
+    def test_port01_budgeted_passing_heal_does_not_poison_unbounded_flag(self) -> None:
+        from apprentice import draft_engine, sprint
+        bad = (
+            "```python\nimport os, sys, unittest\nsys.path.insert(0, os.getcwd())\n"
+            "from mod import add_one\nclass T(unittest.TestCase):\n"
+            "    def test_a(self):\n        self.assertEqual(add_one(1), 99)\n```"
+        )
+        good = bad.replace("99", "2")
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as cdir:
+            root = Path(td)
+            (root / "mod.py").write_text("def add_one(x: int) -> int:\n    return x + 1\n", encoding="utf-8")
+            old_cache = os.environ.get("APPRENTICE_CACHE_DIR")
+            os.environ["APPRENTICE_CACHE_DIR"] = cdir
+            try:
+                prof = backends.ModelProfile(
+                    backend="llamacpp", api_url="http://127.0.0.1:8080/v1", state="ONLINE_READY",
+                    model_id="budgeted-30b", context_length=131072, tier="L",
+                    is_thinking_model=True, observed_thinking=True, reasoning_off_value="none",
+                    pp_tok_s=1950.0, tg_tok_s=85.0, max_slots=2, allow_deep=True, samples=5,
+                    effective_slots=2, vram_regime="full_vram",
+                )
+                val = draft_engine.validate_draft_inputs(
+                    repo_root=root, target_file="test_mod.py", prompt="Write unittest for add_one",
+                    context_files=["mod.py"], staging_dir=None,
+                )
+                prep, err = draft_engine.prepare_draft_request(prof=prof, validated=val)
+                self.assertIsNone(err)
+                idx = [0]
+
+                def mock_chat(_p, **_kw):
+                    idx[0] += 1
+                    if idx[0] == 1:
+                        return {"content": bad, "finish_reason": "stop", "prompt_tokens": 100, "completion_tokens": 50, "elapsed_s": 0.5, "saw_thinking": False}
+                    return {"content": good, "finish_reason": "stop", "prompt_tokens": 200, "completion_tokens": 1400, "reasoning_tokens": 1024, "elapsed_s": 1.0, "saw_thinking": True}
+
+                res = draft_engine.execute_bounded_draft(
+                    prof=prof, prepared=prep, smoke_cmd=["python3", "-B", "-m", "unittest", "{file}"],
+                    apply_on_ok=False, is_async=False, turn_budget_s=90.0,
+                    chat_fn=mock_chat, mgr=sprint.SprintManager(), t0=time.perf_counter(), max_heals=1,
+                )
+                self.assertEqual(res["status"], "ok")
+                self.assertTrue(res["healed"])
+                self.assertFalse(prof.low_reasoning_unbounded)
+            finally:
+                if old_cache is None:
+                    os.environ.pop("APPRENTICE_CACHE_DIR", None)
+                else:
+                    os.environ["APPRENTICE_CACHE_DIR"] = old_cache
+
 
 if __name__ == "__main__":
     unittest.main()

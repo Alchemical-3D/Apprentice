@@ -363,6 +363,40 @@ class TestGroundingAndOracles(unittest.TestCase):
         bad = '{"items": [{"start_line": 10, "end_line": 15, "quote": "ok", "finding": "f"}, {"start_line": 99, "end_line": 100, "quote": "unclosed'
         self.assertEqual(len(parse_structured_response(bad)["items"]), 1)
 
+    def test_arch_c_schema_file_first_and_compact_json_header(self) -> None:
+        from apprentice.tiers import get_tier_strategy
+        strat = get_tier_strategy("L")
+        schema = strat.build_arch_c_schema(["a.md", "b.md"])
+        item_schema = schema["json_schema"]["schema"]["properties"]["items"]["items"]
+        self.assertEqual(list(item_schema["properties"].keys())[0], "file")
+        self.assertEqual(item_schema["required"], list(item_schema["properties"].keys()))
+        self.assertIn("compact single-line JSON", strat.build_arch_c_system())
+
+    def test_verify_inner_quote_elision_fallback_and_safety_gate(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "guide.md").write_text(
+                '1. Bolts **overtightened past 1.2 Nm** pull the brass insert ("jacking") and crack.\n',
+                encoding="utf-8",
+            )
+            (root / "safety.py").write_text(
+                'EXTS = {".step", ".stp", ".stl", ".3mf", ".iges", ".igs", ".fcstd"}\n',
+                encoding="utf-8",
+            )
+            items = [
+                {"file": "guide.md", "start_line": 1, "end_line": 1, "quote": "Bolts overtightened past 1.2 Nm pull the brass insert (jacking) and crack.", "finding": "ok md"},
+                {"file": "safety.py", "start_line": 1, "end_line": 1, "quote": "{.step, .stp, .stl, .3mf, .iges, .igs, .fcstd}", "finding": "ok py"},
+                {"file": "safety.py", "start_line": 1, "end_line": 1, "quote": "{.step, .stp}", "finding": "too short <16c"},
+                {"file": "guide.md", "start_line": 1, "end_line": 1, "quote": "Bolts overtightened past 9.9 Nm pull the brass insert (jacking)", "finding": "wrong number"},
+            ]
+            res = verify_grounded_items(items, source_paths=[root / "guide.md", root / "safety.py"], repo_root=root)
+            self.assertEqual(res["verified_count"], 2)
+            self.assertEqual(res["flagged_count"], 2)
+            self.assertEqual(res["items"][0]["verify_note"], "EXACT_INNER_QUOTES_NORMALIZED")
+            self.assertEqual(res["items"][1]["verify_note"], "EXACT_INNER_QUOTES_NORMALIZED")
+            self.assertFalse(res["items"][2]["verified"])
+            self.assertFalse(res["items"][3]["verified"])
+
 
 if __name__ == "__main__":
     unittest.main()
