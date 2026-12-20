@@ -15,7 +15,7 @@ Run **Apprentice** directly from terminals, Git hooks, CI pipelines, cron/`syste
 > [!IMPORTANT]
 > **MCP Surface Untouched**
 >
-> All headless CLI capabilities live strictly in the CLI layer (`apprentice/cli_headless.py`, `apprentice/cli_batch.py`, `apprentice/cli_digest.py`, `apprentice/__main__.py`). Apprentice's MCP tool ceiling (`<= 4` tools, `<= 26` parameters) and prompt-size caps (`AGENTS.md <= 800 B`, `SKILL.md <= 2,300 B`) remain unchanged, and the `apprentice hook` fast-path incurs zero extra imports.
+> All headless CLI capabilities live strictly in the CLI layer (`apprentice/cli_headless.py`, `apprentice/__main__.py`). Apprentice's compact MCP surface (`4` tools, `26` parameters) remains unchanged, and the `apprentice hook` fast-path stays isolated on stdlib with zero heavy imports.
 
 ---
 
@@ -23,7 +23,7 @@ Run **Apprentice** directly from terminals, Git hooks, CI pipelines, cron/`syste
 
 | Command | Purpose | Key Flags |
 | :--- | :--- | :--- |
-| `apprentice status` | Show active wave, backend tier, validators, and metrics; or run a readiness probe. | `--check`, `--require-gpu`, `--api-url`, `--format`, `--output`, `--quiet`, `--strict-exit` |
+| `apprentice status` | Show backend tier, VRAM regime, validators, and metrics; or run a readiness probe. | `--check`, `--require-gpu`, `--api-url`, `--format`, `--output`, `--quiet`, `--strict-exit` |
 | `apprentice read` | Run `0-GPU` deterministic reads (`outline`, `extract`, `sieve`, `slice`) or grounded local GPU reads (`auto`, `answer`). | `--file` *(repeatable)*, `--repo`, `--task`, `--mode`, `--include-git-diff`, `--deep`, `--gpu-policy`, `--api-url`, `--format`, `--output`, `--quiet`, `--strict-exit` |
 | `apprentice review` | Run `<250 ms` CPU syntax/JSON/secret checks, distilled test runs (`--focus tests`), custom validators (`--focus validators`), or local GPU diff critic (`--focus gpu`). | `--repo` *(required)*, `--file`, `--no-git-diff`, `--focus`, `--deep`, `--gpu-policy`, `--api-url`, `--format`, `--output`, `--quiet`, `--strict-exit` |
 | `apprentice draft` | Draft a bounded brand-new file with syntax, secret, and smoke checks. | `--target-file`, `--prompt`, `--context-file`, `--repo`, `--staging-dir`, `--smoke-cmd`, `--gpu-policy`, `--api-url`, `--format`, `--output`, `--quiet`, `--strict-exit` |
@@ -45,7 +45,7 @@ Strict headless exit codes are enforced automatically whenever you run `apprenti
 | :---: | :--- | :--- |
 | **`0`** | `EXIT_OK` | Clean success / readiness check passed / all batch jobs clean. |
 | **`1`** | `EXIT_FINDINGS` | Actionable findings (`review` `all_passed=false`, failed tests/validators, `draft` `needs_review`, `partial` result, or batch with findings and no hard errors). |
-| **`2`** | `EXIT_ERROR` | Hard error, blocked/invalid input, timeout, `unavailable`/`offline`/`degraded_offload` GPU under `--gpu-policy require` or `status --check --require-gpu`, `wave_disabled`, or unsafe output/manifest path. |
+| **`2`** | `EXIT_ERROR` | Hard error, blocked/invalid input, timeout, `unavailable`/`offline`/`degraded_offload` GPU under `--gpu-policy require` or `status --check --require-gpu`, `unsupported`, or unsafe output/manifest path. |
 
 ---
 
