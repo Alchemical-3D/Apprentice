@@ -61,6 +61,7 @@ from .gpu_probe import (
     find_nvidia_smi as _gp_find_nvidia_smi,
     gpu_tag as _gpu_tag,
     has_unprobed_drm_gpu as _gp_has_unprobed_drm_gpu,
+    probe_host_ram_gib,
     probe_local_gpus as _gp_probe_local_gpus,
     probe_macos_gpus as _gp_probe_macos_gpus,
     probe_windows_gpus as _gp_probe_windows_gpus,
@@ -146,6 +147,7 @@ class ModelProfile:
     reasoning_off_value: str = "none"  # "none" | "minimal" | "low" | "" (no backend toggle)
     low_reasoning_unbounded: bool = False
     vram_warning: str | None = None
+    context_source: str = "server"  # server | env | fallback_8192
 
     def base_cache_key(self) -> str:
         return f"{self.backend}|{self.model_id}|{self.context_length}"
@@ -805,6 +807,7 @@ def discover_backend(
         else:
             return _inactive("UNLOADED", pref_model, err=f"Preferred model {pref_model!r} not loaded; loaded={loaded_ids}", loaded_m=loaded_ids)
 
+    ctx_source = "server" if selected_ctx else ("env" if env_ctx else "fallback_8192")
     live_ctx = int(selected_ctx or env_ctx or 8192)
     sel_meta = (probe_res.get("meta") or {}).get(selected_id) or {}
     tier = classify_capability_tier(selected_id, live_ctx, params_string=sel_meta.get("params_string"))
@@ -832,6 +835,7 @@ def discover_backend(
         allow_deep=bool(seeds["allow_deep"]), loaded_models=loaded_ids,
         effective_slots=max_slots, runtime_sig=runtime_sig,
         kv_is_unified=kv_unified, reasoning_off_value=r_off_val,
+        context_source=ctx_source,
     )
 
     all_cached = _load_cached_profiles()
@@ -1183,6 +1187,10 @@ def chat_completion(
 
     p_tok, c_tok = int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0)
     obs_pp_direct, obs_tg_direct = extract_direct_timings(raw, p_tok)
+    raw_timings = raw.get("timings") if isinstance(raw.get("timings"), dict) else {}
+    raw_p_det = usage.get("prompt_tokens_details") if isinstance(usage.get("prompt_tokens_details"), dict) else {}
+    raw_cached = raw_timings.get("cache_n") if isinstance(raw_timings.get("cache_n"), (int, float)) else raw_p_det.get("cached_tokens")
+    cached_tok: int | None = int(raw_cached) if isinstance(raw_cached, (int, float)) and not isinstance(raw_cached, bool) and raw_cached >= 0 else None
     sent_bytes = len((system_prompt + user_prompt).encode("utf-8", errors="ignore"))
     lower_bound = max(0, int(sent_bytes / 4.2))
     ctx_trunc = bool(lower_bound >= 2048 and p_tok > 0 and p_tok < int(lower_bound * 0.60))
@@ -1201,6 +1209,7 @@ def chat_completion(
         "content": content.strip(), "finish_reason": finish_reason, "prompt_tokens": p_tok,
         "completion_tokens": c_tok, "reasoning_tokens": r_tok, "elapsed_s": elapsed_s, "saw_thinking": saw_think,
         "context_truncated_by_server": ctx_trunc,
+        "cached_tokens": cached_tok,
         "obs_pp_direct": obs_pp_direct if (obs_pp_direct and obs_pp_direct > 0) else None, "obs_tg_direct": obs_tg_direct,
     }
 
@@ -1284,6 +1293,7 @@ def calibrate_profile(profile: ModelProfile) -> dict[str, Any]:
         "ok": True, "elapsed_s": round(float(res_dec["elapsed_s"]) + pf_elapsed_s, 3),
         "decode_elapsed_s": res_dec["elapsed_s"], "prefill_elapsed_s": pf_elapsed_s,
         "completion_tokens": res_dec["completion_tokens"], "prefill_prompt_tokens": pf_prompt_tok,
+        "prefill_truncated": pf_truncated,
         **({"prefill_error": pf_error} if pf_error else {}), "profile": asdict(profile),
     }
 

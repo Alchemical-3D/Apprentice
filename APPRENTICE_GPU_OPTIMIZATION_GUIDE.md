@@ -55,29 +55,30 @@ When `--kv-unified` is enabled, Apprentice enforces **at least `12,288` context 
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **`8 GiB`** *(Official `Tier S` Floor; `< 8 GiB` / `6 GiB` cards are user-discretion)* | **`Tier S`** | `4B–8B` (`gemma-4-E4B-it-Q4_K_M` `4.7 GB` verified; `~3.3–3.4 GiB` VRAM delta) | **`16384`** *(sweet spot; `24K–32K` dilutes `4B` recall)* | `--parallel 1` | **`1024`** *(under `FA=on`)* | **`f16`** *(SWA models like Gemma 4; `q8_0` if tight/non-SWA)* |
 | **`12 GiB`** | **`Tier M` (Compact)** | `8B–14B` (`Q4_K_M` / `IQ4_XS`, `~6.0–8.5 GiB`) | `24576`–`32768` | `--parallel 2 --kv-unified` | `512` | `f16` *(test `q8_0` only if VRAM-starved)* |
-| **`16 GiB`** | **`Tier M` (Sweet Spot)** | `14B–26B` MoE/dense (`IQ3_S` / `Q4_K_M`, `~9.5–12.5 GiB`) | `32768`–`49152` | `--parallel 2 --kv-unified` | `512` *(or `1024` if `>= 4 GiB` free)* | `f16` *(test `q8_0` only if VRAM-starved)* |
+| **`16 GiB`** | **`Tier M` (Sweet Spot)** | `12B–14B` dense (`Q4_K_M`) or `20B–26B` MoE (`IQ3_S` / `IQ4_XS`, `~8.5–11.5 GiB`) | `32768`–`49152` | `--parallel 2 --kv-unified` | `512` *(or `1024` if `>= 4 GiB` free)* | `f16` *(test `q8_0` only if VRAM-starved)* |
 | **`24 GiB`** | **`Tier M` / `Tier L`** | `24B–32B` (`UD-Q4_K_XL` / `Q4_K_M`, `~14.0–17.5 GiB`) | `49152` | `--parallel 2 --kv-unified` | **`1024`** *(under `FA=on`, `+0.25 GiB` VRAM)* | **`f16`** |
 | **`32+ GiB`** | **`Tier L` (High-VRAM)** | `27B–35B+` (`Q4_K_XL`–`Q6_K`, `~18.0–24.0 GiB`) | `49152`–`65536` | `--parallel 2`–`3 --kv-unified` | **`1024`** | **`f16`** |
 
 #### Host-RAM Tiered `--cache-ram` Table *(Never Set `0` With `--kv-unified`)*
 Upstream `llama-server` defaults to `--cache-ram 8192` (`8 GiB`), while `--cache-ram 0` silently disables `--cache-idle-slots` and degrades cold prefill by `-35%` to `-48%`. Pick the cap matching host RAM (`Peak Pss_Anon ≈ --cache-ram + 0.7–1.0 GiB`):
 
-| Host System RAM | Recommended `--cache-ram` | Peak Host `Pss_Anon` | Behavior |
+| Host System RAM *(detected `host_ram_gib`)* | Recommended `--cache-ram` | Peak Host `Pss_Anon` | Behavior |
 | :--- | :--- | :--- | :--- |
-| **`16 GB`** | **`512`** or **`1024`** | `~1.0–1.7 GiB` | Keeps `--cache-idle-slots` active (full cold-prefill speed) while protecting laptop RAM. |
-| **`32 GB`** | **`2048`** | `~2.5–3.0 GiB` | Caches `2–6` active prompt states across multi-file turns. |
-| **`64+ GB`** | **`4096`** | `~4.7–5.1 GiB` | Holds full `3+` chunk working sets (including hybrid SWA models like Gemma 4) at half of upstream's `8192 MiB` default. |
+| **`16 GB` class** (`< 24 GiB`) | **`512`** or **`1024`** | `~1.0–1.7 GiB` | Keeps `--cache-idle-slots` active (full cold-prefill speed) while protecting laptop RAM. |
+| **`32 GB` class** (`24–47 GiB`) | **`2048`** | `~2.5–3.0 GiB` | Caches `2–6` active prompt states across multi-file turns. |
+| **`64+ GB` class** (`>= 48 GiB`) | **`4096`** | `~4.7–5.1 GiB` | Holds full `3+` chunk working sets (including hybrid SWA models like Gemma 4) at half of upstream's `8192 MiB` default. |
 
 #### Mandatory Load-Bearing Flags & Multi-GPU Pinning
 - **Always include**: `--host 127.0.0.1 --port 8080 --n-gpu-layers 99 --kv-unified --flash-attn on --batch-size 2048 --ubatch-size <512|1024> --cache-ram <512|1024|2048|4096> --cache-type-k f16 --cache-type-v f16 --jinja --alias <clean-model-id>`.
+- **Multi-GPU Default vs. Opt-In**: Track 1 always pins the **single largest dedicated GPU** (`boot_vga=0` on Linux when present) by default for simplicity, zero PCIe split overhead, and display isolation. Splitting a larger model/context across two cards (`--tensor-split`) is an opt-in Track 2 upgrade once the single-card baseline is verified.
 - **Multi-GPU Isolation (Critical on Dual-GPU Rigs)**:
   - **Linux NVIDIA (CUDA)**: Pin by immutable UUID: `CUDA_VISIBLE_DEVICES=GPU-<uuid>` (`nvidia-smi -L`) + `--device CUDA0`.
-  - **Linux Intel / AMD (Vulkan)**: Check `/usr/share/vulkan/icd.d/` and export `VK_DRIVER_FILES=/usr/share/vulkan/icd.d/<vendor>_icd.json` (e.g., `intel_icd.json` or `radeon_icd.json`) + `--device Vulkan0` so PCIe reorders across reboots can never spill weights onto a display GPU.
+  - **Linux Intel / AMD (Vulkan & ROCm)**: Check `/usr/share/vulkan/icd.d/` and export `VK_DRIVER_FILES=/usr/share/vulkan/icd.d/<vendor>_icd.json` (e.g., `radeon_icd.json` or `intel_icd.json`) + `--device Vulkan0` so PCIe reorders across reboots can never spill weights onto a display GPU. If an AMD Ryzen iGPU and Radeon dGPU share `radeon_icd.json`, verify the discrete GPU index with `--list-devices` (or `MESA_VK_DEVICE_SELECT`; use `ROCR_VISIBLE_DEVICES` for opt-in ROCm builds).
   - **Windows (CUDA / Vulkan)**: Run native Windows (avoid WSL2/Docker Vulkan passthrough). Pin CUDA with `CUDA_VISIBLE_DEVICES`, or run `llama-server.exe --list-devices` and pass `--device Vulkan<N>`.
   - **macOS (Apple Silicon Metal)**: Native Metal acceleration automatically; remind laptop users they can pause GPU (`action="0gpu"`) when unplugged.
 - **Optional Multi-Model Serving Without a Proxy (`Router Mode`)**: Pass `--models-preset /path/to/models.ini`; Apprentice `r1.3.0` probes `status.value == "loaded"` and `/props?model=<id>&autoload=false` without triggering accidental JIT model swaps.
 
-### Step 1C — Startup-Log Audit & Live Calibration Gate (`~10 s`)
+### Step 1C — Startup-Log Audit & Live Setup Probe (`~15–45 s`)
 
 Inspect the server's startup log for any of these **4 silent performance traps** before calibrating:
 1. `--cache-idle-slots requires --cache-ram, disabling` -> Fix: raise `--cache-ram` to `>= 512`.
@@ -91,14 +92,17 @@ python3 -B -m apprentice compare-models --probe --format text --out /tmp/apprent
 # Optional: include a loopback /v1/embeddings server (e.g. Nomic) for co-resident VRAM + retrieval check:
 # python3 -B -m apprentice compare-models --probe --embed-url http://127.0.0.1:<port>/v1 --out /tmp/apprentice_probe.json
 ```
-**Quick-Optimization Pass Criteria** (inspect `summary_metrics` + structured `tuning_advice[]` in `/tmp/apprentice_probe.json`):
+**Quick-Optimization Pass Criteria** (inspect `setup_verdict`, `blockers[]`, `summary_metrics`, and structured `tuning_advice[]` in `/tmp/apprentice_probe.json`):
 
-- `state == "ONLINE_READY"` and `vram_regime == "full_vram"` with `vram_warning == null`
-- `saw_thinking == false` (no `<think>` / `<|thought|>` leakage burning output tokens)
-- `effective_slots == max_slots` (`1` on Tier S, `2` on Tier M, `2`–`3` on Tier L)
-- `warm_kv_prefix.cache_healthy == true` (Turn-2 KV prefix reuse is active — catches broken `--cache-ram 0`)
-- `grounding_accuracy_pct >= 90%`, `json_validity_pct == 100%`, and `tier_probes_passed == true`
-- Zero `critical`/`warn` items remaining in `tuning_advice[]` (apply suggested flags only with user approval, then re-probe and compare side-by-side via `python3 -B -m apprentice compare-models --compare before.json after.json --format text`)
+- **Hard-Block Gate (`setup_verdict != "blocked"`)** — Known-broken configs return `status == "blocked"` (exit code `2`) and **must not be finalized** unless the user explicitly overrides via `--allow-broken` (`overridden_by_user == true`):
+  - `state == "ONLINE_READY"`, `vram_regime == "full_vram"`, and `prefill_truncated == false`
+  - `saw_thinking == false` (no `<think>` / `<|thought|>` leakage burning output tokens)
+  - `grounding_accuracy_pct >= 90%`, `json_validity_pct == 100%`, and `tier_probes_passed == true`
+- **Soft Floors & Ceilings (`setup_verdict == "ready_with_warnings"` -> non-blocking advisory)**:
+  - `vram_warning == null` and healthy free VRAM headroom (`>= 2.5 GiB` free on Tier M/L, `<= 6.5 GiB` used on 8 GiB Tier S; on macOS / non-NVIDIA Windows where live `used_gib` is unavailable, `vram_telemetry == "static_total_only"` is reported honestly)
+  - `effective_slots == max_slots` (`1` on Tier S, `2` on Tier M, `2`–`3` on Tier L) and `context_source != "fallback_8192"`
+  - `warm_kv_prefix.cache_healthy == true` (Turn-2 KV prefix reuse is active — catches broken `--cache-ram 0`)
+- Review any `critical`/`warn` items in `tuning_advice[]` (apply suggested flags only with user approval, then re-probe and compare side-by-side via `python3 -B -m apprentice compare-models --compare before.json after.json --format text`)
 
 ### Step 1D — Hand Off to the User (Offer Track 2 Later)
 Once Quick Optimization passes, report the user's live `pp_tok_s`, `tg_tok_s`, `context_length`, and `effective_slots`, and explicitly tell them:

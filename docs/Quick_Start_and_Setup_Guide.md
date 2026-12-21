@@ -130,7 +130,7 @@ Apprentice auto-discovers GPUs across **NVIDIA**, **Apple Silicon (Metal)**, **A
 To eliminate silent background runtime updates and GUI/display dependencies, Apprentice `r1.3.0` standardizes on official version-pinned **`ggml-org/llama.cpp`** releases installed in **versioned directories** with a `current` symlink/junction for instant rollback:
 
 1. **Download an Official Pinned Release** from [`ggml-org/llama.cpp/releases`](https://github.com/ggml-org/llama.cpp/releases) *(pick a specific `b<NNNN>` tag—never overwrite in place)*:
-   - **Linux**: `llama-<tag>-bin-ubuntu-vulkan-x64.tar.gz` *(AMD / Intel / cross-vendor)* or `llama-<tag>-bin-ubuntu-cuda-12.8-x64.tar.gz` *(NVIDIA)* or `llama-<tag>-bin-ubuntu-rocm-10.0-x64.tar.gz`
+   - **Linux**: `llama-<tag>-bin-ubuntu-vulkan-x64.tar.gz` *(AMD / Intel / cross-vendor default)* or `llama-<tag>-bin-ubuntu-cuda-12.8-x64.tar.gz` *(NVIDIA)* or `llama-<tag>-bin-ubuntu-rocm-<ver>-x64.tar.gz` *(AMD ROCm opt-in)*
    - **Windows**: `llama-<tag>-bin-win-vulkan-x64.zip` or `llama-<tag>-bin-win-cuda-12.4-x64.zip` *(+ matching `cudart-llama-bin-win-cuda-*.zip`)*
    - **macOS (Apple Silicon Metal)**: `llama-<tag>-bin-macos-arm64.tar.gz`
 
@@ -188,8 +188,8 @@ To eliminate silent background runtime updates and GUI/display dependencies, App
 
      [Service]
      Type=simple
-     # Multi-GPU Linux: pin vendor ICD or CUDA UUID (see APPRENTICE_GPU_OPTIMIZATION_GUIDE.md)
-     # Environment=VK_DRIVER_FILES=/usr/share/vulkan/icd.d/intel_icd.json
+     # Multi-GPU Linux: pin vendor ICD (e.g. radeon_icd.json / intel_icd.json) or CUDA UUID (see APPRENTICE_GPU_OPTIMIZATION_GUIDE.md)
+     # Environment=VK_DRIVER_FILES=/usr/share/vulkan/icd.d/<vendor>_icd.json
      ExecStart=%h/.local/opt/llama.cpp/current/llama-server \
        --model /path/to/your-model.gguf \
        --alias your-model-alias \

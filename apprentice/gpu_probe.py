@@ -56,6 +56,7 @@ def make_gpu_entry(
     used_gib: float | None = None,
     pci_slot: str | None = None,
     memory_type: str | None = None,
+    usable_vram_gib: float | None = None,
 ) -> dict[str, Any]:
     """Build canonical cross-OS GPU telemetry dict with derived free_gib."""
     free_gib = round(max(0.0, total_gib - used_gib), 2) if used_gib is not None else None
@@ -72,6 +73,8 @@ def make_gpu_entry(
         entry["pci_slot"] = pci_slot
     if memory_type:
         entry["memory_type"] = memory_type
+    if usable_vram_gib is not None:
+        entry["usable_vram_gib"] = usable_vram_gib
     return entry
 
 
@@ -142,6 +145,20 @@ def find_nvidia_smi(*, which_fn: Any = None, plat: str | None = None) -> str | N
     return None
 
 
+def _macos_usable_unified_gib(mem_bytes: int, run_fn: Any) -> float | None:
+    """Estimate Apple Silicon usable Metal GPU memory via iogpu.wired_limit_mb (fallback ~75% of RAM)."""
+    if mem_bytes < MIN_GPU_VRAM_BYTES:
+        return None
+    mem_mib = mem_bytes / (1024.0 ** 2)
+    with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
+        p = run_fn(["sysctl", "-n", "iogpu.wired_limit_mb"], stdin=subprocess.DEVNULL, close_fds=True, capture_output=True, text=True, timeout=3, check=False)
+        if p.returncode == 0 and p.stdout.strip():
+            wired_mb = float(p.stdout.strip())
+            if 0.0 < wired_mb < mem_mib:
+                return round(wired_mb / 1024.0, 2)
+    return round((mem_bytes / (1024.0 ** 3)) * 0.75, 2)
+
+
 def probe_macos_gpus(*, run_fn: Any = None, arch: str | None = None) -> list[dict[str, Any]]:
     """Query Apple Silicon / macOS Metal GPUs via pure-stdlib sysctl + system_profiler."""
     _run = subprocess.run if run_fn is None else run_fn
@@ -154,6 +171,7 @@ def probe_macos_gpus(*, run_fn: Any = None, arch: str | None = None) -> list[dic
         p = _run(["system_profiler", "SPDisplaysDataType", "-json"], stdin=subprocess.DEVNULL, close_fds=True, capture_output=True, text=True, timeout=5, check=False)
         if p.returncode == 0 and p.stdout.strip():
             displays = [d for d in (json.loads(p.stdout).get("SPDisplaysDataType") or []) if isinstance(d, dict)]
+    apple_usable_gib: float | None = None
     for idx, d in enumerate(displays):
         model = str(d.get("sppci_model") or d.get("_name") or "metal-gpu").strip()
         ven_raw = str(d.get("spdisplays_vendor") or "").lower()
@@ -162,9 +180,12 @@ def probe_macos_gpus(*, run_fn: Any = None, arch: str | None = None) -> list[dic
         if not is_apple and (m := re.search(r"(\d+(?:\.\d+)?)\s*(gb|mb)", str(d.get("spdisplays_vram") or d.get("spdisplays_vram_shared") or ""), re.IGNORECASE)):
             tot_b = int(float(m.group(1)) * (1024**3 if m.group(2).lower() == "gb" else 1024**2))
         if tot_b >= MIN_GPU_VRAM_BYTES:
-            gpus.append(make_gpu_entry(f"metal{idx}", "metal", "0x106b" if is_apple else (ven_raw[:16] or "unknown"), model[:48], round(tot_b / (1024**3), 2), memory_type="unified" if is_apple else None))
+            if is_apple and apple_usable_gib is None:
+                apple_usable_gib = _macos_usable_unified_gib(mem_bytes, _run)
+            gpus.append(make_gpu_entry(f"metal{idx}", "metal", "0x106b" if is_apple else (ven_raw[:16] or "unknown"), model[:48], round(tot_b / (1024**3), 2), memory_type="unified" if is_apple else None, usable_vram_gib=apple_usable_gib if is_apple else None))
     if not gpus and _arch.lower() == "arm64" and mem_bytes >= MIN_GPU_VRAM_BYTES:
-        gpus.append(make_gpu_entry("metal0", "metal", "0x106b", "apple-silicon", round(mem_bytes / (1024**3), 2), memory_type="unified"))
+        apple_usable_gib = _macos_usable_unified_gib(mem_bytes, _run)
+        gpus.append(make_gpu_entry("metal0", "metal", "0x106b", "apple-silicon", round(mem_bytes / (1024**3), 2), memory_type="unified", usable_vram_gib=apple_usable_gib))
     return gpus
 
 
@@ -318,6 +339,39 @@ def select_active_gpu(gpus: list[dict[str, Any]], preferred: str | None = None) 
     )
 
 
+def probe_host_ram_gib(*, plat: str | None = None, run_fn: Any = None) -> float | None:
+    """Return total host system RAM in GiB via pure stdlib (Linux /proc/meminfo, macOS sysctl, Windows GlobalMemoryStatusEx)."""
+    _plat = sys.platform if plat is None else plat
+    _run = subprocess.run if run_fn is None else run_fn
+    if _plat.startswith("linux"):
+        with contextlib.suppress(OSError, ValueError):
+            for ln in Path("/proc/meminfo").read_text(encoding="utf-8", errors="ignore").splitlines():
+                if ln.startswith("MemTotal:"):
+                    parts = ln.split()
+                    if len(parts) >= 2:
+                        return round(int(parts[1]) / (1024.0 ** 2), 2)
+    elif _plat == "darwin":
+        with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
+            p = _run(["sysctl", "-n", "hw.memsize"], stdin=subprocess.DEVNULL, close_fds=True, capture_output=True, text=True, timeout=3, check=False)
+            if p.returncode == 0 and p.stdout.strip():
+                return round(int(p.stdout.strip()) / (1024.0 ** 3), 2)
+    elif _plat == "win32":
+        with contextlib.suppress(AttributeError, OSError, ValueError):
+            class _MemStatusEx(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("sullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+            st = _MemStatusEx()
+            st.dwLength = ctypes.sizeof(_MemStatusEx)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):  # type: ignore[attr-defined]
+                return round(float(st.ullTotalPhys) / (1024.0 ** 3), 2)
+    return None
+
+
 __all__ = [
     "MIN_GPU_VRAM_BYTES",
     "MIN_GPU_VRAM_MIB",
@@ -326,6 +380,7 @@ __all__ = [
     "has_unprobed_drm_gpu",
     "make_gpu_entry",
     "parse_float_opt",
+    "probe_host_ram_gib",
     "probe_local_gpus",
     "probe_macos_gpus",
     "probe_windows_gpus",

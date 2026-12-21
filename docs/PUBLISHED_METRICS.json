@@ -4,7 +4,7 @@
   "updated_utc": "2026-12-16T17:25:00Z",
   "git_base_sha": "43280bb",
   "unit_tests": {
-    "offline_count": 460,
+    "offline_count": 461,
     "status": "PASS"
   },
   "sealed_tier_m_26v": {
@@ -180,7 +180,7 @@
     "Release `r1.2.0`",
     "--branch r1.2.0",
     "apprentice-r1.2.0",
-    "`461` offline unit tests",
+    "`460` offline unit tests",
     "`479` offline unit tests",
     "`479` tests",
     "479 unit tests",

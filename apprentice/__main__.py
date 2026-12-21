@@ -151,6 +151,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cmp.add_argument("--label-a", default=None, help="Optional display label override for Model A in --compare.")
     p_cmp.add_argument("--label-b", default=None, help="Optional display label override for Model B in --compare.")
     p_cmp.add_argument("--no-calibrate", action="store_true", help="Skip 2-phase prefill/decode calibration during --probe.")
+    p_cmp.add_argument("--allow-broken", action="store_true", help="Explicit user override: allow --probe to return status=ok even when known-broken blockers fail (records overridden_by_user=true).")
     p_cmp.add_argument("--embed-url", default=None, help="Optional loopback /v1/embeddings endpoint URL (e.g. Nomic) for optional embeddings & co-resident VRAM probe.")
     p_cmp.add_argument("--embed-model", default=None, help="Optional model ID override for --embed-url probe.")
     p_cmp.add_argument("--gpu-policy", default="auto", choices=["auto", "require", "off"])
@@ -316,6 +317,7 @@ def main(argv: list[str] | None = None) -> int:
                     api_url=args.api_url,
                     gpu_policy=args.gpu_policy,
                     calibrate=not args.no_calibrate,
+                    allow_broken=bool(args.allow_broken),
                     label=args.label,
                     out_path=args.out,
                     embed_url=args.embed_url,

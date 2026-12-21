@@ -61,7 +61,22 @@ def _good_chat_mock(
     user_prompt: str,
     **_kwargs: object,
 ) -> dict[str, object]:
-    if "items" in system_prompt:
+    if "has_bug" in system_prompt:
+        is_bug = "tokens <= cost" in user_prompt
+        content = json.dumps({"has_bug": is_bug, "reason": "overdraft" if is_bug else "clean"})
+    elif "clamp_port" in system_prompt:
+        content = "def clamp_port(port: int) -> int:\n    return max(1024, min(65535, int(port)))\n"
+    elif "policy_aux.py" in user_prompt:
+        content = json.dumps({
+            "summary": "Both files define min port 1024.",
+            "items": [
+                {"file": "sample_router.py", "start_line": 22, "end_line": 28, "quote": "if port < 1024 or port > 65535:"},
+                {"file": "policy_aux.py", "start_line": 1, "end_line": 3, "quote": "REQUIRED_MIN_PORT = 1024"},
+            ],
+        })
+    elif '"slot"' in user_prompt:
+        content = '{"slot": 1, "ok": true}'
+    elif "items" in system_prompt:
         payload = {
             "summary": "clamp_timeout bounds timeout between MIN_TIMEOUT_S and MAX_TIMEOUT_S and validate_endpoint enforces loopback-only hosts.",
             "items": [
@@ -81,20 +96,23 @@ def _good_chat_mock(
                 },
             ],
         }
+        content = json.dumps(payload)
     else:
         payload = {
             "max_retries": 3,
             "default_timeout_s": 15.0,
             "loopback_only": True,
         }
+        content = json.dumps(payload)
     return {
-        "content": json.dumps(payload),
+        "content": content,
         "finish_reason": "stop",
         "prompt_tokens": 320,
         "completion_tokens": 90,
         "elapsed_s": 0.12,
         "saw_thinking": False,
         "context_truncated_by_server": False,
+        "cached_tokens": 256 if "modulus constant" in user_prompt else 0,
         "obs_pp_direct": None,
         "obs_tg_direct": None,
     }
@@ -242,7 +260,7 @@ class TestSetupCompareUnit(unittest.TestCase):
         self.assertGreater(res["summary_metrics"]["gpu_wire_shrinkage_pct"], 50.0)
         self.assertTrue(out_path.is_file())
 
-    def test_setup_probe_online_gpu_invalid_json_marks_partial(self) -> None:
+    def test_setup_probe_online_gpu_invalid_json_blocks_unless_overridden(self) -> None:
         prof = _make_profile(model_id="weak-model-4b", tier="S", ctx=16384, pp=420.0, tg=35.0, slots=1)
         res = setup_compare.run_setup_probe(
             gpu_policy="auto",
@@ -251,10 +269,27 @@ class TestSetupCompareUnit(unittest.TestCase):
             chat_fn=_bad_chat_mock,
             gpu_probe_fn=lambda: [],
         )
-        self.assertEqual(res["status"], "partial")
+        self.assertEqual(res["status"], "blocked")
+        self.assertEqual(res["setup_verdict"], "blocked")
+        self.assertFalse(res["overridden_by_user"])
+        self.assertTrue(res["blockers"])
         self.assertEqual(res["summary_metrics"]["grounding_accuracy_pct"], 0.0)
         self.assertEqual(res["summary_metrics"]["json_validity_pct"], 0.0)
         self.assertTrue(res["gpu_probe"]["saw_thinking"])
+
+        # Explicit user override permits proceeding while preserving blockers
+        res_ov = setup_compare.run_setup_probe(
+            gpu_policy="auto",
+            calibrate=False,
+            allow_broken=True,
+            discover_fn=lambda **_kw: prof,
+            chat_fn=_bad_chat_mock,
+            gpu_probe_fn=lambda: [],
+        )
+        self.assertEqual(res_ov["status"], "ok")
+        self.assertEqual(res_ov["setup_verdict"], "overridden")
+        self.assertTrue(res_ov["overridden_by_user"])
+        self.assertTrue(res_ov["blockers"])
 
     def test_compare_probe_reports_exact_deltas_and_weighting(self) -> None:
         run_a = {
@@ -361,6 +396,7 @@ class TestSetupCompareUnit(unittest.TestCase):
 
         with mock.patch("apprentice.setup_compare.discover_backend", return_value=prof_a), \
              mock.patch("apprentice.setup_compare.chat_completion", side_effect=_good_chat_mock), \
+             mock.patch("apprentice.setup_compare.probe_sse_ttft", return_value={"supported": True, "ttft_ms": 95.0, "first_token_was_reasoning": False, "saw_thinking": False}), \
              mock.patch("apprentice.setup_compare.probe_local_gpus", return_value=_fake_gpus()):
             buf_a = io.StringIO()
             with contextlib.redirect_stdout(buf_a):
@@ -378,6 +414,7 @@ class TestSetupCompareUnit(unittest.TestCase):
 
         with mock.patch("apprentice.setup_compare.discover_backend", return_value=prof_b), \
              mock.patch("apprentice.setup_compare.chat_completion", side_effect=_good_chat_mock), \
+             mock.patch("apprentice.setup_compare.probe_sse_ttft", return_value={"supported": True, "ttft_ms": 72.0, "first_token_was_reasoning": False, "saw_thinking": False}), \
              mock.patch("apprentice.setup_compare.probe_local_gpus", return_value=_fake_gpus()):
             buf_b = io.StringIO()
             with contextlib.redirect_stdout(buf_b):
@@ -522,7 +559,7 @@ class TestSetupCompareUnit(unittest.TestCase):
         for tier, slots, expected_ids in (
             ("S", 1, ["diff_critic"]),
             ("M", 2, ["parallel_slots", "diff_critic", "bounded_draft_smoke"]),
-            ("L", 3, ["parallel_slots", "cross_file_anchor", "bounded_draft_smoke"]),
+            ("L", 3, ["parallel_slots", "diff_critic", "cross_file_anchor", "bounded_draft_smoke"]),
         ):
             prof = _make_profile(tier=tier, slots=slots)
             res = setup_compare.run_setup_probe(
@@ -602,6 +639,136 @@ class TestSetupCompareUnit(unittest.TestCase):
         md = setup_compare.format_setup_compare_text(cmp_res)
         self.assertIn("SSE TTFT", md)
         self.assertIn("Embed Cosine Margin", md)
+
+    def test_setup_hard_blockers_soft_warnings_and_portability_repairs(self) -> None:
+        # 1) _BUGGY_DIFF has no "# BUG:" spoiler comment
+        self.assertNotIn("BUG:", setup_compare._BUGGY_DIFF)
+
+        # 2) Prefill truncation + fallback_8192 + non-llamacpp backend advice
+        prof_ol = _make_profile(model_id="qwen-14b", tier="S", ctx=8192, pp=600.0, tg=50.0, slots=1)
+        prof_ol.backend = "ollama"
+        prof_ol.context_source = "fallback_8192"
+        res_ol = setup_compare.run_setup_probe(
+            calibrate=True,
+            discover_fn=lambda **_kw: prof_ol,
+            calibrate_fn=lambda _p: {"ok": True, "elapsed_s": 0.3, "prefill_truncated": True, "profile": {}},
+            chat_fn=_good_chat_mock,
+            gpu_probe_fn=lambda: [{"driver": "metal", "card": "metal0", "total_gib": 16.0, "used_gib": None, "free_gib": None, "usable_vram_gib": 12.0}],
+            host_ram_fn=lambda: 16.0,
+        )
+        self.assertEqual(res_ol["status"], "blocked")
+        self.assertEqual(res_ol["setup_verdict"], "blocked")
+        self.assertTrue(any("truncated" in b.lower() for b in res_ol["blockers"]))
+        adv_blob = json.dumps(res_ol["tuning_advice"])
+        self.assertIn("fallback_8192", adv_blob)
+        self.assertIn("num_ctx", adv_blob)
+        self.assertIn("static_total_only", adv_blob)
+        self.assertNotIn("--ctx-size", adv_blob)
+        rendered_blk = setup_compare.format_setup_compare_text(res_ol)
+        self.assertIn("--allow-broken", rendered_blk)
+        self.assertIn("static total 16.00 GiB (~12.00 GiB usable)", rendered_blk)
+
+        # 3) Multi-GPU worst-card free VRAM triggers soft warning without blocking
+        prof_mg = _make_profile(model_id="qwen4-35b", tier="L", ctx=131072, pp=1600.0, tg=90.0, slots=2)
+        res_mg = setup_compare.run_setup_probe(
+            calibrate=False,
+            discover_fn=lambda **_kw: prof_mg,
+            chat_fn=_good_chat_mock,
+            gpu_probe_fn=lambda: [
+                {"driver": "xe", "card": "card1", "total_gib": 24.0, "used_gib": 15.0, "free_gib": 9.0},
+                {"driver": "amdgpu", "card": "card0", "total_gib": 16.0, "used_gib": 14.8, "free_gib": 1.2},
+            ],
+            host_ram_fn=lambda: 64.0,
+        )
+        self.assertEqual(res_mg["status"], "ok")
+        self.assertEqual(res_mg["setup_verdict"], "ready_with_warnings")
+        self.assertEqual(res_mg["setup"]["hardware"]["min_free_gib"], 1.2)
+        self.assertEqual(res_mg["summary_metrics"]["vram_free_gib"], 9.0)
+        self.assertEqual(res_mg["summary_metrics"]["vram_min_free_gib"], 1.2)
+        self.assertEqual(len(res_mg["setup"]["hardware"]["gpus"]), 2)
+        self.assertTrue(any("1.20 GiB free" in a["symptom"] for a in res_mg["tuning_advice"]))
+        mg_txt = setup_compare.format_setup_compare_text(res_mg)
+        self.assertIn("min free across 2 GPUs: 1.20 GiB", mg_txt)
+        self.assertIn("[card1 / xe / 24.00 GiB]", mg_txt)
+
+        # 3b) Offline fallback with GPUs present reports detected GPUs instead of generic healthy headroom
+        from apprentice import backends as _b_mod
+        self.assertTrue(callable(_b_mod.probe_host_ram_gib))
+        off_prof = _make_profile(state="OFFLINE", model_id="", pp=0.0, tg=0.0)
+        res_off_gpu = setup_compare.run_setup_probe(
+            calibrate=False,
+            discover_fn=lambda **_kw: off_prof,
+            gpu_probe_fn=_fake_gpus,
+            host_ram_fn=lambda: 32.0,
+        )
+        self.assertEqual(res_off_gpu["status"], "ok")
+        self.assertEqual(res_off_gpu["setup"]["context_source"], "none")
+        self.assertTrue(any("OFFLINE" in a["symptom"] and "1 GPU(s)" in a["symptom"] for a in res_off_gpu["tuning_advice"]))
+
+        # 4) Warm-KV uses server-reported cached_tokens even when cold_ms < 350 ms
+        def _zero_cache_chat(_p: ModelProfile, *, max_tokens: int = 16, **_kw: object) -> dict[str, object]:
+            self.assertEqual(max_tokens, 1)
+            return {"content": "stage_001", "finish_reason": "stop", "prompt_tokens": 2500, "completion_tokens": 1, "elapsed_s": 0.05, "saw_thinking": False, "cached_tokens": 0}
+        wkv_miss = setup_compare.probe_warm_kv_prefix(prof_mg, chat_fn=_zero_cache_chat)
+        self.assertTrue(wkv_miss["executed"])
+        self.assertEqual(wkv_miss["cached_tokens"], 0)
+        self.assertFalse(wkv_miss["cache_healthy"])
+
+        # 5) SSE TTFT flags first-token reasoning leak
+        class _ThinkResp:
+            headers = {"Content-Type": "text/event-stream"}
+            def __enter__(self): return self
+            def __exit__(self, *_a): return None
+            def __iter__(self):
+                return iter([b'data: {"choices":[{"delta":{"reasoning_content":"hmm"}}]}\n', b"data: [DONE]\n"])
+        with mock.patch.object(setup_compare._LOOPBACK_OPENER, "open", return_value=_ThinkResp()):
+            sse_leak = setup_compare.probe_sse_ttft(prof_mg)
+        self.assertTrue(sse_leak["first_token_was_reasoning"])
+        self.assertTrue(sse_leak["saw_thinking"])
+
+        # 6) Non-Nomic embeddings model skips Nomic prefixes cleanly
+        seen_inputs: list[str] = []
+        def _bge_http(url: str, payload: dict[str, object] | None = None, **_kw: object) -> dict[str, object]:
+            if url.endswith("/models"):
+                return {"data": [{"id": "bge-m3"}]}
+            assert payload is not None
+            seen_inputs.extend(payload["input"])  # type: ignore[arg-type]
+            vecs = [[0.95, 0.2, 0.0], [0.1, 0.95, 0.0], [0.3, 0.2, 0.9], [0.96, 0.18, 0.0]]
+            return {"data": [{"index": i, "embedding": v} for i, v in enumerate(vecs)]}
+        ep_bge = setup_compare.run_embeddings_probe("http://127.0.0.1:8081/v1", http_fn=_bge_http, gpu_probe_fn=lambda: [])
+        self.assertTrue(ep_bge["ok"])
+        self.assertFalse(ep_bge["uses_nomic_prefixes"])
+        self.assertIsNone(ep_bge["prefix_sanity_ok"])
+        self.assertTrue(all(not s.startswith("search_") for s in seen_inputs))
+
+        # 7) Comparison 5% speed deadband avoids N=1 jitter winner flips + scores tier_probes_passed
+        base_r = {
+            "schema_version": setup_compare.PROBE_SCHEMA_VERSION, "label": "a", "status": "ok", "mode": "local-gpu",
+            "setup": {"backend": "llamacpp", "model_id": "m", "tier": "M", "context_length": 65536, "vram_regime": "full_vram"},
+            "gpu_probe": {"executed": True, "tier_probes_passed": True, "saw_thinking": False},
+            "summary_metrics": {"pp_tok_s": 1000.0, "tg_tok_s": 80.0, "grounding_accuracy_pct": 100.0, "json_validity_pct": 100.0, "wire_shrinkage_pct": 90.0, "gpu_wire_shrinkage_pct": 90.0, "probe_latency_ms": 500.0, "vram_regime": "full_vram", "tier": "M", "context_length": 65536, "tier_probes_passed": True, "saw_thinking": False},
+        }
+        jitter_r = json.loads(json.dumps(base_r))
+        jitter_r["label"] = "b"
+        jitter_r["summary_metrics"]["pp_tok_s"] = 1030.0  # +3% within 5% deadband
+        jitter_r["summary_metrics"]["tg_tok_s"] = 82.0    # +2.5% within 5% deadband
+        jitter_r["summary_metrics"]["probe_latency_ms"] = 485.0
+        self.assertEqual(setup_compare.compare_probe_reports(base_r, jitter_r)["verdict"]["winner"], "tie")
+        jitter_r["summary_metrics"]["tier_probes_passed"] = False
+        self.assertEqual(setup_compare.compare_probe_reports(base_r, jitter_r)["verdict"]["winner"], "A")
+
+        # 8) CLI --allow-broken exits 2 without override and 0 with override
+        bad_prof = _make_profile(model_id="broken-4b", tier="S", ctx=16384, pp=400.0, tg=35.0, slots=1)
+        with mock.patch("apprentice.setup_compare.discover_backend", return_value=bad_prof), \
+             mock.patch("apprentice.setup_compare.chat_completion", side_effect=_bad_chat_mock), \
+             mock.patch("apprentice.setup_compare.probe_sse_ttft", return_value={"supported": False, "ttft_ms": None, "reason": "offline_mock"}), \
+             mock.patch("apprentice.setup_compare.probe_local_gpus", return_value=[]):
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc_blk = cli_main.main(["compare-models", "--probe", "--no-calibrate"])
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc_ov = cli_main.main(["compare-models", "--probe", "--no-calibrate", "--allow-broken"])
+        self.assertEqual(rc_blk, 2)
+        self.assertEqual(rc_ov, 0)
 
 
 if __name__ == "__main__":
