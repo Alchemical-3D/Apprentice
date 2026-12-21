@@ -431,22 +431,12 @@ class TestSetupCompareUnit(unittest.TestCase):
         self.assertEqual(file_a.read_bytes(), orig_a_bytes)
 
     def test_extras_benchmarks_isolation_and_zero_core_imports(self) -> None:
-        # Old top-level benchmarks/ is gone; relocated suite lives in extras/benchmarks/
+        # Both legacy benchmarks/ and extras/benchmarks/ are extracted to standalone Alchemical-Benchmarks
         self.assertFalse((REPO_ROOT / "benchmarks").exists())
-        extras_bench = REPO_ROOT / "extras" / "benchmarks"
-        self.assertTrue((extras_bench / "benchmark_suite.py").is_file())
-        self.assertTrue((extras_bench / "compare_runs.py").is_file())
-        self.assertTrue((extras_bench / "BASELINE_SEAL.json").is_file())
-        self.assertTrue((extras_bench / "results" / ".gitkeep").is_file())
+        self.assertFalse((REPO_ROOT / "extras" / "benchmarks").exists())
+        self.assertTrue((REPO_ROOT / "docs" / "PUBLISHED_METRICS.json").is_file())
 
-        # .geminiignore excludes extras/benchmarks/ and .gitignore covers extras/benchmarks/results/*
-        geminiignore = (REPO_ROOT / ".geminiignore").read_text(encoding="utf-8")
-        self.assertIn("extras/benchmarks/", geminiignore)
-        gitignore = (REPO_ROOT / ".gitignore").read_text(encoding="utf-8")
-        self.assertIn("extras/benchmarks/results/*", gitignore)
-        self.assertIn("!extras/benchmarks/results/.gitkeep", gitignore)
-
-        # Pure stdlib + zero benchmarks imports across apprentice/ and scripts/install.py
+        # Pure stdlib + zero benchmarks/homunculus imports across apprentice/ and scripts/install.py
         stdlib = set(sys.stdlib_module_names) | set(sys.builtin_module_names) | {"__future__"}
         targets = sorted((REPO_ROOT / "apprentice").rglob("*.py")) + [REPO_ROOT / "scripts" / "install.py"]
         for py_file in targets:
@@ -457,12 +447,12 @@ class TestSetupCompareUnit(unittest.TestCase):
                 if isinstance(node, ast.Import):
                     for alias in node.names:
                         top = alias.name.split(".")[0]
-                        self.assertNotIn(top, {"benchmarks", "extras"}, f"{py_file} imports {alias.name}")
+                        self.assertNotIn(top, {"benchmarks", "extras", "homunculus"}, f"{py_file} imports {alias.name}")
                         if py_file.is_relative_to(REPO_ROOT / "apprentice"):
                             self.assertIn(top, stdlib | {"apprentice"}, f"{py_file} imports non-stdlib {alias.name}")
                 elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
                     top = node.module.split(".")[0]
-                    self.assertNotIn(top, {"benchmarks", "extras"}, f"{py_file} imports from {node.module}")
+                    self.assertNotIn(top, {"benchmarks", "extras", "homunculus"}, f"{py_file} imports from {node.module}")
                     if py_file.is_relative_to(REPO_ROOT / "apprentice"):
                         self.assertIn(top, stdlib | {"apprentice"}, f"{py_file} imports non-stdlib {node.module}")
 
@@ -471,6 +461,147 @@ class TestSetupCompareUnit(unittest.TestCase):
             bundle = install_script.build_bundle(kind, repo_root=REPO_ROOT, python_bin=sys.executable)
             for rel in bundle:
                 self.assertNotIn("benchmark", rel.lower(), f"Installer {kind} bundled unexpected file {rel}")
+
+    def test_sse_ttft_probe_parses_sse_and_falls_back_gracefully(self) -> None:
+        prof = _make_profile(tier="M")
+
+        class _FakeResp:
+            def __init__(self, ctype: str, lines: list[bytes]) -> None:
+                self.headers = {"Content-Type": ctype}
+                self._lines = lines
+            def __enter__(self) -> "_FakeResp":
+                return self
+            def __exit__(self, *_a: object) -> None:
+                return None
+            def __iter__(self):
+                return iter(self._lines)
+
+        sse_lines = [
+            b'data: {"choices":[{"delta":{"role":"assistant"}}]}\n',
+            b'data: {"choices":[{"delta":{"content":"ok"}}]}\n',
+            b"data: [DONE]\n",
+        ]
+        with mock.patch.object(setup_compare._LOOPBACK_OPENER, "open", return_value=_FakeResp("text/event-stream; charset=utf-8", sse_lines)):
+            res_ok = setup_compare.probe_sse_ttft(prof)
+        self.assertTrue(res_ok["supported"])
+        self.assertIsInstance(res_ok["ttft_ms"], float)
+        self.assertGreaterEqual(res_ok["ttft_ms"], 0.0)
+
+        with mock.patch.object(setup_compare._LOOPBACK_OPENER, "open", return_value=_FakeResp("application/json", [b"{}"])):
+            res_no = setup_compare.probe_sse_ttft(prof)
+        self.assertFalse(res_no["supported"])
+        self.assertIsNone(res_no["ttft_ms"])
+
+        bad_prof = _make_profile(tier="M")
+        bad_prof.api_url = "http://192.168.1.99:8080/v1"
+        res_bad = setup_compare.probe_sse_ttft(bad_prof)
+        self.assertFalse(res_bad["supported"])
+        self.assertIsNone(res_bad["ttft_ms"])
+
+    def test_tier_aware_probes_s_m_l_and_warm_kv_advice(self) -> None:
+        def _rich_chat(_prof: ModelProfile, *, system_prompt: str, user_prompt: str, **_kw: object) -> dict[str, object]:
+            if "has_bug" in system_prompt:
+                is_bug = "BUG:" in user_prompt or "tokens <= cost" in user_prompt
+                content = json.dumps({"has_bug": is_bug, "reason": "overdraft" if is_bug else "clean"})
+            elif "clamp_port" in system_prompt:
+                content = "def clamp_port(port: int) -> int:\n    return max(1024, min(65535, int(port)))\n"
+            elif "policy_aux.py" in user_prompt:
+                content = json.dumps({
+                    "summary": "Both files define min port 1024.",
+                    "items": [
+                        {"file": "sample_router.py", "start_line": 22, "end_line": 28, "quote": "if port < 1024 or port > 65535:"},
+                        {"file": "policy_aux.py", "start_line": 1, "end_line": 3, "quote": "REQUIRED_MIN_PORT = 1024"},
+                    ],
+                })
+            elif '"slot"' in user_prompt:
+                content = '{"slot": 1, "ok": true}'
+            else:
+                return _good_chat_mock(_prof, system_prompt=system_prompt, user_prompt=user_prompt)
+            return {"content": content, "finish_reason": "stop", "prompt_tokens": 200, "completion_tokens": 40, "elapsed_s": 0.05, "saw_thinking": False}
+
+        for tier, slots, expected_ids in (
+            ("S", 1, ["diff_critic"]),
+            ("M", 2, ["parallel_slots", "diff_critic", "bounded_draft_smoke"]),
+            ("L", 3, ["parallel_slots", "cross_file_anchor", "bounded_draft_smoke"]),
+        ):
+            prof = _make_profile(tier=tier, slots=slots)
+            res = setup_compare.run_setup_probe(
+                calibrate=False,
+                discover_fn=lambda _p=prof, **_kw: _p,
+                chat_fn=_rich_chat,
+                sse_fn=lambda _p: {"supported": True, "ttft_ms": 85.5},
+                gpu_probe_fn=lambda: [{"driver": "nvidia", "card": "gpu0", "total_gib": 8.0 if tier == "S" else 24.0, "used_gib": 7.1 if tier == "S" else 14.0, "free_gib": 0.9 if tier == "S" else 10.0}],
+            )
+            self.assertEqual(res["status"], "ok")
+            self.assertTrue(res["gpu_probe"]["tier_probes_passed"], f"Tier {tier} probes failed: {res['gpu_probe']['tier_probes']}")
+            self.assertEqual([tp["id"] for tp in res["gpu_probe"]["tier_probes"]], expected_ids)
+            self.assertEqual(res["summary_metrics"]["ttft_ms"], 85.5)
+            if tier == "S":
+                syms = " ".join(a["symptom"] for a in res["tuning_advice"])
+                self.assertIn("6.5 GiB", syms)
+
+        # Flat cold-vs-warm KV speedup triggers cache-ram advisory
+        advice = setup_compare.build_tuning_advice(
+            {"tier": "M", "vram_regime": "full_vram", "max_slots": 2, "effective_slots": 1, "context_length": 16384, "hardware": {"total_gib": 16.0, "used_gib": 10.0, "free_gib": 6.0}},
+            {"passed": True},
+            {"executed": True, "saw_thinking": True, "grounding_accuracy_pct": 100.0, "json_validity_pct": 100.0, "warm_kv_prefix": {"executed": True, "prefill_significant": True, "cache_healthy": False, "cold_ms": 900.0, "warm_ms": 880.0, "speedup_ratio": 1.02}, "tier_probes": []},
+        )
+        blob = json.dumps(advice)
+        self.assertIn("--cache-ram", blob)
+        self.assertIn("--jinja", blob)
+        self.assertIn("stepped down", blob)
+
+    def test_optional_embeddings_probe_and_compare_extended_metrics(self) -> None:
+        def _fake_embed_http(url: str, payload: dict[str, object] | None = None, **_kw: object) -> dict[str, object]:
+            if url.endswith("/models"):
+                return {"data": [{"id": "nomic-embed-text-v1.5"}]}
+            # 5 vectors: doc0 (rel), doc1 (kv), doc2 (hard neg), q_prefixed, q_bare
+            vecs = [
+                [0.95, 0.30, 0.05, 0.0],
+                [0.10, 0.98, 0.10, 0.0],
+                [0.40, 0.20, 0.89, 0.0],
+                [0.96, 0.27, 0.04, 0.0],
+                [0.85, 0.45, 0.25, 0.0],
+            ]
+            return {"data": [{"index": i, "embedding": v} for i, v in enumerate(vecs)]}
+
+        prof = _make_profile(tier="M", slots=2)
+        res_a = setup_compare.run_setup_probe(
+            calibrate=False,
+            embed_url="http://127.0.0.1:8081/v1",
+            discover_fn=lambda **_kw: prof,
+            chat_fn=_good_chat_mock,
+            sse_fn=lambda _p: {"supported": True, "ttft_ms": 180.0},
+            embed_http_fn=_fake_embed_http,
+            gpu_probe_fn=lambda: [{"driver": "xe", "card": "card1", "total_gib": 24.0, "used_gib": 22.5, "free_gib": 1.5}],
+        )
+        ep = res_a["embeddings_probe"]
+        self.assertTrue(ep["executed"])
+        self.assertTrue(ep["ok"])
+        self.assertEqual(ep["model_id"], "nomic-embed-text-v1.5")
+        self.assertEqual(ep["vector_dim"], 4)
+        self.assertTrue(ep["top1_hit"])
+        self.assertGreater(ep["cosine_margin"], 0.4)
+        self.assertTrue(any("co-resident" in a["symptom"].lower() for a in res_a["tuning_advice"]))
+
+        # Non-loopback embed URL fails closed
+        bad_ep = setup_compare.run_embeddings_probe("http://10.0.0.5:8081/v1", http_fn=_fake_embed_http)
+        self.assertFalse(bad_ep["ok"])
+        self.assertIn("loopback", bad_ep["error"].lower())
+
+        # Compare includes ttft_ms, warm_kv_speedup, vram_used_gib, and embeddings metrics
+        res_b = json.loads(json.dumps(res_a))
+        res_b["label"] = "tuned-candidate"
+        res_b["summary_metrics"]["ttft_ms"] = 95.0
+        res_b["summary_metrics"]["vram_used_gib"] = 18.0
+        res_b["summary_metrics"]["embed_cosine_margin"] = 0.65
+        cmp_res = setup_compare.compare_probe_reports(res_a, res_b)
+        self.assertEqual(cmp_res["deltas"]["ttft_ms"]["better"], "B")
+        self.assertEqual(cmp_res["deltas"]["vram_used_gib"]["better"], "B")
+        self.assertIn("embed_cosine_margin", cmp_res["deltas"])
+        md = setup_compare.format_setup_compare_text(cmp_res)
+        self.assertIn("SSE TTFT", md)
+        self.assertIn("Embed Cosine Margin", md)
 
 
 if __name__ == "__main__":

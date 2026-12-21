@@ -188,7 +188,7 @@ Action Required : Open a fresh chat / restart your AI editor to load the new run
 ### Wave 4 — `SHALL NOT`
 - **SHALL NOT** skip offline verification or claim "Upgrade Complete" when any test or status command fails.
 - **SHALL NOT** assume newly updated MCP tools, hooks, or rules are live inside the current chat session.
-- **SHALL NOT** modify `extras/benchmarks/BASELINE_SEAL.json` or `extras/benchmarks/fixtures/`, and **SHALL NOT** auto-run the full GPU benchmark suite.
+- **SHALL NOT** silently mutate user server configs or auto-run external heavy benchmark suites.
 - **SHALL NOT** auto-run `python3 -B -m apprentice calibrate` unless the user explicitly opts in (or `CHANGELOG.md` flags a required recalibration and the user confirms).
 
 ---
@@ -216,5 +216,5 @@ Use this self-contained procedure if Wave 4 fails or if a regression appears lat
 3. Tell the user to open a **fresh chat** so the rolled-back runtime loads cleanly.
 
 ### Rollback — `SHALL NOT`
-- **SHALL NOT** delete user configs (`validators.json`, `.apprentice.json`, env configs), local LLM services, or `extras/benchmarks/`.
+- **SHALL NOT** delete user configs (`validators.json`, `.apprentice.json`, env configs) or local LLM services.
 - **SHALL NOT** run raw `rm -rf` / `Remove-Item -Recurse` on client config directories.

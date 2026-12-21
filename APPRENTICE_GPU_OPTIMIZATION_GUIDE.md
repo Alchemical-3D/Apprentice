@@ -85,18 +85,20 @@ Inspect the server's startup log for any of these **4 silent performance traps**
 3. Layers assigned to `CPU` instead of `Vulkan0`/`CUDA0`/`Metal` -> Fix: verify `--n-gpu-layers 99` and GPU device pinning.
 4. `Flash Attention over K/V rows not supported, set to disabled` -> Informational on some Vulkan + large-`head_dim` combinations; keep `--flash-attn on` anyway (see the **Single-Prompt Benchmark Trap** in Track 2).
 
-Then run Apprentice's fast status + 2-phase calibration gate:
+Then run Apprentice's built-in **Platform 1 Setup & Tuning Advisor** (`~30–60 s`, diagnostic-only — never edits server configs):
 ```bash
-python3 -B -m apprentice status
-python3 -B -m apprentice calibrate
+python3 -B -m apprentice compare-models --probe --format text --out /tmp/apprentice_probe.json
+# Optional: include a loopback /v1/embeddings server (e.g. Nomic) for co-resident VRAM + retrieval check:
+# python3 -B -m apprentice compare-models --probe --embed-url http://127.0.0.1:<port>/v1 --out /tmp/apprentice_probe.json
 ```
-**Quick-Optimization Pass Criteria**:
+**Quick-Optimization Pass Criteria** (inspect `summary_metrics` + structured `tuning_advice[]` in `/tmp/apprentice_probe.json`):
 
-- `state == "ONLINE_READY"` and `backend == "llamacpp"`
-- `vram_regime == "full_vram"` and `vram_warning == null`
-- `runtime_sig` contains both `hw=<hash>` and `eng=<build-tag>`
-- `observed_thinking == false` (no `<think>` / `<|thought|>` leakage burning output tokens)
+- `state == "ONLINE_READY"` and `vram_regime == "full_vram"` with `vram_warning == null`
+- `saw_thinking == false` (no `<think>` / `<|thought|>` leakage burning output tokens)
 - `effective_slots == max_slots` (`1` on Tier S, `2` on Tier M, `2`–`3` on Tier L)
+- `warm_kv_prefix.cache_healthy == true` (Turn-2 KV prefix reuse is active — catches broken `--cache-ram 0`)
+- `grounding_accuracy_pct >= 90%`, `json_validity_pct == 100%`, and `tier_probes_passed == true`
+- Zero `critical`/`warn` items remaining in `tuning_advice[]` (apply suggested flags only with user approval, then re-probe and compare side-by-side via `python3 -B -m apprentice compare-models --compare before.json after.json --format text`)
 
 ### Step 1D — Hand Off to the User (Offer Track 2 Later)
 Once Quick Optimization passes, report the user's live `pp_tok_s`, `tg_tok_s`, `context_length`, and `effective_slots`, and explicitly tell them:
@@ -140,17 +142,14 @@ Only test `q8_0` KV if the user needs extra VRAM for longer context or a 2nd par
 
 ### Deep Stage 4 — Optional Backend / Build Canary A/B & Final Seal
 - If the GPU supports an alternate backend (e.g., AMD `vulkan` vs. `rocm`, or advanced Linux Intel `vulkan` vs. `sycl-fp16` with Intel oneAPI + Level Zero), test the alternate binary on a `:8081` canary (`APPRENTICE_API_URL=http://127.0.0.1:8081/v1 python3 -B -m apprentice calibrate`) before repointing `current`.
-- After locking winning flags into the user's service, run final verification:
+- After locking winning flags into the user's service, run final verification via Platform 1 (`compare-models`) and, optionally, the standalone **`Alchemical-3D/Alchemical-Benchmarks`** ecosystem:
   ```bash
-  python3 -B -m apprentice calibrate
-  # Tier M/L (or 0-GPU) quick sanity benchmark (delegates to sealed benchmark_suite.py):
-  python3 -B benchmarks/tier_m_benchmark.py run --quick
-  # Tier S (8 GiB / 1-slot) dedicated 12-vector quick benchmark:
-  python3 -B benchmarks/tier_s_benchmark.py --quick
-  # Tier L (24–32+ GiB / Wave 4) dedicated 10-gate benchmark:
-  python3 -B benchmarks/tier_l_benchmark.py
+  # Built-in Platform 1 quick gate + side-by-side before/after comparison:
+  python3 -B -m apprentice compare-models --probe --out /tmp/after.json --format text
+  python3 -B -m apprentice compare-models --compare /tmp/before.json /tmp/after.json --format text
+  # Optional standalone deep suite (BASE-V1 + STRESS-V1 + D2D + SVG scorecards):
+  # git clone https://github.com/Alchemical-3D/Alchemical-Benchmarks && python3 -B bench.py run
   ```
-  *(On `Tier M`/`L` `2`-slot workstations, optionally offer the full `N=3` 26-vector suite to confirm flat VRAM and zero slot-switch stalls under mixed multi-slot load.)*
 
 ---
 

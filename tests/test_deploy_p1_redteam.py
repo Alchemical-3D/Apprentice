@@ -428,20 +428,11 @@ class TestPhase1RedTeam(unittest.TestCase):
     # ------------------------------------------------------------------
     # BL-06 + safety.py zero-heavy-import isolation
     # ------------------------------------------------------------------
-    def test_bl06_tier_l_benchmark_l8_uses_sealed_immutable_fixtures_gt_80kb(self) -> None:
-        bench_src = (REPO_ROOT / "extras" / "benchmarks" / "tier_l_benchmark.py").read_text(encoding="utf-8")
-        seal = json.loads((REPO_ROOT / "extras" / "benchmarks" / "BASELINE_SEAL.json").read_text(encoding="utf-8"))
-
-        self.assertIn("extras/benchmarks/fixtures/code/grounding.py", bench_src)
-        self.assertIn("extras/benchmarks/fixtures/code/hook.py", bench_src)
-        self.assertNotIn('"files": ["apprentice/backends.py"]', bench_src)
-        self.assertNotIn('"files": ["apprentice/sprint.py"]', bench_src)
-
-        f1 = REPO_ROOT / "extras" / "benchmarks" / "fixtures" / "code" / "grounding.py"
-        f2 = REPO_ROOT / "extras" / "benchmarks" / "fixtures" / "code" / "hook.py"
-        self.assertIn("fixtures/code/grounding.py", seal["files"])
-        self.assertIn("fixtures/code/hook.py", seal["files"])
-        self.assertGreater(f1.stat().st_size + f2.stat().st_size, 80_000)
+    def test_bl06_legacy_benchmarks_extracted_cleanly(self) -> None:
+        self.assertFalse((REPO_ROOT / "extras" / "benchmarks").exists())
+        self.assertFalse((REPO_ROOT / "benchmarks").exists())
+        manifest = json.loads((REPO_ROOT / "docs" / "PUBLISHED_METRICS.json").read_text(encoding="utf-8"))
+        self.assertIn("unit_tests", manifest)
 
     def test_text_safety_zero_heavy_imports_and_grounding_reexports(self) -> None:
         self.assertIs(grounding.redact_secrets, safety.redact_secrets)

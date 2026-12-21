@@ -340,10 +340,11 @@ python3 -B -m apprentice read --mode auto --task "Summarize tool schemas" --file
 python3 -B -m apprentice read --mode extract --task "check_allowed MIN_READ_FLOOR_BYTES" --file apprentice/capabilities.py
 python3 -B -m apprentice review --repo .
 
-# Optional quick cross-hardware benchmarks (0-GPU / Tier M / L, 12-vector Tier S, and 10-gate Tier L)
-python3 -B extras/benchmarks/tier_m_benchmark.py run --quick
-python3 -B extras/benchmarks/tier_s_benchmark.py --quick
-python3 -B extras/benchmarks/tier_l_benchmark.py --offline-check
+# Built-in Platform 1 setup & tuning advisor (~30-60 s, 0-GPU or local GPU + optional --embed-url)
+python3 -B -m apprentice compare-models --probe --format text --out /tmp/model_a.json
+python3 -B -m apprentice compare-models --compare /tmp/model_a.json /tmp/model_b.json --format text
+# Optional standalone deep Dual-Scorecard ecosystem (BASE-V1 + STRESS-V1 + D2D + SVG charts):
+# git clone https://github.com/Alchemical-3D/Alchemical-Benchmarks && python3 -B bench.py run
 ```
 
 ### Updating & Clean Uninstall

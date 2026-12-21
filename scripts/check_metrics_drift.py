@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify README, docs, and SVG charts stay synced with extras/benchmarks/PUBLISHED_METRICS.json."""
+"""Verify README, docs, and SVG charts stay synced with docs/PUBLISHED_METRICS.json."""
 from __future__ import annotations
 
 import json
@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-MANIFEST = REPO / "extras" / "benchmarks" / "PUBLISHED_METRICS.json"
+MANIFEST = REPO / "docs" / "PUBLISHED_METRICS.json"
 TARGETS = [
     REPO / "README.md",
     REPO / "APPRENTICE_START_HERE.md",
@@ -17,7 +17,6 @@ TARGETS = [
     REPO / "APPRENTICE_GPU_OPTIMIZATION_GUIDE.md",
     REPO / "ARCHITECTURE.md",
     REPO / "TIER_CAPABILITY_MATRIX.md",
-    REPO / "extras" / "benchmarks" / "README.md",
     REPO / "docs" / "FAQ.md",
     REPO / "docs" / "Quick_Start_and_Setup_Guide.md",
     REPO / "docs" / "Modularity_and_Customization_Guide.md",

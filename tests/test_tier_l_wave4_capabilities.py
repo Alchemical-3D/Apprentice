@@ -184,15 +184,13 @@ class TestWave4TierLCapabilities(unittest.TestCase):
         self.assertNotIn("deep", c_m4["tools"]["apprentice_read"])
         self.assertIn("<=80L", c_m4["tools"]["apprentice_draft"])
 
-    def test_05_tier_l_benchmark_offline_check(self) -> None:
-        import sys
-        bench_dir = str(Path(__file__).resolve().parent.parent / "extras" / "benchmarks")
-        if bench_dir not in sys.path:
-            sys.path.insert(0, bench_dir)
-        import tier_l_benchmark
+    def test_05_tier_l_setup_compare_offline_contract(self) -> None:
+        from apprentice import setup_compare
 
-        res = tier_l_benchmark.run_offline_check()
-        self.assertTrue(res["passed"], f"tier_l_benchmark offline check failed: {res}")
+        res = setup_compare.run_setup_probe(gpu_policy="off", label="tier-l-offline-check", gpu_probe_fn=lambda: [])
+        self.assertEqual(res["status"], "ok")
+        self.assertTrue(res["zero_gpu_sanity"]["passed"])
+        self.assertTrue(res["tuning_advice"])
 
 
 if __name__ == "__main__":

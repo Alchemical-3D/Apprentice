@@ -17,7 +17,7 @@
 > - **Inspect first, mutate second**: Complete Phase 1 (read-only) and Phase 2 (explicit user confirmation) before writing any plugin files.
 > - **Always preview with `--dry-run`**: Never run raw `rm -rf`, `Remove-Item -Recurse`, or overwrite a non-empty foreign directory—always deploy through `scripts/install.py` (or `install.sh` / `install.ps1`), which enforces target-path firewalls, BOM-free UTF-8 JSON, safe path quoting, and manifest-tracked cleanup.
 > - **Personalize every decision slice to this machine**: Explicitly name the user's detected OS, CPU, GPU(s), VRAM, and client harness when presenting each option, with clear, concrete examples of *how* and *why* each mode works on their specific hardware.
-> - **Hard boundaries**: Never read or echo secrets/credentials (`.env*`, `~/.ssh/id_*`), never `curl`/`iwr` local inference ports (`:1234`/`:11434`/`:8080`) directly (use Apprentice's own Python modules), and never modify `extras/benchmarks/BASELINE_SEAL.json` or `extras/benchmarks/fixtures/`.
+> - **Hard boundaries**: Never read or echo secrets/credentials (`.env*`, `~/.ssh/id_*`), never `curl`/`iwr` local inference ports (`:1234`/`:11434`/`:8080`) directly (use Apprentice's own Python modules), and never silently mutate user server configs or restart services without explicit confirmation.
 
 ---
 
@@ -140,28 +140,20 @@ python3 -B -m unittest discover -s tests -v
 
 If Phase 1 found a live local backend (**Direct Pinned `llama-server :8080`** recommended default, or user-chosen `LM Studio :1234`, `Ollama :11434`, `llama-swap :8080`, or `APPRENTICE_API_URL`) and the user opted into Hybrid GPU mode:
 
-1. **Run 2-Phase Micro-Calibration**:
+1. **Run Platform 1 Setup & Tuning Advisor (`~30–60 s`)**:
    ```bash
-   python3 -B -m apprentice calibrate
+   python3 -B -m apprentice compare-models --probe --format json --out /tmp/apprentice_probe.json
    ```
-2. **Interpret the live readout for the user's specific GPU**:
-   - Confirm `state == "ONLINE_READY"`, `tier` (`S`/`M`/`L`), `vram_regime == "full_vram"`, `pp_tok_s`, `tg_tok_s`, `max_slots`, `context_length`, and `runtime_sig` (which isolates profiles by hardware PCI slot and `engine_build` so runtime upgrades never reuse stale speed profiles).
+   *(If the user also runs a loopback OpenAI-compatible embeddings server such as Nomic, optionally add `--embed-url http://127.0.0.1:<port>/v1` to check retrieval margin and co-resident VRAM headroom.)*
+2. **Interpret the live readout & structured `tuning_advice[]` for the user's specific GPU**:
+   - Confirm `state == "ONLINE_READY"`, `tier` (`S`/`M`/`L`), `vram_regime == "full_vram"`, `pp_tok_s`, `tg_tok_s`, SSE `ttft_ms`, Cold-vs-Warm Turn-2 KV speedup (`warm_kv_speedup`), `max_slots`, `effective_slots`, `context_length`, and `saw_thinking == false`.
+   - **Act on structured `tuning_advice[]`** (`severity`, `symptom`, `recommended_action`, `evidence`): Apprentice's advisor is diagnostic-only and never edits user configs—present any `warn`/`critical` items clearly and ask the user before applying server-flag adjustments.
    - **If `vram_regime == "degraded_offload"`** (`tg < 25 tok/s`, `pp < 400 tok/s`, `< 85%` VRAM, weights `> 96%` of GPU VRAM, or a `> 45%` throughput drop vs. prior baseline): Surface Apprentice's `warning`, explain clearly whether a runtime update or RAM spillover caused the regression, and recommend a smaller quant/model or rolling back the pinned `llama-server` directory (Apprentice safely falls back to `0-GPU` in the meantime).
    - **Hardware-Specific GPU Optimization**: Follow **Track 1 (Quick Optimization, `~1–2 min`)** in [`APPRENTICE_GPU_OPTIMIZATION_GUIDE.md`](APPRENTICE_GPU_OPTIMIZATION_GUIDE.md) to verify VRAM/host-RAM headroom (`--kv-unified`, host-RAM-tiered `--cache-ram 512/1024/2048/4096` — never `0`, `--flash-attn on`, `-b 2048`, `-ub 512` or `1024`, `f16` KV default, `--jinja`, and multi-GPU pinning). Tell the user they can opt into **Track 2 (Deep Optimization, `~5–15 min`)** anytime later to squeeze additional throughput out of their specific GPU/model.
-   - **Canary-Before-Promote Rule**: Never overwrite a working `llama-server` binary in place. Extract any new `llama.cpp` release into its own versioned folder, test it on `:8081` via `APPRENTICE_API_URL=http://127.0.0.1:8081/v1 python3 -B -m apprentice calibrate`, and repoint your `current` symlink/junction only after `full_vram` throughput is confirmed.
-3. **Optional Empirical Proof (Ask Before Running)**:
-   - Offer a fast cross-hardware 1-trial sanity check (auto-adapts to `0-GPU`, `Tier S`, `Tier M`, `Tier L`, and `1`-slot backends like Ollama):
-     ```bash
-     python3 -B extras/benchmarks/benchmark_suite.py run --quick
-     ```
-   - Or run the dedicated suite matching your hardware tier:
-     - **Tier S (`8 GiB` / `1`-slot, `12`-vector)**: `python3 -B extras/benchmarks/tier_s_benchmark.py --quick`
-     - **Tier M (`12–24 GiB` / `2`-slot, sealed `26`-vector `N=3`)**: `python3 -B extras/benchmarks/benchmark_suite.py run --tier M --min-slots 2`
-     - **Tier L (`24–32+ GiB`, `10`-gate + sealed `26`-vector `N=3`)**:
-       ```bash
-       python3 -B extras/benchmarks/tier_l_benchmark.py
-       python3 -B extras/benchmarks/benchmark_suite.py run --tier L --min-slots 2
-       ```
+   - **Canary-Before-Promote Rule**: Never overwrite a working `llama-server` binary in place. Extract any new `llama.cpp` release into its own versioned folder, test it on `:8081` via `APPRENTICE_API_URL=http://127.0.0.1:8081/v1 python3 -B -m apprentice compare-models --probe --out /tmp/canary.json`, compare side-by-side with `python3 -B -m apprentice compare-models --compare /tmp/apprentice_probe.json /tmp/canary.json --format text`, and repoint your `current` symlink/junction only after `full_vram` throughput and grounding are confirmed.
+3. **Optional Deep Empirical Proof (Standalone `Alchemical-Benchmarks`, Ask Before Running)**:
+   - Platform 1 (`compare-models`) is already built into Apprentice for `~30–60 s` setup validation and side-by-side A/B model comparison (`--compare A.json B.json`).
+   - For deep sealed multi-vector (`BASE-V1` + `STRESS-V1`), automated 0-cloud `D2D` workflow replay, optional embeddings/co-residency stress, or SVG scorecard charts, point the user to the optional standalone **`Alchemical-3D/Alchemical-Benchmarks`** repository (`python3 -B bench.py run`).
 
 ---
 

@@ -162,14 +162,11 @@ class TestPhase0BugFixes(unittest.TestCase):
                 planner.build_execution_plan(prof_s_2slot, prompt="find fn_1", context_items=[(big, None)], repo_root=Path(td))
             self.assertTrue(all(not kw.get("multi_slot") for _, kw in m_cap.call_args_list))
 
-    def test_b08_tier_s_benchmark_reads_results_jid_and_isolates_env(self) -> None:
-        txt = (REPO_ROOT / "extras" / "benchmarks" / "tier_s_benchmark.py").read_text(encoding="utf-8")
-        common_txt = (REPO_ROOT / "extras" / "benchmarks" / "_tier_bench_common.py").read_text(encoding="utf-8")
-        self.assertIn('col.get("results")', txt)
-        self.assertNotIn('col.get("jobs")', txt)
-        self.assertIn("isolated_bench_env", txt)
-        self.assertIn("APPRENTICE_CACHE_DIR", common_txt)
-        self.assertIn("finally:", common_txt)
+    def test_b08_legacy_tier_s_benchmark_extracted_and_setup_compare_isolated(self) -> None:
+        self.assertFalse((REPO_ROOT / "extras" / "benchmarks").exists())
+        sc_txt = (REPO_ROOT / "apprentice" / "setup_compare.py").read_text(encoding="utf-8")
+        self.assertIn("tempfile.TemporaryDirectory", sc_txt)
+        self.assertIn("stdin=subprocess.DEVNULL", sc_txt)
 
     def test_b09_lpt_rank_controls_budget_skip_not_chunk_idx(self) -> None:
         prof = _make_profile("M", slots=2)

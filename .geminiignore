@@ -1,5 +1,4 @@
-# Exclude optional dev/comparison benchmarks and caches from AI host context indexing
-extras/benchmarks/
+# Exclude rebuild harness and local caches from AI host context indexing
 .rebuild_state/
 __pycache__/
 *.py[cod]
