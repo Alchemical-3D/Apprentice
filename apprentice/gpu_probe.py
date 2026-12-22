@@ -319,18 +319,43 @@ def probe_local_gpus(
     return gpus
 
 
+def resolve_pinned_gpu(preferred: str | None = None) -> str:
+    """Return explicit GPU pin from arg, APPRENTICE_GPU, or legacy APPRENTICE_BENCH_GPU (empty if unpinned)."""
+    if preferred is not None:
+        return preferred.strip().lower()
+    return (os.environ.get("APPRENTICE_GPU", "") or os.environ.get("APPRENTICE_BENCH_GPU", "")).strip().lower()
+
+
+def filter_pinned_gpus(gpus: list[dict[str, Any]], preferred: str | None = None) -> list[dict[str, Any]]:
+    """Scope detected GPUs to explicit APPRENTICE_GPU pin (single or comma-separated card/driver/pci_slot)."""
+    if not gpus:
+        return []
+    pref = resolve_pinned_gpu(preferred)
+    if not pref:
+        return list(gpus)
+    tokens = [tok.strip().lower() for tok in pref.split(",") if tok.strip()]
+    if not tokens:
+        return list(gpus)
+    matched: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    for tok in tokens:
+        for key in ("card", "driver", "pci_slot"):
+            for idx, g in enumerate(gpus):
+                if idx not in seen and isinstance(g, dict) and str(g.get(key) or "").lower() == tok:
+                    matched.append(g)
+                    seen.add(idx)
+    return matched if matched else list(gpus)
+
+
 def select_active_gpu(gpus: list[dict[str, Any]], preferred: str | None = None) -> dict[str, Any] | None:
-    """Pick the active inference GPU (explicit APPRENTICE_BENCH_GPU override or highest live VRAM usage)."""
+    """Pick the active inference GPU (explicit APPRENTICE_GPU / APPRENTICE_BENCH_GPU pin or highest live VRAM usage)."""
     if not gpus:
         return None
-    pref = (preferred if preferred is not None else os.environ.get("APPRENTICE_BENCH_GPU", "")).strip().lower()
-    if pref:
-        for key in ("card", "driver", "pci_slot"):
-            for g in gpus:
-                if str(g.get(key) or "").lower() == pref:
-                    return g
+    scoped = filter_pinned_gpus(gpus, preferred=preferred)
+    if resolve_pinned_gpu(preferred) and len(scoped) == 1:
+        return scoped[0]
     return max(
-        gpus,
+        scoped,
         key=lambda g: (
             float(g.get("used_gib") or 0.0),
             float(g.get("total_gib") or 0.0),
@@ -375,6 +400,7 @@ def probe_host_ram_gib(*, plat: str | None = None, run_fn: Any = None) -> float 
 __all__ = [
     "MIN_GPU_VRAM_BYTES",
     "MIN_GPU_VRAM_MIB",
+    "filter_pinned_gpus",
     "find_nvidia_smi",
     "gpu_tag",
     "has_unprobed_drm_gpu",
@@ -385,5 +411,6 @@ __all__ = [
     "probe_macos_gpus",
     "probe_windows_gpus",
     "query_xe_vram_bytes",
+    "resolve_pinned_gpu",
     "select_active_gpu",
 ]

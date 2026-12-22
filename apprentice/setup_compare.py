@@ -19,7 +19,7 @@ from .backends import (
 )
 from .cli_headless import GPU_POLICIES, read_cli_text_input, redact_payload, write_cli_output
 from .extractors import build_code_outline, extract_from_file, sieve_log_text
-from .gpu_probe import probe_host_ram_gib
+from .gpu_probe import filter_pinned_gpus, probe_host_ram_gib
 from .grounding import parse_structured_response, verify_grounded_items
 from .safety import validate_loopback_url
 
@@ -141,7 +141,8 @@ def _hardware_summary(
         "min_free_gib": None, "vram_telemetry": "none", "host_ram_gib": host_ram,
     }
     try:
-        gpus = list((gpu_probe_fn or probe_local_gpus)() or [])
+        raw_gpus = list((gpu_probe_fn or probe_local_gpus)() or [])
+        gpus = filter_pinned_gpus(raw_gpus) if raw_gpus else []
         active = (select_gpu_fn or select_active_gpu)(gpus) if gpus else None
     except Exception:  # noqa: BLE001 — telemetry must never abort setup validation
         return empty

@@ -58,6 +58,7 @@ from .foundation import (
 from .gpu_probe import (
     MIN_GPU_VRAM_BYTES as _MIN_GPU_VRAM_BYTES,
     MIN_GPU_VRAM_MIB as _MIN_GPU_VRAM_MIB,
+    filter_pinned_gpus,
     find_nvidia_smi as _gp_find_nvidia_smi,
     gpu_tag as _gpu_tag,
     has_unprobed_drm_gpu as _gp_has_unprobed_drm_gpu,
@@ -66,6 +67,7 @@ from .gpu_probe import (
     probe_macos_gpus as _gp_probe_macos_gpus,
     probe_windows_gpus as _gp_probe_windows_gpus,
     query_xe_vram_bytes as _gp_query_xe_vram_bytes,
+    resolve_pinned_gpu,
     select_active_gpu,
 )
 from .safety import SafetyFirewallError, redact_extended_secrets, validate_loopback_url
@@ -354,7 +356,8 @@ def check_vram_weight_headroom(
                     return (
                         f"Multi-GPU VRAM headroom critically tight on {card} "
                         f"({ug:.2f}/{tg:.2f} GiB, {fg:.2f} GiB free < {_DUAL_GPU_MIN_FREE_GIB:.2f} GiB) — "
-                        "partial RAM offload or OOM likely; rebalance tensor split, lower context, or reduce slots."
+                        "partial RAM offload or OOM likely; rebalance tensor split, lower context, reduce slots, "
+                        "or set APPRENTICE_GPU=<card|driver|pci_slot> if another workload owns that card."
                     )
             combined_total = sum(float(_finite_num(g.get("total_gib")) or 0.0) for g in loaded_gpus)
             if combined_total * 0.96 >= model_gib:
@@ -611,16 +614,16 @@ def _detect_hw_fingerprint(local_gpus: list[dict[str, Any]] | None = None) -> st
     if gpu_tags:
         parts.extend(sorted(set(gpu_tags)))
     if len(discrete) >= 2:
-        pref = os.environ.get("APPRENTICE_BENCH_GPU", "").strip()
-        loaded = [] if pref else [
-            g for g in discrete
+        scoped = filter_pinned_gpus(discrete)
+        loaded = [
+            g for g in scoped
             if isinstance(g.get("used_gib"), (int, float)) and not isinstance(g.get("used_gib"), bool)
             and math.isfinite(float(g["used_gib"])) and float(g["used_gib"]) >= 3.0
         ]
-        if len(loaded) >= 2:
+        if len(scoped) >= 2 and len(loaded) >= 2:
             parts.append("split=" + "+".join(sorted(_gpu_tag(g, with_pci=True) for g in loaded)))
         else:
-            active = select_active_gpu(discrete)
+            active = select_active_gpu(scoped)
             if active:
                 parts.append(f"active={_gpu_tag(active, with_pci=True)}")
         return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:8]
@@ -873,7 +876,9 @@ def discover_backend(
         evaluate_vram_regime(prof, all_cached=all_cached)
     if sel_meta.get("model_size_bytes") and not (prof.samples >= DEGRADED_MIN_SAMPLES and prof.vram_regime == "full_vram"):
         local_gpus = probed_gpus if probed_gpus is not None else probe_local_gpus(include_nvidia=True)
-        if w_warn := check_vram_weight_headroom(sel_meta, select_active_gpu(local_gpus), all_gpus=local_gpus, unprobed_gpu_present=_gp_has_unprobed_drm_gpu(local_gpus)):
+        scoped_gpus = filter_pinned_gpus(local_gpus)
+        unprobed = False if (resolve_pinned_gpu() and scoped_gpus) else _gp_has_unprobed_drm_gpu(local_gpus)
+        if w_warn := check_vram_weight_headroom(sel_meta, select_active_gpu(scoped_gpus), all_gpus=scoped_gpus, unprobed_gpu_present=unprobed):
             sel_meta["partial_vram_offload"] = True
             prof.vram_warning = w_warn
     if prof.samples < DEGRADED_MIN_SAMPLES and bool(sel_meta.get("partial_vram_offload")):

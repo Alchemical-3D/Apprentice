@@ -444,6 +444,7 @@ def _backend_env_sig(api_url: str | None) -> str:
         "APPRENTICE_SLOTS",
         "APPRENTICE_TIER",
         "APPRENTICE_BACKEND",
+        "APPRENTICE_GPU",
         "APPRENTICE_BENCH_GPU",
         "APPRENTICE_DEGRADED_TG_FLOOR",
         "APPRENTICE_DEGRADED_PP_FLOOR",

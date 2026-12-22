@@ -118,6 +118,7 @@ class TestPhase2RedTeam(unittest.TestCase):
             "APPRENTICE_SLOTS",
             "APPRENTICE_TIER",
             "APPRENTICE_BACKEND",
+            "APPRENTICE_GPU",
             "APPRENTICE_BENCH_GPU",
             "APPRENTICE_CMD_LOAD",
         )
@@ -161,6 +162,7 @@ class TestPhase2RedTeam(unittest.TestCase):
         _DualGpuStubHandler.model_id = "qwen4-35b-a3b-65k"
         _DualGpuStubHandler.n_ctx = 65536
         _DualGpuStubHandler.total_slots = 2
+        _DualGpuStubHandler.model_size_bytes = 0
         _DualGpuStubHandler.probe_count = 0
         srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _DualGpuStubHandler)
         port = srv.server_address[1]
@@ -238,6 +240,7 @@ class TestPhase2RedTeam(unittest.TestCase):
                         f"{env_key}={env_val!r} returned stale backend cache!",
                     )
         finally:
+            _DualGpuStubHandler.model_size_bytes = int(21.5 * (1024 ** 3))
             srv.shutdown()
             srv.server_close()
 
@@ -313,6 +316,76 @@ class TestPhase2RedTeam(unittest.TestCase):
                 hw_split_2 = backends._detect_hw_fingerprint()
             self.assertNotEqual(hw_single, hw_split_1)
             self.assertEqual(hw_split_1, hw_split_2)
+        finally:
+            backends._HW_FINGERPRINT_CACHE = old_hw
+
+    def test_02c_apprentice_gpu_pin_isolates_unrelated_card_workloads(self) -> None:
+        """APPRENTICE_GPU (and legacy APPRENTICE_BENCH_GPU) scopes HW fingerprint and VRAM guard to pinned card(s)."""
+        from apprentice import gpu_probe, telemetry
+
+        card1_b60 = {"card": "card1", "driver": "xe", "vendor": "0x8086", "device": "0xe211", "pci_slot": "0000:11:00.0", "total_gib": 23.91, "used_gib": 20.10, "free_gib": 3.81}
+        card1_pegged = {**card1_b60, "used_gib": 23.40, "free_gib": 0.51}
+        card2_strata = {"card": "card2", "driver": "amdgpu", "vendor": "0x1002", "device": "0x7550", "pci_slot": "0000:0e:00.0", "total_gib": 15.92, "used_gib": 15.45, "free_gib": 0.47}
+        card2_idle = {**card2_strata, "used_gib": 0.60, "free_gib": 15.32}
+        card3_pegged = {"card": "card3", "driver": "nvidia", "vendor": "0x10de", "device": "0x2684", "pci_slot": "0000:01:00.0", "total_gib": 24.00, "used_gib": 23.80, "free_gib": 0.20}
+
+        probe_single_b60 = {
+            "reachable": True,
+            "api_url": "http://127.0.0.1:8080/v1",
+            "loaded": [("swift-qwen4-35b-a3b-quasar-iq3-s", 131072)],
+            "meta": {"swift-qwen4-35b-a3b-quasar-iq3-s": {"kv_is_unified": True, "server_slots": 2, "model_size_bytes": int(35.7 * (1024 ** 3))}},
+        }
+
+        old_hw = backends._HW_FINGERPRINT_CACHE
+        try:
+            backends._HW_FINGERPRINT_CACHE = None
+            with mock.patch("apprentice.backends.probe_local_gpus", return_value=[card1_b60, card2_idle]):
+                hw_b60_idle_card2 = backends._detect_hw_fingerprint()
+
+            # 1. APPRENTICE_GPU pinned to B60 PCI slot ignores pegged card2 (Strata/game) for both HW fingerprint and VRAM guard
+            with mock.patch.dict(os.environ, {"APPRENTICE_GPU": "0000:11:00.0"}, clear=False), \
+                 mock.patch("apprentice.backends._probe_single_endpoint", return_value=probe_single_b60), \
+                 mock.patch("apprentice.backends.probe_local_gpus", return_value=[card1_b60, card2_strata]):
+                hw_pinned = backends._detect_hw_fingerprint()
+                p_ok = backends.discover_backend(api_url="http://127.0.0.1:8080/v1", backend="llamacpp")
+            self.assertEqual(hw_pinned, hw_b60_idle_card2)
+            self.assertEqual(p_ok.vram_regime, "full_vram")
+            self.assertEqual(p_ok.effective_slots, 2)
+            self.assertIsNone(p_ok.vram_warning)
+
+            # 2. Legacy APPRENTICE_BENCH_GPU=xe also isolates card2 cleanly
+            with mock.patch.dict(os.environ, {"APPRENTICE_GPU": "", "APPRENTICE_BENCH_GPU": "xe"}, clear=False), \
+                 mock.patch("apprentice.backends._probe_single_endpoint", return_value=probe_single_b60), \
+                 mock.patch("apprentice.backends.probe_local_gpus", return_value=[card1_b60, card2_strata]):
+                p_legacy = backends.discover_backend(api_url="http://127.0.0.1:8080/v1", backend="llamacpp")
+            self.assertEqual(p_legacy.vram_regime, "full_vram")
+            self.assertIsNone(p_legacy.vram_warning)
+
+            # 3. Pinned B60 itself pegged (<1.0 GiB free on oversized model) STILL catches real spillover
+            with mock.patch.dict(os.environ, {"APPRENTICE_GPU": "0000:11:00.0"}, clear=False), \
+                 mock.patch("apprentice.backends._probe_single_endpoint", return_value=probe_single_b60), \
+                 mock.patch("apprentice.backends.probe_local_gpus", return_value=[card1_pegged, card2_idle]):
+                p_bad = backends.discover_backend(api_url="http://127.0.0.1:8080/v1", backend="llamacpp")
+            self.assertEqual(p_bad.vram_regime, "degraded_offload")
+            self.assertIsNotNone(p_bad.vram_warning)
+
+            # 4. Comma-separated 2-GPU pin monitors both pinned cards while ignoring unrelated 3rd pegged card
+            scoped = gpu_probe.filter_pinned_gpus([card1_b60, card2_idle, card3_pegged], preferred="0000:11:00.0,0000:0e:00.0")
+            self.assertEqual([g["card"] for g in scoped], ["card1", "card2"])
+
+            # 5. Unpinned default still protects real dual-GPU tensor splits & surfaces APPRENTICE_GPU hint
+            w_unpinned = backends.check_vram_weight_headroom(
+                {"model_size_bytes": int(35.7 * (1024 ** 3))}, card1_b60, all_gpus=[card1_b60, card2_strata]
+            )
+            self.assertIsNotNone(w_unpinned)
+            self.assertIn("APPRENTICE_GPU", str(w_unpinned))
+
+            # 6. Hook backend cache env signature includes APPRENTICE_GPU
+            with mock.patch.dict(os.environ, {"APPRENTICE_GPU": ""}, clear=False):
+                sig_none = telemetry._backend_env_sig("http://127.0.0.1:8080/v1")
+            with mock.patch.dict(os.environ, {"APPRENTICE_GPU": "0000:11:00.0"}, clear=False):
+                sig_pin = telemetry._backend_env_sig("http://127.0.0.1:8080/v1")
+            self.assertNotEqual(sig_none, sig_pin)
         finally:
             backends._HW_FINGERPRINT_CACHE = old_hw
 
