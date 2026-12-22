@@ -11,14 +11,16 @@ import path from "node:path";
 import { type SessionPolicy } from "./policy.ts";
 import {
   READ_FLOOR_BYTES,
-  checkPathSecurity,
   hasBinaryNul,
+  inspectPathSecurity,
   isBinaryExtension,
   isImageExtension,
   isPathWithin,
-  resolveInputPath,
 } from "./security.ts";
 import { type ApprenticeWorker } from "./worker.ts";
+
+// Reusable 16KB scratch buffer for single-fd synchronous fast-path reads & bounded slices.
+const FAST_READ_SCRATCH = Buffer.allocUnsafe(16_384);
 
 export interface SmartReadParams {
   path: string;
@@ -90,78 +92,68 @@ function sliceLines(content: string, offset?: number, limit?: number): string {
 }
 
 /**
- * Read a bounded offset+limit slice from a >=4KB file directly in Node if the slice fits in <=4KB.
+ * Read a bounded offset+limit slice from an already-open >=4KB fd if the slice fits in <=4KB.
+ * Reuses the initial bytes already read into FAST_READ_SCRATCH (zero extra open/stat syscalls).
  * Returns null if the requested slice exceeds READ_FLOOR_BYTES (caller should route to worker).
  */
-async function tryBoundedFastSlice(
-  absolutePath: string,
+function tryBoundedFastSliceFromFd(
+  fd: number,
+  initialBytesRead: number,
   offset: number,
   limit: number,
-): Promise<string | null> {
+): string | null {
   if (!Number.isInteger(offset) || offset < 1 || !Number.isInteger(limit) || limit < 1) {
     return null;
   }
   const startLine = offset - 1;
   const endLine = startLine + limit;
-  const fh = await fsp.open(absolutePath, "r");
-  try {
-    const chunk = Buffer.allocUnsafe(16_384);
-    let lineIdx = 0;
-    let selectedBytes = 0;
-    let firstChunkChecked = false;
-    const selected: string[] = [];
-    let carry = "";
-    let hasMoreLines = false;
+  let lineIdx = 0;
+  let selectedBytes = 0;
+  const selected: string[] = [];
+  let carry = "";
+  let hasMoreLines = false;
+  let bytesRead = initialBytesRead;
 
-    while (true) {
-      const { bytesRead } = await fh.read(chunk, 0, chunk.length, null);
-      if (bytesRead === 0) break;
-      const sliceBuf = chunk.subarray(0, bytesRead);
-      if (!firstChunkChecked) {
-        firstChunkChecked = true;
-        if (hasBinaryNul(sliceBuf)) return null;
-      }
-      const text = carry + sliceBuf.toString("utf8");
-      const parts = text.split("\n");
-      carry = parts.pop() ?? "";
-      for (const ln of parts) {
-        if (lineIdx >= startLine && lineIdx < endLine) {
-          const b = Buffer.byteLength(ln, "utf8") + (selected.length > 0 ? 1 : 0);
-          selectedBytes += b;
-          if (selectedBytes > READ_FLOOR_BYTES) return null;
-          selected.push(ln);
-        } else if (lineIdx >= endLine) {
-          hasMoreLines = true;
-          break;
-        }
-        lineIdx++;
-      }
-      if (hasMoreLines) break;
-    }
-
-    if (!hasMoreLines && carry.length > 0) {
+  while (bytesRead > 0) {
+    const text = carry + FAST_READ_SCRATCH.toString("utf8", 0, bytesRead);
+    const parts = text.split("\n");
+    carry = parts.pop() ?? "";
+    for (const ln of parts) {
       if (lineIdx >= startLine && lineIdx < endLine) {
-        const b = Buffer.byteLength(carry, "utf8") + (selected.length > 0 ? 1 : 0);
-        if (selectedBytes + b > READ_FLOOR_BYTES) return null;
-        selected.push(carry);
+        const b = Buffer.byteLength(ln, "utf8") + (selected.length > 0 ? 1 : 0);
+        selectedBytes += b;
+        if (selectedBytes > READ_FLOOR_BYTES) return null;
+        selected.push(ln);
       } else if (lineIdx >= endLine) {
         hasMoreLines = true;
+        break;
       }
       lineIdx++;
     }
-
-    if (startLine >= Math.max(lineIdx, 1) && selected.length === 0) {
-      throw new Error(`Offset ${offset} is beyond end of file (${lineIdx} lines total)`);
-    }
-
-    const out = selected.join("\n");
-    if (hasMoreLines) {
-      return `${out}\n\n[More lines remain in file. Use offset=${endLine + 1} to continue.]`;
-    }
-    return out;
-  } finally {
-    await fh.close();
+    if (hasMoreLines) break;
+    bytesRead = fs.readSync(fd, FAST_READ_SCRATCH, 0, FAST_READ_SCRATCH.length, null);
   }
+
+  if (!hasMoreLines && carry.length > 0) {
+    if (lineIdx >= startLine && lineIdx < endLine) {
+      const b = Buffer.byteLength(carry, "utf8") + (selected.length > 0 ? 1 : 0);
+      if (selectedBytes + b > READ_FLOOR_BYTES) return null;
+      selected.push(carry);
+    } else if (lineIdx >= endLine) {
+      hasMoreLines = true;
+    }
+    lineIdx++;
+  }
+
+  if (startLine >= Math.max(lineIdx, 1) && selected.length === 0) {
+    throw new Error(`Offset ${offset} is beyond end of file (${lineIdx} lines total)`);
+  }
+
+  const out = selected.join("\n");
+  if (hasMoreLines) {
+    return `${out}\n\n[More lines remain in file. Use offset=${endLine + 1} to continue.]`;
+  }
+  return out;
 }
 
 export function formatApprenticeReadPayload(
@@ -236,100 +228,92 @@ export async function executeSmartRead(
   const { cwd, worker, policy, signal } = opts;
 
   // 1. Mandatory pure-TS security firewall BEFORE any file content I/O (both <4KB and >=4KB).
-  const secErr = checkPathSecurity(params.path, cwd);
-  if (secErr) {
-    throw new Error(`[APPRENTICE_SECURITY_BLOCKED] ${secErr}`);
+  const sec = inspectPathSecurity(params.path, cwd);
+  if (sec.blocked) {
+    throw new Error(`[APPRENTICE_SECURITY_BLOCKED] ${sec.blocked}`);
   }
 
-  const absolutePath = resolveInputPath(params.path, cwd);
-  const st = await fsp.stat(absolutePath);
-  if (st.isDirectory()) {
-    throw new Error(`EISDIR: illegal operation on a directory, read '${params.path}'`);
-  }
+  const absolutePath = sec.unresolved;
+  const realTarget = sec.realPath;
+  const realCwd = sec.realCwd;
 
-  // 2. Native image pass-through (check extension or magic header).
+  // 2. Fast extension check for known images & binaries before opening fd.
   if (isImageExtension(absolutePath)) {
+    const st = fs.statSync(realTarget);
+    if (st.isDirectory()) {
+      throw new Error(`EISDIR: illegal operation on a directory, read '${params.path}'`);
+    }
     return { kind: "delegate_native_image", absolutePath };
   }
 
-  // 3. Fast-path for <4KB files (single read, <1ms).
   const explicitWorkerReq = Boolean(params.task?.trim() || params.mode?.trim());
-  if (st.size < READ_FLOOR_BYTES && !explicitWorkerReq) {
-    const buf = await fsp.readFile(absolutePath);
-    if (detectImageMagic(buf)) {
-      return { kind: "delegate_native_image", absolutePath };
+  const wantBoundedSlice =
+    params.offset !== undefined && params.limit !== undefined && !explicitWorkerReq && !policy.isDisabled();
+
+  // 3. Single-handle open + fstat + initial read (eliminates redundant stat/open/probe syscalls!).
+  const fd = fs.openSync(realTarget, "r");
+  let fileSize = 0;
+  try {
+    const st = fs.fstatSync(fd);
+    if (st.isDirectory()) {
+      throw new Error(`EISDIR: illegal operation on a directory, read '${params.path}'`);
     }
-    if (isBinaryExtension(absolutePath) || hasBinaryNul(buf)) {
+    fileSize = st.size;
+
+    if (isBinaryExtension(absolutePath)) {
       return {
         kind: "text",
-        text: `[Binary file: ${params.path} (${st.size} bytes) — not decoded as UTF-8 text]`,
+        text: `[Binary file: ${params.path} (${fileSize} bytes) — not decoded as UTF-8 text]`,
         route: "binary_notice",
         savedTokens: 0,
       };
     }
-    const text = sliceLines(buf.toString("utf8"), params.offset, params.limit);
-    policy.recordFastPath();
-    return { kind: "text", text, route: "fast_path", savedTokens: 0 };
-  }
 
-  // 4. Binary file check for >=4KB before hitting worker (probe first 512 bytes).
-  if (isBinaryExtension(absolutePath)) {
-    return {
-      kind: "text",
-      text: `[Binary file: ${params.path} (${st.size} bytes) — not decoded as UTF-8 text]`,
-      route: "binary_notice",
-      savedTokens: 0,
-    };
-  }
-  {
-    const fh = await fsp.open(absolutePath, "r");
-    try {
-      const head = Buffer.allocUnsafe(Math.min(512, st.size));
-      const { bytesRead } = await fh.read(head, 0, head.length, 0);
-      const sample = head.subarray(0, bytesRead);
-      if (detectImageMagic(sample)) {
-        return { kind: "delegate_native_image", absolutePath };
-      }
-      if (hasBinaryNul(sample)) {
-        return {
-          kind: "text",
-          text: `[Binary file: ${params.path} (${st.size} bytes) — not decoded as UTF-8 text]`,
-          route: "binary_notice",
-          savedTokens: 0,
-        };
-      }
-    } finally {
-      await fh.close();
+    // Read initial probe/full bytes from the SAME open fd into shared scratch buffer.
+    const probeCap = fileSize < READ_FLOOR_BYTES || wantBoundedSlice ? FAST_READ_SCRATCH.length : Math.min(512, fileSize);
+    const bytesRead = probeCap > 0 ? fs.readSync(fd, FAST_READ_SCRATCH, 0, probeCap, 0) : 0;
+    const sample = FAST_READ_SCRATCH.subarray(0, bytesRead);
+
+    if (detectImageMagic(sample)) {
+      return { kind: "delegate_native_image", absolutePath };
     }
+    if (hasBinaryNul(sample)) {
+      return {
+        kind: "text",
+        text: `[Binary file: ${params.path} (${fileSize} bytes) — not decoded as UTF-8 text]`,
+        route: "binary_notice",
+        savedTokens: 0,
+      };
+    }
+
+    // Fast-path A: <4KB file (already read in full into scratch buffer — zero extra I/O!).
+    if (fileSize < READ_FLOOR_BYTES && !explicitWorkerReq) {
+      const text = sliceLines(FAST_READ_SCRATCH.toString("utf8", 0, bytesRead), params.offset, params.limit);
+      policy.recordFastPath();
+      return { kind: "text", text, route: "fast_path", savedTokens: 0 };
+    }
+
+    // Fast-path B: bounded offset+limit slice <=4KB on >=4KB file (reuses open fd & initial chunk!).
+    if (wantBoundedSlice && params.offset !== undefined && params.limit !== undefined) {
+      const fastSlice = tryBoundedFastSliceFromFd(fd, bytesRead, params.offset, params.limit);
+      if (fastSlice !== null) {
+        policy.recordFastPath();
+        return { kind: "text", text: fastSlice, route: "fast_slice", savedTokens: 0 };
+      }
+    }
+  } finally {
+    fs.closeSync(fd);
   }
 
-  // 5. If Apprentice is disabled (`action="off"`), serve bounded native read directly.
+  // 4. If Apprentice is disabled (`action="off"`), serve bounded native read directly.
   if (policy.isDisabled()) {
-    const raw = await fsp.readFile(absolutePath, "utf8");
+    const raw = await fsp.readFile(realTarget, "utf8");
     const text = sliceLines(raw, params.offset, params.limit);
     return { kind: "text", text, route: "disabled_native", savedTokens: 0 };
   }
 
-  // 6. Bounded offset+limit slice <=4KB fast-path on >=4KB files (zero worker IPC for exact edit slices!).
-  if (params.offset !== undefined && params.limit !== undefined && !explicitWorkerReq) {
-    const fastSlice = await tryBoundedFastSlice(absolutePath, params.offset, params.limit);
-    if (fastSlice !== null) {
-      policy.recordFastPath();
-      return { kind: "text", text: fastSlice, route: "fast_slice", savedTokens: 0 };
-    }
-  }
-
-  // 7. Route >=4KB file to warm persistent Python worker (`apprentice_read`).
+  // 5. Route >=4KB file to warm persistent Python worker (`apprentice_read`).
   policy.syncHostGate();
-
-  let realCwd = path.resolve(cwd);
-  let realTarget = absolutePath;
-  try {
-    realCwd = fs.realpathSync(realCwd);
-    realTarget = fs.realpathSync(absolutePath);
-  } catch {
-    // Keep lexical paths if realpath fails
-  }
 
   const inCwd = isPathWithin(realTarget, realCwd);
   const repo = inCwd ? realCwd : path.dirname(realTarget);

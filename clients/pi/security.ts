@@ -68,19 +68,44 @@ export function isPathWithin(child: string, parent: string): boolean {
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }
 
-export function loadForbiddenSegments(extra?: ReadonlySet<string>): Set<string> {
-  const segs = new Set<string>(DEFAULT_FORBIDDEN_DIRS);
+let cachedEnvForbiddenRaw: string | undefined;
+let cachedEnvForbiddenSet: ReadonlySet<string> = DEFAULT_FORBIDDEN_DIRS;
+const cwdRealCache = new Map<string, string>();
+
+function resolveRealCwdCached(cwd: string): string {
+  const cwdLex = path.resolve(cwd);
+  const hit = cwdRealCache.get(cwdLex);
+  if (hit !== undefined) return hit;
+  let real = cwdLex;
+  try {
+    real = fs.realpathSync(cwdLex);
+  } catch {
+    // Keep lexical cwd if synthetic
+  }
+  if (cwdRealCache.size >= 32) cwdRealCache.clear();
+  cwdRealCache.set(cwdLex, real);
+  return real;
+}
+
+export function loadForbiddenSegments(extra?: ReadonlySet<string>): ReadonlySet<string> {
   const envRaw = (process.env.APPRENTICE_FORBIDDEN_SEGMENTS || "").trim();
-  if (envRaw) {
-    for (const tok of envRaw.split(",")) {
-      const c = tok.trim().toLowerCase();
-      if (c) segs.add(c);
+  if (envRaw !== cachedEnvForbiddenRaw) {
+    cachedEnvForbiddenRaw = envRaw;
+    if (!envRaw) {
+      cachedEnvForbiddenSet = DEFAULT_FORBIDDEN_DIRS;
+    } else {
+      const segs = new Set<string>(DEFAULT_FORBIDDEN_DIRS);
+      for (const tok of envRaw.split(",")) {
+        const c = tok.trim().toLowerCase();
+        if (c) segs.add(c);
+      }
+      cachedEnvForbiddenSet = segs;
     }
   }
-  if (extra) {
-    for (const s of extra) segs.add(s.toLowerCase());
-  }
-  return segs;
+  if (!extra || extra.size === 0) return cachedEnvForbiddenSet;
+  const merged = new Set<string>(cachedEnvForbiddenSet);
+  for (const s of extra) merged.add(s.toLowerCase());
+  return merged;
 }
 
 export function checkPathNameSecurity(filePath: string): string | null {
@@ -183,6 +208,73 @@ function resolveRealPathStrict(target: string): { real: string | null; isSymlink
   }
 }
 
+export interface PathSecurityInspection {
+  blocked: string | null;
+  unresolved: string;
+  realPath: string;
+  realCwd: string;
+}
+
+/**
+ * Inspect path security and return already-resolved canonical paths so callers
+ * avoid duplicate realpathSync syscalls on hot read paths.
+ */
+export function inspectPathSecurity(
+  rawPath: string,
+  cwd: string,
+  extraForbidden?: ReadonlySet<string>,
+): PathSecurityInspection {
+  const cwdLex = path.resolve(cwd);
+  const realCwd = resolveRealCwdCached(cwdLex);
+  if (!rawPath || !rawPath.trim()) {
+    return { blocked: "Empty file path blocked.", unresolved: "", realPath: "", realCwd };
+  }
+  const forbidden = loadForbiddenSegments(extraForbidden);
+  const unresolved = resolveInputPath(rawPath, cwdLex);
+
+  // 1. Check raw path name and segments immediately (before touching disk).
+  const rawNameErr = checkPathNameSecurity(unresolved);
+  if (rawNameErr) return { blocked: rawNameErr, unresolved, realPath: unresolved, realCwd };
+  const rawSegErr = checkForbiddenSegments(unresolved, forbidden);
+  if (rawSegErr) return { blocked: rawSegErr, unresolved, realPath: unresolved, realCwd };
+
+  // 2. Resolve symlinks and inspect real target.
+  const { real, isSymlink, errorCode } = resolveRealPathStrict(unresolved);
+  if (!real) {
+    return {
+      blocked: `Unresolvable or cyclic symlink blocked (${errorCode || "SYMLINK"}): ${rawPath}`,
+      unresolved,
+      realPath: unresolved,
+      realCwd,
+    };
+  }
+
+  const realNameErr = checkPathNameSecurity(real);
+  if (realNameErr) {
+    return {
+      blocked: `${realNameErr} (via symlink ${path.basename(unresolved)})`,
+      unresolved,
+      realPath: real,
+      realCwd,
+    };
+  }
+  const realSegErr = checkForbiddenSegments(real, forbidden);
+  if (realSegErr) return { blocked: realSegErr, unresolved, realPath: real, realCwd };
+
+  // 3. Block symlink escapes: a path located inside cwd whose symlink resolves outside cwd.
+  const insideCwdLex = isPathWithin(unresolved, cwdLex) || isPathWithin(unresolved, realCwd);
+  if (isSymlink && insideCwdLex && !isPathWithin(real, realCwd)) {
+    return {
+      blocked: `Symlink escape outside workspace blocked: ${rawPath} -> ${real}`,
+      unresolved,
+      realPath: real,
+      realCwd,
+    };
+  }
+
+  return { blocked: null, unresolved, realPath: real, realCwd };
+}
+
 /**
  * Pure-TS fail-closed path security firewall.
  * Returns null if allowed, or a concise block reason string if blocked.
@@ -192,41 +284,7 @@ export function checkPathSecurity(
   cwd: string,
   extraForbidden?: ReadonlySet<string>,
 ): string | null {
-  if (!rawPath || !rawPath.trim()) return "Empty file path blocked.";
-  const forbidden = loadForbiddenSegments(extraForbidden);
-  const unresolved = resolveInputPath(rawPath, cwd);
-
-  // 1. Check raw path name and segments immediately (before touching disk).
-  const rawNameErr = checkPathNameSecurity(unresolved);
-  if (rawNameErr) return rawNameErr;
-  const rawSegErr = checkForbiddenSegments(unresolved, forbidden);
-  if (rawSegErr) return rawSegErr;
-
-  // 2. Resolve symlinks and inspect real target.
-  const { real, isSymlink, errorCode } = resolveRealPathStrict(unresolved);
-  if (!real) {
-    return `Unresolvable or cyclic symlink blocked (${errorCode || "SYMLINK"}): ${rawPath}`;
-  }
-
-  const realNameErr = checkPathNameSecurity(real);
-  if (realNameErr) return `${realNameErr} (via symlink ${path.basename(unresolved)})`;
-  const realSegErr = checkForbiddenSegments(real, forbidden);
-  if (realSegErr) return realSegErr;
-
-  // 3. Block symlink escapes: a path located inside cwd whose symlink resolves outside cwd.
-  let cwdReal = path.resolve(cwd);
-  try {
-    cwdReal = fs.realpathSync(cwdReal);
-  } catch {
-    // Keep lexical cwd if cwd itself is synthetic in tests
-  }
-  const cwdLex = path.resolve(cwd);
-  const insideCwdLex = isPathWithin(unresolved, cwdLex) || isPathWithin(unresolved, cwdReal);
-  if (isSymlink && insideCwdLex && !isPathWithin(real, cwdReal)) {
-    return `Symlink escape outside workspace blocked: ${rawPath} -> ${real}`;
-  }
-
-  return null;
+  return inspectPathSecurity(rawPath, cwd, extraForbidden).blocked;
 }
 
 /**
