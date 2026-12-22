@@ -103,22 +103,15 @@ class SprintManager:
         self._on_job_done: Callable[[dict[str, Any]], None] | None = None
 
     def set_on_job_done(self, cb: Callable[[dict[str, Any]], None] | None) -> None:
-        """Register an optional callback fired when an async job reaches done/error."""
         with self._lock:
             self._on_job_done = cb
 
     def _emit_job_done(self, jb: SprintJob) -> None:
         with self._lock:
             cb = self._on_job_done
-        if cb is None:
-            return
-        with contextlib.suppress(Exception):
-            cb({
-                "job_id": jb.job_id,
-                "kind": jb.kind,
-                "status": jb.status,
-                "elapsed_s": round(max(0.0, time.time() - jb.submitted_at), 3),
-            })
+        if cb is not None:
+            with contextlib.suppress(Exception):
+                cb({"job_id": jb.job_id, "kind": jb.kind, "status": jb.status, "elapsed_s": round(max(0.0, time.time() - jb.submitted_at), 3)})
 
     @property
     def _pool(self) -> ThreadPoolExecutor:

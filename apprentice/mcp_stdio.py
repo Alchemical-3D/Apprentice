@@ -216,15 +216,13 @@ def _read_exact_bytes(stream: Any, length: int) -> bytes | None:
 
 
 def _push_notifications_enabled() -> bool:
-    """Opt-in gate for unsolicited JSON-RPC job_done push notifications (default off for generic MCP hosts)."""
     return os.environ.get("APPRENTICE_PUSH_NOTIFICATIONS", "").strip().lower() in {"1", "true", "yes"}
 
 
 def _client_requested_push(msg: dict[str, Any]) -> bool:
     if str(msg.get("method") or "") != "initialize":
         return False
-    params = msg.get("params")
-    caps = params.get("capabilities") if isinstance(params, dict) else None
+    caps = (msg.get("params") or {}).get("capabilities") if isinstance(msg.get("params"), dict) else None
     exp = caps.get("experimental") if isinstance(caps, dict) else None
     return bool(isinstance(exp, dict) and exp.get("apprenticePush") is True)
 
@@ -234,22 +232,17 @@ def serve_stdio() -> int:
     stdin, stdout, use_content_length, write_lock = sys.stdin.buffer, sys.stdout.buffer, False, threading.Lock()
     pending_futs: set[Future[None]] = set()
     futs_lock = threading.Lock()
-    mgr = get_sprint_manager()
-    push_active = False
-
-    def _emit_job_done(info: dict[str, Any]) -> None:
-        _write_reply(
-            stdout,
-            {"jsonrpc": "2.0", "method": "notifications/apprentice/job_done", "params": info},
-            use_content_length,
-            write_lock,
-        )
+    mgr, push_active = get_sprint_manager(), False
 
     def _enable_push() -> None:
         nonlocal push_active
         if not push_active:
             push_active = True
-            mgr.set_on_job_done(_emit_job_done)
+            mgr.set_on_job_done(
+                lambda info: _write_reply(
+                    stdout, {"jsonrpc": "2.0", "method": "notifications/apprentice/job_done", "params": info}, use_content_length, write_lock,
+                )
+            )
 
     if _push_notifications_enabled():
         _enable_push()

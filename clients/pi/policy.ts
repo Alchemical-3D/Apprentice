@@ -37,24 +37,16 @@ export function isLoopbackBaseUrl(baseUrl?: string): boolean {
   try { return LOOPBACK_HOSTS.has(new URL(baseUrl).hostname.toLowerCase()); } catch { return false; }
 }
 
-/** Normalize an HTTP(S) base URL to `host:port` (normalizing loopback aliases); null on invalid/unknown. */
 export function normalizeEndpoint(rawUrl?: string | null): string | null {
-  const s = String(rawUrl || "").trim();
-  if (!s) return null;
   try {
-    const u = new URL(s);
-    if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+    const u = new URL(String(rawUrl || "").trim());
+    if ((u.protocol !== "http:" && u.protocol !== "https:") || !u.hostname) return null;
     const rawHost = u.hostname.toLowerCase();
-    if (!rawHost) return null;
     const host = LOOPBACK_HOSTS.has(rawHost) ? "127.0.0.1" : rawHost;
-    const port = u.port || (u.protocol === "https:" ? "443" : "80");
-    return `${host}:${port}`;
-  } catch {
-    return null;
-  }
+    return `${host}:${u.port || (u.protocol === "https:" ? "443" : "80")}`;
+  } catch { return null; }
 }
 
-/** Fail-closed split-compute check: true ONLY when primary model & Apprentice resolve to distinct host:port endpoints. */
 export function isSplitCompute(modelBaseUrl?: string | null, apprenticeApiUrl?: string | null): boolean {
   const m = normalizeEndpoint(modelBaseUrl);
   const a = normalizeEndpoint(apprenticeApiUrl);
