@@ -153,6 +153,15 @@ export class ApprenticeWorker {
     return env;
   }
 
+  /** Non-blocking background pre-warm for session_start; swallows startup errors cleanly. */
+  warmup(): void {
+    if (this.stopped) return;
+    if (this.child && this.child.exitCode === null && !this.child.killed) return;
+    void this.ensureStarted().catch(() => {
+      // Lazy fallback on first actual tool call if pre-warm fails or session shuts down early.
+    });
+  }
+
   async ensureStarted(): Promise<void> {
     if (this.stopped) throw new Error("Apprentice worker has been shut down.");
     if (this.child && this.child.exitCode === null && !this.child.killed) return;

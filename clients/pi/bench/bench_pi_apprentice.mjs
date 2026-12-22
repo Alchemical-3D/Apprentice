@@ -333,10 +333,27 @@ async function main() {
   const bash = new BashHookManager("bench-sid");
 
   try {
-    // 1) Cold worker startup latency
+    // 1) Cold worker startup latency + pre-warmed first >=4KB tool-call latency (120ms turn overlap)
     const tCold0 = performance.now();
     await worker.ensureStarted();
     const coldStartMs = Math.round((performance.now() - tCold0) * 100) / 100;
+
+    // Measure first >=4KB read with pre-warm overlapping a 120ms session-start window
+    const prewarmWorker = new ApprenticeWorker({
+      repoRoot: REPO_ROOT,
+      pythonBin: process.env.APPRENTICE_PYTHON || "python3",
+      cacheDir,
+    });
+    let firstGe4kPrewarmMs = 0;
+    try {
+      prewarmWorker.warmup();
+      await new Promise((r) => setTimeout(r, 120));
+      const tFirst0 = performance.now();
+      await executeSmartRead({ path: "big_service.py" }, { cwd: fx.ws, worker: prewarmWorker, policy });
+      firstGe4kPrewarmMs = Math.round((performance.now() - tFirst0) * 1000) / 1000;
+    } finally {
+      await prewarmWorker.stop();
+    }
 
     // 2) Warm NDJSON ping RTT
     const pingTimes = [];
@@ -477,6 +494,7 @@ async function main() {
       timestamp: new Date().toISOString(),
       iters,
       cold_start_ms: coldStartMs,
+      first_ge4k_prewarm_ms: firstGe4kPrewarmMs,
       warm_ping_rtt: stats(pingTimes),
       warm_runtime_status_rtt: stats(runtimeTimes),
       read_lt4k_fast_path: stats(fastReadTimes),

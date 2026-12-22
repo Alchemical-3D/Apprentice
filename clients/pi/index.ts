@@ -55,6 +55,8 @@ export default function apprenticePiExtension(pi: ExtensionAPI): void {
     policy.setModel(ctx.model);
     policy.syncHostGate(true);
     updateStatus(ctx);
+    // Pre-warm persistent worker in background behind Pi's initial turn to eliminate first-call cold start.
+    worker.warmup();
   });
 
   pi.on("model_select", (event, ctx) => {
