@@ -65,16 +65,35 @@ def _clean_output(text: str) -> str:
     return _clean_wire_text(text, keep_newlines=True)
 
 
+_JSONC_FILE_RE = re.compile(
+    r"^(?:tsconfig(?:\.[^.]+)?|jsconfig(?:\.[^.]+)?|devcontainer|biome|tslint|cspell)\.json$",
+    re.IGNORECASE,
+)
+_JSONC_DIR_SEGMENTS = frozenset({".vscode", ".devcontainer", ".zed"})
+
+
+def _is_jsonc_path(filename: str) -> bool:
+    norm = filename.replace("\\", "/")
+    parts = [p for p in norm.split("/") if p]
+    if not parts:
+        return False
+    if _JSONC_FILE_RE.match(parts[-1]):
+        return True
+    return any(seg.lower() in _JSONC_DIR_SEGMENTS for seg in parts[:-1])
+
+
 def check_text_syntax(text: str, suffix: str, filename: str) -> tuple[int | None, str] | None:
-    """Return `(lineno, error_msg)` if `.py` or `.json` text fails deterministic syntax parsing, else `None`."""
+    """Return `(lineno, error_msg)` if `.py` or strict `.json` text fails syntax parsing, else `None`."""
     if suffix == ".py":
         try:
             ast.parse(text, filename=filename)
         except SyntaxError as exc:
             return exc.lineno, str(exc.msg)
     elif suffix == ".json":
+        if _is_jsonc_path(filename):
+            return None
         try:
-            json.loads(text)
+            json.loads(text.lstrip("\ufeff"))
         except json.JSONDecodeError as exc:
             return exc.lineno, str(exc.msg)
     return None

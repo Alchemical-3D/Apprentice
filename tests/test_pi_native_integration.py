@@ -508,6 +508,47 @@ class TestPiRuntimeAndGuards(unittest.TestCase):
             self.assertIn("[apprentice:check] Python syntax error in bad.py:1:", res["dBadPy"])
             self.assertEqual(res["telemFiles"], [])
 
+    def test_universal_sieve_verdict_jsonc_review_and_answer_header(self) -> None:
+        from apprentice.extractors import sieve_log_bytes
+        from apprentice.validators import run_deterministic_review_checks
+
+        # 1) Sieve retains passing unittest OK / pytest passed verdicts without matching noisy [INFO] OK
+        noisy_pass = (
+            "test_01 ... ok\n"
+            "Ran 6 tests in 0.001s\n\n"
+            "OK\n"
+            + ("[INFO] telemetry frame=0001 status=OK\n" * 400)
+            + "=== 12 passed in 0.42s ===\n"
+        ).encode("utf-8")
+        sieved = sieve_log_bytes(noisy_pass, label="pass.log")
+        joined = "\n".join(sieved["items"])
+        self.assertIn("Ran 6 tests in 0.001s", joined)
+        self.assertIn("L4: OK", joined)
+        self.assertIn("=== 12 passed in 0.42s ===", joined)
+        self.assertEqual(sieved["flagged_lines"], 0)
+        self.assertEqual(len(sieved["steps"]), 3)  # Ran 6, OK, === 12 passed === (NOT the 400 [INFO] status=OK lines)
+
+        # 2) Deterministic review checks exempt JSONC configs & BOM JSON while catching broken strict JSON
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / ".vscode").mkdir()
+            ts_p = root / "tsconfig.json"
+            vsc_p = root / ".vscode" / "settings.json"
+            bom_p = root / "bom.json"
+            bad_p = root / "defaults.json"
+            ts_p.write_text('{\n  // JSONC comment\n  "compilerOptions": { "noEmit": true, }\n}\n', encoding="utf-8")
+            vsc_p.write_text('{\n  // editor comment\n  "editor.tabSize": 2,\n}\n', encoding="utf-8")
+            bom_p.write_text('\ufeff{"ok": true}\n', encoding="utf-8")
+            bad_p.write_text('{"broken": }\n', encoding="utf-8")
+
+            clean_chk = run_deterministic_review_checks(root, [ts_p, vsc_p, bom_p])
+            self.assertTrue(clean_chk["ok"], f"JSONC/BOM should pass: {clean_chk}")
+            self.assertEqual(clean_chk["json_errors"], [])
+
+            bad_chk = run_deterministic_review_checks(root, [ts_p, bad_p])
+            self.assertFalse(bad_chk["ok"])
+            self.assertEqual([e["file"] for e in bad_chk["json_errors"]], ["defaults.json"])
+
 
 if __name__ == "__main__":
     unittest.main()

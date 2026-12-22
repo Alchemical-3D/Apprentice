@@ -321,6 +321,11 @@ async function runWorkerReadWithFallback(opts: {
   }
   const effMode = String(resp.mode || mode);
   const effTier = String(resp.tier || "0-GPU");
+  const blocks = Array.isArray(resp.blocks) ? resp.blocks : [];
+  if (effMode === "answer" && !resp.summary && blocks.length > 0) {
+    const cov = typeof resp.coverage === "string" && resp.coverage ? `, ${resp.coverage}` : "";
+    parts.unshift(`Apprentice verified spans across ${scopeLabel} (${blocks.length} verbatim block(s)${cov}):`);
+  }
   const nextHint =
     effMode === "outline"
       ? "use apprentice_read(files=[...], task) for Q&A/audits, or read(path, offset, limit) for exact lines"

@@ -96,7 +96,9 @@ _LOG_ROUTINE_RECORD_RE = re.compile(
     r'\[?(?:INFO|DEBUG|TRACE|NOTICE)\]?(?:\s|:|\[)|\{.*"(?:level|lvl|severity)"\s*:\s*"(?:info|debug|trace|notice)")',
     re.I,
 )
-_LOG_STEP_RE = re.compile(r"^\s*(?:\[STEP\b|CI FINAL STATUS|SUMMARY:|Ran\s+\d+\s+tests?\b|FAILED\s*\(|Found\s+\d+\s+errors?\b|={3,}\s+\d+\s+failed\b|={6,}\s*$)")
+_LOG_STEP_RE = re.compile(
+    r"^\s*(?:\[STEP\b|CI FINAL STATUS|SUMMARY:|Ran\s+\d+\s+tests?\b|OK(?:\s*\([^)]*\))?\s*$|FAILED\s*\(|Found\s+\d+\s+errors?\b|={3,}\s+\d+\s+(?:failed|passed)\b|test result:\s*(?:ok|FAILED)\b|={6,}\s*$)"
+)
 _LOG_TS_RE = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}[^\s\"']*")
 _LOG_HEX_RE = re.compile(r"[0-9a-f]{8,}", re.I)
 _LOG_NUM_RE = re.compile(r"\b\d+(?:\.\d+)?(?=\b|[a-zA-Z%])")
