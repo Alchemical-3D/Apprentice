@@ -37,7 +37,7 @@ from apprentice.foundation import (  # noqa: E402
 
 _FALLBACK_VERSION = "1.3.0"
 MANIFEST_NAME = ".apprentice-manifest.json"
-VALID_CLIENTS = ("antigravity", "claude", "cursor", "generic", "all")
+VALID_CLIENTS = ("antigravity", "claude", "cursor", "generic", "pi", "all")
 MIN_WIRE_CAP_BYTES = 4_096
 MAX_WIRE_CAP_BYTES = 65_536
 
@@ -66,6 +66,8 @@ def _default_target(kind: str, *, home: Path | None = None, cwd: Path | None = N
         return h / ".cursor" / "apprentice"
     if kind == "generic":
         return c / ".apprentice-plugin"
+    if kind == "pi":
+        return h / ".pi" / "agent" / "extensions" / "apprentice"
     raise ValueError(f"Unknown client: {kind!r}")
 
 
@@ -129,6 +131,9 @@ def validate_target_dir(
         (h_res / ".gemini" / "config" / "plugins").resolve(strict=False),
         (h_res / ".claude").resolve(strict=False),
         (h_res / ".cursor").resolve(strict=False),
+        (h_res / ".pi").resolve(strict=False),
+        (h_res / ".pi" / "agent").resolve(strict=False),
+        (h_res / ".pi" / "agent" / "extensions").resolve(strict=False),
     }
     if res in forbidden_parents:
         raise InstallSafetyError(
@@ -266,6 +271,41 @@ def build_bundle(
     agents_bytes = (plugin_dir / "rules" / "AGENTS.md").read_bytes()
     skill_bytes = (plugin_dir / "skills" / "apprentice" / "SKILL.md").read_bytes()
     git_info = _probe_repo_git(repo_root)
+
+    if kind == "pi":
+        pi_src = repo_root / "clients" / "pi"
+        if not pi_src.is_dir():
+            raise InstallSafetyError(f"[INSTALL_BLOCKED] Pi client source directory missing: {pi_src}")
+        files = {
+            "plugin.json": plugin_json_bytes,
+        }
+        for ts_file in sorted(pi_src.glob("*.ts")):
+            if ts_file.is_file() and not ts_file.is_symlink():
+                files[ts_file.name] = ts_file.read_bytes()
+        if "index.ts" not in files:
+            raise InstallSafetyError(f"[INSTALL_BLOCKED] Pi client entrypoint missing: {pi_src / 'index.ts'}")
+        rt_cfg: dict[str, Any] = {
+            "repo_root": repo_posix,
+            "python_bin": py_bin,
+        }
+        if eff_wire_cap is not None:
+            rt_cfg["wire_cap_bytes"] = eff_wire_cap
+        files["runtime-config.json"] = (json.dumps(rt_cfg, indent=2) + "\n").encode("utf-8")
+        digest = _compute_bundle_digest(files)
+        manifest: dict[str, Any] = {
+            "installer": "apprentice",
+            "version": str(plugin_meta.get("version") or _FALLBACK_VERSION),
+            "client": kind,
+            "repo_root": repo_posix,
+            "python_bin": py_bin,
+            "git_sha": git_info["git_sha"],
+            "bundle_digest": digest,
+            "files": sorted([*files.keys(), MANIFEST_NAME]),
+        }
+        if eff_wire_cap is not None:
+            manifest["wire_cap_bytes"] = eff_wire_cap
+        files[MANIFEST_NAME] = (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
+        return files
 
     mcp_bytes = _render_template_json(
         plugin_dir / "mcp_config.json.template", repo_posix=repo_posix, py_bin=py_bin
@@ -522,7 +562,7 @@ def inspect_installs(
     git_info = _probe_repo_git(repo_root)
     installed: list[dict[str, Any]] = []
 
-    for c in ("antigravity", "claude", "cursor", "generic"):
+    for c in ("antigravity", "claude", "cursor", "generic", "pi"):
         dst = _default_target(c, home=home, cwd=cwd)
         if not dst.exists() or dst.is_symlink() or _has_symlink_component(dst) or not _is_apprentice_owned_dir(dst):
             continue
