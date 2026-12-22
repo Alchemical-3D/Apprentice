@@ -309,6 +309,104 @@ class TestPiEdgeCaseTorture(unittest.TestCase):
             self.assertTrue(res["spillDirRemoved"])
             self.assertFalse(res["pidAlive"])
 
+    def test_torture_redteam_glob_dir_slice_secret_bypass_and_offline_batch_degrade(self) -> None:
+        from apprentice.mcp_stdio import handle_jsonrpc_message
+
+        with tempfile.TemporaryDirectory() as td:
+            outside = Path(td) / "outside_dir"
+            outside.mkdir()
+            (outside / "leak.txt").write_text("OUTSIDE_SECRET_CONTENT\n", encoding="utf-8")
+
+            ws = Path(td) / "ws"
+            ws.mkdir()
+            (ws / ".ssh").mkdir()
+            (ws / ".ssh" / "id_ed25519").write_text("PRIVATE KEY\n", encoding="utf-8")
+            (ws / "auth.json").write_text('{"api_key":"SUPER_SECRET_TOKEN_XYZ"}\n', encoding="utf-8")
+            (ws / "models-store.json").write_text('{"token":"MODEL_CRED_999"}\n', encoding="utf-8")
+            (ws / "escape_dir").symlink_to(outside)
+            (ws / "ok.py").write_text("def clean():\n    return 42\n", encoding="utf-8")
+            (ws / "broken.py").write_text("def bad(:\n    pass\n", encoding="utf-8")
+            (ws / "doc1.md").write_text("# Architecture\n\n## Core\n" + ("Line detail.\n" * 160), encoding="utf-8")
+            (ws / "doc2.md").write_text("# Operations\n\n## Runbook\n" + ("Runbook detail.\n" * 160), encoding="utf-8")
+
+            # Direct Python JSON-RPC check_syntax security + AST verification
+            rpc_ok = handle_jsonrpc_message({"jsonrpc": "2.0", "id": 1, "method": "apprentice/check_syntax", "params": {"path": str(ws / "ok.py")}})
+            rpc_bad = handle_jsonrpc_message({"jsonrpc": "2.0", "id": 2, "method": "apprentice/check_syntax", "params": {"path": str(ws / "broken.py")}})
+            rpc_sec = handle_jsonrpc_message({"jsonrpc": "2.0", "id": 3, "method": "apprentice/check_syntax", "params": {"path": str(ws / "auth.json")}})
+            self.assertTrue(rpc_ok["result"]["ok"])
+            self.assertFalse(rpc_bad["result"]["ok"])
+            self.assertEqual(rpc_bad["result"]["line"], 1)
+            self.assertTrue(rpc_sec["result"].get("skipped"))
+
+            cache_dir = Path(td) / "pi-cache-rt"
+            dead_port = _unused_loopback_port()
+            env = {**os.environ, "APPRENTICE_API_URL": f"http://127.0.0.1:{dead_port}/v1"}
+            script = f"""
+            import path from "node:path";
+            import {{ ApprenticeWorker }} from {json.dumps(str(PI_DIR / "worker.ts"))};
+            import {{ SessionPolicy }} from {json.dumps(str(PI_DIR / "policy.ts"))};
+            import {{ assertSpecsSafe, executeApprenticeRead }} from {json.dumps(str(PI_DIR / "read-core.ts"))};
+
+            const cwd = {json.dumps(str(ws))};
+            const cacheDir = {json.dumps(str(cache_dir))};
+            const worker = new ApprenticeWorker({{ repoRoot: {json.dumps(str(REPO_ROOT))}, pythonBin: {json.dumps(sys.executable)}, cacheDir }});
+            const policy = new SessionPolicy(cacheDir);
+            policy.setModel({{ provider: "anthropic", id: "claude-opus-4-6", baseUrl: "https://api.anthropic.com", reasoning: true }});
+            try {{
+              // 1) Glob & dir expansion MUST NEVER leak auth.json or models-store.json
+              const rGlob = await executeApprenticeRead({{ files: ["*.json"], task: "SUPER_SECRET_TOKEN_XYZ" }}, {{ cwd, worker, policy }});
+              const rDir = await executeApprenticeRead({{ files: ["."], task: "MODEL_CRED_999" }}, {{ cwd, worker, policy }});
+
+              // 2) TS assertSpecsSafe blocks secret globs, slices, symlink-escaped prefix, and forbidden repo
+              const attacks = [
+                ["**/auth.json"], ["**/.env*"], ["**/*.pem"], [".ssh/*"],
+                ["auth.json#L1-L5"], ["auth.json:1-5"], ["escape_dir/*"],
+              ];
+              const blocked = [];
+              for (const specs of attacks) {{
+                try {{ assertSpecsSafe(specs, cwd); blocked.push(false); }}
+                catch (e) {{ blocked.push(String(e.message).includes("APPRENTICE_SECURITY_BLOCKED")); }}
+              }}
+              let repoBlocked = false;
+              try {{ assertSpecsSafe(["*"], path.join(cwd, ".ssh")); }}
+              catch (e) {{ repoBlocked = String(e.message).includes("APPRENTICE_SECURITY_BLOCKED"); }}
+
+              // 3) Offline dead backend GPU-AUTO batch read degrades cleanly:
+              //    - matching keywords -> 0-GPU extract
+              //    - abstract non-keyword query -> empty extract auto-upgrades to 0-GPU outline
+              const t0 = performance.now();
+              const rOffHit = await executeApprenticeRead({{ files: ["doc1.md", "doc2.md"], task: "compare architecture and runbook" }}, {{ cwd, worker, policy }});
+              const rOffAbs = await executeApprenticeRead({{ files: ["doc1.md", "doc2.md"], task: "find contradictions across these files" }}, {{ cwd, worker, policy }});
+              const offMs = performance.now() - t0;
+
+              console.log(JSON.stringify({{
+                globLeaked: rGlob.text.includes("SUPER_SECRET_TOKEN_XYZ") || rGlob.text.includes("auth.json"),
+                dirLeaked: rDir.text.includes("MODEL_CRED_999") || rDir.text.includes("models-store.json") || rDir.text.includes("auth.json"),
+                allAttacksBlocked: blocked.every(Boolean),
+                repoBlocked,
+                offHitTier: rOffHit.tier,
+                offHitMode: rOffHit.mode,
+                offAbsTier: rOffAbs.tier,
+                offAbsMode: rOffAbs.mode,
+                offHasHeadings: rOffAbs.text.includes("Core") && rOffAbs.text.includes("Runbook"),
+                offMs,
+              }}));
+            }} finally {{
+              await worker.stop();
+            }}
+            """
+            res = _run_node(script, env=env)
+            self.assertFalse(res["globLeaked"])
+            self.assertFalse(res["dirLeaked"])
+            self.assertTrue(res["allAttacksBlocked"])
+            self.assertTrue(res["repoBlocked"])
+            self.assertEqual(res["offHitTier"], "0-GPU")
+            self.assertEqual(res["offHitMode"], "extract")
+            self.assertEqual(res["offAbsTier"], "0-GPU")
+            self.assertEqual(res["offAbsMode"], "outline")
+            self.assertTrue(res["offHasHeadings"])
+            self.assertLess(res["offMs"], 5000.0)
+
 
 if __name__ == "__main__":
     unittest.main()

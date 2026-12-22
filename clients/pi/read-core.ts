@@ -8,18 +8,28 @@
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
-import { type SessionPolicy } from "./policy.ts";
+import { type SessionPolicy, formatTokenCount } from "./policy.ts";
 import {
   READ_FLOOR_BYTES,
+  checkPathNameSecurity,
+  checkPathSecurity,
   hasBinaryNul,
   inspectPathSecurity,
   isBinaryExtension,
   isImageExtension,
   isPathWithin,
+  loadForbiddenSegments,
+  resolveInputPath,
 } from "./security.ts";
 import { type ApprenticeWorker } from "./worker.ts";
 
 const FAST_READ_SCRATCH = Buffer.allocUnsafe(16_384);
+const POST_EDIT_MAX_BYTES = 512 * 1024;
+const SLICE_SUFFIX_RE = /(?:#L?\d+(?:-L?\d+)?|:L?\d+(?:-L?\d+)?)$/i;
+const GLOB_META_RE = /[*?[\]{}]/;
+const FALLBACK_STATUSES: ReadonlySet<string> = new Set(["handoff_to_cloud", "busy", "unsupported", "error"]);
+const JSONC_FILE_RE = /^(?:tsconfig(?:\.[^.]+)?|jsconfig(?:\.[^.]+)?|devcontainer|biome|tslint|cspell)\.json$/i;
+const JSONC_DIR_SEGMENTS: ReadonlySet<string> = new Set([".vscode", ".devcontainer", ".zed"]);
 
 export interface SmartReadParams {
   path: string;
@@ -37,8 +47,24 @@ export type SmartReadOutcome =
       savedTokens: number;
       mode?: string;
       tier?: string;
+      badge?: string;
     }
   | { kind: "delegate_native_image"; absolutePath: string };
+
+export interface ApprenticeReadParams {
+  files: string[];
+  task?: string;
+  mode?: string;
+  repo?: string;
+}
+
+export interface ApprenticeReadOutcome {
+  text: string;
+  badge: string;
+  mode: string;
+  tier: string;
+  savedTokens: number;
+}
 
 const OUTLINE_EXTENSIONS: ReadonlySet<string> = new Set([
   ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".go", ".rs", ".c", ".h", ".cpp", ".cc", ".hpp",
@@ -223,26 +249,69 @@ export async function executeSmartRead(
   const repo = inCwd ? realCwd : path.dirname(realTarget);
   const relPath = inCwd ? path.relative(realCwd, realTarget).split(path.sep).join("/") : path.basename(realTarget);
   const task = (params.task || "").trim();
-  let mode = (params.mode || "").trim().toLowerCase() || chooseDefaultWorkerMode(absolutePath, task);
+  const explicitMode = (params.mode || "").trim().toLowerCase();
+  let mode = explicitMode || chooseDefaultWorkerMode(absolutePath, task);
   let fileSpec = relPath;
 
   if (params.offset !== undefined) {
     const start = Math.max(1, Math.floor(params.offset));
     const count = params.limit !== undefined ? Math.max(1, Math.floor(params.limit)) : 120;
     fileSpec = `${relPath}#L${start}-${start + count - 1}`;
-    if (!params.mode) mode = "slice";
-  }
-  if (mode === "answer" && !policy.effectiveGpuAllowed()) {
-    mode = task ? "extract" : chooseDefaultWorkerMode(absolutePath, "");
+    if (!explicitMode) mode = "slice";
   }
 
-  let resp = await worker.callTool("apprentice_read", { repo, files: [fileSpec], mode, task }, { signal });
-  if ((resp.status === "handoff_to_cloud" || resp.status === "error") && (mode === "answer" || mode === "auto")) {
+  const out = await runWorkerReadWithFallback({
+    worker,
+    policy,
+    repo,
+    files: [fileSpec],
+    task,
+    mode,
+    explicitMode,
+    fallback0GpuMode: chooseDefaultWorkerMode(absolutePath, ""),
+    scopeLabel: relPath,
+    signal,
+  });
+  return { kind: "text", route: "worker", ...out };
+}
+
+function isEmptyExtract(resp: Record<string, unknown>): boolean {
+  if (resp.status !== "ok" || resp.mode !== "extract") return false;
+  const has = (k: string) => Array.isArray(resp[k]) && (resp[k] as unknown[]).length > 0;
+  return !has("blocks") && !has("items") && !has("slices") && !has("chunks");
+}
+
+async function runWorkerReadWithFallback(opts: {
+  worker: ApprenticeWorker;
+  policy: SessionPolicy;
+  repo: string;
+  files: string[];
+  task: string;
+  mode: string;
+  explicitMode: string;
+  fallback0GpuMode: string;
+  scopeLabel: string;
+  signal?: AbortSignal;
+}): Promise<ApprenticeReadOutcome> {
+  const { worker, policy, repo, files, task, explicitMode, fallback0GpuMode, scopeLabel, signal } = opts;
+  let mode = opts.mode;
+  if (mode === "answer" && !policy.effectiveGpuAllowed()) {
+    mode = task ? "extract" : fallback0GpuMode;
+  }
+
+  let resp = await worker.callTool("apprentice_read", { repo, files, mode, task }, { signal });
+  if (FALLBACK_STATUSES.has(String(resp.status || "")) && (mode === "answer" || mode === "auto")) {
     resp = await worker.callTool(
       "apprentice_read",
-      { repo, files: [fileSpec], mode: chooseDefaultWorkerMode(absolutePath, ""), task },
+      { repo, files, mode: task ? "extract" : fallback0GpuMode, task },
       { signal },
     );
+  }
+  if (explicitMode !== "extract" && isEmptyExtract(resp)) {
+    resp = await worker.callTool("apprentice_read", { repo, files, mode: "outline", task: "" }, { signal });
+  }
+  if (resp.status === "error") {
+    throw new Error(String(resp.error || resp.reason || "apprentice_read failed"));
   }
 
   const saved = policy.recordWorkerResult(resp);
@@ -252,6 +321,143 @@ export async function executeSmartRead(
   }
   const effMode = String(resp.mode || mode);
   const effTier = String(resp.tier || "0-GPU");
-  parts.push(`[apprentice:${effMode} | ${effTier} | saved ~${saved} tok | ${relPath} — use read(path, offset, limit) for exact lines]`);
-  return { kind: "text", text: parts.join("\n\n"), route: "worker", savedTokens: saved, mode: effMode, tier: effTier };
+  parts.push(`[apprentice:${effMode} | ${effTier} | saved ~${saved} tok | ${scopeLabel} — use read(path, offset, limit) for exact lines]`);
+  const badge = `apprentice:${effMode} · ${effTier}${saved > 0 ? ` · -${formatTokenCount(saved)} tok` : ""}`;
+  return { text: parts.join("\n\n"), badge, mode: effMode, tier: effTier, savedTokens: saved };
+}
+
+function stripSliceSpec(spec: string): string {
+  return spec.trim().replace(SLICE_SUFFIX_RE, "");
+}
+
+export function assertSpecsSafe(specs: string[] | undefined, repo: string): void {
+  const repoSec = inspectPathSecurity(repo, repo);
+  if (repoSec.blocked) throw new Error(`[APPRENTICE_SECURITY_BLOCKED] ${repoSec.blocked}`);
+  if (!Array.isArray(specs)) return;
+  const forbidden = loadForbiddenSegments();
+  for (const raw of specs) {
+    const clean = stripSliceSpec(String(raw || ""));
+    if (!clean) continue;
+    if (GLOB_META_RE.test(clean)) {
+      for (const seg of clean.split(/[\\/]+/)) {
+        if (!seg) continue;
+        const low = seg.toLowerCase();
+        if (forbidden.has(low)) {
+          throw new Error(`[APPRENTICE_SECURITY_BLOCKED] Forbidden path segment ['${low}'] in ${clean}`);
+        }
+        if (low === ".env" || low.startsWith(".env.") || low.startsWith(".env*")) {
+          throw new Error(`[APPRENTICE_SECURITY_BLOCKED] Credential glob blocked: ${clean}`);
+        }
+        const segErr = checkPathNameSecurity(seg);
+        if (segErr) throw new Error(`[APPRENTICE_SECURITY_BLOCKED] ${segErr}`);
+      }
+      const metaIdx = clean.search(GLOB_META_RE);
+      const staticPrefix = clean.slice(0, metaIdx).replace(/[\\/][^\\/]*$/, "");
+      if (staticPrefix) {
+        const prefixErr = checkPathSecurity(staticPrefix, repo);
+        if (prefixErr) throw new Error(`[APPRENTICE_SECURITY_BLOCKED] ${prefixErr}`);
+      }
+      continue;
+    }
+    const err = checkPathSecurity(clean, repo);
+    if (err) throw new Error(`[APPRENTICE_SECURITY_BLOCKED] ${err}`);
+  }
+}
+
+/**
+ * Multi-file / dir / glob grounded batch read routed through warm Apprentice worker.
+ * Auto-uses local GPU when online & allowed; cleanly falls back to 0-GPU extract/outline
+ * when offline, busy, over-cap, Tier S, or in 0-GPU mode.
+ */
+export async function executeApprenticeRead(
+  params: ApprenticeReadParams,
+  opts: { cwd: string; worker: ApprenticeWorker; policy: SessionPolicy; signal?: AbortSignal },
+): Promise<ApprenticeReadOutcome> {
+  const { cwd, worker, policy, signal } = opts;
+  if (policy.isDisabled()) {
+    return {
+      text: "Apprentice is OFF (user override). Use read(path) or apprentice_runtime(action='on'|'0gpu') to re-enable.",
+      badge: "apprentice:off",
+      mode: "off",
+      tier: "OFF",
+      savedTokens: 0,
+    };
+  }
+  if (!Array.isArray(params.files) || params.files.length === 0) {
+    throw new Error("apprentice_read requires a non-empty `files` array.");
+  }
+
+  const repo = resolveInputPath(params.repo || cwd, cwd);
+  assertSpecsSafe(params.files, repo);
+  policy.syncHostGate();
+
+  const task = (params.task || "").trim();
+  const explicitMode = (params.mode || "").trim().toLowerCase();
+  return runWorkerReadWithFallback({
+    worker,
+    policy,
+    repo,
+    files: params.files,
+    task,
+    mode: explicitMode || "auto",
+    explicitMode,
+    fallback0GpuMode: "outline",
+    scopeLabel: `${params.files.length} spec(s)`,
+    signal,
+  });
+}
+
+function isJsoncPath(filePath: string): boolean {
+  if (JSONC_FILE_RE.test(path.basename(filePath))) return true;
+  return filePath.split(/[\\/]+/).some((seg) => JSONC_DIR_SEGMENTS.has(seg.toLowerCase()));
+}
+
+/**
+ * Proactive silent-when-clean 0-GPU syntax check for `.json` (strict JSON, skipping JSONC)
+ * and `.py` (via warm persistent worker RPC, zero subprocess spawns, zero telemetry pollution).
+ */
+export async function checkEditedFileSyntax(
+  rawPath: string,
+  opts: { cwd: string; worker?: ApprenticeWorker },
+): Promise<string | null> {
+  const ext = path.extname(rawPath || "").toLowerCase();
+  if (ext !== ".json" && ext !== ".py") return null;
+
+  const sec = inspectPathSecurity(rawPath, opts.cwd);
+  if (sec.blocked) return null;
+  if (ext === ".json" && isJsoncPath(sec.realPath)) return null;
+
+  let st: fs.Stats;
+  try {
+    st = fs.statSync(sec.realPath);
+  } catch {
+    return null;
+  }
+  if (!st.isFile() || st.size === 0 || st.size > POST_EDIT_MAX_BYTES) return null;
+
+  const rel = isPathWithin(sec.realPath, sec.realCwd)
+    ? path.relative(sec.realCwd, sec.realPath).split(path.sep).join("/")
+    : path.basename(sec.realPath);
+
+  if (ext === ".json") {
+    try {
+      const raw = fs.readFileSync(sec.realPath, "utf8");
+      JSON.parse(raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw);
+      return null;
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return `[apprentice:check] JSON syntax error in ${rel}: ${msg}`;
+    }
+  }
+
+  if (!opts.worker) return null;
+  try {
+    const res = await opts.worker.checkSyntax(sec.realPath);
+    if (!res.ok) {
+      return `[apprentice:check] Python syntax error in ${rel}:${res.line || 0}: ${res.msg || "invalid syntax"}`;
+    }
+    return null;
+  } catch {
+    return null; // Fail-open on unavailable/older worker
+  }
 }

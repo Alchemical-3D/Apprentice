@@ -370,6 +370,144 @@ class TestPiRuntimeAndGuards(unittest.TestCase):
             self.assertFalse(res["pid2Alive"])
             self.assertTrue(res["cacheExists"])
 
+    def test_abcd_badges_line_aware_bash_batch_read_and_post_edit_syntax_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td) / "ws"
+            ws.mkdir()
+            (ws / ".vscode").mkdir()
+            cache_dir = Path(td) / "pi-cache-abcd"
+            telem_cache = Path(td) / "pi-cache-telem"
+            off_cache = Path(td) / "pi-cache-off"
+
+            (ws / "small.py").write_text("def ok():\n    return 1\n", encoding="utf-8")
+            (ws / "warn.py").write_text('PAT = "\\d+"\n', encoding="utf-8")
+            (ws / "bad.py").write_text("def broken(:\n    pass\n", encoding="utf-8")
+            (ws / "good.json").write_text('{"ok": true}\n', encoding="utf-8")
+            (ws / "bom.json").write_text('\ufeff{"ok": true}\n', encoding="utf-8")
+            (ws / "bad.json").write_text('{"broken": }\n', encoding="utf-8")
+            (ws / "tsconfig.json").write_text('{\n  // JSONC comment\n  "compilerOptions": { "strict": true, }\n}\n', encoding="utf-8")
+            (ws / ".vscode" / "settings.json").write_text('{\n  // editor comment\n  "editor.tabSize": 2,\n}\n', encoding="utf-8")
+            (ws / "auth.json").write_text("{ broken secret json\n", encoding="utf-8")
+            (ws / "doc_a.md").write_text(
+                "# Assembly Guide\n\n## Hardware\nUse 4x brass heatset inserts (OD 5.0mm).\n"
+                + ("Assembly filler detail line.\n" * 160),
+                encoding="utf-8",
+            )
+            (ws / "doc_b.md").write_text(
+                "# Bill of Materials\n\n## Fasteners\n- 4x heatset inserts (OD 4.6mm)\n"
+                + ("BOM filler table row.\n" * 160),
+                encoding="utf-8",
+            )
+
+            script = f"""
+            import fs from "node:fs";
+            import {{ ApprenticeWorker }} from {json.dumps(str(PI_DIR / "worker.ts"))};
+            import {{ SessionPolicy }} from {json.dumps(str(PI_DIR / "policy.ts"))};
+            import {{ checkEditedFileSyntax, executeApprenticeRead, executeSmartRead }} from {json.dumps(str(PI_DIR / "read-core.ts"))};
+            import {{ BashHookManager }} from {json.dumps(str(PI_DIR / "bash-hook.ts"))};
+
+            const cwd = {json.dumps(str(ws))};
+            const cacheDir = {json.dumps(str(cache_dir))};
+            const telemCache = {json.dumps(str(telem_cache))};
+            const offCache = {json.dumps(str(off_cache))};
+            const worker = new ApprenticeWorker({{ repoRoot: {json.dumps(str(REPO_ROOT))}, pythonBin: {json.dumps(sys.executable)}, cacheDir }});
+            const telemWorker = new ApprenticeWorker({{ repoRoot: {json.dumps(str(REPO_ROOT))}, pythonBin: {json.dumps(sys.executable)}, cacheDir: telemCache }});
+            const offWorker = new ApprenticeWorker({{ repoRoot: {json.dumps(str(REPO_ROOT))}, pythonBin: {json.dumps(sys.executable)}, cacheDir: offCache }});
+            const policy = new SessionPolicy(cacheDir);
+            policy.setUserOverride("0gpu");
+            const bash = new BashHookManager("abcd-sid");
+            try {{
+              // A) Collapsed badge presence: undefined on <4KB fast-path, populated on >=4KB worker read & batch read
+              const smallRes = await executeSmartRead({{ path: "small.py" }}, {{ cwd, worker, policy }});
+              const docARes = await executeSmartRead({{ path: "doc_a.md" }}, {{ cwd, worker, policy }});
+
+              // B) Line-aware bash sieve guard: 45L+NL passes intact, 46L+NL sieves, 14KB 2L force-sieves
+              const lines45 = Array.from({{ length: 45 }}, (_, i) => `src/f_${{i}}.py:${{i + 1}}: ` + "x".repeat(100)).join("\\n") + "\\n";
+              const lines46 = Array.from({{ length: 46 }}, (_, i) => `src/f_${{i}}.py:${{i + 1}}: ` + "x".repeat(100)).join("\\n") + "\\n";
+              const blob14k = "a".repeat(7200) + "\\n" + "b".repeat(7200) + "\\n";
+              const b45 = await bash.handleToolResult({{ input: {{ command: "rg x" }}, content: [{{ type: "text", text: lines45 }}], isError: false }}, {{ worker, policy }});
+              const b46 = await bash.handleToolResult({{ input: {{ command: "rg x" }}, content: [{{ type: "text", text: lines46 }}], isError: false }}, {{ worker, policy }});
+              const b14k = await bash.handleToolResult({{ input: {{ command: "cat min.json" }}, content: [{{ type: "text", text: blob14k }}], isError: false }}, {{ worker, policy }});
+
+              // C) Multi-file batch read + empty-extract outline upgrade + explicit extract + OFF mode + empty/missing errors
+              const batchHit = await executeApprenticeRead({{ files: ["doc_a.md", "doc_b.md"], task: "heatset" }}, {{ cwd, worker, policy }});
+              const batchAbstract = await executeApprenticeRead({{ files: ["doc_a.md", "doc_b.md"], task: "find contradictions across these docs" }}, {{ cwd, worker, policy }});
+              const batchExplicitMiss = await executeApprenticeRead({{ files: ["doc_a.md", "doc_b.md"], mode: "extract", task: "zz_missing_999" }}, {{ cwd, worker, policy }});
+
+              let emptyErr = "";
+              try {{ await executeApprenticeRead({{ files: [] }}, {{ cwd, worker, policy }}); }} catch (e) {{ emptyErr = e.message; }}
+              let missingErr = "";
+              try {{ await executeApprenticeRead({{ files: ["no_such_file_999.md"] }}, {{ cwd, worker, policy }}); }} catch (e) {{ missingErr = e.message; }}
+
+              policy.setUserOverride("off");
+              const batchOff = await executeApprenticeRead({{ files: ["doc_a.md"] }}, {{ cwd, worker: offWorker, policy }});
+              const offWorkerStarted = offWorker.health().running;
+              policy.setUserOverride("0gpu");
+
+              // D) Silent-when-clean post-edit syntax guard (JSON, BOM, JSONC exempt, warm worker RPC .py, 0 telemetry!)
+              const dGoodJson = await checkEditedFileSyntax("good.json", {{ cwd, worker }});
+              const dBomJson = await checkEditedFileSyntax("bom.json", {{ cwd, worker }});
+              const dTsconfig = await checkEditedFileSyntax("tsconfig.json", {{ cwd, worker }});
+              const dVscode = await checkEditedFileSyntax(".vscode/settings.json", {{ cwd, worker }});
+              const dBadJson = await checkEditedFileSyntax("bad.json", {{ cwd, worker }});
+              const dSecretJson = await checkEditedFileSyntax("auth.json", {{ cwd, worker }});
+              const dGoodPy = await checkEditedFileSyntax("small.py", {{ cwd, worker: telemWorker }});
+              const dWarnPy = await checkEditedFileSyntax("warn.py", {{ cwd, worker: telemWorker }});
+              const dBadPy = await checkEditedFileSyntax("bad.py", {{ cwd, worker: telemWorker }});
+              const telemFiles = fs.existsSync(telemCache) ? fs.readdirSync(telemCache).filter((f) => f.includes("telemetry")) : [];
+
+              console.log(JSON.stringify({{
+                smallBadge: smallRes.badge ?? null,
+                docABadge: docARes.badge ?? null,
+                b45Sieved: Boolean(b45),
+                b46Sieved: Boolean(b46),
+                b14kSieved: Boolean(b14k),
+                batchHitBadge: batchHit.badge,
+                batchHitBoth: batchHit.text.includes("5.0mm") && batchHit.text.includes("4.6mm"),
+                batchAbstractMode: batchAbstract.mode,
+                batchAbstractHeadings: batchAbstract.text.includes("Hardware") && batchAbstract.text.includes("Fasteners"),
+                batchExplicitMode: batchExplicitMiss.mode,
+                batchExplicitZero: batchExplicitMiss.text.includes("0 verbatim block"),
+                emptyErr, missingErr,
+                batchOffMode: batchOff.mode,
+                offWorkerStarted,
+                dGoodJson, dBomJson, dTsconfig, dVscode, dBadJson, dSecretJson,
+                dGoodPy, dWarnPy, dBadPy, telemFiles,
+              }}));
+            }} finally {{
+              bash.cleanup();
+              await worker.stop();
+              await telemWorker.stop();
+              await offWorker.stop();
+            }}
+            """
+            res = _run_node_script(script)
+            self.assertIsNone(res["smallBadge"])
+            self.assertIn("apprentice:outline", res["docABadge"])
+            self.assertFalse(res["b45Sieved"])
+            self.assertTrue(res["b46Sieved"])
+            self.assertTrue(res["b14kSieved"])
+            self.assertIn("apprentice:extract", res["batchHitBadge"])
+            self.assertTrue(res["batchHitBoth"])
+            self.assertEqual(res["batchAbstractMode"], "outline")
+            self.assertTrue(res["batchAbstractHeadings"])
+            self.assertEqual(res["batchExplicitMode"], "extract")
+            self.assertTrue(res["batchExplicitZero"])
+            self.assertIn("non-empty", res["emptyErr"])
+            self.assertTrue(bool(res["missingErr"]))
+            self.assertEqual(res["batchOffMode"], "off")
+            self.assertFalse(res["offWorkerStarted"])
+            self.assertIsNone(res["dGoodJson"])
+            self.assertIsNone(res["dBomJson"])
+            self.assertIsNone(res["dTsconfig"])
+            self.assertIsNone(res["dVscode"])
+            self.assertIsNone(res["dSecretJson"])
+            self.assertIn("[apprentice:check] JSON syntax error in bad.json", res["dBadJson"])
+            self.assertIsNone(res["dGoodPy"])
+            self.assertIsNone(res["dWarnPy"])
+            self.assertIn("[apprentice:check] Python syntax error in bad.py:1:", res["dBadPy"])
+            self.assertEqual(res["telemFiles"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

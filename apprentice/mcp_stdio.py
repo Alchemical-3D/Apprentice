@@ -9,11 +9,15 @@ Advertises the unified Apprentice tool surface from `apprentice.capabilities`
 """
 from __future__ import annotations
 
+import ast
 import json
 import math
+import os
 import sys
 import threading
+import warnings
 from concurrent.futures import Future, ThreadPoolExecutor, wait as _wait_futures
+from pathlib import Path
 from typing import Any
 
 from . import __version__
@@ -28,7 +32,7 @@ from .wire_budget import (
     slim_wire_dict as _slim_wire_dict,
     trim_to_wire_budget as _trim_to_wire_budget,
 )
-from .safety import redact_extended_secrets as _redact_extended_secrets
+from .safety import inspect_path_security as _inspect_path_security, redact_extended_secrets as _redact_extended_secrets
 from .sprint import format_conv_summary_clause, get_sprint_manager, is_session_gpu_allowed, summarize_goal_metrics
 
 
@@ -147,6 +151,27 @@ def handle_jsonrpc_message(msg: dict[str, Any]) -> dict[str, Any] | None:
         })
     if method == "ping":
         return _ok({})
+    if method == "apprentice/check_syntax":
+        raw_path = str(params.get("path") or "").strip()
+        if not raw_path or _inspect_path_security(raw_path) is not None:
+            return _ok({"ok": True, "skipped": True})
+        p = Path(os.path.expanduser(raw_path))
+        try:
+            st = p.stat()
+            if not p.is_file() or st.st_size <= 0 or st.st_size > 524_288:
+                return _ok({"ok": True, "skipped": True})
+            src = p.read_bytes()
+        except OSError:
+            return _ok({"ok": True, "skipped": True})
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                ast.parse(src, filename=p.name)
+            return _ok({"ok": True})
+        except SyntaxError as exc:
+            return _ok({"ok": False, "line": int(exc.lineno or 0), "msg": str(exc.msg or "invalid syntax")[:200]})
+        except ValueError as exc:
+            return _ok({"ok": False, "line": 0, "msg": str(exc)[:200]})
     if method == "tools/list":
         return _ok({"tools": get_tool_definitions()})
     if method == "tools/call":

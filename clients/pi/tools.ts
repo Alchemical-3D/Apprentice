@@ -1,18 +1,18 @@
 /**
- * Pi ToolDefinitions (`read` override, `apprentice_review`, `apprentice_runtime`)
- * plus a typed extension seam registry for future features (`draft`, `compaction`, `governance`).
+ * Pi ToolDefinitions (`read` override, `apprentice_read`, `apprentice_review`, `apprentice_runtime`)
+ * with zero-token collapsed UI badges and typed future extension seams (`draft`, `compaction`, `governance`).
  */
-import path from "node:path";
 import {
   createReadToolDefinition,
   type ExtensionAPI,
   type ExtensionContext,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
+import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { type SessionPolicy } from "./policy.ts";
-import { executeSmartRead } from "./read-core.ts";
-import { checkPathSecurity } from "./security.ts";
+import { assertSpecsSafe, executeApprenticeRead, executeSmartRead } from "./read-core.ts";
+import { resolveInputPath } from "./security.ts";
 import { type ApprenticeWorker } from "./worker.ts";
 
 export type SeamSlot = "draft" | "compaction" | "governance";
@@ -42,23 +42,30 @@ export class SeamRegistry {
   }
 }
 
+const readModeUnion = Type.Union([
+  Type.Literal("auto"), Type.Literal("outline"), Type.Literal("extract"),
+  Type.Literal("sieve"), Type.Literal("slice"), Type.Literal("answer"),
+]);
+
 const smartReadSchema = Type.Object({
   path: Type.String({ description: "Path to the file to read (relative or absolute)" }),
   offset: Type.Optional(Type.Number({ description: "1-indexed start line" })),
   limit: Type.Optional(Type.Number({ description: "Max lines to read" })),
-  task: Type.Optional(Type.String({ description: "Optional targeted query for >=4KB files" })),
-  mode: Type.Optional(
-    Type.Union([
-      Type.Literal("auto"), Type.Literal("outline"), Type.Literal("extract"),
-      Type.Literal("sieve"), Type.Literal("slice"), Type.Literal("answer"),
-    ]),
-  ),
+  task: Type.Optional(Type.String({ description: "Optional targeted question on >=4KB files (auto-uses local GPU when online)" })),
+  mode: Type.Optional(readModeUnion),
 });
 
 const readOutputSchema = Type.Union([
   Type.String(),
   Type.Object({ type: Type.Literal("image"), data: Type.String(), mimeType: Type.String(), note: Type.String() }),
 ]);
+
+const apprenticeReadSchema = Type.Object({
+  files: Type.Array(Type.String(), { minItems: 1, description: "Files, dirs, or globs (<=40 files) to inspect in one batch" }),
+  task: Type.Optional(Type.String({ description: "Targeted question or extraction keywords across these files" })),
+  mode: Type.Optional(readModeUnion),
+  repo: Type.Optional(Type.String({ description: "Optional repo root (defaults to cwd)" })),
+});
 
 const reviewSchema = Type.Object({
   repo: Type.Optional(Type.String({ description: "Absolute repo path (defaults to cwd)" })),
@@ -82,6 +89,27 @@ const runtimeSchema = Type.Object({
   profile: Type.Optional(Type.String({ description: "Optional backend profile name" })),
 });
 
+function asTextComp(last: unknown): Text {
+  return last && typeof (last as { setText?: unknown }).setText === "function" ? (last as Text) : new Text("", 0, 0);
+}
+
+function renderCompactResult(
+  result: { content: Array<{ type: string; text?: string }>; details?: { apprenticeBadge?: string } },
+  options: { expanded: boolean },
+  theme: any,
+  context: { lastComponent?: unknown; isError: boolean },
+) {
+  const textComp = asTextComp(context.lastComponent);
+  const badge = result.details?.apprenticeBadge;
+  if (!options.expanded && !context.isError) {
+    textComp.setText(badge ? `\n${theme.fg("dim", `↳ ${badge}`)}` : "");
+    return textComp;
+  }
+  const raw = result.content.filter((b) => b.type === "text" && b.text).map((b) => b.text).join("\n");
+  textComp.setText(raw ? `\n${theme.fg("toolOutput", raw)}` : "");
+  return textComp;
+}
+
 export function registerCoreTools(
   pi: ExtensionAPI,
   deps: {
@@ -94,18 +122,26 @@ export function registerCoreTools(
   const { worker, policy, initialCwd, onStatusUpdate } = deps;
   const baseRead = createReadToolDefinition(initialCwd);
 
+  // 1. Native single-file `read` override (preserves Pi schema, image pipeline, and renderer + collapsed badge)
   const readTool: ToolDefinition<typeof smartReadSchema, any> = {
     name: "read",
     label: "read",
     description:
-      "Read a file (<4KB direct; >=4KB auto-routed via Apprentice with #L anchors). Use offset+limit for exact lines.",
-    promptSnippet: "Read files (<4KB direct, >=4KB via Apprentice)",
-    promptGuidelines: ["Use read directly; use offset+limit on #L ranges before edit."],
+      "Read one file (<4KB direct; >=4KB via Apprentice with #L anchors). Use offset+limit for exact lines or task for Q&A.",
+    promptSnippet: "Read one file (<4KB direct, >=4KB via Apprentice)",
     parameters: smartReadSchema,
     outputSchema: readOutputSchema,
     constrainedSampling: { type: "json_schema", strict: "prefer" },
     renderCall: baseRead.renderCall as any,
-    renderResult: baseRead.renderResult as any,
+    renderResult(result, options, theme, context) {
+      const badge = (result.details as { apprenticeBadge?: string } | undefined)?.apprenticeBadge;
+      if (!options.expanded && !context.isError && badge) {
+        const textComp = asTextComp(context.lastComponent);
+        textComp.setText(`\n${theme.fg("dim", `↳ ${badge}`)}`);
+        return textComp;
+      }
+      return baseRead.renderResult ? (baseRead.renderResult as any)(result, options, theme, context) : new Text("", 0, 0);
+    },
     async execute(toolCallId, params, signal, onUpdate, ctx) {
       const cwd = ctx?.cwd || initialCwd;
       if (ctx?.model) policy.setModel(ctx.model);
@@ -120,27 +156,62 @@ export function registerCoreTools(
         );
       }
       onStatusUpdate(ctx);
-      return { content: [{ type: "text", text: outcome.text }], structuredContent: outcome.text, details: undefined };
+      return {
+        content: [{ type: "text", text: outcome.text }],
+        structuredContent: outcome.text,
+        details: outcome.badge ? { apprenticeBadge: outcome.badge } : undefined,
+      };
     },
   };
   pi.registerTool(readTool);
 
-  const reviewTool: ToolDefinition<typeof reviewSchema, any> = {
-    name: "apprentice_review",
-    label: "apprentice_review",
-    description: "Compound diff review, tests, and validators via Apprentice ('gpu+tests:<path>+validators').",
-    promptSnippet: "Compound diff review, tests, validators",
-    parameters: reviewSchema,
+  // 2. Multi-file / dir / glob batch `apprentice_read` tool
+  const apprenticeReadTool: ToolDefinition<typeof apprenticeReadSchema, any> = {
+    name: "apprentice_read",
+    label: "apprentice_read",
+    description:
+      "Read multiple files, dirs, or globs (<=40 files) in one batch via Apprentice (local GPU Q&A when online, 0-GPU extract/outline otherwise).",
+    promptSnippet: "Batch-read multiple files/dirs/globs in one call (prefer over repeated read calls)",
+    parameters: apprenticeReadSchema,
+    renderCall(args, theme, context) {
+      const textComp = asTextComp(context.lastComponent);
+      const files = Array.isArray(args?.files) ? args.files : [];
+      const scope = files.length > 0 ? (files.length <= 2 ? files.join(", ") : `${files.length} files`) : "batch";
+      const modeTag = args?.mode ? ` [${args.mode}]` : "";
+      textComp.setText(`${theme.fg("toolTitle", theme.bold("apprentice_read"))} ${theme.fg("accent", scope)}${theme.fg("dim", modeTag)}`);
+      return textComp;
+    },
+    renderResult(result, options, theme, context) {
+      return renderCompactResult(result as any, options, theme, context);
+    },
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       const cwd = ctx?.cwd || initialCwd;
       if (ctx?.model) policy.setModel(ctx.model);
-      const repo = path.resolve(cwd, params.repo || cwd);
-      if (Array.isArray(params.files)) {
-        for (const f of params.files) {
-          const secErr = checkPathSecurity(f, repo);
-          if (secErr) throw new Error(`[APPRENTICE_SECURITY_BLOCKED] ${secErr}`);
-        }
-      }
+      const outcome = await executeApprenticeRead(params, { cwd, worker, policy, signal });
+      onStatusUpdate(ctx);
+      return {
+        content: [{ type: "text", text: outcome.text }],
+        details: { apprenticeBadge: outcome.badge, mode: outcome.mode, tier: outcome.tier },
+      };
+    },
+  };
+  pi.registerTool(apprenticeReadTool);
+
+  // 3. Compound `apprentice_review` tool (dirty git diff GPU critic + tests + validators)
+  const reviewTool: ToolDefinition<typeof reviewSchema, any> = {
+    name: "apprentice_review",
+    label: "apprentice_review",
+    description: "Review dirty git diff, run tests, and repo validators ('gpu+tests:<path>+validators').",
+    promptSnippet: "Review dirty git diff, tests, and validators",
+    parameters: reviewSchema,
+    renderResult(result, options, theme, context) {
+      return renderCompactResult(result as any, options, theme, context);
+    },
+    async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+      const cwd = ctx?.cwd || initialCwd;
+      if (ctx?.model) policy.setModel(ctx.model);
+      const repo = resolveInputPath(params.repo || cwd, cwd);
+      assertSpecsSafe(params.files, repo);
       policy.syncHostGate();
       const resp = await worker.callTool(
         "apprentice_review",
@@ -156,17 +227,26 @@ export function registerCoreTools(
       );
       policy.recordWorkerResult(resp);
       onStatusUpdate(ctx);
-      return { content: [{ type: "text", text: JSON.stringify(resp) }], details: { status: resp.status, tier: resp.tier } };
+      const verdict = String(resp.verdict || resp.status || "ok");
+      const tier = String(resp.tier || "0-GPU");
+      return {
+        content: [{ type: "text", text: JSON.stringify(resp) }],
+        details: { status: resp.status, tier, apprenticeBadge: `apprentice:review · ${tier} · ${verdict}` },
+      };
     },
   };
   pi.registerTool(reviewTool);
 
+  // 4. `apprentice_runtime` tool (status, 0gpu/on/off, worker/cache health)
   const runtimeTool: ToolDefinition<typeof runtimeSchema, any> = {
     name: "apprentice_runtime",
     label: "apprentice_runtime",
     description: "Apprentice status or mode toggle ('status'|'on'|'0gpu'|'off'|'calibrate'|'collect'|'jobs').",
     promptSnippet: "Apprentice status and GPU mode",
     parameters: runtimeSchema,
+    renderResult(result, options, theme, context) {
+      return renderCompactResult(result as any, options, theme, context);
+    },
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       if (ctx?.model) policy.setModel(ctx.model);
       const action = params.action || "status";
@@ -187,7 +267,12 @@ export function registerCoreTools(
       policy.recordWorkerResult(resp);
       onStatusUpdate(ctx);
       const enriched = { ...resp, pi_worker: worker.health(), pi_policy: policy.getStats() };
-      return { content: [{ type: "text", text: JSON.stringify(enriched) }], details: { action, tier: resp.tier } };
+      const tier = String(resp.tier || "0-GPU");
+      const state = resp.backend_state ? ` (${String(resp.backend_state)})` : "";
+      return {
+        content: [{ type: "text", text: JSON.stringify(enriched) }],
+        details: { action, tier, apprenticeBadge: `apprentice:runtime · ${action} · ${tier}${state}` },
+      };
     },
   };
   pi.registerTool(runtimeTool);

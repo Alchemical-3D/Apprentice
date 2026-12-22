@@ -120,7 +120,7 @@ export class ApprenticeWorker {
       APPRENTICE_CACHE_DIR: this.config.cacheDir,
     };
     if (process.env.LC_ALL) env.LC_ALL = process.env.LC_ALL;
-    for (const key of PASSTHROUGH_ENV) {
+    for (const key of ["SystemRoot", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA", ...PASSTHROUGH_ENV]) {
       if (process.env[key]) env[key] = process.env[key];
     }
     if (this.config.wireCapBytes !== undefined) {
@@ -256,6 +256,15 @@ export class ApprenticeWorker {
     const t0 = performance.now();
     await this.sendRpc("ping", {}, { timeoutMs });
     return performance.now() - t0;
+  }
+
+  async checkSyntax(
+    filePath: string,
+    timeoutMs = 1_500,
+  ): Promise<{ ok: boolean; line?: number; msg?: string }> {
+    await this.ensureStarted();
+    const res = await this.sendRpc("apprentice/check_syntax", { path: filePath }, { timeoutMs });
+    return res && typeof res === "object" ? (res as { ok: boolean; line?: number; msg?: string }) : { ok: true };
   }
 
   async callTool(name: string, args: Record<string, unknown>, opts?: CallToolOptions): Promise<Record<string, unknown>> {

@@ -31,6 +31,22 @@ export interface BashSieveOutcome {
   savedTokens: number;
 }
 
+const SIEVE_MAX_DENSE_LINES = 45;
+const SIEVE_FORCE_BYTES = 12_288;
+
+function countLinesUpTo(text: string, stopAfter: number): number {
+  if (!text) return 0;
+  const end = text.endsWith("\n") ? text.length - 1 : text.length;
+  let count = 1;
+  let pos = text.indexOf("\n");
+  while (pos !== -1 && pos < end) {
+    count++;
+    if (count > stopAfter) return count;
+    pos = text.indexOf("\n", pos + 1);
+  }
+  return count;
+}
+
 function sanitizeSid(sid?: string): string {
   const clean = (sid || "").replace(/[^a-zA-Z0-9._-]/g, "").slice(0, 32);
   return clean || `${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
@@ -93,6 +109,10 @@ export class BashHookManager {
       } catch { /* fall back to inline content */ }
     }
     if (rawBytes < READ_FLOOR_BYTES) return undefined;
+    // Preserve short, dense structured outputs (e.g. <=45-line rg matches or tables under 12KB) intact.
+    if (!useFullPath && rawBytes < SIEVE_FORCE_BYTES && countLinesUpTo(rawText, SIEVE_MAX_DENSE_LINES) <= SIEVE_MAX_DENSE_LINES) {
+      return undefined;
+    }
 
     const dir = this.ensureSpillDir();
     const logName = `cmd-${++this.seq}.log`;
