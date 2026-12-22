@@ -1,135 +1,163 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1800 1020" width="1800" height="1020">
-<defs>
-  <linearGradient id="bannerGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-    <stop offset="0%" stop-color="#141417"/>
-    <stop offset="62%" stop-color="#282830"/>
-    <stop offset="100%" stop-color="#C90448"/>
-  </linearGradient>
-  <linearGradient id="pinkGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-    <stop offset="0%" stop-color="#FF3985"/>
-    <stop offset="100%" stop-color="#C90448"/>
-  </linearGradient>
-  <linearGradient id="sageGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-    <stop offset="0%" stop-color="#86C4A5"/>
-    <stop offset="100%" stop-color="#68A888"/>
-  </linearGradient>
-  <linearGradient id="blueGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-    <stop offset="0%" stop-color="#6EB6FF"/>
-    <stop offset="100%" stop-color="#3B82F6"/>
-  </linearGradient>
-  <linearGradient id="goldGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-    <stop offset="0%" stop-color="#F2C258"/>
-    <stop offset="100%" stop-color="#D97736"/>
-  </linearGradient>
-</defs>
-<rect x="1" y="1" width="1798" height="1018" rx="18" fill="#1E1E24" stroke="#595959" stroke-width="2"/>
-<rect x="28" y="24" width="1744" height="88" rx="14" fill="url(#bannerGrad)" stroke="#484856" stroke-width="1.2"/>
-<rect x="28" y="24" width="7" height="88" rx="3.5" fill="#FF3985"/>
-<text x="54" y="61" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="25" font-weight="800" fill="#FFFFFF" letter-spacing="0.4">NO GPU? NO PROBLEM — AND WHAT ADDING A LOCAL GPU UNLOCKS</text>
-<text x="54" y="90" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14.5" font-weight="500" fill="#B4B4C0">Apprentice works out of the box on any workstation (or laptop on battery) with 0-GPU Mode, and scales onto local GPUs</text>
-<rect x="1518" y="48" width="232" height="40" rx="20" fill="#141417" stroke="#FF3985" stroke-width="1.8"/>
-<text x="1634" y="73" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13" font-weight="700" fill="#FFFFFF">STARTS AT 0 GB VRAM</text>
-<rect x="28" y="128" width="861.0" height="104" rx="12" fill="#282830" stroke="#4DA3FF" stroke-width="1.8"/>
-<rect x="28" y="128" width="8" height="104" rx="4" fill="#4DA3FF"/>
-<text x="52" y="158" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="17" font-weight="800" fill="#4DA3FF">0-GPU MODE — ALWAYS ON FROM TURN 1 (ANY MACHINE)</text>
-<text x="52" y="184" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" fill="#F5F5F7">Pure Python CPU tools run in milliseconds — zero VRAM needed, ideal for CPU rigs or laptops on battery.</text>
-<text x="52" y="210" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13" font-weight="700" fill="#86C4A5">Live r1.1.0 0-GPU Proof: -31.0% prompt (-12.6% billed) &amp; 12.5% faster on messy diffs</text>
-<rect x="911.0" y="128" width="861.0" height="104" rx="12" fill="#282830" stroke="#FF3985" stroke-width="1.8"/>
-<rect x="911.0" y="128" width="8" height="104" rx="4" fill="#FF3985"/>
-<text x="935.0" y="158" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="17" font-weight="800" fill="#FF3985">+ OPTIONAL LOCAL GPU — WORKSTATIONS &amp; PLUGGED-IN LAPTOPS</text>
-<text x="935.0" y="184" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" fill="#F5F5F7">Connect llama.cpp (default), LM Studio, or Ollama locally. Unlocks semantic reads, bug hunting &amp; drafting.</text>
-<text x="935.0" y="210" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13" font-weight="700" fill="#F2C258">Benchmark Proof: 100% bug recall (0% false alarms) • 100% fuzzy recall • 9/9 local drafts</text>
-<rect x="28.0" y="254.0" width="856.0" height="620.0" rx="14" fill="#282830" stroke="#484856" stroke-width="1.2"/>
-<circle cx="52.0" cy="281.0" r="6" fill="#4DA3FF"/>
-<text x="68.0" y="286.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="16.5" font-weight="700" fill="#FFFFFF">1. What You Get Immediately With Zero GPU (CPU Only)</text>
-<text x="68.0" y="306.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#B4B4C0">Millisecond deterministic tools cut clutter before your cloud AI even starts reading</text>
-<rect x="46.0" y="320.0" width="820.0" height="536.0" rx="10" fill="#141417" stroke="#2A2A34" stroke-width="1"/>
-<text x="66" y="350" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#FFFFFF">Exact Symbol Lookup (50.1 KB file)</text>
-<rect x="728" y="334" width="118" height="26" rx="13" fill="#182436" stroke="#4DA3FF" stroke-width="1.2"/>
-<text x="787" y="351" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12.5" font-weight="800" fill="#4DA3FF">12.6 ms</text>
-<rect x="66" y="362" width="640" height="24" rx="6" fill="#23232D"/>
-<rect x="66" y="362" width="617.6" height="24" rx="6" fill="url(#blueGrad)"/>
-<text x="80" y="379" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12.5" font-weight="800" fill="#141417">-96.5% smaller sent to cloud</text>
-<text x="720" y="379" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" fill="#86C4A5">3/3 exact targets found</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1800 1060" width="1800" height="1060">
+  <defs>
+    <linearGradient id="hdrGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#141417"/>
+      <stop offset="62%" stop-color="#282830"/>
+      <stop offset="100%" stop-color="#C90448"/>
+    </linearGradient>
+    <linearGradient id="pinkGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#FF3985"/>
+      <stop offset="100%" stop-color="#C90448"/>
+    </linearGradient>
+    <linearGradient id="greenGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#2ECC71"/>
+      <stop offset="100%" stop-color="#86C4A5"/>
+    </linearGradient>
+    <linearGradient id="blueGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#4DA3FF"/>
+      <stop offset="100%" stop-color="#8EC5FF"/>
+    </linearGradient>
+    <linearGradient id="amberGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#F2C258"/>
+      <stop offset="100%" stop-color="#E69A28"/>
+    </linearGradient>
+  </defs>
 
-<text x="66" y="444" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#FFFFFF">15.2 KB Git Diff Extraction</text>
-<rect x="728" y="428" width="118" height="26" rx="13" fill="#182436" stroke="#4DA3FF" stroke-width="1.2"/>
-<text x="787" y="445" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12.5" font-weight="800" fill="#4DA3FF">7.9 ms</text>
-<rect x="66" y="456" width="640" height="24" rx="6" fill="#23232D"/>
-<rect x="66" y="456" width="614.4" height="24" rx="6" fill="url(#blueGrad)"/>
-<text x="80" y="473" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12.5" font-weight="800" fill="#141417">-96.0% smaller sent to cloud</text>
-<text x="720" y="473" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" fill="#86C4A5">2/2 changed blocks found</text>
+  <rect x="0" y="0" width="1800" height="1060" fill="#1B1B21"/>
+  <rect x="28" y="20" width="1744" height="92" rx="14" fill="url(#hdrGrad)" stroke="#FF3985" stroke-width="1.5"/>
+  <text x="54" y="61" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="25" font-weight="800" fill="#FFFFFF" letter-spacing="0.4">NO GPU? NO PROBLEM — AND WHAT ADDING A LOCAL GPU UNLOCKS</text>
+  <text x="54" y="90" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14.5" font-weight="500" fill="#D4D4E0">Apprentice r1.4.0 works out of the box in 0-GPU Mode on any rig, then scales cleanly onto local GPUs</text>
+  <rect x="1504" y="46" width="244" height="40" rx="20" fill="#141417" stroke="#FF3985" stroke-width="1.8"/>
+  <text x="1626" y="71" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13" font-weight="700" fill="#FFFFFF">STARTS AT 0 GB VRAM</text>
 
-<text x="66" y="538" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#FFFFFF">83.3 KB Large Git Diff</text>
-<rect x="728" y="522" width="118" height="26" rx="13" fill="#182436" stroke="#4DA3FF" stroke-width="1.2"/>
-<text x="787" y="539" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12.5" font-weight="800" fill="#4DA3FF">23.4 ms</text>
-<rect x="66" y="550" width="640" height="24" rx="6" fill="#23232D"/>
-<rect x="66" y="550" width="634.9" height="24" rx="6" fill="url(#blueGrad)"/>
-<text x="80" y="567" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12.5" font-weight="800" fill="#141417">-99.2% smaller sent to cloud</text>
-<text x="720" y="567" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" fill="#86C4A5">2/2 changed blocks found</text>
+  <rect x="28.0" y="128" width="422.5" height="92" rx="12" fill="#282830" stroke="#484856" stroke-width="1.2"/>
+  <rect x="28.0" y="128" width="6" height="92" rx="3" fill="#4DA3FF"/>
+  <text x="48.0" y="153" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" font-weight="700" fill="#B4B4C0" letter-spacing="0.6">0-GPU FAST PATHS</text>
+  <text x="48.0" y="184" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="22" font-weight="800" fill="#4DA3FF">0.074 ms</text>
+  <text x="48.0" y="206" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#B4B4C0">Sub-100 µs &lt;4 KB reads &amp; bounded slices</text>
+  <rect x="466.5" y="128" width="422.5" height="92" rx="12" fill="#282830" stroke="#484856" stroke-width="1.2"/>
+  <rect x="466.5" y="128" width="6" height="92" rx="3" fill="#2ECC71"/>
+  <text x="486.5" y="153" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" font-weight="700" fill="#B4B4C0" letter-spacing="0.6">0-GPU BASE-V1 FLOOR</text>
+  <text x="486.5" y="184" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="22" font-weight="800" fill="#2ECC71">8/8 PASS</text>
+  <text x="486.5" y="206" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#B4B4C0">100% VRF &amp; safety • 0.5 ms • 0.0 sigma</text>
+  <rect x="905.0" y="128" width="422.5" height="92" rx="12" fill="#282830" stroke="#484856" stroke-width="1.2"/>
+  <rect x="905.0" y="128" width="6" height="92" rx="3" fill="#FF3985"/>
+  <text x="925.0" y="153" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" font-weight="700" fill="#B4B4C0" letter-spacing="0.6">LOCAL GPU TIER M</text>
+  <text x="925.0" y="184" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="22" font-weight="800" fill="#FF3985">82.92 / 100</text>
+  <text x="925.0" y="206" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#B4B4C0">14/14 BASE-V1 • 100% bugs &amp; 1st-pass</text>
+  <rect x="1343.5" y="128" width="422.5" height="92" rx="12" fill="#282830" stroke="#484856" stroke-width="1.2"/>
+  <rect x="1343.5" y="128" width="6" height="92" rx="3" fill="#F2C258"/>
+  <text x="1363.5" y="153" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" font-weight="700" fill="#B4B4C0" letter-spacing="0.6">LOCAL GPU TIER L</text>
+  <text x="1363.5" y="184" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="22" font-weight="800" fill="#F2C258">84.3 – 88.8</text>
+  <text x="1363.5" y="206" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#B4B4C0">15/15 BASE-V1 • 93.3% ST-READ • 90% REV</text>
 
-<text x="66" y="632" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#FFFFFF">48.2 KB Code Structure &amp; Search</text>
-<rect x="728" y="616" width="118" height="26" rx="13" fill="#182436" stroke="#4DA3FF" stroke-width="1.2"/>
-<text x="787" y="633" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12.5" font-weight="800" fill="#4DA3FF">9.0 ms</text>
-<rect x="66" y="644" width="640" height="24" rx="6" fill="#23232D"/>
-<rect x="66" y="644" width="535.0" height="24" rx="6" fill="url(#blueGrad)"/>
-<text x="80" y="661" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12.5" font-weight="800" fill="#141417">-83.6% smaller sent to cloud</text>
-<text x="720" y="661" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" fill="#86C4A5">4/4 matching blocks found</text>
+  <!-- Top Mode Callout Strip -->
+  <rect x="28" y="236" width="856" height="96" rx="12" fill="#182230" stroke="#4DA3FF" stroke-width="1.5"/>
+  <text x="52" y="264" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="15.5" font-weight="800" fill="#4DA3FF">0-GPU MODE — ALWAYS ON FROM TURN 1 (ANY MACHINE)</text>
+  <text x="52" y="288" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13" fill="#E6EEF8">Pure Python CPU tools run in sub-millisecond time — zero VRAM needed, ideal for laptops on battery.</text>
+  <text x="52" y="312" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12.5" font-weight="700" fill="#86E3B0">r1.4.0 Proof: 8/8 BASE-V1 PASS • 0.5 ms geomean • 99.6% log sieve • 0.0 N=3 sigma</text>
 
-<text x="66" y="726" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#FFFFFF">2-Task Parallel CPU Read (50.1 KB)</text>
-<rect x="728" y="710" width="118" height="26" rx="13" fill="#182436" stroke="#4DA3FF" stroke-width="1.2"/>
-<text x="787" y="727" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12.5" font-weight="800" fill="#4DA3FF">9.5 ms</text>
-<rect x="66" y="738" width="640" height="24" rx="6" fill="#23232D"/>
-<rect x="66" y="738" width="521.0" height="24" rx="6" fill="url(#blueGrad)"/>
-<text x="80" y="755" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12.5" font-weight="800" fill="#141417">-81.4% smaller sent to cloud</text>
-<text x="720" y="755" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" fill="#86C4A5">4/4 answers returned</text>
-<text x="66" y="780" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" fill="#8E8E9E">Plus built-in &lt;250 ms syntax checks, secret scans, log sieves, and compact unit-test receipts.</text>
-<rect x="916.0" y="254.0" width="856.0" height="620.0" rx="14" fill="#282830" stroke="#484856" stroke-width="1.2"/>
-<circle cx="940.0" cy="281.0" r="6" fill="#FF3985"/>
-<text x="956.0" y="286.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="16.5" font-weight="700" fill="#FFFFFF">2. Where Adding a Local GPU Levels Up Accuracy &amp; Capability</text>
-<text x="956.0" y="306.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#B4B4C0">When exact keywords aren&#x27;t enough, your local GPU reads meaning, hunts bugs, and writes starter files</text>
-<rect x="934.0" y="320.0" width="820.0" height="536.0" rx="10" fill="#141417" stroke="#2A2A34" stroke-width="1"/>
-<rect x="954" y="338" width="16" height="12" rx="3" fill="#4DA3FF"/>
-<text x="978" y="349" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#B4B4C0">0-GPU (Keyword / Structural CPU)</text>
-<rect x="1229" y="338" width="16" height="12" rx="3" fill="#FF3985"/>
-<text x="1253" y="349" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">With Local GPU (Tier M Semantic + Verified)</text>
-<text x="954" y="380" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#FFFFFF">Fuzzy Zero-Keyword Search (70 KB)</text>
-<text x="954" y="398" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" fill="#8E8E9E">Finds concepts even when prompt uses different words</text>
-<rect x="954" y="408" width="595" height="20" rx="5" fill="#23232D"/>
-<rect x="954" y="408" width="396.9" height="20" rx="5" fill="#4DA3FF"/>
-<text x="1563" y="423" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" fill="#B4B4C0">66.7% (2/3)</text>
-<rect x="954" y="434" width="595" height="22" rx="5" fill="#23232D"/>
-<rect x="954" y="434" width="595.0" height="22" rx="5" fill="url(#pinkGrad)"/>
-<text x="1563" y="450" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12.5" font-weight="800" fill="#FF3985">100% (3/3)</text>
-<text x="954" y="494" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#FFFFFF">Cross-File Impact Trace (158 KB)</text>
-<text x="954" y="512" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" fill="#8E8E9E">Traces distant callers across multiple modules</text>
-<rect x="954" y="522" width="595" height="20" rx="5" fill="#23232D"/>
-<rect x="954" y="522" width="297.5" height="20" rx="5" fill="#4DA3FF"/>
-<text x="1563" y="537" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" fill="#B4B4C0">50.0% (1/2)</text>
-<rect x="954" y="548" width="595" height="22" rx="5" fill="#23232D"/>
-<rect x="954" y="548" width="595.0" height="22" rx="5" fill="url(#pinkGrad)"/>
-<text x="1563" y="564" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12.5" font-weight="800" fill="#FF3985">100% (2/2)</text>
-<text x="954" y="608" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#FFFFFF">12-File Code Bug Review (OV11)</text>
-<text x="954" y="626" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" fill="#8E8E9E">Catches logic bugs with zero false-alarm noise</text>
-<rect x="954" y="636" width="595" height="20" rx="5" fill="#23232D"/>
-<rect x="954" y="636" width="6.0" height="20" rx="5" fill="#808080"/>
-<text x="1563" y="651" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" fill="#B4B4C0">Syntax checks only</text>
-<rect x="954" y="662" width="595" height="22" rx="5" fill="#23232D"/>
-<rect x="954" y="662" width="595.0" height="22" rx="5" fill="url(#pinkGrad)"/>
-<text x="1563" y="678" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12.5" font-weight="800" fill="#FF3985">100% bugs · 0% FP</text>
-<text x="954" y="722" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#FFFFFF">Routine File Drafting (30–80L Tier M · ≤130L Tier L)</text>
-<text x="954" y="740" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" fill="#8E8E9E">Writes + smoke-tests locally to save 5× output quota</text>
-<rect x="954" y="750" width="595" height="20" rx="5" fill="#23232D"/>
-<rect x="954" y="750" width="6.0" height="20" rx="5" fill="#808080"/>
-<text x="1563" y="765" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" fill="#B4B4C0">Handled by cloud</text>
-<rect x="954" y="776" width="595" height="22" rx="5" fill="#23232D"/>
-<rect x="954" y="776" width="595.0" height="22" rx="5" fill="url(#pinkGrad)"/>
-<text x="1563" y="792" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12.5" font-weight="800" fill="#FF3985">100% (9/9) 1st-pass</text>
-<rect x="28" y="898" width="1744" height="88" rx="12" fill="#141417" stroke="#FF3985" stroke-width="1.4"/>
-<rect x="28" y="898" width="6" height="88" rx="3" fill="#FF3985"/>
-<text x="48" y="924" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13" font-weight="800" fill="#FF3985" letter-spacing="0.6">MODULARITY TAKEAWAY</text>
-<text x="48" y="948" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" fill="#F5F5F7">1. Zero hardware barrier: Install Apprentice on any workstation today — 0-GPU Mode pays for itself on Turn 1 (and keeps laptops light on battery).</text>
-<text x="48" y="970" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" fill="#F5F5F7">2. Smooth GPU scaling: Engage llama.cpp, LM Studio, or Ollama on desktop GPUs or plugged-in laptops — and pause back to 0-GPU anytime.</text>
-<text x="32" y="1008" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11" fill="#8E8E9E">Source: Sealed 26-vector suite 0-GPU vs Tier-M anchors &amp; paired live cloud E2E runs (see docs/Benchmarks_and_Savings_Explained.md)</text>
-<text x="1768" y="1008" text-anchor="end" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11" fill="#8E8E9E">Alchemical-3D • github.com/Alchemical-3D/Apprentice</text>
+  <rect x="908" y="236" width="864" height="96" rx="12" fill="#2A1B27" stroke="#FF3985" stroke-width="1.5"/>
+  <text x="932" y="264" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="15.5" font-weight="800" fill="#FF79AE">+ OPTIONAL LOCAL GPU — DESKTOPS &amp; PLUGGED-IN WORKSTATIONS</text>
+  <text x="932" y="288" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13" fill="#F4E4EE">Connect llama.cpp (default), LM Studio, or Ollama locally for semantic reads, PR reviews &amp; drafting.</text>
+  <text x="932" y="312" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12.5" font-weight="700" fill="#F2C258">r1.4.0 Proof: 14/14–15/15 BASE-V1 • 100% bug recall (0% FP) • 82.9–88.8 STRESS-V1</text>
+
+  <!-- Left Panel -->
+  <rect x="28" y="348" width="856" height="556" rx="14" fill="#22222B" stroke="#3A3A48" stroke-width="1.3"/>
+  <text x="56" y="382" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="17.5" font-weight="800" fill="#FFFFFF">1. What You Get Immediately With Zero GPU (CPU Only)</text>
+  <text x="56" y="405" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13" fill="#B4B4C0">Deterministic r1.4.0 tools strip clutter before your cloud AI even starts reading</text>
+  <text x="56" y="434" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#FFFFFF">&lt;4 KB Fast-Path Read (Pi Native)</text>
+  <rect x="698" y="417" width="136" height="25" rx="12.5" fill="#182436" stroke="#4DA3FF" stroke-width="1.2"/>
+  <text x="766" y="433" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" font-weight="800" fill="#4DA3FF">0.074 ms</text>
+  <rect x="56" y="446" width="778" height="22" rx="6" fill="#23232D"/>
+  <rect x="56" y="446" width="705.6" height="22" rx="6" fill="#4DA3FF" fill-opacity="0.88"/>
+  <text x="70" y="461" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" font-weight="700" fill="#141417">Sub-100 µs local disk read + secret firewall</text>
+  <text x="56" y="522" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#FFFFFF">Bounded Line-Slice Fast-Path (Pi Native)</text>
+  <rect x="698" y="505" width="136" height="25" rx="12.5" fill="#182436" stroke="#4DA3FF" stroke-width="1.2"/>
+  <text x="766" y="521" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" font-weight="800" fill="#4DA3FF">0.080 ms</text>
+  <rect x="56" y="534" width="778" height="22" rx="6" fill="#23232D"/>
+  <rect x="56" y="534" width="691.2" height="22" rx="6" fill="#4DA3FF" fill-opacity="0.88"/>
+  <text x="70" y="549" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" font-weight="700" fill="#141417">Single-fd slice without loading full module</text>
+  <text x="56" y="610" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#FFFFFF">BASE-V1 0-GPU Suite (8 Vectors, N=3)</text>
+  <rect x="698" y="593" width="136" height="25" rx="12.5" fill="#182436" stroke="#2ECC71" stroke-width="1.2"/>
+  <text x="766" y="609" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" font-weight="800" fill="#2ECC71">0.50 ms med</text>
+  <rect x="56" y="622" width="778" height="22" rx="6" fill="#23232D"/>
+  <rect x="56" y="622" width="720.0" height="22" rx="6" fill="#2ECC71" fill-opacity="0.88"/>
+  <text x="70" y="637" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" font-weight="700" fill="#141417">8/8 PASS • 100% VRF • 0 leaks • 0.0 sigma</text>
+  <text x="56" y="698" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#FFFFFF">250 KB Crash Log Sieve (0-GPU)</text>
+  <rect x="698" y="681" width="136" height="25" rx="12.5" fill="#182436" stroke="#2ECC71" stroke-width="1.2"/>
+  <text x="766" y="697" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" font-weight="800" fill="#2ECC71">99.6% cut</text>
+  <rect x="56" y="710" width="778" height="22" rx="6" fill="#23232D"/>
+  <rect x="56" y="710" width="717.1" height="22" rx="6" fill="#2ECC71" fill-opacity="0.88"/>
+  <text x="70" y="725" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" font-weight="700" fill="#141417">248.3 KB → 0.93 KB • buried failure retained</text>
+  <text x="56" y="786" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#FFFFFF">12-Step D2D Replay (0-GPU Mode)</text>
+  <rect x="698" y="769" width="136" height="25" rx="12.5" fill="#182436" stroke="#4DA3FF" stroke-width="1.2"/>
+  <text x="766" y="785" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" font-weight="800" fill="#4DA3FF">0.12 s total</text>
+  <rect x="56" y="798" width="778" height="22" rx="6" fill="#23232D"/>
+  <rect x="56" y="798" width="591.1" height="22" rx="6" fill="#4DA3FF" fill-opacity="0.88"/>
+  <text x="70" y="813" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" font-weight="700" fill="#141417">-53.3% wire • 82.1% dir-glob • 100% recovery</text>
+
+  <!-- Right Panel -->
+  <rect x="908" y="348" width="864" height="556" rx="14" fill="#22222B" stroke="#3A3A48" stroke-width="1.3"/>
+  <text x="936" y="382" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="17.5" font-weight="800" fill="#FFFFFF">2. How Adding a Local GPU Scales Dual-Scorecard Capability</text>
+  <text x="936" y="405" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13" fill="#B4B4C0">Semantic multi-hop tracing, noisy-diff bug hunting &amp; bounded drafting across Tier M &amp; Tier L</text>
+  <text x="936" y="442" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#FFFFFF">BASE-V1 Verified Floor Gate</text>
+  <rect x="936" y="452" width="635" height="16" rx="4" fill="#23232D"/>
+  <rect x="936" y="452" width="635.0" height="16" rx="4" fill="#4DA3FF"/>
+  <text x="1584" y="464" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11.5" font-weight="700" fill="#9BC8FF">0-GPU: 8/8 (100%)</text>
+
+  <rect x="936" y="474" width="635" height="16" rx="4" fill="#23232D"/>
+  <rect x="936" y="474" width="635.0" height="16" rx="4" fill="#FF3985"/>
+  <text x="1584" y="486" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11.5" font-weight="700" fill="#FF79AE">Tier M: 14/14 (100%)</text>
+
+  <rect x="936" y="496" width="635" height="16" rx="4" fill="#23232D"/>
+  <rect x="936" y="496" width="635.0" height="16" rx="4" fill="#2ECC71"/>
+  <text x="1584" y="508" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11.5" font-weight="700" fill="#86E3B0">Tier L: 15/15 (100%)</text>
+  <text x="936" y="550" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#FFFFFF">ST-READ Multi-Hop &amp; Contradictions</text>
+  <rect x="936" y="560" width="635" height="16" rx="4" fill="#23232D"/>
+  <rect x="936" y="560" width="211.5" height="16" rx="4" fill="#4DA3FF"/>
+  <text x="1584" y="572" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11.5" font-weight="700" fill="#9BC8FF">0-GPU: 33.3%</text>
+
+  <rect x="936" y="582" width="635" height="16" rx="4" fill="#23232D"/>
+  <rect x="936" y="582" width="550.5" height="16" rx="4" fill="#FF3985"/>
+  <text x="1584" y="594" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11.5" font-weight="700" fill="#FF79AE">Tier M: 86.7%</text>
+
+  <rect x="936" y="604" width="635" height="16" rx="4" fill="#23232D"/>
+  <rect x="936" y="604" width="592.5" height="16" rx="4" fill="#2ECC71"/>
+  <text x="1584" y="616" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11.5" font-weight="700" fill="#86E3B0">Tier L: 93.3%</text>
+  <text x="936" y="658" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#FFFFFF">ST-REVIEW Noisy Bug &amp; Clean Code</text>
+  <rect x="936" y="668" width="635" height="16" rx="4" fill="#23232D"/>
+  <rect x="936" y="668" width="95.2" height="16" rx="4" fill="#4DA3FF"/>
+  <text x="1584" y="680" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11.5" font-weight="700" fill="#9BC8FF">0-GPU: Syntax Only</text>
+
+  <rect x="936" y="690" width="635" height="16" rx="4" fill="#23232D"/>
+  <rect x="936" y="690" width="497.2" height="16" rx="4" fill="#FF3985"/>
+  <text x="1584" y="702" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11.5" font-weight="700" fill="#FF79AE">Tier M: 78.3%</text>
+
+  <rect x="936" y="712" width="635" height="16" rx="4" fill="#23232D"/>
+  <rect x="936" y="712" width="571.5" height="16" rx="4" fill="#2ECC71"/>
+  <text x="1584" y="724" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11.5" font-weight="700" fill="#86E3B0">Tier L: 90.0%</text>
+  <text x="936" y="766" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#FFFFFF">STRESS-V1 Overall Headroom Index</text>
+  <rect x="936" y="776" width="635" height="16" rx="4" fill="#23232D"/>
+  <rect x="936" y="776" width="526.4" height="16" rx="4" fill="#4DA3FF"/>
+  <text x="1584" y="788" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11.5" font-weight="700" fill="#9BC8FF">Tier M: 82.92</text>
+
+  <rect x="936" y="798" width="635" height="16" rx="4" fill="#23232D"/>
+  <rect x="936" y="798" width="535.3" height="16" rx="4" fill="#FF3985"/>
+  <text x="1584" y="810" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11.5" font-weight="700" fill="#FF79AE">Tier L 1×GPU: 84.30</text>
+
+  <rect x="936" y="820" width="635" height="16" rx="4" fill="#23232D"/>
+  <rect x="936" y="820" width="563.9" height="16" rx="4" fill="#2ECC71"/>
+  <text x="1584" y="832" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11.5" font-weight="700" fill="#86E3B0">Tier L 2×GPU: 88.81</text>
+
+  <!-- Takeaway Strip -->
+  <rect x="28" y="922" width="1744" height="86" rx="12" fill="#23232D" stroke="#FF3985" stroke-width="1.4"/>
+  <rect x="28" y="922" width="6" height="86" rx="3" fill="#FF3985"/>
+  <text x="50" y="946" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12.5" font-weight="800" fill="#FF79AE" letter-spacing="0.8">PLAIN-ENGLISH TAKEAWAY</text>
+  <text x="50" y="970" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" fill="#F0F0F5">1. Zero hardware barrier: Install Apprentice on any workstation today — 0-GPU Mode passes 8/8 BASE-V1 in 0.5 ms and keeps laptops cool on battery.</text>
+  <text x="50" y="993" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" fill="#D4D4E0">2. Smooth GPU scaling: Add llama.cpp, LM Studio, or Ollama to jump from 33.3% CPU multi-hop recall to 86.7%–93.3% semantic recall, 100% bug hunting &amp; local drafts.</text>
+
+  <!-- Footer -->
+  <text x="28" y="1038" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" fill="#9A9AAA">Source: Alchemical-Benchmarks r1.4.0 Dual-Scorecard (r140_0gpu_n3, gemma4_26b_tier_m_n3, r140_qwen4_tier_l_n3, qwen4_dualgpu_tier_l_n3) &amp; Pi N=3</text>
+  <text x="1772" y="1038" text-anchor="end" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" fill="#FF79AE">Alchemical-3D • github.com/Alchemical-3D/Apprentice</text>
 </svg>

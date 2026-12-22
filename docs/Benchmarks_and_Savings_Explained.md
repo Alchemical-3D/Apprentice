@@ -2,7 +2,7 @@
 
 # 📊 Benchmarks, Quota Savings & Speed Explained
 
-**A Plain-English Guide to What Apprentice's Quota Savings, `0-GPU` Tools, and Local GPU Numbers Actually Mean**
+**A Plain-English Guide to What Apprentice `r1.4.0`'s Dual-Scorecard Receipts, `0-GPU` Fast Paths, and Dual-GPU Async Overlap Actually Mean**
 
 [**🏠 Main Landing Page**](../README.md) &nbsp;•&nbsp; [**🚀 Quick-Start Guide**](Quick_Start_and_Setup_Guide.md) &nbsp;•&nbsp; [**⚡ GPU Optimization Guide**](../APPRENTICE_GPU_OPTIMIZATION_GUIDE.md) &nbsp;•&nbsp; [**🧩 Modularity Guide**](Modularity_and_Customization_Guide.md) &nbsp;•&nbsp; [**💻 CLI & Headless**](CLI_and_Headless_Automation_Guide.md) &nbsp;•&nbsp; [**❓ FAQ**](FAQ.md)
 
@@ -11,11 +11,11 @@
 ---
 
 > [!NOTE]
-> **100% Real Measured Data — Relative Comparison in the Current State of the System**
+> **100% Real Measured Data — `Alchemical-Benchmarks` Dual-Scorecard Standard (`r1.4.0`)**
 >
-> Every number on this page comes straight from Apprentice's measured benchmark runs (historic `r1.1.0`–`r1.3.0` sealed `26`-vector, `Tier S`, `Tier L`, and live cloud E2E v4/`D1–D6` receipts, superseded going forward by the standalone **`Alchemical-3D/Alchemical-Benchmarks`** Dual-Scorecard ecosystem), a `33.29`-minute endurance soak, and real multi-turn work logs. Nothing here is estimated or hand-waved: validate your own rig in `~30–60 s` via `python3 -B -m apprentice compare-models --probe`, or run the deep sealed `BASE-V1` + `STRESS-V1` + `D2D` suite in `Alchemical-3D/Alchemical-Benchmarks`.
+> Every primary number on this page comes straight from **`r1.4.0`** (`HEAD=730f860`) measured runs in the standalone **`Alchemical-3D/Alchemical-Benchmarks`** Dual-Scorecard ecosystem (`SHA-256` sealed `BASE-V1` + `STRESS-V1` + `12`-step `D2D` workflow replay), the Pi Native ExtensionAPI & Async Tier A/B harnesses (`N=3`), and `486` live daily workstation calls. Nothing here is estimated or hand-waved: validate your own rig in `~30–60 s` via `python3 -B -m apprentice compare-models --probe`, or run the full Dual-Scorecard suite in `Alchemical-3D/Alchemical-Benchmarks`.
 >
-> **Evolving Benchmarks:** These benchmark suites and reference baselines will continue to evolve over time to better suit the engine as local and cloud AI capabilities advance. Please treat all posted numbers as a **relative comparison for discussion in the current state of the system (`r1.3.0`)** rather than permanent absolute scores.
+> **Evolving Benchmarks:** These benchmark suites and reference baselines will continue to evolve over time as local and cloud AI capabilities advance. Please treat all posted numbers as a **relative comparison for discussion in the current state of the system (`r1.4.0`)** rather than permanent absolute scores.
 
 ---
 
@@ -23,112 +23,93 @@
 
 If you don't live inside AI tooling every day, a few terms below show up repeatedly. Here is what they mean in plain English:
 
-- **Tokens (Input vs. Output)**: Cloud AI models don't bill by files, they bill by chunks of text called **tokens** (roughly 3–4 characters each). Reading a file costs **input tokens**, while generating new code or text costs **output tokens**, which typically burn around **`5x`** more quota than reading.
-- **Weighted Tokens (`WTok`)**: Because output tokens cost roughly five times as much as input tokens, we track **weighted tokens** (`input + 5 × output`) so the savings reflect what your actual plan or API bill feels.
-- **Grounding / Verification (`VRF`)**: Local models can still guess if you let them. Apprentice checks every line citation returned by the local model against the real file on disk in under `1 ms`, so **`100.0%` grounding** means every single quote and line number was proven to exist verbatim.
-- **Recall vs. False Alarms (`FP`)**: **Recall** is the percentage of real bugs or real answers the tool actually caught. **False alarms (`FP`)** are fake warnings on clean code that waste your time.
-- **Prefill (`pp`) vs. Decode (`tg`)**: **Prefill (`pp`, tokens/sec)** is how fast a local GPU reads your files into memory, while **decode (`tg`, tokens/sec)** is how fast it writes the answer back.
+- **`BASE-V1` Verified Floor**: The hard pass/fail gate in `Alchemical-Benchmarks` (`SHA-256` sealed). It verifies `100.0%` line-anchored grounding (`VRF`), read recall, bug recall, `0.0%` false alarms on clean code, first-pass local drafting, and zero secret leaks, symlink escapes, or file overwrites.
+- **`STRESS-V1` Capability Frontier (`0–100`)**: An unsaturated, continuous graded headroom index across 6 deterministic threat families (`ST-READ`, `ST-ABSTAIN`, `ST-REVIEW`, `ST-DRAFT`, `ST-INVARIANCE`, `ST-CONTEND`). The target headroom band is `45–75`; scores of `82.9–88.8` show strong real-world headroom above the target band.
+- **`D2D` (`12`-Step Stateful Replay)**: An automated `0`-cloud developer-to-developer workflow benchmark measuring cumulative wire reduction, turn compression, directory-glob savings, compound review collapse, and `100.0%` wire-budget compliance.
+- **Weighted Tokens (`WTok`)**: Because cloud output tokens typically cost around **`5×`** more than input tokens, we track weighted tokens (`input + 5 × output`) so local drafting savings reflect what your actual plan or API bill feels.
+- **Grounding / Verification (`VRF`)**: Apprentice checks every line citation returned by a local model verbatim against disk in under `1 ms`, so **`100.0%` VRF** means zero fabricated line numbers or hallucinated quotes.
 
 ---
 
 ## 1. Where Your Cloud Quota Actually Goes
 
-Most people assume their cloud AI quota disappears because they ask too many questions. In reality, it's mostly the raw files, crash logs, and giant git diffs sitting inside your chat history, since every follow-up turn re-sends that earlier context back to the cloud.
+Most people assume their cloud AI quota disappears because they ask too many questions. In reality, it's mostly the raw files, verbose crash logs, and giant diffs sitting inside your chat history, since every follow-up turn re-sends that earlier context back to the cloud.
 
-The chart below compares the raw data a normal cloud assistant has to swallow against the tiny, disk-verified packets Apprentice sends across instead, along with the **`~5x` output-token bonus** you get when drafting routine `30`–`80` line (`Tier M`) or up to `130`-line (`Tier L`) starter files locally:
+The chart below compares what a normal cloud assistant swallows (`100%`) against the tiny, disk-verified packets Apprentice `r1.4.0` sends across instead—along with local bounded drafting and `12`-step `D2D` workflow compression:
 
 <p align="center">
   <img src="images/chart_quota_shrinkage.svg" alt="Where Your Cloud Quota Actually Goes — Before vs With Apprentice" width="100%" />
 </p>
 
-- **Reading & PR Clutter (The Pink Sliver)**: As you can see on the left side of each bar, almost the entire payload disappears before it ever leaves your machine. On a messy **`720 KB`** pull request (`EXT02_mega`) stuffed with lockfiles, SVGs, binaries, and `2` real Python bugs, Apprentice strips the noise locally and sends only **`1,184 B`–`1,185 B`** (`~1.2 KB`) to the cloud, catching **`2/2` bugs** with **`0`** false alarms.
-- **Standard File Reads & Diffs**: Across single-file lookups and cross-file traces (`OV01`, `OV03`, `OV03b`, `EXT04`), Apprentice shrinks what crosses to the cloud by **`86.3%`–`99.4%`** (for example, turning a `157,753 B` trace into `926 B`). On git diffs (`OV10a`, `OV10b`), it trims **`96.4%`–`99.3%`** of raw bytes while keeping the real code changes intact.
-- **The `5x` Drafting Multiplier**: Writing boilerplate files is where cloud quotas bleed fastest, because output tokens carry that **`~5x`** weight. Letting a local GPU draft bounded `30`–`80` line unit tests, CLI helpers, and JSON fixtures (`DR01`–`DR03`) saved **`+2,221` to `+2,732` weighted cloud tokens** per file (`100.0%` pass) in `r1.1.0`, while strictly refusing to overwrite existing files.
+- **Verbose Logs & Crash Output (`94.7%`–`99.6%` Smaller)**: On a `248.3 KB` crash/test log with a buried failure (`bash_sieve_250k`, `N=3`), Apprentice's `0-GPU` sieve distills it down to **`0.93 KB` (`-99.6%`)** while retaining the buried failure verbatim. Smaller `16.9 KB` build logs shrink to **`0.89 KB` (`-94.7%`)**.
+- **Code Outlines & Targeted Doc Extracts (`87.0%`–`96.6%` Smaller)**: Structural code outlines (`28.0 KB → 3.65 KB`, **`-87.0%`**) and targeted doc extracts (`25.0 KB → 0.85 KB`, **`-96.6%`**) strip boilerplate before anything crosses to the cloud.
+- **`12`-Step Stateful `D2D` Workflow Replay (`-53.4%` Wire, `-35.3%` Turns)**: Across a full `12`-step engineering session (`D2D`), directory-glob batch mapping cuts `10.3 KB → 1.84 KB` (**`-82.1%`**), compound reviews (`gpu+tests+validators`) collapse **`3.0×`** fewer turns, and cumulative wire drops **`53.25%`–`53.89%`** across `0-GPU`, `Tier M`, and `Tier L` with **`100.0%`** wire-budget compliance.
+- **The `5×` Drafting Multiplier**: Letting a local GPU draft bounded starter files (`BASE-V1 BG06`) passed **`100.0%` on the first pass** with **`0` overwrites**, saving **`+1,157` weighted tokens** (`Tier L` compact fixture) to **`+1,708` weighted tokens** (`Tier M` Gemma 4 26B).
 
 ---
 
 ## 2. Zero GPU vs. Optional Local GPU
 
-You do not need a graphics card to get real value out of Apprentice. Pure-CPU **`0-GPU` Mode** handles exact lookups, diff cleanup, log sieving, and test receipts on any laptop or desktop (and keeps laptops cool on battery power).
+You do not need a graphics card to get immediate value out of Apprentice. Pure-CPU **`0-GPU` Mode** runs in sub-millisecond time on any laptop or desktop (and keeps laptops cool on battery power).
 
-Adding a local GPU on a desktop workstation or plugged-in laptop is purely an upgrade layer. It kicks in when plain keyword matching isn't enough, like fuzzy "where does this behavior happen?" questions, second-opinion bug hunting, and routine drafting:
+Adding a local GPU on a desktop workstation or plugged-in laptop is purely an upgrade layer—unlocking multi-hop semantic tracing (`ST-READ`), noisy-diff bug hunting (`ST-REVIEW`), and local bounded drafting:
 
 <p align="center">
   <img src="images/chart_zero_gpu_vs_local_gpu.svg" alt="No GPU? No Problem — And What Adding a Local GPU Unlocks" width="100%" />
 </p>
 
-- **Any Workstation or Laptop on Battery (`0-GPU`)**: Exact symbol lookups (`50,079 B`) and git diffs (`15,231 B`–`83,331 B`) wrap up in **`7.92`–`23.42 ms`** (faster than a screen refresh), trimming **`81.4%`–`99.2%`** of raw bytes before they ever touch your cloud AI.
-- **Desktop GPUs & Plugged-In Laptops (`Tier S` / `Tier M` / `Tier L`)**: When a question doesn't share exact keywords with the source file (`OV03b`, `70,022 B`) or spans distant files (`EXT04`, `157,753 B`), plain CPU matching tops out at `50.0%`–`66.7%` recall. Switching on local semantic reading lifts recall straight to **`100.0%`**, while unlocking **`100.0%`** bug-catching diff reviews (`0.0%` false alarms) and **`9/9`** first-pass local drafts (`Tier S` `8 GB` handles 1-file reads/reviews; `Tier M` adds 2-slot parallel reads, `<= 8`-file reviews & `30–80L` drafts; Wave `4` `Tier L` adds async `deep=True`, `<= 12`-file reviews & `<= 130L` drafts).
+- **Any Workstation or Laptop on Battery (`0-GPU`)**: In `Alchemical-Benchmarks` (`r140_0gpu_n3.json`), `0-GPU` clears **`8/8` `BASE-V1`** in **`0.50 ms` geomean** (`0.23 s` total for `N=3`) with **`100.0%` VRF**, **`100.0%` safety** (`0` leaks, `0` symlink escapes, `0` overwrites), and **`0.0` `N=3` sigma**. On the native Pi client (`HEAD=730f860`), `<4 KB` reads run in **`0.074 ms`** and bounded slices in **`0.080 ms`**.
+- **Desktop GPUs & Plugged-In Workstations (`Tier M` & `Tier L`)**: When questions require multi-hop reasoning across files (`ST-READ`) or hunting subtle logic bugs in noisy diffs (`ST-REVIEW`), pure CPU tops out at `33.3%` multi-hop recall and syntax-only checks. Adding a local GPU lifts `ST-READ` to **`86.7%` (`Tier M`)–`93.3%` (`Tier L`)**, unlocks **`100.0%`** `BASE-V1` bug recall with **`0.0%`** false alarms, and pushes overall `STRESS-V1` headroom to **`82.92` (`Tier M`)–`88.81` (`Tier L` dual-GPU)**.
 
 ---
 
 ## 3. Where the Time Savings Come From
 
-Saving quota doesn't help much if you end up staring at a spinner waiting on a local GPU. Apprentice avoids that bottleneck by stacking three speed layers together: **CPU pre-filtering before the GPU even starts**, **2 parallel inference slots on a single GPU**, and **non-blocking background async jobs**.
+Saving quota doesn't help much if you end up staring at a spinner. Apprentice `r1.4.0` eliminates waiting by stacking **background worker prewarm**, **Warm-KV prefix caching**, and **opt-in zero-poll async push with `99.8%` live dual-GPU overlap**:
 
 <p align="center">
-  <img src="images/chart_time_and_parallel_savings.svg" alt="Where the Time Savings Come From — Smart Filtering and Parallelism" width="100%" />
+  <img src="images/chart_time_and_parallel_savings.svg" alt="Where the Time Savings Come From — Prewarm, Warm-KV and Async Overlap" width="100%" />
 </p>
 
-- **Filter First, Then Parallelize (`ISO02`)**: Instead of dumping a whole raw file onto the GPU, Apprentice strips irrelevant lines on the CPU first (`20,331` -> `8,643` tokens, cutting `24.65 s` → `10.28 s`) and then fans work across `2` parallel slots on `1` GPU. That brings the read all the way down to **`3.46 s` (`7.13×` faster)** on an Intel Arc Pro B60 (pinned `llama-server`) and cuts `11.68 s` down to **`2.54 s` (`4.60×` faster)** on an AMD RX 9070 XT, holding **`100.0%`** verified grounding the whole time.
-- **Parallel Fan-Out (`ISO01` & `ISO04`)**: Running `4` research tasks concurrently on `2` slots finishes up to **`2.47×` faster** (`26.96 s -> 10.90 s`) on the B60 (`wave2_combined_26v.json`) and **`2.02×` faster** (`11.50 s -> 5.69 s`) on the RX 9070 XT. Larger `8`-file reviews speed up by **`1.36×`–`1.54×`** and **`1.42×`** respectively.
-- **Zero-Freeze Async Drafting (`DR05`)**: Heavy local file drafts launch in the background in **`2.51`–`3.08 ms`**. That leaves instant `0-GPU` reads (`4.41 ms`) and Slot-2 live GPU reads (`3,524.1 ms`, `100.0%` grounding) wide open so your chat keeps moving while Slot 1 writes the draft.
+- **Latency Collapse (`-93.1%` First-Call Cut)**: Background prewarm on session start drops the first `>=4 KB` tool call from `115.44 ms` cold down to **`7.96 ms` (`14.5×` faster)** with **`0` orphan PIDs**. Once warm, NDJSON worker ping RTT is **`0.066 ms`**, and `<4 KB` / bounded-slice fast paths finish in **`0.074`–`0.080 ms`**.
+- **Warm-KV Prefix Caching & Efficiency (`+2.93%` Composite Index)**: On `r1.4.0` Single-GPU `Tier L` (`r140_qwen4_tier_l_n3.json`), Warm-KV caching hits **`3.57×` speedup** (`+6.89%` vs. baseline), decode reaches **`87.33 tok/s`** (`+3.71%`), and wall-clock geomean drops to **`0.032 s`** (`+14.36%` faster) across the full `205.73 s` `N=3` run. On Dual-GPU `3`-slot (`qwen4_dualgpu_tier_l_n3.json`), SSE TTFT drops to **`247.7 ms`** (`+22.2%` faster) and peak VRAM per card drops **`18.8%`** (`14.84 GiB`).
+- **Live Dual-GPU Async Overlap & Split-Compute Review (`99.8%` Overlap)**: On the native Pi client, opt-in async push delivers completions in **`5.72 ms` p50** (`7.39 ms` p95, `0` polling calls). In live dual-GPU Tier B E2E testing (`53.3 s` session, `52.7 s` main LLM active), sidecar work achieved **`99.8%` concurrent overlap (`3,550 / 3,557 ms`)** with **`1/1`** push delivery, **`2/2`** clean silent Track 2 speculative reviews (`6/6` silent across `low`/`medium`/`high` thinking), and **`0`** solo-async misuse.
 
 ---
 
-## 4. Real Sessions, Endurance Soaks & Model Pitfalls
+## 4. Dual-Scorecard Proof, Live Telemetry & Hardware Portability
 
-Benchmarks are only useful if the gains survive a real workday. We tested Apprentice across paired live cloud sessions, a `141`-turn engineering session log, a `33.29`-minute clean-room soak test, and multiple GPU/model combinations:
+Benchmarks only matter if they hold up in daily engineering work across real hardware. Apprentice is hardware-agnostic—working across **NVIDIA (CUDA), Apple Silicon (Metal/MLX), AMD (Vulkan/ROCm), Intel Arc, and pure-CPU `0-GPU`** on **Windows, macOS, and Linux** via **`llama.cpp`**, **LM Studio**, **Ollama**, or any OpenAI-compatible loopback server:
 
 <p align="center">
-  <img src="images/chart_real_world_proof_dashboard.svg" alt="Proven in Real Sessions, Live Cloud Tests and Endurance Soaks" width="100%" />
+  <img src="images/chart_real_world_proof_dashboard.svg" alt="Proven by Sealed Dual-Scorecard, Live Telemetry and Dual-GPU Async E2E" width="100%" />
 </p>
-
-### Why Raw Speed (`tok/s`) Alone Is a Trap
-
-When you shop for local models, it's tempting to just sort by highest tokens-per-second and call it a day. Running popular models through the exact same `26`-vector suite showed why raw decode speed can actually lose badly in real coding work.
-
-Keep in mind though, the hardware numbers below are **reference runs from two different GPU vendors** in our lab. Apprentice itself doesn't care what GPU or OS you run, as it works across **NVIDIA (CUDA), Apple Silicon (Metal/MLX), AMD (Vulkan/ROCm), Intel Arc, and pure-CPU `0-GPU`** on **Windows, macOS, and Linux** via **`llama.cpp`**, **LM Studio**, **Ollama**, or any OpenAI-compatible loopback server (`python3 -B -m apprentice compare-models --probe --format text` measures your own rig directly in `~30–60 s`):
-
-- **Reference Winner — `Tier L` (`r1.3.0` Wave `4`, `Qwen4-35B-A3B`, pinned `llama-server`)**:
-  - **Single-GPU `24 GiB` Intel Arc Pro B60 (`swift-qwen4-35b-a3b-gsq-rco-iq3-s`, `131,072` ctx, `2` unified slots)**: Passes **`10/10`** Wave-4 `Tier L` gates (`93.92 s` cold / `51.68 s` warm) and completes the identical SHA-256 sealed `26`-vector `N=3` regression suite in **`434.52 s`** (`[GATE: PASS]`, **`1,201.5 tok/s` pp / `96.14 tok/s` tg**, **`100.0%`** grounding/bugs/drafts, `0.0%` false alarms, **`3.46×`** `ISO01` / **`7.55×`** `ISO02`, `0` truncations).
-  - **Dual-GPU `3`-Slot (`swift-qwen4-35b-a3b-dualgpu`, `262,144` ctx, `3` unified slots)**: Passes **`10/10`** Wave-4 gates (`140.67 s` cold / `73.56 s` warm) and completes the sealed `26`-vector `N=3` suite in **`375.78 s`** (`[GATE: PASS]`, **`1,869.2 tok/s` pp / `110.62 tok/s` tg**, **`100.0%`** grounding/bugs/drafts, `0.0%` false alarms).
-  - Across `6/6` live `r1.2.0` `D1–D6` cold-agent cloud benchmarks, `Tier L` Wave `4` saved **`-14.9%` to `-15.5%`** billed `WTok5x` (**`-18.9%` to `-20.2%`** `WTok3x`, **`-36.4%`** uncached input vs. OFF).
-- **Reference Winners — `Tier M` (`Gemma 4 26B-A4B`, `49,152` ctx, `2` slots, `f16` KV, thinking off)**:
-  - **AMD RX 9070 XT (`16 GiB`, `UD-IQ3_S`)**: Fits in `12.93`–`13.67 GiB` VRAM, finishes the full `26`-vector suite in **`362.69 s`** (`84.56 tok/s`), and hits **`100.0%`** grounding, **`100.0%`** bug recall (`0.0%` false alarms), **`100.0%`** first-pass drafts, and **`2.76x`** 2-slot speedup.
-  - **Intel Arc Pro B60 (`24 GiB`, `UD-Q4_K_XL`)**: In the charted sealed baseline (LM Studio `2.83.0`), it fit in `15.68 GiB` VRAM (`5.78 GiB` free), finished in **`628.01 s`** (`56.52 tok/s`), and hit **`100.0%`** bug recall (`0.0%` false alarms), **`100.0%`** (`9/9`) first-pass drafts, **`96.8%`** grounding (`98.0%` read recall), and **`3.04x`** mean 2-slot speedup.
-  - **Same B60 on `r1.1.1` Pinned `llama-server` (`b12900`, `--flash-attn on`, `-b 2048 -ub 1024`, `--cache-ram 4096`)**: Moving to our recommended pinned `llama.cpp` setup shaved total suite time all the way down to **`588.2 s`** (`r1.1.1_pre_exposure_26v.json`, **`1,489.3 tok/s` prefill / `68.75 tok/s` decode** — `39.8 s` faster than the `628.01 s` LM Studio baseline), lifted grounding and rubric accuracy to **`100.0%`** with **`0`** false alarms and **`9/9` (`100.0%`)** first-pass drafts, and held VRAM flat with `0` stalls.
-- **Why Faster-Looking Models Lost**:
-  - **`gpt-oss-20b` (`120.5 tok/s`)**: Even though it printed text twice as fast on paper, forced internal thinking burned **`88.5%`** of its output talking to itself. That caused **`35`** truncated responses, stretched the suite out to **`1,018.7 s`**, and tanked bug recall down to **`28.4%`**.
-  - **`Qwen3.6-35B-A3B` (`67.94 tok/s` on B60)**: Looked quick on decode, but flooded clean files with false alarms (`71.7%` clean specificity), bloating review packets to `4,523.2 B` instead of `1,643.1 B`.
 
 ### What These Numbers Mean Under Business API Pricing
 
 If your team pays per-token API rates instead of flat seat subscriptions, shrinking what crosses the wire shows up directly on the monthly invoice:
 
-- **Compounding Input Relief**: Multi-turn chats re-bill earlier context on every reply, so cutting file reads by **`86.3%`–`99.4%`** and PR reviews by **`95.7%`** stops old context from snowballing across every developer's day.
-- **Output Cost Avoidance**: Since output tokens cost roughly five times more than input tokens, shifting routine `30`–`80` line (`Tier M`) or up to `130`-line (`Tier L`) scaffolding locally (`+2,221`–`+2,732` weighted tokens saved per file; **`-43.0%`** live billed `WTok5x` in `r1.1.0` `N3`) avoids paying top-tier cloud rates for boilerplate.
-- **Zero-Hardware Day-1 ROI**: Across `498` live daily workstation calls, Apprentice kept **`+9,787,197` net tokens (`95.2%`)** out of cloud context at **`0.01 s`** median latency (`98.3%` anchored), building on our earlier `141`-turn log (`94.8%` pure CPU `0-GPU`). Teams can roll it out across existing laptops immediately under **Apache 2.0** (zero per-seat fees) and add local GPU offloading later wherever workloads justify it.
+- **Zero-Hardware Day-1 ROI**: Across **`486` live daily workstation calls**, Apprentice kept **`+10,034,729` net tokens (`93.7%` net savings)** out of cloud context at **`0.01 s`** median standard latency (`99.2%` line-anchored VRF, **`0` error calls**, `+10,044,489` weighted tokens saved). Teams can roll it out across existing laptops immediately under **Apache 2.0** (zero per-seat fees) and add local GPU offloading later wherever workloads justify it.
+- **Historical Paired Live Cloud E2E v4 Reference (`r1.1.0`)**: In our paired live cloud billing sessions against stock frontier models, Apprentice recorded **`-31.6%` to `-43.0%` billed `WTok5x`** (**`-47.6%` to `-57.2%`** uncached input) across multi-turn engineering (`N4`) and bounded local drafting (`N3`), while fast `0-GPU` messy-diff filtering (`H3`) cut prompt volume by **`-31.0%`** (**`-12.6%`** billed) and finished **`12.5%` faster**.
 
 ---
 
-## 5. Verified Benchmark Provenance
+## 5. Verified `r1.4.0` Benchmark Provenance
 
-Every figure referenced above maps directly to the measured runs below:
+Every figure referenced above maps directly to the measured receipts below:
 
-| Category | Verified Numbers | Source |
+| Category | Verified Numbers (`r1.4.0`, `HEAD=730f860`) | Receipt / Source |
 | :--- | :--- | :--- |
-| **Read & Diff Shrinkage (`Section 1`)** | `OV01` `50,079 B -> 1,730 B` (`96.5%`), `OV03` `48,203 B -> 6,421 B` (`86.3%`), `OV03b` `70,022 B -> 3,805 B` (`94.4%`), `OV10a` `15,231 B -> 538 B` (`96.4%`), `OV10b` `83,331 B -> 592 B` (`99.3%`), `EXT04` `157,753 B -> 926 B` (`99.4%`) | Sealed `26`-vector suite (`N=3`) |
-| **`0-GPU` CPU Anchors** | `OV01` `12.62 ms` (`96.5%`), `OV10a` `7.92 ms` (`96.0%`), `OV10b` `23.42 ms` (`99.2%`), `OV03` `9.03 ms` (`83.6%`), `OV07` `9.52 ms` (`81.4%`), CPU checks `< 250 ms` | Sealed suite `0-GPU` anchors |
-| **Bug Reviews (`Section 2`)** | `REV_REAL` `29,310 B -> 1,218 B` (`95.8%`, `100.0%` bugs, `0.0%` FP), `OV11` `12`-file (`2,165–2,181 B`, `100.0%` bugs, `0.0%` FP), `EXT02_mega` `720 KB -> 1,184–1,185 B` (`2/2` bugs, `1,985.8–2,000.3 ms` B60 / `1,663.1 ms` 9070 XT), `ISO04` injection blocked | Sealed suite Section 2 (`r1.1.1`) |
-| **Parallel & Async (`Section 3`)** | `ISO02` `24.65 s -> 10.28 s -> 3.46 s` (`7.13×` B60 pinned `llama-server`) & `11.68 s -> 5.71 s -> 2.54 s` (`4.60×` 9070 XT), `ISO01` `2.47×` (`wave2`) / `1.66×` (`r1.1.1`) / `2.02×` (9070 XT), `ISO04` `1.36×`–`1.54×` / `1.42×`, `DR05` `2.51`–`2.73 ms` launch / `4.41`–`4.68 ms` `0-GPU` / `3,524`–`4,120 ms` Slot-2 | Sealed suite Section 3 & `DR05` |
-| **Local Drafting (`Section 4`, `r1.1.0`–`r1.1.1`)** | `DR01` `+2,608`–`+2,652` WTok, `DR02` `+2,647`–`+2,732` WTok, `DR03` `+2,221` WTok, `100.0%` pass (`9/9` first-pass in `r1.1.1_pre_exposure_26v.json`) | Sealed suite Section 4 |
-| **`r1.1.1` Pinned `llama-server` (B60)** | `r1.1.1_pre_exposure_26v.json` (`HEAD=8f9c563`): **`588.2 s`** total (`+6.8%` faster than `628.01 s` baseline), **`1,489.3 tok/s` pp / `68.75 tok/s` tg**, `100.0%` VRF, `100.0%` rubric, `100.0%` bugs (`0` FP), `9/9` first-pass drafts (`wave2_combined_26v.json` `616.69 s`, `7.13×` `ISO02`, `2.47×` `ISO01`) | `r1.1.1` Sealed `26`-vector Gate Run (`N=3`) |
-| **`r1.3.0` Tier L Wave `4` (`Qwen4-35B-A3B`, B60 & Dual-GPU)** | Single-GPU B60 (`2` slots): sealed `26`-vector `N=3` **`434.52 s`** (`[GATE: PASS]`, `100.0%` VRF/bugs/drafts, `3.46×` `ISO01`, `7.55×` `ISO02`) & `10/10` Wave-4 gates (`93.92 s` cold / `51.68 s` warm) · Dual-GPU (`3` slots): sealed `26`-vector `N=3` **`375.78 s`** (`[GATE: PASS]`, `100.0%` VRF/bugs/drafts) & `10/10` Wave-4 gates · `r1.2.0` `6/6` live `D1–D6` cold-agent runs (**`-14.9%` to `-15.5%`** `WTok5x`, **`-18.9%` to `-20.2%`** `WTok3x`, **`-36.4%`** uncached input vs. OFF) | `rework_23f4f56_b60_swift_iq3s_26v_n3.json`, `rework_1e92f12_dualgpu_swift_iq3s_26v_n3.json`, `tier_l_benchmark.py` & `D1–D6` Runs |
-| **`Tier S` `8 GB` (`gemma-4-E4B-it-Q4_K_M`, `1` slot)** | `12`-vector suite @ `16,384` ctx: `+3.29–3.37 GiB` VRAM delta (`<= 6.5 GiB` `8 GB` gate PASS), `81.2%` read recall, `95.0%` VRF, `100.0%` 1-file bug recall, `100.0%` clean specificity, prompt-injection blocked | Historical `Tier S` `12`-vector suite (`N=3`) |
-| **Live Cloud E2E v4 (`r1.1.0`) & Endurance** | Mid-Deep Multi-Turn (`N4`, `3` turns): **`-31.6%`** billed `WTok5x` (`-35.0%` uncached `WTok5x`, `-47.6%` uncached in) · Mid-Deep Bounded Draft (`N3`, `1` call, `77L` smoke pass): **`-43.0%`** billed `WTok5x` (`-42.1%` uncached `WTok5x`, `-57.2%` uncached in) · Fast `0-GPU` Messy Diff (`H3`): **`-12.6%`** billed `WTok5x` (`-31.0%` prompt, `12.5%` faster) · Workstation telemetry: `498` calls = **`+9,787,197`** net tok (`95.2%`, `0.01 s` med, `98.3%` VRF) · `33.29`-min B60 soak: `270` events, `99.30%` VRF, `0` leaks | `live_e2e_v4_r1.1.0.json`, `live_e2e_v4_n3_draft_experiment.json` & Soak Telemetry |
+| **`0-GPU` Dual-Scorecard (`N=3`)** | **`8/8` `BASE-V1` PASS** (`100.0%` VRF, recall & safety; `0` leaks/escapes/overwrites), `0.50 ms` geomean (`0.23 s` total), `53.62%` fixture wire shrinkage, `N=3 sigma = 0.0`, `D2D`: **`-53.25%`** wire, **`-82.07%`** dir-glob, **`-35.29%`** turns, `100.0%` cap compliance | `Alchemical-Benchmarks/results/r140_0gpu_n3.json` |
+| **`Tier M` Dual-Scorecard (`N=3`)** | `Gemma 4 26B` (`2` slots): **`14/14` `BASE-V1` PASS** (`100.0%` VRF, read, bug recall, clean spec, 1st-pass draft `+1,708 WTok`, safety), **`82.92 / 100`** `STRESS-V1` (`100.0%` `ST-CONTEND` & `ST-INVARIANCE`), `D2D` **`-53.89%`** wire | `Alchemical-Benchmarks/results/gemma4_26b_tier_m_n3.json` |
+| **`Tier L` 1×GPU Dual-Scorecard (`N=3`)** | `Qwen4 35B` (`2` slots, `131K` ctx): **`15/15` `BASE-V1` PASS** (`100.0%` VRF/read/bug/clean/draft/safety, `+1,157 WTok`, `deep_async` PASS, `0` truncations), **`84.30 / 100`** `STRESS-V1` (`+0.0 pp` drift), **`+2.93%`** efficiency (`102.93` index, `87.33 tok/s` tg, **`3.57×`** Warm-KV, `0.032 s` geomean, `sigma = 0.164`), `D2D` **`-53.38%`** wire | `Alchemical-Benchmarks/results/r140_qwen4_tier_l_n3.json` |
+| **`Tier L` 2×GPU 3-Slot (`N=3`)** | `Qwen4 35B` (`3` slots, `262K` ctx): **`15/15` `BASE-V1` PASS**, **`88.81 / 100`** `STRESS-V1` (**`100.0%` `ST-DRAFT`**, `93.3%` `ST-READ`, `91.3%` `ST-ABSTAIN`, `90.0%` `ST-REVIEW`), `3.12×` Warm-KV, `247.7 ms` TTFT, `14.84 GiB`/card peak VRAM, `D2D` **`-53.83%`** wire | `Alchemical-Benchmarks/results/qwen4_dualgpu_tier_l_n3.json` |
+| **Pi Native Core (`N=3`, `HEAD=730f860`)** | `<4 KB` read **`0.074 ms`**, bounded slice **`0.080 ms`**, warm ping **`0.066 ms`**, prewarmed first `>=4 KB` call **`7.96 ms`** (`-93.1%` vs `115.44 ms` cold), outline **`-87.0%`**, doc extract **`-96.6%`**, `16 KB` sieve **`-94.7%`**, `250 KB` sieve **`-99.6%`** (buried failure retained), `3/3` firewall blocks, `71` est. prompt tokens, `0` orphan PIDs | `Alchemical-Benchmarks/results/pi_r140/r140_final_n3_run{1..3}.json` |
+| **Pi Async Push & Dual-GPU E2E** | Tier A (`N=3`, `730f860`): **`5.72 ms` p50** (`7.39 ms` p95) push RTT, generic MCP silent, split-compute matrix PASS, `0` orphans · Tier B live dual-GPU: **`99.8%` overlap (`3,550/3,557 ms`)**, `1/1` push-delivered, `2/2` clean silent reviews (`6/6` across low/med/high), `0` solo-async misuse | `Alchemical-Benchmarks/results/pi_r140/r140_async_tierA_n3_run{1..3}.json` & `ASYNC_BENCH.jsonl` |
+| **Live Workstation Telemetry** | **`486` live calls** (`471` ok, `15` partial, `0` errors): **`+10,034,729` net tokens (`93.7%` net)**, `+10,044,489` WTok, `0.01 s` median standard latency, **`99.2%`** line-anchored VRF | `apprentice_runtime(action="status")` |
+| **Historical Live Cloud E2E v4 (`r1.1.0`)** | Multi-Turn (`N4`): **`-31.6%`** billed `WTok5x` (`-47.6%` uncached in) · Bounded Draft (`N3`): **`-43.0%`** billed `WTok5x` (`-57.2%` uncached in) · Fast `0-GPU` Diff (`H3`): **`-12.6%`** billed (`-31.0%` prompt, `12.5%` faster) | Historical `r1.1.0` Live Cloud E2E v4 provenance |
 
-Want to validate your own GPU in `~30–60 s` or compare two local models head-to-head? Run `python3 -B -m apprentice compare-models --probe --format text` (Platform 1, built in). For deep sealed Dual-Scorecard (`BASE-V1` + `STRESS-V1`), automated `0`-cloud `D2D` replay, and SVG comparison charts, see the optional standalone **`Alchemical-3D/Alchemical-Benchmarks`** repository.
+Want to validate your own GPU in `~30–60 s` or compare two local models head-to-head? Run `python3 -B -m apprentice compare-models --probe --format text` (built in). For deep `SHA-256` sealed Dual-Scorecard (`BASE-V1` + `STRESS-V1`), automated `0`-cloud `D2D` replay, and Pi async harnesses, see the standalone **`Alchemical-3D/Alchemical-Benchmarks`** repository.
 
 ***
 *Documentation prepared with AI editorial assistance • Engineered & maintained by [Alchemical-3D](https://github.com/Alchemical-3D).*

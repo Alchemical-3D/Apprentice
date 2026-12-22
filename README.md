@@ -4,7 +4,7 @@
 
 **Stretch Your Cloud AI Quota — Local File Filtering, Verified Code Reviews & Boilerplate Drafting (Instant on CPU, Scales With a Local GPU)**
 
-Cut billed cloud quota by **up to `43.0%`** (**up to `57.2%`** uncached input, task-dependent) and shrink raw file, diff, and PR payloads by **`86.3%`–`99.4%`** — pure Python `3.10+` stdlib, zero `pip` dependencies, zero telemetry.
+Cut billed cloud quota by **up to `43.0%`** (historical paired cloud E2E v4; up to `57.2%` uncached input) and shrink verbose logs, docs, and code outlines by **`87.0%`–`99.6%`** with **`99.8%` live dual-GPU async overlap** — pure Python `3.10+` stdlib, zero `pip` dependencies, zero telemetry.
 
 [![Release](https://img.shields.io/badge/Release-r1.4.0%20Public%20Beta-FF3985.svg?labelColor=1E1E24)](https://github.com/Alchemical-3D/Apprentice/releases/latest)
 [![PyPI](https://img.shields.io/pypi/v/apprentice-mcp?color=FF3985&labelColor=1E1E24)](https://pypi.org/project/apprentice-mcp/)
@@ -105,7 +105,7 @@ For individuals on fixed monthly plans, Apprentice stretches your usage cap furt
 
 - **Slash Recurring Input Spend**: Under pay-per-token APIs, every raw file or diff pasted into a chat gets billed again on subsequent turns. Shrinking code reads by **`86.3%`–`99.4%`** and pull-request reviews by **`95.7%`** removes the bulk of repetitive input token volume before it ever leaves your workstation.
 - **Avoid Expensive Cloud Output Rates**: Frontier APIs typically charge roughly five times more for generated output tokens than input reads. Offloading routine `30`–`80` line unit tests, helpers, and fixtures locally saves **`+2,221` to `+2,732` weighted cloud tokens** per file (`100.0%` pass) at zero marginal API cost—cutting live single-task billed `WTok5x` by **`-43.0%`** (`-57.2%` uncached input, `N3`).
-- **Measured End-to-End Bill Reduction**: Paired `r1.1.0` live cloud sessions (`Live Cloud E2E v4`) recorded **`-31.6%` to `-43.0%`** lower billed weighted token usage (`WTok5x`, **`-47.6%` to `-57.2%`** uncached input) across multi-turn engineering (`N4`) and bounded drafting (`N3`) workflows. Across `498` live daily workstation calls, Apprentice kept **`+9,787,197` net tokens (`95.2%`)** out of cloud context at **`0.01 s`** median latency (`98.3%` anchored).
+- **Measured End-to-End Relief & Live Telemetry**: Across **`486` live daily workstation calls**, Apprentice kept **`+10,034,729` net tokens (`93.7%` net savings)** out of cloud context at **`0.01 s`** median latency (**`99.2%`** line-anchored VRF, `0` error calls). In `r1.4.0` `Alchemical-Benchmarks`, `12`-step `D2D` workflow replay cut cumulative wire by **`-53.3%` to `-53.9%`** and turns by **`-35.3%`**, building on our historical paired live cloud E2E v4 baseline (**`-31.6%` to `-43.0%`** billed `WTok5x`, **`-47.6%` to `-57.2%`** uncached input).
 - **Zero Per-Seat Fees & Existing Hardware**: Licensed under **Apache 2.0** with zero middleware subscriptions, Apprentice deploys across existing team workstations (and company laptops on battery or wall power) using pure Python `3.10+` stdlib with zero Admin rights.
 
 ---
@@ -117,7 +117,7 @@ For individuals on fixed monthly plans, Apprentice stretches your usage cap furt
 </p>
 
 - **Scales Across Hardware**: Start with **No GPU (`0-GPU`)**, grow into **Compact (`Tier S`, `~8 GB`, `1` slot)**, unlock multi-file reads, PR reviews, and local drafting on **Workhorse (`Tier M`, `12`–`24 GB`, `2` parallel slots on `1` GPU)**, or scale up to **Powerhouse (`Tier L`, `24+ GB`, `2`–`3` slots)**: asynchronous exclusive deep thinking (`deep=True` on reads & reviews), wide `<= 12`-file diff reviews, and `<= 130`-line brand-new drafts—same install.
-- **Portable Across Editors & OS**: Native targets for **Antigravity**, **Claude Code**, **Cursor**, and **generic MCP** on **Windows, macOS, and Linux**, with multiple safe setup options in the [Quick-Start & Setup Guide](docs/Quick_Start_and_Setup_Guide.md).
+- **Portable Across Editors & OS**: Native targets for **Antigravity**, **Pi (`pi-coding-agent` ExtensionAPI)**, **Claude Code**, **Cursor**, and **generic MCP** on **Windows, macOS, and Linux**, with multiple safe setup options in the [Quick-Start & Setup Guide](docs/Quick_Start_and_Setup_Guide.md).
 - **Switch GPU Behavior on the Fly**: Default **`auto`** mode adapts by cloud tier, **`ask`** waits for explicit approval, **`0gpu`** pauses the GPU mid-chat, and **`off`** disables hooks and GPU anytime.
 - **Bring Your Own Models & Checks**: Pin or block local models in `.apprentice.json`, compare local candidates directly with `apprentice compare-models`, or register private check scripts in `~/.config/apprentice/validators.json` (owner-only chmod permission `0600`).
 
