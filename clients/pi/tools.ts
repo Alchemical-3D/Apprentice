@@ -172,6 +172,9 @@ export function registerCoreTools(
     description:
       "Read multiple files, dirs, or globs (<=40 files) in one batch via Apprentice (local GPU Q&A when online, 0-GPU extract/outline otherwise).",
     promptSnippet: "Batch-read multiple files/dirs/globs in one call (prefer over repeated read calls)",
+    promptGuidelines: [
+      "For multi-file audits/questions, call apprentice_read(files=[...], task) once instead of full-file reads.",
+    ],
     parameters: apprenticeReadSchema,
     renderCall(args, theme, context) {
       const textComp = asTextComp(context.lastComponent);

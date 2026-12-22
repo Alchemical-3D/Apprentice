@@ -321,7 +321,11 @@ async function runWorkerReadWithFallback(opts: {
   }
   const effMode = String(resp.mode || mode);
   const effTier = String(resp.tier || "0-GPU");
-  parts.push(`[apprentice:${effMode} | ${effTier} | saved ~${saved} tok | ${scopeLabel} — use read(path, offset, limit) for exact lines]`);
+  const nextHint =
+    effMode === "outline"
+      ? "use apprentice_read(files=[...], task) for Q&A/audits, or read(path, offset, limit) for exact lines"
+      : "use read(path, offset, limit) for exact lines";
+  parts.push(`[apprentice:${effMode} | ${effTier} | saved ~${saved} tok | ${scopeLabel} — ${nextHint}]`);
   const badge = `apprentice:${effMode} · ${effTier}${saved > 0 ? ` · -${formatTokenCount(saved)} tok` : ""}`;
   return { text: parts.join("\n\n"), badge, mode: effMode, tier: effTier, savedTokens: saved };
 }
