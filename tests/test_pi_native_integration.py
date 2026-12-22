@@ -191,6 +191,7 @@ class TestPiRuntimeAndGuards(unittest.TestCase):
             const allowedGood = checkPathSecurity("good.py", cwd);
             const bashBlocked = [
               "curl -s http://127.0.0.1:8080/v1/models",
+              "http GET http://127.0.0.1:8080/v1/models",
               "wget http://localhost:11434/api/tags",
               "curl http://127.0.0.1:1234/v1/models",
               "wc -c good.py",
@@ -200,7 +201,9 @@ class TestPiRuntimeAndGuards(unittest.TestCase):
               "pytest -q tests/",
               "git diff | wc -l",
               "ls -la",
-              "python3 -m unittest"
+              "python3 -m unittest",
+              "python3 -B -m apprentice compare-models --probe --api-url http://127.0.0.1:8080/v1 --out /tmp/a.json",
+              "python3 -B bench.py run --api-url http://127.0.0.1:8080/v1"
             ].map(c => checkBashCommand(c));
             console.log(JSON.stringify({{ pathResults, allowedGood, bashBlocked, bashAllowed }}));
             """

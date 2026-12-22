@@ -38,7 +38,7 @@ const SECRET_NAME_MARKER_RE =
   /(?:^|[^a-z0-9])(?:secrets?|oauth|tokens?|credentials?|private[_-]?key|client[_-]?secret|local-identity|cloud-account)(?:$|[^a-z0-9])/i;
 
 const LOOPBACK_PROBE_RE =
-  /\b(?:curl|wget|http|xh|fetch|nc|ncat|invoke-webrequest|invoke-restmethod|iwr|irm)\b[^\n]*(?:127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0):(?:(?:1234|11434)\b|8080(?:\/(?:v1\/|api\/|health\b|completion\b|props\b|slots\b|metrics\b|tokenize\b|embedding\b|infill\b)|\b))/i;
+  /\b(?:curl|wget|http|xh|fetch|nc|ncat|invoke-webrequest|invoke-restmethod|iwr|irm)\s+[^\n]*(?:127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0):(?:(?:1234|11434)\b|8080(?:\/(?:v1\/|api\/|health\b|completion\b|props\b|slots\b|metrics\b|tokenize\b|embedding\b|infill\b)|\b))/i;
 const SHELL_COMPOUND_RE = /[|;&<>`$()]/;
 const SIZE_CHURN_RE =
   /^\s*(?:stat\s+(?:-[cfL]\s+\S+\s+|-[a-zA-Z]+\s+)*\S+|wc\s+-[clwmL]+\s+\S+)(?:\s+\S+)*\s*$/;
