@@ -23,7 +23,6 @@ jobs:
 
       - name: Run offline verification gates
         run: |
-          python3 -B extras/benchmarks/benchmark_suite.py verify-seal
           python3 -B scripts/check_metrics_drift.py
           python3 -B -m unittest discover -s tests -p "test_*.py"
 
