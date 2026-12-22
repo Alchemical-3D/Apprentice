@@ -102,7 +102,7 @@ class TestLayer0FoundationInvariants(unittest.TestCase):
 
     def test_layer0_zero_heavy_eager_imports(self) -> None:
         forbidden = [
-            "subprocess", "urllib", "urllib.request", "urllib.parse",
+            "subprocess", "urllib.request", "http.client", "ssl",
             "ast", "threading", "concurrent", "shlex", "tempfile",
             "apprentice.core", "apprentice.backends", "apprentice.capabilities",
             "apprentice.hook", "apprentice.extractors", "apprentice.git_diff",

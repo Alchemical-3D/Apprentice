@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -60,22 +61,23 @@ class TestPiAsyncAdversarialSuite(unittest.TestCase):
                     reqs.append({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"capabilities": {"experimental": {"apprenticePush": True}}}})
                 reqs.append({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "apprentice_review", "arguments": {"repo": td, "focus": "", "async_job": True}}})
                 payload = "\n".join(json.dumps(r) for r in reqs) + "\n"
-                proc = subprocess.Popen(
-                    ["python3", "-B", "-m", "apprentice", "mcp"],
+                with subprocess.Popen(
+                    [sys.executable, "-B", "-m", "apprentice", "mcp"],
                     cwd=REPO_ROOT,
                     env=env,
                     stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     text=True,
-                )
-                assert proc.stdin and proc.stdout
-                proc.stdin.write(payload)
-                proc.stdin.flush()
-                import time as _time
-                _time.sleep(0.35)
-                proc.stdin.close()
-                out, _err = proc.communicate(timeout=15)
+                ) as proc:
+                    assert proc.stdin and proc.stdout
+                    proc.stdin.write(payload)
+                    proc.stdin.flush()
+                    import time as _time
+                    _time.sleep(0.35)
+                    proc.stdin.close()
+                    out = proc.stdout.read()
+                    proc.wait(timeout=15)
                 notifs = []
                 for ln in out.splitlines():
                     ln = ln.strip()

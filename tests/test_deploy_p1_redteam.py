@@ -441,7 +441,7 @@ class TestPhase1RedTeam(unittest.TestCase):
         probe = (
             f"import sys; sys.path.insert(0, {str(REPO_ROOT)!r}); "
             "import apprentice.safety; "
-            "heavy = [m for m in ('subprocess','urllib','urllib.parse','urllib.request','ast','concurrent','threading','shlex','tempfile','apprentice.core','apprentice.backends','apprentice.grounding') if m in sys.modules]; "
+            "heavy = [m for m in ('subprocess','urllib.request','http.client','ssl','ast','concurrent','threading','shlex','tempfile','apprentice.core','apprentice.backends','apprentice.grounding') if m in sys.modules]; "
             "assert not heavy, f'heavy imports loaded: {heavy}'"
         )
         proc = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=False)
