@@ -82,7 +82,6 @@ export default function apprenticePiExtension(pi: ExtensionAPI): void {
   });
 
   pi.on("agent_start", () => { asyncCoord.onAgentStart(); });
-  pi.on("turn_end", () => { asyncCoord.onTurnEnd(); });
   pi.on("agent_end", () => { asyncCoord.onAgentEnd(); });
 
   pi.on("model_select", (event, ctx) => {

@@ -18,7 +18,7 @@ export const DEFAULT_DEBOUNCE_MS = 1_500;
 export const DEFAULT_COALESCE_MS = 120;
 export const DEFAULT_FALLBACK_POLL_MS = 4_000;
 
-export type SpeculativeMode = "debounce" | "turn_end" | "off";
+export type SpeculativeMode = "debounce" | "off";
 export type SafeDeliverAs = "followUp" | "nextTurn";
 
 export interface AsyncSendOptions {
@@ -134,7 +134,6 @@ function resolveSpeculativeMode(explicit?: SpeculativeMode): SpeculativeMode {
   if (explicit) return explicit;
   const raw = (process.env.APPRENTICE_SPECULATIVE_MODE || "debounce").trim().toLowerCase();
   if (raw === "off" || raw === "0" || raw === "false") return "off";
-  if (raw === "turn_end") return "turn_end";
   return "debounce";
 }
 
@@ -172,7 +171,6 @@ export class AsyncCoordinator {
   private readyExplicitIds = new Set<string>();
   private fileGen = new Map<string, number>();
   private debounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  private dirtyTurnFiles = new Map<string, DirtyCodeEntry>();
   private coalesceTimer: ReturnType<typeof setTimeout> | null = null;
   private fallbackTimer: ReturnType<typeof setTimeout> | null = null;
   private unsubNotif: (() => void) | null = null;
@@ -262,25 +260,12 @@ export class AsyncCoordinator {
 
     if (!this.canStartSpeculative()) return;
     const entry: DirtyCodeEntry = { filePath: sec.realPath, cwd: sec.realCwd, gen, mtimeMs };
-    if (this.speculativeMode === "turn_end") {
-      this.dirtyTurnFiles.set(sec.realPath, entry);
-      return;
-    }
     const timer = setTimeout(() => {
       this.debounceTimers.delete(sec.realPath);
       void this.launchSpeculativeReview(entry);
     }, this.debounceMs);
     timer.unref();
     this.debounceTimers.set(sec.realPath, timer);
-  }
-
-  onTurnEnd(): void {
-    if (this.disposed || this.speculativeMode !== "turn_end" || this.dirtyTurnFiles.size === 0) return;
-    const entries = [...this.dirtyTurnFiles.values()];
-    this.dirtyTurnFiles.clear();
-    if (!this.canStartSpeculative()) return;
-    const latest = entries[entries.length - 1];
-    if (latest) void this.launchSpeculativeReview(latest);
   }
 
   private async launchSpeculativeReview(entry: DirtyCodeEntry): Promise<void> {
@@ -474,7 +459,6 @@ export class AsyncCoordinator {
     this.explicitJobs.clear();
     this.speculativeJobs.clear();
     this.readyExplicitIds.clear();
-    this.dirtyTurnFiles.clear();
     this.lastSpecBadge = "";
     this.onStatusChange();
   }

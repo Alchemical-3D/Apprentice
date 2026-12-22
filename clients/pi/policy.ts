@@ -180,8 +180,10 @@ export class SessionPolicy {
       if (typeof profile.api_url === "string" && profile.api_url.trim()) {
         this.apprenticeApiUrl = profile.api_url.trim();
       }
-    } else if (resp.status === "ok" && this.backendState === "IDLE") {
-      this.backendState = tier && tier !== "0-GPU" ? "ONLINE_READY" : "0-GPU";
+    } else if (resp.status === "ok" && this.backendState === "IDLE" && tier && tier !== "0-GPU") {
+      this.backendState = "ONLINE_READY";
+    } else if (resp.status === "offline") {
+      this.backendState = "OFFLINE";
     }
     if (typeof resp.api_url === "string" && resp.api_url.trim()) {
       this.apprenticeApiUrl = resp.api_url.trim();
