@@ -5,7 +5,7 @@ Apprentice Windows PowerShell Installer Shim (Portable Pure Python 3.10+ Stdlib)
 Resolves a real Python 3.10+ interpreter (skipping Microsoft Store stubs) and delegates to scripts/install.py.
 #>
 param(
-    [ValidateSet("antigravity", "claude", "cursor", "generic", "all")]
+    [ValidateSet("antigravity", "claude", "cursor", "pi", "generic", "all")]
     [string]$Client = "antigravity",
     [string]$TargetDir = "",
     [string]$PythonBin = "",

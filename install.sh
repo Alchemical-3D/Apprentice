@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Apprentice Cross-Platform POSIX Installer Shim (Linux / macOS)
 # Pure Python 3.10+ stdlib — 0 pip installs, 0 venvs, zero-churn parity.
-# Usage: bash install.sh [--client|--host antigravity|claude|cursor|generic|all] [--target DIR] [--python BIN] [--bundle|--inspect|--sync-installed|--uninstall] [--dry-run] [TARGET_DIR]
+# Usage: bash install.sh [--client|--host antigravity|claude|cursor|pi|generic|all] [--target DIR] [--python BIN] [--bundle|--inspect|--sync-installed|--uninstall] [--dry-run] [TARGET_DIR]
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 PYTHON_BIN="${APPRENTICE_PYTHON:-$(command -v python3 || true)}"

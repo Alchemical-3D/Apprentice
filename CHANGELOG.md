@@ -4,6 +4,26 @@ All notable releases of **Apprentice** are documented here with a structured **U
 
 ---
 
+## `r1.4.0` — `2026-12-22` *(Public Beta — Native Pi ExtensionAPI Client, Opt-In Async Push & Split-Compute Speculative Review)*
+
+| Upgrade Impact | Value |
+| :--- | :--- |
+| **Plugin Re-Sync Required** | **Yes** (`python3 -B scripts/install.py --sync-installed` updates wired Antigravity/Pi clients to `r1.4.0`; restart `pi` cleanly after upgrade) |
+| **GPU Recalibration Required** | **No** |
+| **Breaking Changes** | **None** (generic MCP hosts receive byte-for-byte identical stdio framing; `scripts/install.py --client all` unchanged) |
+| **Migration Notes** | None — Pi installs separately via `bash install.sh --client pi` (or `.\install.ps1 -Client pi`) with an isolated `~/.cache/apprentice-pi` cache. |
+
+### What's New
+- **Native Pi (`pi-coding-agent`) ExtensionAPI Client (`clients/pi/*.ts`, `--client pi`)**: Direct single-process warm Python NDJSON worker (zero MCP adapter overhead), single-fd `<4 KB` fast-path reads & `offset`-only small slices, line-aware bash output sieving, silent-when-clean `.py`/`.json` post-edit syntax guard (with JSONC exemption), collapsed UI badges, zero-token status bar, and full secret/symlink firewall.
+- **Opt-In Async Push Notifications (`apprentice/sprint.py`, `apprentice/mcp_stdio.py`)**: Emits `notifications/apprentice/job_done` (`~5.3 ms` median RTT) strictly when opted in via `APPRENTICE_PUSH_NOTIFICATIONS=1` or `initialize` `capabilities.experimental.apprenticePush`, keeping generic MCP hosts (`antigravity`, `claude`, `cursor`) byte-for-byte silent.
+- **Pi-First Async Coordinator & Split-Compute Speculative Review (`clients/pi/async.ts`, `clients/pi/policy.ts`)**:
+  - **Track 1 (Explicit `async_job=true`)**: Coalesced zero-poll push-delivery (`<= 3,072 B` cap, bounded fallback poll, manual-collect deduplication, crash-safe cleanup, never interrupts mid-turn).
+  - **Track 2 (Split-Compute Speculative Review)**: Fail-closed `isSplitCompute(modelBaseUrl, apprenticeApiUrl)` gate activates debounced (`750 ms`) background GPU reviews on tracked code edits only when primary model and Apprentice run on distinct `host:port` endpoints (Dual-GPU or Cloud+Local). **100% silent when clean (`0` tokens, `0` turns)**; surfaces a compact (`<= 1,200 B`) non-interruptive alert only on verified grounded defects.
+- **Core Hardening & GPU Pinning**: Added `APPRENTICE_GPU` VRAM guard & HW-fingerprint scoping, unprobed discrete DRM GPU sandbox guard (`apprentice/gpu_probe.py`, `apprentice/backends.py`), passing test verdict retention in log sieving, and JSONC exemption in `apprentice_review`.
+- **Verified**: `476/476` offline unit tests PASS (including `14/14` Pi integration, edge-case torture, and adversarial async tests), `0` portability/boundary findings, and live dual-GPU `low`/`medium`/`high` verification (`6/6` silent Track 2 reviews, `0` breakage).
+
+---
+
 ## `r1.3.0` — `2026-12-16` *(Public Beta — Automatic Output Filtering, Headless CLI & Batch Mode, All-in-One Reviews & Core Speed Overhaul)*
 
 | Upgrade Impact | Value |
