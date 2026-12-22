@@ -121,9 +121,9 @@ export function registerCoreTools(
     name: "read",
     label: "read",
     description:
-      "Read a file. Files <4KB (or bounded offset+limit slices <=4KB) read directly; files >=4KB auto-route through Apprentice (outline/extract/sieve/answer) with exact #L anchors.",
-    promptSnippet: "Read file contents (auto-routes >=4KB via Apprentice)",
-    promptGuidelines: ["Use read directly instead of cat/sed/wc/stat; use offset+limit on #L ranges before edit."],
+      "Read a file (<4KB direct; >=4KB auto-routed via Apprentice with #L anchors). Use offset+limit for exact lines.",
+    promptSnippet: "Read files (<4KB direct, >=4KB via Apprentice)",
+    promptGuidelines: ["Use read directly; use offset+limit on #L ranges before edit."],
     parameters: smartReadSchema,
     outputSchema: readOutputSchema,
     constrainedSampling: { type: "json_schema", strict: "prefer" },
@@ -158,8 +158,8 @@ export function registerCoreTools(
     name: "apprentice_review",
     label: "apprentice_review",
     description:
-      "Compound code review, pytest execution, and repo validators via warm Apprentice worker. Combine checks with '+' in focus (e.g. 'gpu+tests:tests/test_x.py+validators').",
-    promptSnippet: "Run compound diff review, tests, and validators",
+      "Compound diff review, tests, and validators via Apprentice ('gpu+tests:<path>+validators').",
+    promptSnippet: "Compound diff review, tests, validators",
     parameters: reviewSchema,
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       const cwd = ctx?.cwd || initialCwd;
@@ -192,7 +192,7 @@ export function registerCoreTools(
       policy.recordWorkerResult(resp);
       refreshUiStatus(ctx, policy);
       return {
-        content: [{ type: "text", text: JSON.stringify(resp, null, 2) }],
+        content: [{ type: "text", text: JSON.stringify(resp) }],
         details: { status: resp.status, tier: resp.tier },
       };
     },
@@ -204,8 +204,8 @@ export function registerCoreTools(
     name: "apprentice_runtime",
     label: "apprentice_runtime",
     description:
-      "Inspect Apprentice local backend/worker status or toggle session mode ('status', 'on', '0gpu', 'off', 'calibrate', 'collect', 'jobs').",
-    promptSnippet: "Inspect or toggle Apprentice runtime and GPU gate",
+      "Apprentice status or mode toggle ('status'|'on'|'0gpu'|'off'|'calibrate'|'collect'|'jobs').",
+    promptSnippet: "Apprentice status and GPU mode",
     parameters: runtimeSchema,
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       if (ctx?.model) policy.setModel(ctx.model);
@@ -237,7 +237,7 @@ export function registerCoreTools(
         pi_policy: policy.getStats(),
       };
       return {
-        content: [{ type: "text", text: JSON.stringify(enriched, null, 2) }],
+        content: [{ type: "text", text: JSON.stringify(enriched) }],
         details: { action, tier: resp.tier },
       };
     },
