@@ -100,7 +100,10 @@ _LOG_STEP_RE = re.compile(r"^\s*(?:\[STEP\b|CI FINAL STATUS|SUMMARY:|Ran\s+\d+\s
 _LOG_TS_RE = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}[^\s\"']*")
 _LOG_HEX_RE = re.compile(r"[0-9a-f]{8,}", re.I)
 _LOG_NUM_RE = re.compile(r"\b\d+(?:\.\d+)?(?=\b|[a-zA-Z%])")
-_LOG_SHAPE_FAST_RE = re.compile(r"[0-9a-f]{8,}|\d+", re.ASCII)
+_LOG_SHAPE_FAST_RE = re.compile(
+    r"\d{4}-\d{2}-\d{2}[t ]\d{2}:\d{2}:\d{2}[^\s\"']*|[0-9a-f]{8,}|\d+(?:\.\d+)?",
+    re.ASCII,
+)
 _LOG_QUERY_STOP = frozenset({
     "the", "and", "for", "from", "with", "that", "this", "what", "which", "where", "when", "how",
     "all", "every", "each", "list", "show", "find", "check", "error", "errors", "warn", "warning",
