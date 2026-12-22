@@ -21,6 +21,11 @@ export interface CallToolOptions {
   retryOnCrash?: boolean;
 }
 
+export interface WorkerNotification {
+  method: string;
+  params: Record<string, unknown>;
+}
+
 interface PendingRequest {
   settle: (err: Error | null, value?: unknown) => void;
 }
@@ -75,6 +80,8 @@ export class ApprenticeWorker {
   private child: ChildProcess | null = null;
   private nextId = 1;
   private pending = new Map<number, PendingRequest>();
+  private notificationListeners = new Set<(n: WorkerNotification) => void>();
+  private exitListeners = new Set<(reason: string) => void>();
   private readBuf = "";
   private starting: Promise<void> | null = null;
   private stopped = false;
@@ -118,6 +125,7 @@ export class ApprenticeWorker {
       PYTHONPATH: this.config.repoRoot,
       APPRENTICE_REPO_ROOT: this.config.repoRoot,
       APPRENTICE_CACHE_DIR: this.config.cacheDir,
+      APPRENTICE_PUSH_NOTIFICATIONS: "1",
     };
     if (process.env.LC_ALL) env.LC_ALL = process.env.LC_ALL;
     for (const key of ["SystemRoot", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA", ...PASSTHROUGH_ENV]) {
@@ -179,6 +187,16 @@ export class ApprenticeWorker {
     }
   }
 
+  onNotification(listener: (n: WorkerNotification) => void): () => void {
+    this.notificationListeners.add(listener);
+    return () => { this.notificationListeners.delete(listener); };
+  }
+
+  onExit(listener: (reason: string) => void): () => void {
+    this.exitListeners.add(listener);
+    return () => { this.exitListeners.delete(listener); };
+  }
+
   private handleWorkerExit(proc: ChildProcess, reason: string): void {
     if (this.child === proc) this.child = null;
     if (!this.stopped) {
@@ -188,6 +206,9 @@ export class ApprenticeWorker {
     const err = new Error(`Apprentice worker ${reason}${this.lastStderr ? `: ${this.lastStderr.trim()}` : ""}`);
     for (const req of this.pending.values()) req.settle(err);
     this.pending.clear();
+    for (const fn of this.exitListeners) {
+      try { fn(reason); } catch { /* isolate listener */ }
+    }
   }
 
   private onStdoutChunk(chunk: string): void {
@@ -204,7 +225,15 @@ export class ApprenticeWorker {
   private dispatchLine(line: string): void {
     let msg: Record<string, unknown>;
     try { msg = JSON.parse(line) as Record<string, unknown>; } catch { return; }
-    if (typeof msg.id !== "number") return;
+    if (typeof msg.id !== "number") {
+      if (typeof msg.method === "string" && this.notificationListeners.size > 0) {
+        const params = msg.params && typeof msg.params === "object" ? (msg.params as Record<string, unknown>) : {};
+        for (const fn of this.notificationListeners) {
+          try { fn({ method: msg.method, params }); } catch { /* isolate listener */ }
+        }
+      }
+      return;
+    }
     const req = this.pending.get(msg.id);
     if (!req) return;
     if (msg.error && typeof msg.error === "object") {

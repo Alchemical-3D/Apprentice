@@ -10,6 +10,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { type AsyncCoordinator } from "./async.ts";
 import { type SessionPolicy } from "./policy.ts";
 import { assertSpecsSafe, executeApprenticeRead, executeSmartRead } from "./read-core.ts";
 import { resolveInputPath } from "./security.ts";
@@ -65,6 +66,7 @@ const apprenticeReadSchema = Type.Object({
   task: Type.Optional(Type.String({ description: "Targeted question or extraction keywords across these files" })),
   mode: Type.Optional(readModeUnion),
   repo: Type.Optional(Type.String({ description: "Optional repo root (defaults to cwd)" })),
+  async_job: Type.Optional(Type.Boolean({ description: "Overlap in background while you do other work; auto-delivered on completion" })),
 });
 
 const reviewSchema = Type.Object({
@@ -117,9 +119,10 @@ export function registerCoreTools(
     policy: SessionPolicy;
     initialCwd: string;
     onStatusUpdate: (ctx: ExtensionContext | undefined) => void;
+    asyncCoord?: AsyncCoordinator;
   },
 ): void {
-  const { worker, policy, initialCwd, onStatusUpdate } = deps;
+  const { worker, policy, initialCwd, onStatusUpdate, asyncCoord } = deps;
   const baseRead = createReadToolDefinition(initialCwd);
 
   // 1. Native single-file `read` override (preserves Pi schema, image pipeline, and renderer + collapsed badge)
@@ -191,6 +194,9 @@ export function registerCoreTools(
       const cwd = ctx?.cwd || initialCwd;
       if (ctx?.model) policy.setModel(ctx.model);
       const outcome = await executeApprenticeRead(params, { cwd, worker, policy, signal });
+      if (outcome.submittedJobId) {
+        asyncCoord?.trackExplicitJob(outcome.submittedJobId, outcome.submittedKind || "read", `read ${params.files.slice(0, 2).join(", ")}`);
+      }
       onStatusUpdate(ctx);
       return {
         content: [{ type: "text", text: outcome.text }],
@@ -229,6 +235,9 @@ export function registerCoreTools(
         { signal },
       );
       policy.recordWorkerResult(resp);
+      if (resp.status === "submitted" && typeof resp.job_id === "string" && resp.job_id) {
+        asyncCoord?.trackExplicitJob(resp.job_id, String(resp.kind || "review"), `review ${params.focus || "diff"}`);
+      }
       onStatusUpdate(ctx);
       const verdict = String(resp.verdict || resp.status || "ok");
       const tier = String(resp.tier || "0-GPU");
@@ -268,6 +277,7 @@ export function registerCoreTools(
         { signal, timeoutMs: 30_000 },
       );
       policy.recordWorkerResult(resp);
+      if (action === "collect") asyncCoord?.markCollected(params.job_ids);
       onStatusUpdate(ctx);
       const enriched = { ...resp, pi_worker: worker.health(), pi_policy: policy.getStats() };
       const tier = String(resp.tier || "0-GPU");

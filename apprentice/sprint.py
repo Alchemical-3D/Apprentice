@@ -100,6 +100,25 @@ class SprintManager:
         self._gate_waiters: list[tuple[int, int, int, bool]] = []
         self._gate_seq = 0
         self._proc_lock_fd: Any = None
+        self._on_job_done: Callable[[dict[str, Any]], None] | None = None
+
+    def set_on_job_done(self, cb: Callable[[dict[str, Any]], None] | None) -> None:
+        """Register an optional callback fired when an async job reaches done/error."""
+        with self._lock:
+            self._on_job_done = cb
+
+    def _emit_job_done(self, jb: SprintJob) -> None:
+        with self._lock:
+            cb = self._on_job_done
+        if cb is None:
+            return
+        with contextlib.suppress(Exception):
+            cb({
+                "job_id": jb.job_id,
+                "kind": jb.kind,
+                "status": jb.status,
+                "elapsed_s": round(max(0.0, time.time() - jb.submitted_at), 3),
+            })
 
     @property
     def _pool(self) -> ThreadPoolExecutor:
@@ -384,6 +403,7 @@ class SprintManager:
             with self._lock:
                 jb.status = final_status
             self._sync_active_jobs_file()
+            self._emit_job_done(jb)
 
         pool.submit(_worker)
         return jid, q_depth
@@ -412,6 +432,7 @@ class SprintManager:
         with self._lock:
             self._jobs[jid] = jb
         self._sync_active_jobs_file()
+        self._emit_job_done(jb)
         return {"status": "submitted", "job_id": jid, "kind": kind, "exclusive": False, "max_slots": 0, "cpu_instant": True}
 
     def _execute_body(

@@ -22,6 +22,7 @@ export interface ModelPolicy {
   hostTier: HostTier;
   gpuAllowed: boolean;
   isLoopback: boolean;
+  baseUrl: string;
 }
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
@@ -36,23 +37,47 @@ export function isLoopbackBaseUrl(baseUrl?: string): boolean {
   try { return LOOPBACK_HOSTS.has(new URL(baseUrl).hostname.toLowerCase()); } catch { return false; }
 }
 
+/** Normalize an HTTP(S) base URL to `host:port` (normalizing loopback aliases); null on invalid/unknown. */
+export function normalizeEndpoint(rawUrl?: string | null): string | null {
+  const s = String(rawUrl || "").trim();
+  if (!s) return null;
+  try {
+    const u = new URL(s);
+    if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+    const rawHost = u.hostname.toLowerCase();
+    if (!rawHost) return null;
+    const host = LOOPBACK_HOSTS.has(rawHost) ? "127.0.0.1" : rawHost;
+    const port = u.port || (u.protocol === "https:" ? "443" : "80");
+    return `${host}:${port}`;
+  } catch {
+    return null;
+  }
+}
+
+/** Fail-closed split-compute check: true ONLY when primary model & Apprentice resolve to distinct host:port endpoints. */
+export function isSplitCompute(modelBaseUrl?: string | null, apprenticeApiUrl?: string | null): boolean {
+  const m = normalizeEndpoint(modelBaseUrl);
+  const a = normalizeEndpoint(apprenticeApiUrl);
+  return Boolean(m && a && m !== a);
+}
+
 export function classifyPiModel(model?: PiModelLike | null): ModelPolicy {
   if (!model || (!model.id && !model.provider)) {
-    return { modelKey: "none", hostTier: "unknown", gpuAllowed: false, isLoopback: false };
+    return { modelKey: "none", hostTier: "unknown", gpuAllowed: false, isLoopback: false, baseUrl: "" };
   }
   const provider = String(model.provider || "").trim();
   const id = String(model.id || "").trim();
   const baseUrl = String(model.baseUrl || "").trim();
   const modelKey = `${provider}/${id}@${baseUrl}`;
   if (isLoopbackBaseUrl(baseUrl) || provider.toLowerCase().startsWith("local")) {
-    return { modelKey, hostTier: "local", gpuAllowed: true, isLoopback: true };
+    return { modelKey, hostTier: "local", gpuAllowed: true, isLoopback: true, baseUrl };
   }
   const probe = `${provider} ${id} ${model.name || ""}`;
-  if (LIGHT_MODEL_RE.test(probe)) return { modelKey, hostTier: "light", gpuAllowed: false, isLoopback: false };
+  if (LIGHT_MODEL_RE.test(probe)) return { modelKey, hostTier: "light", gpuAllowed: false, isLoopback: false, baseUrl };
   if (MID_DEEP_MODEL_RE.test(probe) || model.reasoning === true) {
-    return { modelKey, hostTier: "mid_deep", gpuAllowed: true, isLoopback: false };
+    return { modelKey, hostTier: "mid_deep", gpuAllowed: true, isLoopback: false, baseUrl };
   }
-  return { modelKey, hostTier: "unknown", gpuAllowed: false, isLoopback: false };
+  return { modelKey, hostTier: "unknown", gpuAllowed: false, isLoopback: false, baseUrl };
 }
 
 export function formatTokenCount(n: number): string {
@@ -63,7 +88,8 @@ export function formatTokenCount(n: number): string {
 
 export class SessionPolicy {
   private readonly cacheDir: string;
-  private modelPolicy: ModelPolicy = { modelKey: "none", hostTier: "unknown", gpuAllowed: false, isLoopback: false };
+  private modelPolicy: ModelPolicy = { modelKey: "none", hostTier: "unknown", gpuAllowed: false, isLoopback: false, baseUrl: "" };
+  private apprenticeApiUrl: string = (process.env.APPRENTICE_API_URL || "").trim();
   private userOverride: UserOverride = null;
   private backendTier = "IDLE";
   private backendState = "IDLE";
@@ -151,8 +177,14 @@ export class SessionPolicy {
     if (profile && typeof profile.state === "string") {
       this.backendState = profile.state;
       this.backendTier = profile.state === "ONLINE_READY" && typeof profile.tier === "string" ? profile.tier : "0-GPU";
+      if (typeof profile.api_url === "string" && profile.api_url.trim()) {
+        this.apprenticeApiUrl = profile.api_url.trim();
+      }
     } else if (resp.status === "ok" && this.backendState === "IDLE") {
       this.backendState = tier && tier !== "0-GPU" ? "ONLINE_READY" : "0-GPU";
+    }
+    if (typeof resp.api_url === "string" && resp.api_url.trim()) {
+      this.apprenticeApiUrl = resp.api_url.trim();
     }
 
     const rawSaved = (resp.metrics as Record<string, unknown> | undefined)?.net_tokens_saved;
@@ -161,10 +193,22 @@ export class SessionPolicy {
     return saved;
   }
 
+  setApprenticeApiUrl(url?: string | null): void {
+    const clean = String(url || "").trim();
+    if (clean) this.apprenticeApiUrl = clean;
+  }
+
+  isSplitCompute(): boolean {
+    return isSplitCompute(this.modelPolicy.baseUrl, this.apprenticeApiUrl);
+  }
+
   getStats() {
     return {
       hostTier: this.modelPolicy.hostTier,
       modelKey: this.modelPolicy.modelKey,
+      modelBaseUrl: this.modelPolicy.baseUrl,
+      apprenticeApiUrl: this.apprenticeApiUrl,
+      splitCompute: this.isSplitCompute(),
       gpuAllowed: this.effectiveGpuAllowed(),
       gateLabel: this.effectiveGateLabel(),
       userOverride: this.userOverride,
@@ -177,9 +221,10 @@ export class SessionPolicy {
     };
   }
 
-  formatStatus(): string {
+  formatStatus(extraBadge?: string): string {
     if (this.userOverride === "off") return "Apprentice [OFF]";
     const tier = this.backendTier === "IDLE" ? (this.effectiveGpuAllowed() ? "READY" : "0-GPU") : this.backendTier;
-    return `Apprentice [${tier} | ${this.effectiveGateLabel()} | ${this.modelPolicy.hostTier}] · saved ${formatTokenCount(this.tokensSaved)} tok`;
+    const suffix = extraBadge ? ` · ${extraBadge}` : "";
+    return `Apprentice [${tier} | ${this.effectiveGateLabel()} | ${this.modelPolicy.hostTier}] · saved ${formatTokenCount(this.tokensSaved)} tok${suffix}`;
   }
 }

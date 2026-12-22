@@ -215,11 +215,44 @@ def _read_exact_bytes(stream: Any, length: int) -> bytes | None:
     return bytes(buf)
 
 
+def _push_notifications_enabled() -> bool:
+    """Opt-in gate for unsolicited JSON-RPC job_done push notifications (default off for generic MCP hosts)."""
+    return os.environ.get("APPRENTICE_PUSH_NOTIFICATIONS", "").strip().lower() in {"1", "true", "yes"}
+
+
+def _client_requested_push(msg: dict[str, Any]) -> bool:
+    if str(msg.get("method") or "") != "initialize":
+        return False
+    params = msg.get("params")
+    caps = params.get("capabilities") if isinstance(params, dict) else None
+    exp = caps.get("experimental") if isinstance(caps, dict) else None
+    return bool(isinstance(exp, dict) and exp.get("apprenticePush") is True)
+
+
 def serve_stdio() -> int:
     """Run the pure-stdlib MCP JSON-RPC stdio event loop with concurrent tools/call dispatch."""
     stdin, stdout, use_content_length, write_lock = sys.stdin.buffer, sys.stdout.buffer, False, threading.Lock()
     pending_futs: set[Future[None]] = set()
     futs_lock = threading.Lock()
+    mgr = get_sprint_manager()
+    push_active = False
+
+    def _emit_job_done(info: dict[str, Any]) -> None:
+        _write_reply(
+            stdout,
+            {"jsonrpc": "2.0", "method": "notifications/apprentice/job_done", "params": info},
+            use_content_length,
+            write_lock,
+        )
+
+    def _enable_push() -> None:
+        nonlocal push_active
+        if not push_active:
+            push_active = True
+            mgr.set_on_job_done(_emit_job_done)
+
+    if _push_notifications_enabled():
+        _enable_push()
 
     def _run_tool(request: dict[str, Any], framed: bool) -> None:
         if (res := handle_jsonrpc_message(request)) is not None:
@@ -292,6 +325,8 @@ def serve_stdio() -> int:
                 continue
             if not isinstance(msg, dict):
                 continue
+            if _client_requested_push(msg):
+                _enable_push()
             if str(msg.get("method") or "") == "tools/call":
                 fut = pool.submit(_run_tool, msg, use_content_length)
                 with futs_lock:
@@ -301,6 +336,8 @@ def serve_stdio() -> int:
             if (reply := handle_jsonrpc_message(msg)) is not None:
                 _write_reply(stdout, reply, use_content_length, write_lock)
     finally:
+        if push_active:
+            mgr.set_on_job_done(None)
         with futs_lock:
             to_drain = list(pending_futs)
         if to_drain:

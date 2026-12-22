@@ -56,6 +56,7 @@ export interface ApprenticeReadParams {
   task?: string;
   mode?: string;
   repo?: string;
+  async_job?: boolean;
 }
 
 export interface ApprenticeReadOutcome {
@@ -64,6 +65,8 @@ export interface ApprenticeReadOutcome {
   mode: string;
   tier: string;
   savedTokens: number;
+  submittedJobId?: string;
+  submittedKind?: string;
 }
 
 const OUTLINE_EXTENSIONS: ReadonlySet<string> = new Set([
@@ -291,15 +294,31 @@ async function runWorkerReadWithFallback(opts: {
   explicitMode: string;
   fallback0GpuMode: string;
   scopeLabel: string;
+  asyncJob?: boolean;
   signal?: AbortSignal;
 }): Promise<ApprenticeReadOutcome> {
-  const { worker, policy, repo, files, task, explicitMode, fallback0GpuMode, scopeLabel, signal } = opts;
+  const { worker, policy, repo, files, task, explicitMode, fallback0GpuMode, scopeLabel, asyncJob, signal } = opts;
   let mode = opts.mode;
   if (mode === "answer" && !policy.effectiveGpuAllowed()) {
     mode = task ? "extract" : fallback0GpuMode;
   }
 
-  let resp = await worker.callTool("apprentice_read", { repo, files, mode, task }, { signal });
+  const readArgs: Record<string, unknown> = { repo, files, mode, task };
+  if (asyncJob) readArgs.async_job = true;
+  let resp = await worker.callTool("apprentice_read", readArgs, { signal });
+  if (asyncJob && resp.status === "submitted" && typeof resp.job_id === "string" && resp.job_id) {
+    const jobId = resp.job_id;
+    const kind = String(resp.kind || "read");
+    return {
+      text: JSON.stringify({ status: "submitted", job_id: jobId, kind, auto_delivery: true }),
+      badge: `apprentice:async · ${jobId}`,
+      mode: "async",
+      tier: String(resp.tier || policy.getStats().backendTier || "GPU"),
+      savedTokens: 0,
+      submittedJobId: jobId,
+      submittedKind: kind,
+    };
+  }
   if (FALLBACK_STATUSES.has(String(resp.status || "")) && (mode === "answer" || mode === "auto")) {
     resp = await worker.callTool(
       "apprentice_read",
@@ -412,6 +431,7 @@ export async function executeApprenticeRead(
     explicitMode,
     fallback0GpuMode: "outline",
     scopeLabel: `${params.files.length} spec(s)`,
+    asyncJob: Boolean(params.async_job),
     signal,
   });
 }
