@@ -1,8 +1,8 @@
-# Apprentice Release `r1.3.0` — Portable Core Architecture & Module DAG
+# Apprentice Release `r1.4.0` — Portable Core Architecture & Module DAG
 
 ## 1. Governing Priorities & Portable Core Design
 
-Apprentice `r1.3.0` (`__version__ = "1.3.0"`) is a standalone, **Wave-free**, pure-Python `3.10+` stdlib local sidecar governed by **`Portability > Efficiency > Speed`** (with Truth & Accuracy verification boundaries owned by Homunculus in dual-plugin setups, while Apprentice preserves deterministic disk-verbatim grounding, secret redaction, and fail-closed safety locally):
+Apprentice `r1.4.0` (`__version__ = "1.4.0"`) is a standalone, **Wave-free**, pure-Python `3.10+` stdlib local sidecar governed by **`Portability > Efficiency > Speed`** (with Truth & Accuracy verification boundaries owned by Homunculus in dual-plugin setups, while Apprentice preserves deterministic disk-verbatim grounding, secret redaction, and fail-closed safety locally):
 
 | Governing Pillar | Architectural Contract in Apprentice Portable Core |
 | :--- | :--- |

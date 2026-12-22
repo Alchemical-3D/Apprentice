@@ -1,4 +1,4 @@
-# Apprentice Release `r1.3.0` — Tier Capability & Gate Matrix (`0-GPU` / `S` / `M` / `L`)
+# Apprentice Release `r1.4.0` — Tier Capability & Gate Matrix (`0-GPU` / `S` / `M` / `L`)
 
 > **Governing Priority Law**: `Portability > Efficiency > Speed` (pure Python `3.10+` stdlib, Wave-free, OS- & host-agnostic; Truth & Accuracy governance belongs to Homunculus while Apprentice preserves disk-verbatim grounding & fail-closed safety locally)
 > **4 Core Goals**: `1. Reduce Quota Usage -> 2. Provide Accuracy Support -> 3. Help With Simple Tasks -> 4. Agile-Sprint Parallelism`

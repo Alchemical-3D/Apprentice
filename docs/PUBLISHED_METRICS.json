@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "release": "r1.3.0",
+  "release": "r1.4.0",
   "updated_utc": "2026-12-16T17:25:00Z",
   "git_base_sha": "43280bb",
   "unit_tests": {

@@ -16,33 +16,6 @@ import { assertSpecsSafe, executeApprenticeRead, executeSmartRead } from "./read
 import { resolveInputPath } from "./security.ts";
 import { type ApprenticeWorker } from "./worker.ts";
 
-export type SeamSlot = "draft" | "compaction" | "governance";
-
-export interface ApprenticeSeamContext {
-  pi: ExtensionAPI;
-  worker: ApprenticeWorker;
-  policy: SessionPolicy;
-}
-
-export interface ApprenticeFeatureSeam {
-  readonly slot: SeamSlot;
-  readonly id: string;
-  register(ctx: ApprenticeSeamContext): void;
-}
-
-export class SeamRegistry {
-  private readonly seams = new Map<SeamSlot, ApprenticeFeatureSeam>();
-
-  register(seam: ApprenticeFeatureSeam, ctx: ApprenticeSeamContext): void {
-    this.seams.set(seam.slot, seam);
-    seam.register(ctx);
-  }
-
-  listSlots(): SeamSlot[] {
-    return Array.from(this.seams.keys());
-  }
-}
-
 const readModeUnion = Type.Union([
   Type.Literal("auto"), Type.Literal("outline"), Type.Literal("extract"),
   Type.Literal("sieve"), Type.Literal("slice"), Type.Literal("answer"),

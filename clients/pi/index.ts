@@ -18,7 +18,7 @@ import { AsyncCoordinator } from "./async.ts";
 import { BashHookManager } from "./bash-hook.ts";
 import { SessionPolicy } from "./policy.ts";
 import { checkEditedFileSyntax } from "./read-core.ts";
-import { SeamRegistry, registerCoreTools } from "./tools.ts";
+import { registerCoreTools } from "./tools.ts";
 import { ApprenticeWorker } from "./worker.ts";
 
 export { ApprenticeWorker, resolveRuntimeConfig } from "./worker.ts";
@@ -27,12 +27,10 @@ export { BashHookManager } from "./bash-hook.ts";
 export { SessionPolicy, classifyPiModel, isSplitCompute, normalizeEndpoint } from "./policy.ts";
 export { checkBashCommand, checkPathSecurity, inspectPathSecurity, READ_FLOOR_BYTES } from "./security.ts";
 export { checkEditedFileSyntax, executeApprenticeRead, executeSmartRead } from "./read-core.ts";
-export { SeamRegistry } from "./tools.ts";
 
 export default function apprenticePiExtension(pi: ExtensionAPI): void {
   const worker = new ApprenticeWorker(undefined, path.dirname(fileURLToPath(import.meta.url)));
   const policy = new SessionPolicy(worker.config.cacheDir);
-  const seams = new SeamRegistry();
   let bashHook = new BashHookManager();
   let lastCtx: ExtensionContext | undefined;
 
@@ -64,7 +62,6 @@ export default function apprenticePiExtension(pi: ExtensionAPI): void {
   process.once("exit", onProcessExit);
 
   registerCoreTools(pi, { worker, policy, initialCwd: process.cwd(), onStatusUpdate: updateStatus, asyncCoord });
-  void seams;
 
   pi.on("session_start", (_event, ctx) => {
     lastCtx = ctx;
