@@ -92,6 +92,11 @@ export class BashHookManager {
     const rawText = textParts.join("\n");
     const fullPath = event.details?.fullOutputPath;
 
+    // Fast O(1) pass-through for small inline outputs (<1365 UTF-16 units is strictly <4096 UTF-8 bytes)
+    if (!fullPath && rawText.length < 1365) {
+      return undefined;
+    }
+
     let rawBytes = Buffer.byteLength(rawText, "utf8");
     let useFullPath = false;
 
@@ -117,8 +122,8 @@ export class BashHookManager {
     const logPath = path.join(dir, logName);
 
     if (useFullPath && fullPath) {
-      const data = await fsp.readFile(fullPath);
-      await fsp.writeFile(logPath, data, { mode: 0o600 });
+      await fsp.copyFile(fullPath, logPath);
+      await fsp.chmod(logPath, 0o600);
     } else {
       await fsp.writeFile(logPath, rawText, { encoding: "utf8", mode: 0o600 });
     }

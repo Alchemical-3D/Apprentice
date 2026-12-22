@@ -100,6 +100,7 @@ _LOG_STEP_RE = re.compile(r"^\s*(?:\[STEP\b|CI FINAL STATUS|SUMMARY:|Ran\s+\d+\s
 _LOG_TS_RE = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}[^\s\"']*")
 _LOG_HEX_RE = re.compile(r"[0-9a-f]{8,}", re.I)
 _LOG_NUM_RE = re.compile(r"\b\d+(?:\.\d+)?(?=\b|[a-zA-Z%])")
+_LOG_SHAPE_FAST_RE = re.compile(r"[0-9a-f]{8,}|\d+", re.ASCII)
 _LOG_QUERY_STOP = frozenset({
     "the", "and", "for", "from", "with", "that", "this", "what", "which", "where", "when", "how",
     "all", "every", "each", "list", "show", "find", "check", "error", "errors", "warn", "warning",
@@ -239,8 +240,13 @@ def sieve_byte_lines(
     samples: dict[str, str] = {}
     hard_total = primary_total = warn_total = line_cnt = ctx_left = 0
 
-    def _shape(txt: str) -> str:
-        return _LOG_NUM_RE.sub("<N>", _LOG_HEX_RE.sub("<HEX>", _LOG_TS_RE.sub("<TS>", txt)))
+    shape_sub = _LOG_SHAPE_FAST_RE.sub
+    hard_search = _LOG_HARD_RE.search
+    warn_search = _LOG_WARN_RE.search
+    step_match = _LOG_STEP_RE.match
+
+    def _shape(txt_low: str) -> str:
+        return shape_sub("#", txt_low)
 
     def _push_hard(item: str, *, is_primary: bool = True) -> None:
         nonlocal hard_total, primary_total
@@ -248,7 +254,7 @@ def sieve_byte_lines(
         (hard_head if len(hard_head) < head_lim else hard_tail).append(item)
         if is_primary:
             primary_total += 1
-            sig_p = _shape(item.split(": ", 1)[-1][:120])
+            sig_p = _shape(item.split(": ", 1)[-1][:120].lower())
             primary_shapes[sig_p] += 1
             if primary_shapes[sig_p] <= 2:
                 (primary_head if len(primary_head) < head_lim else primary_tail).append(item)
@@ -278,12 +284,31 @@ def sieve_byte_lines(
         elif "PRIVATE KEY-----" in s and PRIVKEY_END_RE.search(s):
             s = "[REDACTED:PRIVATE_KEY_BLOCK]"
 
+        low = s.lower()
+        maybe_flag = (
+            (low[0] == "e" and len(low) >= 3 and low[1].isspace())
+            or "err" in low
+            or "fail" in low
+            or "warn" in low
+            or "exc" in low
+            or "trace" in low
+            or "fat" in low
+            or "crit" in low
+            or "pan" in low
+            or "time" in low
+            or "viol" in low
+            or "undef" in low
+            or "ld " in low
+            or "cannot" in low
+            or "part" in low
+            or "needs" in low
+        )
         lbl_l = f"{loc_pfx}{line_offset + line_cnt}"
-        if _LOG_HARD_RE.search(s):
+        if maybe_flag and hard_search(s):
             _push_hard(redact_extended_secrets(f"{lbl_l}: {s[:220]}"))
             if _LOG_CTX_TRIG_RE.search(s):
                 ctx_left = 6
-        elif _LOG_WARN_RE.search(s):
+        elif maybe_flag and warn_search(s):
             warn_total += 1
             if len(warns) < 12:
                 warns.append(redact_extended_secrets(f"{lbl_l}: {s[:220]}"))
@@ -293,13 +318,13 @@ def sieve_byte_lines(
             else:
                 _push_hard(redact_extended_secrets(f"{lbl_l}: {s[:220]}"), is_primary=False)
                 ctx_left -= 1
-        elif _LOG_STEP_RE.match(s) and not s.startswith("======") and len(steps) < 16:
+        elif len(steps) < 16 and step_match(s) and not s.startswith("======"):
             steps.append(redact_extended_secrets(f"{lbl_l}: {s[:160]}"))
-        elif q_terms and len(q_hits) < 10 and any(t in s.lower() for t in q_terms):
+        elif q_terms and len(q_hits) < 10 and any(t in low for t in q_terms):
             q_hits.append(redact_extended_secrets(f"{lbl_l}: {s[:220]}"))
 
         if line_cnt <= max_shape_lines and len(shapes) < 4096:
-            sig = _shape(s[:200])
+            sig = _shape(low[:200])
             shapes[sig] += 1
             if sig not in samples:
                 samples[sig] = redact_extended_secrets(f"{lbl_l}: {s[:120]}")
