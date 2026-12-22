@@ -41,15 +41,15 @@
   <text x="486.5" y="184" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="22" font-weight="800" fill="#2ECC71">100.0% PASS</text>
   <text x="486.5" y="206" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#B4B4C0">0-GPU 8/8 • Tier M 14/14 • Tier L 15/15</text>
   <rect x="905.0" y="128" width="422.5" height="92" rx="12" fill="#282830" stroke="#484856" stroke-width="1.2"/>
-  <rect x="905.0" y="128" width="6" height="92" rx="3" fill="#4DA3FF"/>
-  <text x="925.0" y="153" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" font-weight="700" fill="#B4B4C0" letter-spacing="0.6">STRESS-V1 HEADROOM</text>
-  <text x="925.0" y="184" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="22" font-weight="800" fill="#4DA3FF">84.3 – 88.8</text>
-  <text x="925.0" y="206" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#B4B4C0">Unsaturated capability frontier • 0 leaks</text>
+  <rect x="905.0" y="128" width="6" height="92" rx="3" fill="#F2C258"/>
+  <text x="925.0" y="153" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" font-weight="700" fill="#B4B4C0" letter-spacing="0.6">PAIRED CLOUD E2E QUOTA</text>
+  <text x="925.0" y="184" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="22" font-weight="800" fill="#F2C258">-31.6% to -43.0%</text>
+  <text x="925.0" y="206" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#B4B4C0">Billed WTok5x • up to -57.2% uncached in</text>
   <rect x="1343.5" y="128" width="422.5" height="92" rx="12" fill="#282830" stroke="#484856" stroke-width="1.2"/>
-  <rect x="1343.5" y="128" width="6" height="92" rx="3" fill="#F2C258"/>
+  <rect x="1343.5" y="128" width="6" height="92" rx="3" fill="#4DA3FF"/>
   <text x="1363.5" y="153" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" font-weight="700" fill="#B4B4C0" letter-spacing="0.6">PI DUAL-GPU ASYNC E2E</text>
-  <text x="1363.5" y="184" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="22" font-weight="800" fill="#F2C258">99.8% Overlap</text>
-  <text x="1363.5" y="206" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#B4B4C0">6/6 silent Track 2 reviews • 0 misuse</text>
+  <text x="1363.5" y="184" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="22" font-weight="800" fill="#4DA3FF">99.8% Overlap</text>
+  <text x="1363.5" y="206" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#B4B4C0">84.3–88.8 STRESS-V1 • 6/6 silent Track 2</text>
 
   <!-- Quadrant A: STRESS-V1 6-Family Headroom -->
   <rect x="28" y="240" width="856" height="368" rx="14" fill="#22222B" stroke="#3A3A48" stroke-width="1.3"/>
