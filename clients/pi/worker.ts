@@ -1,5 +1,5 @@
 /**
- * Persistent warm Python NDJSON JSON-RPC worker client (`python3 -B -m apprentice serve`).
+ * Persistent warm Python NDJSON JSON-RPC worker client (`python3 -B -m apprentice mcp`).
  * Zero external dependencies, isolated APPRENTICE_CACHE_DIR, bounded crash respawn, strict cleanup.
  */
 import { spawn, type ChildProcess } from "node:child_process";
@@ -15,72 +15,59 @@ export interface ApprenticeRuntimeConfig {
   wireCapBytes?: number;
 }
 
-export interface WorkerHealth {
-  running: boolean;
-  pid: number | null;
-  restarts: number;
-  startupMs: number | null;
-  cacheDir: string;
-  repoRoot: string;
-  pythonBin: string;
-}
-
-interface PendingRequest {
-  resolve: (value: unknown) => void;
-  reject: (err: Error) => void;
-  timer: NodeJS.Timeout | null;
-}
-
 export interface CallToolOptions {
   signal?: AbortSignal;
   timeoutMs?: number;
   retryOnCrash?: boolean;
 }
 
+interface PendingRequest {
+  settle: (err: Error | null, value?: unknown) => void;
+}
+
 const DEFAULT_CALL_TIMEOUT_MS = 60_000;
 const MAX_RESTARTS_IN_WINDOW = 4;
 const RESTART_WINDOW_MS = 15_000;
+const PASSTHROUGH_ENV = [
+  "APPRENTICE_GPU_GATE", "APPRENTICE_API_URL", "APPRENTICE_MODEL_ALLOWLIST",
+  "APPRENTICE_MODEL_DENYLIST", "APPRENTICE_FORBIDDEN_SEGMENTS",
+  "XDG_CACHE_HOME", "USERPROFILE", "SYSTEMROOT",
+] as const;
 
-function defaultPiCacheDir(): string {
-  const xdg = (process.env.XDG_CACHE_HOME || "").trim();
-  const base = xdg || path.join(os.homedir(), ".cache");
-  return path.join(base, "apprentice-pi");
+function safeKill(proc: ChildProcess, sig: NodeJS.Signals): void {
+  if (proc.exitCode === null) {
+    try { proc.kill(sig); } catch { /* exited */ }
+  }
 }
 
 export function resolveRuntimeConfig(extensionDir?: string): ApprenticeRuntimeConfig {
   const baseDir = extensionDir || path.dirname(fileURLToPath(import.meta.url));
   let fileCfg: Record<string, unknown> = {};
-  const cfgPath = path.join(baseDir, "runtime-config.json");
   try {
+    const cfgPath = path.join(baseDir, "runtime-config.json");
     if (fs.existsSync(cfgPath)) {
       const parsed = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
       if (parsed && typeof parsed === "object") fileCfg = parsed as Record<string, unknown>;
     }
-  } catch {
-    // Ignore unreadable/invalid optional config; fall back to env/relative repo
-  }
+  } catch { /* optional install-time config */ }
 
-  const repoRoot =
-    (process.env.APPRENTICE_REPO_ROOT || "").trim() ||
-    (typeof fileCfg.repo_root === "string" && fileCfg.repo_root.trim()) ||
-    path.resolve(baseDir, "../..");
+  const envStr = (k: string) => (process.env[k] || "").trim();
+  const cfgStr = (k: string) => (typeof fileCfg[k] === "string" ? (fileCfg[k] as string).trim() : "");
+  const xdg = envStr("XDG_CACHE_HOME") || path.join(os.homedir(), ".cache");
 
-  const pythonBin =
-    (process.env.APPRENTICE_PYTHON || "").trim() ||
-    (typeof fileCfg.python_bin === "string" && fileCfg.python_bin.trim()) ||
-    "python3";
-
-  const cacheDir = (process.env.APPRENTICE_CACHE_DIR || "").trim() || defaultPiCacheDir();
-
-  const rawCap = (process.env.APPRENTICE_WIRE_CAP_BYTES || "").trim();
   let wireCapBytes: number | undefined;
-  if (rawCap && Number.isFinite(Number(rawCap))) {
-    wireCapBytes = Number(rawCap);
-  } else if (typeof fileCfg.wire_cap_bytes === "number" && Number.isFinite(fileCfg.wire_cap_bytes)) {
+  const rawCap = envStr("APPRENTICE_WIRE_CAP_BYTES");
+  if (rawCap && Number.isFinite(Number(rawCap))) wireCapBytes = Number(rawCap);
+  else if (typeof fileCfg.wire_cap_bytes === "number" && Number.isFinite(fileCfg.wire_cap_bytes)) {
     wireCapBytes = fileCfg.wire_cap_bytes;
   }
 
-  return { repoRoot, pythonBin, cacheDir, wireCapBytes };
+  return {
+    repoRoot: envStr("APPRENTICE_REPO_ROOT") || cfgStr("repo_root") || path.resolve(baseDir, "../.."),
+    pythonBin: envStr("APPRENTICE_PYTHON") || cfgStr("python_bin") || "python3",
+    cacheDir: envStr("APPRENTICE_CACHE_DIR") || path.join(xdg, "apprentice-pi"),
+    wireCapBytes,
+  };
 }
 
 export class ApprenticeWorker {
@@ -106,7 +93,7 @@ export class ApprenticeWorker {
     };
   }
 
-  health(): WorkerHealth {
+  health() {
     const running = Boolean(this.child && this.child.exitCode === null && !this.child.killed);
     return {
       running,
@@ -125,7 +112,6 @@ export class ApprenticeWorker {
       HOME: process.env.HOME || os.homedir(),
       TMPDIR: process.env.TMPDIR || os.tmpdir(),
       LANG: process.env.LANG || "C.UTF-8",
-      LC_ALL: process.env.LC_ALL || "",
       PYTHONDONTWRITEBYTECODE: "1",
       PYTHONUTF8: "1",
       PYTHONUNBUFFERED: "1",
@@ -133,43 +119,26 @@ export class ApprenticeWorker {
       APPRENTICE_REPO_ROOT: this.config.repoRoot,
       APPRENTICE_CACHE_DIR: this.config.cacheDir,
     };
-    for (const key of [
-      "APPRENTICE_GPU_GATE",
-      "APPRENTICE_API_URL",
-      "APPRENTICE_MODEL_ALLOWLIST",
-      "APPRENTICE_MODEL_DENYLIST",
-      "APPRENTICE_FORBIDDEN_SEGMENTS",
-      "XDG_CACHE_HOME",
-      "USERPROFILE",
-      "SYSTEMROOT",
-    ]) {
-      const val = process.env[key];
-      if (val) env[key] = val;
+    if (process.env.LC_ALL) env.LC_ALL = process.env.LC_ALL;
+    for (const key of PASSTHROUGH_ENV) {
+      if (process.env[key]) env[key] = process.env[key];
     }
     if (this.config.wireCapBytes !== undefined) {
       env.APPRENTICE_WIRE_CAP_BYTES = String(this.config.wireCapBytes);
     }
-    if (!env.LC_ALL) delete env.LC_ALL;
     return env;
   }
 
-  /** Non-blocking background pre-warm for session_start; swallows startup errors cleanly. */
   warmup(): void {
-    if (this.stopped) return;
-    if (this.child && this.child.exitCode === null && !this.child.killed) return;
-    void this.ensureStarted().catch(() => {
-      // Lazy fallback on first actual tool call if pre-warm fails or session shuts down early.
-    });
+    if (this.stopped || (this.child && this.child.exitCode === null && !this.child.killed)) return;
+    void this.ensureStarted().catch(() => { /* lazy retry on actual tool call */ });
   }
 
   async ensureStarted(): Promise<void> {
     if (this.stopped) throw new Error("Apprentice worker has been shut down.");
     if (this.child && this.child.exitCode === null && !this.child.killed) return;
     if (this.starting) return this.starting;
-
-    this.starting = this.spawnAndHandshake().finally(() => {
-      this.starting = null;
-    });
+    this.starting = this.spawnAndHandshake().finally(() => { this.starting = null; });
     return this.starting;
   }
 
@@ -178,13 +147,12 @@ export class ApprenticeWorker {
     this.restartTimes = this.restartTimes.filter((t) => now - t < RESTART_WINDOW_MS);
     if (this.restartTimes.length >= MAX_RESTARTS_IN_WINDOW) {
       throw new Error(
-        `Apprentice worker crash loop detected (${MAX_RESTARTS_IN_WINDOW} restarts in ${RESTART_WINDOW_MS / 1000}s). Last stderr: ${this.lastStderr.slice(0, 240)}`,
+        `Apprentice worker crash loop (${MAX_RESTARTS_IN_WINDOW} restarts in ${RESTART_WINDOW_MS / 1000}s): ${this.lastStderr.slice(0, 240)}`,
       );
     }
 
     const t0 = performance.now();
     fs.mkdirSync(this.config.cacheDir, { recursive: true, mode: 0o700 });
-
     const proc = spawn(this.config.pythonBin, ["-B", "-m", "apprentice", "mcp"], {
       cwd: this.config.repoRoot,
       stdio: ["pipe", "pipe", "pipe"],
@@ -198,16 +166,9 @@ export class ApprenticeWorker {
     proc.stdout?.setEncoding("utf8");
     proc.stdout?.on("data", (chunk: string) => this.onStdoutChunk(chunk));
     proc.stderr?.setEncoding("utf8");
-    proc.stderr?.on("data", (chunk: string) => {
-      this.lastStderr = (this.lastStderr + chunk).slice(-1024);
-    });
-
-    proc.on("error", (err: Error) => {
-      this.handleWorkerExit(proc, `spawn error: ${err.message}`);
-    });
-    proc.on("exit", (code, signal) => {
-      this.handleWorkerExit(proc, `exited (code=${code}, signal=${signal})`);
-    });
+    proc.stderr?.on("data", (chunk: string) => { this.lastStderr = (this.lastStderr + chunk).slice(-1024); });
+    proc.on("error", (err: Error) => this.handleWorkerExit(proc, `spawn error: ${err.message}`));
+    proc.on("exit", (code, signal) => this.handleWorkerExit(proc, `exited (code=${code}, signal=${signal})`));
 
     try {
       await this.sendRpc("ping", {}, { timeoutMs: 10_000 });
@@ -219,19 +180,14 @@ export class ApprenticeWorker {
   }
 
   private handleWorkerExit(proc: ChildProcess, reason: string): void {
-    if (this.child === proc) {
-      this.child = null;
-    }
+    if (this.child === proc) this.child = null;
     if (!this.stopped) {
       this.restartCount++;
       this.restartTimes.push(Date.now());
     }
     const err = new Error(`Apprentice worker ${reason}${this.lastStderr ? `: ${this.lastStderr.trim()}` : ""}`);
-    for (const [id, req] of this.pending.entries()) {
-      if (req.timer) clearTimeout(req.timer);
-      this.pending.delete(id);
-      req.reject(err);
-    }
+    for (const req of this.pending.values()) req.settle(err);
+    this.pending.clear();
   }
 
   private onStdoutChunk(chunk: string): void {
@@ -247,24 +203,16 @@ export class ApprenticeWorker {
 
   private dispatchLine(line: string): void {
     let msg: Record<string, unknown>;
-    try {
-      msg = JSON.parse(line) as Record<string, unknown>;
-    } catch {
-      return;
-    }
-    const id = msg.id;
-    if (typeof id !== "number") return;
-    const req = this.pending.get(id);
+    try { msg = JSON.parse(line) as Record<string, unknown>; } catch { return; }
+    if (typeof msg.id !== "number") return;
+    const req = this.pending.get(msg.id);
     if (!req) return;
-    this.pending.delete(id);
-    if (req.timer) clearTimeout(req.timer);
-
     if (msg.error && typeof msg.error === "object") {
       const e = msg.error as Record<string, unknown>;
-      req.reject(new Error(`JSON-RPC error ${e.code ?? ""}: ${e.message ?? "unknown"}`));
+      req.settle(new Error(`JSON-RPC error ${e.code ?? ""}: ${e.message ?? "unknown"}`));
       return;
     }
-    req.resolve(msg.result);
+    req.settle(null, msg.result);
   }
 
   private sendRpc(
@@ -273,65 +221,33 @@ export class ApprenticeWorker {
     opts?: { signal?: AbortSignal; timeoutMs?: number },
   ): Promise<unknown> {
     const proc = this.child;
-    if (!proc || !proc.stdin || proc.exitCode !== null || proc.killed) {
+    if (!proc?.stdin || proc.exitCode !== null || proc.killed) {
       return Promise.reject(new Error("Apprentice worker is not running."));
     }
-    if (opts?.signal?.aborted) {
-      return Promise.reject(new Error("Operation aborted"));
-    }
+    if (opts?.signal?.aborted) return Promise.reject(new Error("Operation aborted"));
 
     const id = this.nextId++;
     const timeoutMs = opts?.timeoutMs ?? DEFAULT_CALL_TIMEOUT_MS;
     const payload = JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n";
 
     return new Promise((resolve, reject) => {
-      const onAbort = () => {
-        const entry = this.pending.get(id);
-        if (entry) {
-          this.pending.delete(id);
-          if (entry.timer) clearTimeout(entry.timer);
-          reject(new Error("Operation aborted"));
-        }
+      let settled = false;
+      const settle = (err: Error | null, value?: unknown) => {
+        if (settled) return;
+        settled = true;
+        this.pending.delete(id);
+        if (timer) clearTimeout(timer);
+        opts?.signal?.removeEventListener("abort", onAbort);
+        if (err) reject(err);
+        else resolve(value);
       };
-
-      const timer =
-        timeoutMs > 0
-          ? setTimeout(() => {
-              const entry = this.pending.get(id);
-              if (entry) {
-                this.pending.delete(id);
-                opts?.signal?.removeEventListener("abort", onAbort);
-                reject(new Error(`Apprentice worker timed out after ${timeoutMs}ms on ${method}`));
-              }
-            }, timeoutMs)
-          : null;
+      const onAbort = () => settle(new Error("Operation aborted"));
+      const timer = timeoutMs > 0 ? setTimeout(() => settle(new Error(`Apprentice worker timed out after ${timeoutMs}ms on ${method}`)), timeoutMs) : null;
       timer?.unref();
-
       opts?.signal?.addEventListener("abort", onAbort, { once: true });
 
-      this.pending.set(id, {
-        resolve: (v) => {
-          opts?.signal?.removeEventListener("abort", onAbort);
-          resolve(v);
-        },
-        reject: (e) => {
-          opts?.signal?.removeEventListener("abort", onAbort);
-          reject(e);
-        },
-        timer,
-      });
-
-      proc.stdin!.write(payload, (writeErr) => {
-        if (writeErr) {
-          const entry = this.pending.get(id);
-          if (entry) {
-            this.pending.delete(id);
-            if (entry.timer) clearTimeout(entry.timer);
-            opts?.signal?.removeEventListener("abort", onAbort);
-            reject(writeErr);
-          }
-        }
-      });
+      this.pending.set(id, { settle });
+      proc.stdin!.write(payload, (writeErr) => { if (writeErr) settle(writeErr); });
     });
   }
 
@@ -342,28 +258,16 @@ export class ApprenticeWorker {
     return performance.now() - t0;
   }
 
-  async callTool(
-    name: string,
-    args: Record<string, unknown>,
-    opts?: CallToolOptions,
-  ): Promise<Record<string, unknown>> {
-    const retryOnCrash = opts?.retryOnCrash ?? true;
+  async callTool(name: string, args: Record<string, unknown>, opts?: CallToolOptions): Promise<Record<string, unknown>> {
     const runOnce = async (): Promise<Record<string, unknown>> => {
       await this.ensureStarted();
-      const raw = (await this.sendRpc(
-        "tools/call",
-        { name, arguments: args },
-        { signal: opts?.signal, timeoutMs: opts?.timeoutMs },
-      )) as Record<string, unknown> | undefined;
-
+      const raw = (await this.sendRpc("tools/call", { name, arguments: args }, opts)) as Record<string, unknown> | undefined;
       const content = Array.isArray(raw?.content) ? (raw.content as Array<Record<string, unknown>>) : [];
-      const textBlock = content.find((b) => b && b.type === "text" && typeof b.text === "string");
+      const textBlock = content.find((b) => b?.type === "text" && typeof b.text === "string");
       if (textBlock && typeof textBlock.text === "string") {
         try {
           const parsed = JSON.parse(textBlock.text);
-          if (parsed && typeof parsed === "object") {
-            return parsed as Record<string, unknown>;
-          }
+          if (parsed && typeof parsed === "object") return parsed as Record<string, unknown>;
         } catch {
           return { status: raw?.isError ? "error" : "ok", text: textBlock.text };
         }
@@ -373,46 +277,26 @@ export class ApprenticeWorker {
 
     try {
       const res = await runOnce();
-      // Healthy response clears crash-loop counter
       this.restartTimes = [];
       return res;
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       const crashed =
-        retryOnCrash &&
+        (opts?.retryOnCrash ?? true) &&
         !this.stopped &&
         !opts?.signal?.aborted &&
-        (msg.includes("Apprentice worker exited") ||
-          msg.includes("Apprentice worker is not running") ||
-          msg.includes("EPIPE"));
-      if (crashed) {
-        return runOnce();
-      }
+        (msg.includes("Apprentice worker exited") || msg.includes("Apprentice worker is not running") || msg.includes("EPIPE"));
+      if (crashed) return runOnce();
       throw err;
     }
   }
 
   private killProcessSync(proc: ChildProcess): void {
-    try {
-      proc.stdin?.end();
-    } catch {
-      // ignore
-    }
-    if (proc.exitCode === null && !proc.killed) {
-      try {
-        proc.kill("SIGTERM");
-      } catch {
-        // ignore
-      }
-      try {
-        proc.kill("SIGKILL");
-      } catch {
-        // ignore
-      }
-    }
+    try { proc.stdin?.end(); } catch { /* ignore */ }
+    safeKill(proc, "SIGTERM");
+    safeKill(proc, "SIGKILL");
   }
 
-  /** Synchronous emergency cleanup for process exit hooks. */
   stopSync(): void {
     this.stopped = true;
     const proc = this.child;
@@ -420,7 +304,6 @@ export class ApprenticeWorker {
     if (proc) this.killProcessSync(proc);
   }
 
-  /** Graceful shutdown: EOF stdin -> wait 250ms -> SIGTERM -> wait 350ms -> SIGKILL. */
   async stop(): Promise<void> {
     this.stopped = true;
     const proc = this.child;
@@ -432,43 +315,19 @@ export class ApprenticeWorker {
       const finish = () => {
         if (done) return;
         done = true;
-        clearTimeout(termTimer);
-        clearTimeout(killTimer);
-        clearTimeout(giveUpTimer);
+        clearTimeout(tTerm);
+        clearTimeout(tKill);
+        clearTimeout(tGiveUp);
         resolve();
       };
-
       proc.once("exit", finish);
-      try {
-        proc.stdin?.end();
-      } catch {
-        // ignore
-      }
-
-      const termTimer = setTimeout(() => {
-        if (proc.exitCode === null) {
-          try {
-            proc.kill("SIGTERM");
-          } catch {
-            // ignore
-          }
-        }
-      }, 250);
-      termTimer.unref();
-
-      const killTimer = setTimeout(() => {
-        if (proc.exitCode === null) {
-          try {
-            proc.kill("SIGKILL");
-          } catch {
-            // ignore
-          }
-        }
-      }, 600);
-      killTimer.unref();
-
-      const giveUpTimer = setTimeout(finish, 900);
-      giveUpTimer.unref();
+      try { proc.stdin?.end(); } catch { /* ignore */ }
+      const tTerm = setTimeout(() => safeKill(proc, "SIGTERM"), 250);
+      const tKill = setTimeout(() => safeKill(proc, "SIGKILL"), 600);
+      const tGiveUp = setTimeout(finish, 900);
+      tTerm.unref();
+      tKill.unref();
+      tGiveUp.unref();
     });
   }
 }

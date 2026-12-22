@@ -29,17 +29,11 @@ const LIGHT_MODEL_RE =
   /(?:^|[^a-z0-9])(?:haiku|flash|mini|nano|lite|helium|hydrogen|orchestrator|sonnet|small)(?:$|[^a-z0-9])/i;
 const MID_DEEP_MODEL_RE =
   /(?:^|[^a-z0-9])(?:opus|pro|neon|carbon|argon|fable|o1|o3|o4|gpt-5|r1|reasoner|deep|ultra)(?:$|[^a-z0-9])/i;
-
 const HOST_GATE_REFRESH_MS = 240_000;
 
 export function isLoopbackBaseUrl(baseUrl?: string): boolean {
   if (!baseUrl) return false;
-  try {
-    const u = new URL(baseUrl);
-    return LOOPBACK_HOSTS.has(u.hostname.toLowerCase());
-  } catch {
-    return false;
-  }
+  try { return LOOPBACK_HOSTS.has(new URL(baseUrl).hostname.toLowerCase()); } catch { return false; }
 }
 
 export function classifyPiModel(model?: PiModelLike | null): ModelPolicy {
@@ -50,16 +44,11 @@ export function classifyPiModel(model?: PiModelLike | null): ModelPolicy {
   const id = String(model.id || "").trim();
   const baseUrl = String(model.baseUrl || "").trim();
   const modelKey = `${provider}/${id}@${baseUrl}`;
-  const isLoopback = isLoopbackBaseUrl(baseUrl) || provider.toLowerCase().startsWith("local");
-
-  if (isLoopback) {
+  if (isLoopbackBaseUrl(baseUrl) || provider.toLowerCase().startsWith("local")) {
     return { modelKey, hostTier: "local", gpuAllowed: true, isLoopback: true };
   }
-
   const probe = `${provider} ${id} ${model.name || ""}`;
-  if (LIGHT_MODEL_RE.test(probe)) {
-    return { modelKey, hostTier: "light", gpuAllowed: false, isLoopback: false };
-  }
+  if (LIGHT_MODEL_RE.test(probe)) return { modelKey, hostTier: "light", gpuAllowed: false, isLoopback: false };
   if (MID_DEEP_MODEL_RE.test(probe) || model.reasoning === true) {
     return { modelKey, hostTier: "mid_deep", gpuAllowed: true, isLoopback: false };
   }
@@ -73,13 +62,8 @@ export function formatTokenCount(n: number): string {
 }
 
 export class SessionPolicy {
-  private cacheDir: string;
-  private modelPolicy: ModelPolicy = {
-    modelKey: "none",
-    hostTier: "unknown",
-    gpuAllowed: false,
-    isLoopback: false,
-  };
+  private readonly cacheDir: string;
+  private modelPolicy: ModelPolicy = { modelKey: "none", hostTier: "unknown", gpuAllowed: false, isLoopback: false };
   private userOverride: UserOverride = null;
   private backendTier = "IDLE";
   private backendState = "IDLE";
@@ -94,90 +78,62 @@ export class SessionPolicy {
     this.cacheDir = cacheDir;
   }
 
-  getModelPolicy(): ModelPolicy {
-    return this.modelPolicy;
-  }
-
-  getUserOverride(): UserOverride {
-    return this.userOverride;
-  }
-
   isDisabled(): boolean {
     return this.userOverride === "off";
   }
 
-  resolveEnvGpuGate(): "auto" | "ask" | "off" {
+  private envGate(): "auto" | "ask" | "off" {
     const raw = (process.env.APPRENTICE_GPU_GATE || "").trim().toLowerCase();
-    if (!raw || raw === "auto") return "auto";
-    if (raw === "off") return "off";
-    return "ask";
+    return !raw || raw === "auto" ? "auto" : raw === "off" ? "off" : "ask";
   }
 
   effectiveGpuAllowed(): boolean {
-    const envGate = this.resolveEnvGpuGate();
-    if (envGate === "off") return false;
-    if (this.userOverride === "off" || this.userOverride === "0gpu") return false;
+    const eg = this.envGate();
+    if (eg === "off" || this.userOverride === "off" || this.userOverride === "0gpu") return false;
     if (this.userOverride === "on") return true;
-    if (envGate === "ask") return false;
-    return this.modelPolicy.gpuAllowed;
+    return eg === "auto" && this.modelPolicy.gpuAllowed;
   }
 
   effectiveGateLabel(): string {
     if (this.userOverride === "off") return "OFF";
-    if (this.resolveEnvGpuGate() === "off") return "0-GPU(env)";
+    if (this.envGate() === "off") return "0-GPU(env)";
     if (this.userOverride === "0gpu") return "0-GPU(user)";
     if (this.userOverride === "on") return "GPU-ON";
     return this.effectiveGpuAllowed() ? "GPU-AUTO" : "0-GPU";
   }
 
-  /** Update cached model policy; returns true if model or GPU gate changed. */
   setModel(model?: PiModelLike | null): boolean {
     const next = classifyPiModel(model);
-    if (next.modelKey === this.modelPolicy.modelKey) {
-      return false;
-    }
+    if (next.modelKey === this.modelPolicy.modelKey) return false;
     this.modelPolicy = next;
-    // Clear non-sticky auto assumptions; explicit userOverride remains until changed.
     this.syncHostGate(true);
     return true;
   }
 
   setUserOverride(override: UserOverride): void {
     this.userOverride = override;
-    if (override === "0gpu" || override === "off") {
-      this.backendTier = override === "off" ? "OFF" : "0-GPU";
-    }
+    if (override === "0gpu" || override === "off") this.backendTier = override === "off" ? "OFF" : "0-GPU";
     this.syncHostGate(true);
   }
 
-  /**
-   * Atomically sync `<APPRENTICE_CACHE_DIR>/sessions/_host_gate.json` for Apprentice's
-   * `is_session_gpu_allowed(sid, via_mcp=True)`. Cached to avoid disk churn on unchanged state.
-   */
   syncHostGate(force = false): void {
     const allowed = this.effectiveGpuAllowed();
-    const key = `${this.modelPolicy.hostTier}:${allowed ? "1" : "0"}`;
+    const key = `${this.modelPolicy.hostTier}:${allowed ? 1 : 0}`;
     const now = Date.now();
-    if (!force && key === this.lastGateWriteKey && now - this.lastGateWriteAt < HOST_GATE_REFRESH_MS) {
-      return;
-    }
+    if (!force && key === this.lastGateWriteKey && now - this.lastGateWriteAt < HOST_GATE_REFRESH_MS) return;
     try {
       const sdir = path.join(this.cacheDir, "sessions");
       fs.mkdirSync(sdir, { recursive: true, mode: 0o700 });
-      const target = path.join(sdir, "_host_gate.json");
       const tmp = path.join(sdir, `._host_gate.${process.pid}.${now}.tmp`);
-      const payload = JSON.stringify({
-        host_tier: this.modelPolicy.hostTier,
-        gpu_allowed: allowed,
-        updated_at: Math.round((now / 1000) * 1000) / 1000,
-      });
-      fs.writeFileSync(tmp, payload, { mode: 0o600 });
-      fs.renameSync(tmp, target);
+      fs.writeFileSync(
+        tmp,
+        JSON.stringify({ host_tier: this.modelPolicy.hostTier, gpu_allowed: allowed, updated_at: now / 1000 }),
+        { mode: 0o600 },
+      );
+      fs.renameSync(tmp, path.join(sdir, "_host_gate.json"));
       this.lastGateWriteKey = key;
       this.lastGateWriteAt = now;
-    } catch {
-      // Fail-open on read-only cache dirs during tests
-    }
+    } catch { /* fail-open on read-only cache */ }
   }
 
   recordFastPath(): void {
@@ -189,43 +145,23 @@ export class SessionPolicy {
     if (opts?.sieved) this.sievedLogs++;
 
     const tier = typeof resp.tier === "string" ? resp.tier : "";
-    if (tier && (tier !== "0-GPU" || this.backendTier === "IDLE")) {
-      this.backendTier = tier;
-    }
+    if (tier && (tier !== "0-GPU" || this.backendTier === "IDLE")) this.backendTier = tier;
+
     const profile = resp.profile as Record<string, unknown> | undefined;
     if (profile && typeof profile.state === "string") {
       this.backendState = profile.state;
-      if (typeof profile.tier === "string" && profile.state === "ONLINE_READY") {
-        this.backendTier = profile.tier;
-      } else if (profile.state !== "ONLINE_READY") {
-        this.backendTier = "0-GPU";
-      }
+      this.backendTier = profile.state === "ONLINE_READY" && typeof profile.tier === "string" ? profile.tier : "0-GPU";
     } else if (resp.status === "ok" && this.backendState === "IDLE") {
       this.backendState = tier && tier !== "0-GPU" ? "ONLINE_READY" : "0-GPU";
     }
 
-    const metrics = resp.metrics as Record<string, unknown> | undefined;
-    const saved =
-      typeof metrics?.net_tokens_saved === "number" && Number.isFinite(metrics.net_tokens_saved)
-        ? Math.max(0, Math.round(metrics.net_tokens_saved))
-        : 0;
+    const rawSaved = (resp.metrics as Record<string, unknown> | undefined)?.net_tokens_saved;
+    const saved = typeof rawSaved === "number" && Number.isFinite(rawSaved) ? Math.max(0, Math.round(rawSaved)) : 0;
     this.tokensSaved += saved;
     return saved;
   }
 
-  getStats(): {
-    hostTier: HostTier;
-    modelKey: string;
-    gpuAllowed: boolean;
-    gateLabel: string;
-    userOverride: UserOverride;
-    backendTier: string;
-    backendState: string;
-    tokensSaved: number;
-    fastReads: number;
-    workerCalls: number;
-    sievedLogs: number;
-  } {
+  getStats() {
     return {
       hostTier: this.modelPolicy.hostTier,
       modelKey: this.modelPolicy.modelKey,
@@ -241,12 +177,9 @@ export class SessionPolicy {
     };
   }
 
-  /** Zero-token footer status string for Pi `ctx.ui.setStatus("apprentice", ...)`. */
   formatStatus(): string {
     if (this.userOverride === "off") return "Apprentice [OFF]";
     const tier = this.backendTier === "IDLE" ? (this.effectiveGpuAllowed() ? "READY" : "0-GPU") : this.backendTier;
-    const gate = this.effectiveGateLabel();
-    const tok = formatTokenCount(this.tokensSaved);
-    return `Apprentice [${tier} | ${gate} | ${this.modelPolicy.hostTier}] · saved ${tok} tok`;
+    return `Apprentice [${tier} | ${this.effectiveGateLabel()} | ${this.modelPolicy.hostTier}] · saved ${formatTokenCount(this.tokensSaved)} tok`;
   }
 }
