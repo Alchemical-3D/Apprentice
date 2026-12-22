@@ -197,7 +197,7 @@ export async function executeSmartRead(
 
   const explicitWorkerReq = Boolean(params.task?.trim() || params.mode?.trim());
   const wantBoundedSlice =
-    params.offset !== undefined && params.limit !== undefined && !explicitWorkerReq && !policy.isDisabled();
+    params.offset !== undefined && !explicitWorkerReq && !policy.isDisabled();
 
   const fd = fs.openSync(realTarget, "r");
   try {
@@ -227,8 +227,8 @@ export async function executeSmartRead(
       };
     }
 
-    if (wantBoundedSlice && params.offset !== undefined && params.limit !== undefined) {
-      const fastSlice = tryBoundedFastSliceFromFd(fd, bytesRead, params.offset, params.limit);
+    if (wantBoundedSlice && params.offset !== undefined) {
+      const fastSlice = tryBoundedFastSliceFromFd(fd, bytesRead, params.offset, params.limit ?? 120);
       if (fastSlice !== null) {
         policy.recordFastPath();
         return { kind: "text", text: fastSlice, route: "fast_slice", savedTokens: 0 };

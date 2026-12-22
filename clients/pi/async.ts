@@ -119,7 +119,7 @@ export class AsyncCoordinator {
     this.onStatusChange = opts.onStatusChange;
     const raw = (opts.speculativeMode || process.env.APPRENTICE_SPECULATIVE_MODE || "debounce").trim().toLowerCase();
     this.speculativeMode = raw === "off" || raw === "0" || raw === "false" ? "off" : "debounce";
-    this.debounceMs = opts.debounceMs ?? 1_500;
+    this.debounceMs = opts.debounceMs ?? 750;
     this.coalesceMs = opts.coalesceMs ?? 120;
     this.fallbackPollMs = opts.fallbackPollMs ?? 4_000;
     this.unsubNotif = this.worker.onNotification((n) => this.handleNotification(n));
