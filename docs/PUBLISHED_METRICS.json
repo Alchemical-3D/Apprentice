@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "release": "r1.4.0",
-  "updated_utc": "2026-12-22T16:15:00Z",
-  "git_base_sha": "730f860",
+  "updated_utc": "2026-12-23T14:15:00Z",
+  "git_base_sha": "c7514aa",
   "unit_tests": {
-    "offline_count": 476,
+    "offline_count": 479,
     "status": "PASS"
   },
   "r140_dual_scorecard": {
@@ -138,6 +138,64 @@
     "async_tier_b_speculative_silent_matrix": "6/6",
     "async_tier_b_solo_async_misuse": 0
   },
+  "r140_pi_e2e_system_efficiency": {
+    "pack": "Alchemical-Benchmarks/packs/pi_e2e",
+    "workloads": "W1-W5",
+    "pass_rate": "100%",
+    "w2_log_size": "170 KB",
+    "paid_cloud_gpt6_astra": {
+      "claim_scope": "paid_cloud_e2e",
+      "model": "openai/gpt-6-astra",
+      "r1_receipt": "Alchemical-Benchmarks/results/pi_e2e/pilot/cloud_gpt6_astra_5arm_w1_w5_n1.json",
+      "r1_passed": "25/25",
+      "r1_prin09_zero_drift": "25/25",
+      "r1_vanilla_usd": "$1.1218",
+      "r1_apprentice_0gpu_usd": "$0.7192",
+      "r1_apprentice_0gpu_delta_pct": "-35.9%",
+      "r1_apprentice_gpu_usd": "$0.7265",
+      "r1_apprentice_gpu_delta_pct": "-35.2%",
+      "r1_w2_log_0gpu_delta_pct": "-77.0%",
+      "w1_w4_n2_passed": "40/40",
+      "w1_w4_n2_apprentice_0gpu_delta_pct": "-36.9%",
+      "w1_w4_n2_apprentice_gpu_delta_pct": "-42.5%",
+      "w1_tier_l_receipt": "Alchemical-Benchmarks/results/pi_e2e/pilot/cloud_gpt6_astra_w1_post_mode_fix.json",
+      "w1_tier_l_gpu_usd": "$0.0853",
+      "w1_vanilla_usd": "$0.3187",
+      "w1_tier_l_gpu_delta_pct": "-73.2%"
+    },
+    "paid_cloud_gemini_neon_n2": {
+      "claim_scope": "paid_cloud_e2e",
+      "model": "google-ai-ultra/gemini-4-neon",
+      "receipts": [
+        "Alchemical-Benchmarks/results/pi_e2e/pilot/cloud_gemini_neon_5arm_w1_w5_n1.json",
+        "Alchemical-Benchmarks/results/pi_e2e/pilot/final_cloud_gemini_neon_5arm_w1_w5_n1.json"
+      ],
+      "passed": "50/50",
+      "prin09_zero_drift": "50/50",
+      "vanilla_wtok5x_mean": 226116,
+      "apprentice_0gpu_wtok5x_mean": 153352,
+      "apprentice_0gpu_delta_pct": "-32.2%",
+      "apprentice_gpu_wtok5x_mean": 163358,
+      "apprentice_gpu_delta_pct": "-27.8%",
+      "w1_gpu_delta_pct": "-54.3%",
+      "w2_log_0gpu_delta_pct": "-60.1%"
+    },
+    "local_split_compute_nemotron_n3": {
+      "claim_scope": "local_split_compute_and_hardening",
+      "model": "local-8081/nemochonk-compact",
+      "receipt": "Alchemical-Benchmarks/results/pi_e2e/pilot/final_local_nemotron_5arm_w1_w5_n3.json",
+      "passed": "75/75",
+      "prin09_zero_drift": "75/75",
+      "vanilla_wtok5x_sum_med": 234671,
+      "apprentice_0gpu_wtok5x_sum_med": 149804,
+      "apprentice_0gpu_delta_pct": "-36.2%",
+      "apprentice_0gpu_wall_s": "373.3 s",
+      "vanilla_wall_s": "436.0 s",
+      "apprentice_gpu_wtok5x_sum_med": 164624,
+      "apprentice_gpu_delta_pct": "-29.8%",
+      "apprentice_gpu_uncached_input_delta_pct": "-63.2%"
+    }
+  },
   "historical_live_cloud_e2e_v4": {
     "historical_provenance": true,
     "note": "Historical r1.1.0 paired live cloud E2E v4 reference receipts retained for cloud billing provenance.",
@@ -218,9 +276,9 @@
     "--branch r1.2.0",
     "apprentice-r1.2.0",
     "`460` offline unit tests",
-    "`479` offline unit tests",
-    "`479` tests",
-    "479 unit tests",
-    "479/479 TESTS"
+    "`476` offline unit tests",
+    "`476` tests",
+    "476 unit tests",
+    "476/476 TESTS"
   ]
 }
