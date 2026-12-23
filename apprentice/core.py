@@ -764,6 +764,8 @@ def _assemble_arch_c_response(
                         hunks.pop("unrepresented_files", None)
                         hunks["partial_reasons"] = [r for r in hunks["partial_reasons"] if r != "unrepresented_files"]
                         hunks["coverage"] = "partial" if hunks["partial_reasons"] else "complete"
+    if len(context_items) > 1 and hunks.get("blocks"):
+        _expand_tiny_partial_blocks(hunks, context_items, repo_root, max_hunk_budget)
     ver_c, flag_c = int(vrf["verified_count"]), int(vrf["flagged_count"])
     is_partial_fault = (chunks_failed > 0) or (not all_parsed_json) or (flag_c > 0 and ver_c == 0)
     status = "partial" if is_partial_fault else "ok"
@@ -820,6 +822,83 @@ def _assemble_arch_c_response(
     if status == "ok" and chunks_failed == 0 and all_parsed_json:
         _cache_put(cache_key, resp)
     return resp
+
+
+_TINY_FULL_EXPAND_MAX_BYTES = 1536
+_TINY_FULL_EXPAND_MAX_LINES = 40
+
+
+def _expand_tiny_partial_blocks(
+    hunks: dict[str, Any],
+    context_items: list[tuple[Path, tuple[int, int] | None]],
+    repo_root: Path | None,
+    max_hunk_budget: int,
+) -> None:
+    """In multi-file answer results, expand partial spans of tiny (<=1.5KB, <=40L) unsliced files to full verbatim blocks."""
+    blocks = hunks.get("blocks")
+    if not isinstance(blocks, list) or not blocks:
+        return
+    tiny_by_rel: dict[str, Path] = {}
+    for fp, sl in context_items:
+        if sl is not None:
+            continue
+        try:
+            sz = fp.stat().st_size
+        except OSError:
+            continue
+        if 0 < sz <= _TINY_FULL_EXPAND_MAX_BYTES:
+            tiny_by_rel[_rel_label(fp, repo_root)] = fp
+    if not tiny_by_rel:
+        return
+
+    idxs_by_rel: dict[str, list[int]] = {}
+    for i, blk in enumerate(blocks):
+        if isinstance(blk, dict):
+            bf = str(blk.get("file") or "")
+            if bf in tiny_by_rel:
+                idxs_by_rel.setdefault(bf, []).append(i)
+    if not idxs_by_rel:
+        return
+
+    used_b = int(hunks.get("used_bytes") or 0)
+    to_drop: set[int] = set()
+    for rel, idxs in idxs_by_rel.items():
+        tp = tiny_by_rel[rel]
+        enc = detect_text_encoding(tp)
+        if enc is None:
+            continue
+        try:
+            raw_lines = tp.read_text(encoding=enc, errors="replace").splitlines()
+        except OSError:
+            continue
+        if not raw_lines or len(raw_lines) > _TINY_FULL_EXPAND_MAX_LINES:
+            continue
+        full_range = f"L1-L{len(raw_lines)}"
+        if len(idxs) == 1 and str(blocks[idxs[0]].get("lines") or "") == full_range:
+            continue
+        full_txt = redact_secrets("\n".join(f"{ln_no}: {ln}" for ln_no, ln in enumerate(raw_lines, start=1)))
+        new_b = len(full_txt.encode("utf-8", errors="ignore"))
+        old_b = sum(len(str(blocks[i].get("text") or "").encode("utf-8", errors="ignore")) for i in idxs)
+        if used_b - old_b + new_b > max_hunk_budget + 800:
+            continue
+        labels: list[str] = []
+        for i in idxs:
+            for lb in (blocks[i].get("labels") or []):
+                lbs = str(lb)
+                if lbs and lbs not in labels:
+                    labels.append(lbs)
+        blocks[idxs[0]] = {
+            "file": rel,
+            "lines": full_range,
+            "labels": labels[:6] or ["tiny-file:full"],
+            "text": full_txt,
+        }
+        to_drop.update(idxs[1:])
+        used_b = max(0, used_b - old_b + new_b)
+
+    if to_drop:
+        hunks["blocks"] = [b for i, b in enumerate(blocks) if i not in to_drop]
+    hunks["used_bytes"] = used_b
 
 
 def _run_arch_c_chunks(

@@ -11,7 +11,7 @@ import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { type SessionPolicy } from "./policy.ts";
-import { formatWorkerSections } from "./read-core.ts";
+import { type ApprenticeTelemetry, extractWorkerTelemetry, formatWorkerSections } from "./read-core.ts";
 import { READ_FLOOR_BYTES, checkBashCommand } from "./security.ts";
 import { type ApprenticeWorker } from "./worker.ts";
 
@@ -29,6 +29,7 @@ export interface BashSieveOutcome {
   logPath: string;
   rawBytes: number;
   savedTokens: number;
+  telemetry: ApprenticeTelemetry;
 }
 
 const SIEVE_MAX_DENSE_LINES = 45;
@@ -124,6 +125,7 @@ export class BashHookManager {
       await fsp.writeFile(logPath, rawText, { encoding: "utf8", mode: 0o600 });
     }
 
+    const t0 = performance.now();
     const cmdHint = typeof event.input?.command === "string" ? event.input.command.slice(0, 120) : "";
     let resp: Record<string, unknown>;
     try {
@@ -143,6 +145,9 @@ export class BashHookManager {
       const m = rawText.match(/Command (?:exited with code \d+|timed out after [^\n]+|aborted|terminated[^\n]*)\s*$/);
       outParts.push(m ? m[0].trim() : "Command exited with non-zero status");
     }
+    outParts.push(
+      `[Apprentice sieved large bash stdout (${(rawBytes / 1024).toFixed(1)} KB) to key lines/errors — full output saved to ${logPath}]`,
+    );
     outParts.push(...formatWorkerSections(resp, false));
     outParts.push(
       `[apprentice:sieve | 0-GPU | saved ~${saved} tok | full output (${(rawBytes / 1024).toFixed(1)} KB): ${logPath} — use read(path, offset, limit) for exact lines]`,
@@ -155,7 +160,15 @@ export class BashHookManager {
         ? { ...(sc as Record<string, unknown>), output: sievedText, truncated: true, full_output_path: logPath }
         : sc;
 
-    return { content: [{ type: "text", text: sievedText }], structuredContent, logPath, rawBytes, savedTokens: saved };
+    const telemetry = extractWorkerTelemetry("bash_sieve", resp, saved, performance.now() - t0, {
+      route: "bash_sieve",
+      mode: "sieve",
+      tier: "0-GPU",
+      raw_bytes: rawBytes,
+      out_bytes: Buffer.byteLength(sievedText, "utf8"),
+    });
+
+    return { content: [{ type: "text", text: sievedText }], structuredContent, logPath, rawBytes, savedTokens: saved, telemetry };
   }
 
   cleanup(): void {

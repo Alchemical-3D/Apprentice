@@ -29,7 +29,7 @@ const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 const LIGHT_MODEL_RE =
   /(?:^|[^a-z0-9])(?:haiku|flash|mini|nano|lite|helium|hydrogen|orchestrator|sonnet|small)(?:$|[^a-z0-9])/i;
 const MID_DEEP_MODEL_RE =
-  /(?:^|[^a-z0-9])(?:opus|pro|neon|carbon|argon|fable|o1|o3|o4|gpt-5|r1|reasoner|deep|ultra)(?:$|[^a-z0-9])/i;
+  /(?:^|[^a-z0-9])(?:opus|pro|neon|carbon|argon|fable|o1|o3|o4|gpt-[5-9]|r1|reasoner|deep|ultra)(?:$|[^a-z0-9])/i;
 const HOST_GATE_REFRESH_MS = 240_000;
 
 export function isLoopbackBaseUrl(baseUrl?: string): boolean {
@@ -91,9 +91,44 @@ export class SessionPolicy {
   private sievedLogs = 0;
   private lastGateWriteKey = "";
   private lastGateWriteAt = 0;
+  private calibrationWaiter: Promise<void> | null = null;
 
   constructor(cacheDir: string) {
     this.cacheDir = cacheDir;
+  }
+
+  setCalibrationWaiter(promise: Promise<void> | null): void {
+    if (!promise) {
+      this.calibrationWaiter = null;
+      return;
+    }
+    const wrapped = promise.catch(() => { /* best effort */ }).finally(() => {
+      if (this.calibrationWaiter === wrapped) this.calibrationWaiter = null;
+    });
+    this.calibrationWaiter = wrapped;
+  }
+
+  async awaitCalibration(timeoutMs = 12_000, signal?: AbortSignal): Promise<void> {
+    const waiter = this.calibrationWaiter;
+    if (!waiter || !this.effectiveGpuAllowed() || signal?.aborted) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let onAbort: (() => void) | undefined;
+    try {
+      await Promise.race([
+        waiter,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, Math.max(50, timeoutMs));
+          if (typeof (timer as any)?.unref === "function") (timer as any).unref();
+          if (signal) {
+            onAbort = () => resolve();
+            signal.addEventListener("abort", onAbort, { once: true });
+          }
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+    }
   }
 
   isDisabled(): boolean {
@@ -102,7 +137,7 @@ export class SessionPolicy {
 
   private envGate(): "auto" | "ask" | "off" {
     const raw = (process.env.APPRENTICE_GPU_GATE || "").trim().toLowerCase();
-    return !raw || raw === "auto" ? "auto" : raw === "off" ? "off" : "ask";
+    return !raw || raw === "auto" ? "auto" : (raw === "off" || raw === "0gpu") ? "off" : "ask";
   }
 
   effectiveGpuAllowed(): boolean {

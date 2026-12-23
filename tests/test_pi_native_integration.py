@@ -549,6 +549,268 @@ class TestPiRuntimeAndGuards(unittest.TestCase):
             self.assertFalse(bad_chk["ok"])
             self.assertEqual([e["file"] for e in bad_chk["json_errors"]], ["defaults.json"])
 
+    def test_zero_token_details_telemetry_emitted_on_reads_and_bash_sieve(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="pi_telem_") as td:
+            root = Path(td)
+            ws = root / "ws"
+            ws.mkdir()
+            (ws / "tiny.py").write_text("x = 1\n", encoding="utf-8")
+            (ws / "large.py").write_text(
+                "\n".join(f"def fn_{i}(v):\n    return v + {i}\n" for i in range(180)) + "\n",
+                encoding="utf-8",
+            )
+            cache_dir = root / "cache"
+            script = f"""
+import {{ pathToFileURL }} from "node:url";
+const {{ ApprenticeWorker }} = await import(pathToFileURL({json.dumps(str(PI_DIR / 'worker.ts'))}).href);
+const {{ SessionPolicy }} = await import(pathToFileURL({json.dumps(str(PI_DIR / 'policy.ts'))}).href);
+const {{ executeSmartRead, executeApprenticeRead }} = await import(pathToFileURL({json.dumps(str(PI_DIR / 'read-core.ts'))}).href);
+const {{ BashHookManager }} = await import(pathToFileURL({json.dumps(str(PI_DIR / 'bash-hook.ts'))}).href);
+
+const worker = new ApprenticeWorker({{ repoRoot: {json.dumps(str(REPO_ROOT))}, pythonBin: {json.dumps(sys.executable)}, cacheDir: {json.dumps(str(cache_dir))} }});
+const policy = new SessionPolicy({json.dumps(str(cache_dir))});
+policy.setUserOverride("0gpu");
+const bash = new BashHookManager("telem-test");
+try {{
+  const fast = await executeSmartRead({{ path: "tiny.py" }}, {{ cwd: {json.dumps(str(ws))}, worker, policy }});
+  const big = await executeSmartRead({{ path: "large.py" }}, {{ cwd: {json.dumps(str(ws))}, worker, policy }});
+  const batch = await executeApprenticeRead({{ files: ["large.py"], task: "fn_42" }}, {{ cwd: {json.dumps(str(ws))}, worker, policy }});
+  const noisy = Array.from({{ length: 220 }}, (_, i) => `[INFO] step=${{i}} padding-0123456789abcdef`).join("\\n") + "\\nERROR: boom\\n";
+  const sieved = await bash.handleToolResult(
+    {{ input: {{ command: "pytest" }}, content: [{{ type: "text", text: noisy }}], isError: true }},
+    {{ worker, policy }},
+  );
+  console.log(JSON.stringify({{
+    fastBadge: fast.kind === "text" ? (fast.badge ?? null) : "img",
+    fastTelemetry: fast.kind === "text" ? fast.telemetry : null,
+    bigTelemetry: big.kind === "text" ? big.telemetry : null,
+    batchTelemetry: batch.telemetry ?? null,
+    sieveTelemetry: sieved?.telemetry ?? null,
+  }}));
+}} finally {{
+  bash.cleanup();
+  await worker.stop();
+}}
+"""
+            res = _run_node_script(script)
+            self.assertIsNone(res["fastBadge"])
+            self.assertEqual(res["fastTelemetry"]["tool"], "read")
+            self.assertEqual(res["fastTelemetry"]["route"], "fast_path")
+            self.assertEqual(res["fastTelemetry"]["net_tokens_saved"], 0)
+            self.assertGreater(res["fastTelemetry"]["raw_bytes"], 0)
+            self.assertEqual(res["bigTelemetry"]["tool"], "read")
+            self.assertEqual(res["bigTelemetry"]["route"], "worker")
+            self.assertGreater(res["bigTelemetry"]["net_tokens_saved"], 100)
+            self.assertEqual(res["batchTelemetry"]["tool"], "apprentice_read")
+            self.assertGreater(res["batchTelemetry"]["net_tokens_saved"], 100)
+            self.assertEqual(res["sieveTelemetry"]["tool"], "bash_sieve")
+            self.assertEqual(res["sieveTelemetry"]["mode"], "sieve")
+            self.assertGreater(res["sieveTelemetry"]["net_tokens_saved"], 100)
+            self.assertGreater(res["sieveTelemetry"]["raw_bytes"], res["sieveTelemetry"]["out_bytes"])
+
+    def test_0gpu_env_alias_and_answer_footer_fail_closed_guard(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="pi_gate_ftr_") as td:
+            root = Path(td)
+            cache_dir = root / "cache"
+            script = f"""
+import {{ pathToFileURL }} from "node:url";
+const {{ SessionPolicy }} = await import(pathToFileURL({json.dumps(str(PI_DIR / 'policy.ts'))}).href);
+const {{ executeApprenticeRead }} = await import(pathToFileURL({json.dumps(str(PI_DIR / 'read-core.ts'))}).href);
+
+process.env.APPRENTICE_GPU_GATE = "0gpu";
+const p0 = new SessionPolicy({json.dumps(str(cache_dir))});
+p0.setModel({{ provider: "local-8081", id: "local-model", baseUrl: "http://127.0.0.1:8081/v1", reasoning: true }});
+const gate0gpu = p0.effectiveGpuAllowed();
+const label0gpu = p0.effectiveGateLabel();
+
+process.env.APPRENTICE_GPU_GATE = "auto";
+const pAuto = new SessionPolicy({json.dumps(str(cache_dir))});
+pAuto.setModel({{ provider: "local-8081", id: "local-model", baseUrl: "http://127.0.0.1:8081/v1", reasoning: true }});
+
+const mkFakeWorker = (resp) => ({{
+  callTool: async () => resp,
+}});
+
+const verifiedOut = await executeApprenticeRead(
+  {{ files: ["a.py"], task: "check", mode: "answer" }},
+  {{
+    cwd: {json.dumps(str(root))},
+    policy: pAuto,
+    worker: mkFakeWorker({{
+      status: "ok", mode: "answer", tier: "L", coverage: "complete",
+      blocks: [{{ file: "a.py", lines: "L1-L2", text: "1: x = 1" }}],
+      grounding: {{ verified_count: 1, flagged_count: 0, verified_pct: 100 }},
+      metrics: {{ net_tokens_saved: 500, elapsed_s: 0.5 }},
+    }}),
+  }},
+);
+
+const partialOut = await executeApprenticeRead(
+  {{ files: ["a.py"], task: "check", mode: "answer" }},
+  {{
+    cwd: {json.dumps(str(root))},
+    policy: pAuto,
+    worker: mkFakeWorker({{
+      status: "ok", mode: "answer", tier: "L", coverage: "partial",
+      blocks: [{{ file: "a.py", lines: "L1-L2", text: "1: x = 1" }}],
+      grounding: {{ verified_count: 1, flagged_count: 0, verified_pct: 100 }},
+      metrics: {{ net_tokens_saved: 500, elapsed_s: 0.5 }},
+    }}),
+  }},
+);
+
+const flaggedOut = await executeApprenticeRead(
+  {{ files: ["a.py"], task: "check", mode: "answer" }},
+  {{
+    cwd: {json.dumps(str(root))},
+    policy: pAuto,
+    worker: mkFakeWorker({{
+      status: "ok", mode: "answer", tier: "L", coverage: "complete",
+      blocks: [{{ file: "a.py", lines: "L1-L2", text: "1: x = 1" }}],
+      grounding: {{ verified_count: 1, flagged_count: 1, verified_pct: 50 }},
+      metrics: {{ net_tokens_saved: 500, elapsed_s: 0.5 }},
+    }}),
+  }},
+);
+
+console.log(JSON.stringify({{
+  gate0gpu,
+  label0gpu,
+  verifiedText: verifiedOut.text,
+  partialText: partialOut.text,
+  flaggedText: flaggedOut.text,
+}}));
+"""
+            res = _run_node_script(script)
+            self.assertFalse(res["gate0gpu"])
+            self.assertEqual(res["label0gpu"], "0-GPU(env)")
+            self.assertIn("100% line-verified verbatim spans", res["verifiedText"])
+            self.assertIn("partial/flagged coverage", res["partialText"])
+            self.assertNotIn("100% line-verified", res["partialText"])
+            self.assertIn("partial/flagged coverage", res["flaggedText"])
+            self.assertNotIn("100% line-verified", res["flaggedText"])
+
+    def test_calibration_waiter_sieve_header_and_tiny_file_full_expand(self) -> None:
+        from apprentice.core import _expand_tiny_partial_blocks
+
+        with tempfile.TemporaryDirectory(prefix="pi_rca_fixes_") as td:
+            root = Path(td).resolve()
+            ws = root / "ws"
+            ws.mkdir()
+            cache_dir = root / "cache"
+
+            # 1) Tiny file partial block expansion + red-team (large/sliced/binary/secret redaction)
+            tiny = ws / "spec.md"
+            tiny.write_text("# Spec\nline2\nline3\nline4\n", encoding="utf-8")
+            big = ws / "big.py"
+            big.write_text("x = 1\n" * 400, encoding="utf-8")
+            secret_like = ws / "note.md"
+            fake_pat = "ghp_" + "a1b2c3d4" * 4 + "ef12"
+            secret_like.write_text(f"# Note\ntoken={fake_pat}\nline3\n", encoding="utf-8")
+            bin_file = ws / "data.bin"
+            bin_file.write_bytes(b"\x00\x01\x02\xff\xfe")
+
+            hunks = {
+                "blocks": [
+                    {"file": "spec.md", "lines": "L2-L3", "labels": ["spec-span"], "text": "2: line2\n3: line3"},
+                    {"file": "big.py", "lines": "L1-L2", "labels": ["big-span"], "text": "1: x = 1\n2: x = 1"},
+                    {"file": "note.md", "lines": "L1-L1", "labels": ["note-span"], "text": "1: # Note"},
+                    {"file": "data.bin", "lines": "L1-L1", "labels": ["bin-span"], "text": "1: x"},
+                ],
+                "used_bytes": 120,
+            }
+            _expand_tiny_partial_blocks(
+                hunks,
+                [(tiny, None), (big, None), (secret_like, None), (bin_file, None)],
+                ws,
+                max_hunk_budget=4800,
+            )
+            by_file = {b["file"]: b for b in hunks["blocks"]}
+            self.assertEqual(by_file["spec.md"]["lines"], "L1-L4")
+            self.assertIn("4: line4", by_file["spec.md"]["text"])
+            self.assertEqual(by_file["spec.md"]["labels"], ["spec-span"])
+            # Large & binary files MUST remain untouched
+            self.assertEqual(by_file["big.py"]["lines"], "L1-L2")
+            self.assertEqual(by_file["data.bin"]["lines"], "L1-L1")
+            # Secret-shaped literal MUST be redacted even during tiny expansion
+            self.assertEqual(by_file["note.md"]["lines"], "L1-L3")
+            self.assertNotIn(fake_pat, by_file["note.md"]["text"])
+
+            # Explicit slice range on tiny file MUST NOT expand past requested slice
+            hunks_sl = {
+                "blocks": [{"file": "spec.md", "lines": "L2-L3", "labels": ["s"], "text": "2: line2\n3: line3"}],
+                "used_bytes": 30,
+            }
+            _expand_tiny_partial_blocks(hunks_sl, [(tiny, (2, 3)), (big, None)], ws, max_hunk_budget=4800)
+            self.assertEqual(hunks_sl["blocks"][0]["lines"], "L2-L3")
+
+            # 2) Node test: awaitCalibration gate + bash-hook self-explanatory header
+            (ws / "a.py").write_text("x = 1\n", encoding="utf-8")
+            script = f"""
+import {{ pathToFileURL }} from "node:url";
+const {{ SessionPolicy }} = await import(pathToFileURL({json.dumps(str(PI_DIR / 'policy.ts'))}).href);
+const {{ executeApprenticeRead }} = await import(pathToFileURL({json.dumps(str(PI_DIR / 'read-core.ts'))}).href);
+const {{ BashHookManager }} = await import(pathToFileURL({json.dumps(str(PI_DIR / 'bash-hook.ts'))}).href);
+
+delete process.env.APPRENTICE_GPU_GATE;
+const p = new SessionPolicy({json.dumps(str(cache_dir))});
+p.setModel({{ provider: "openai", id: "gpt-6-astra" }});
+const events = [];
+let releaseCal;
+p.setCalibrationWaiter(new Promise((resolve) => {{
+  releaseCal = () => {{ events.push("cal_done"); resolve(); }};
+}}));
+setTimeout(releaseCal, 80);
+
+const fakeWorker = {{
+  callTool: async (name, args) => {{
+    events.push(`tool:${{name}}:${{args.mode || ""}}`);
+    return {{
+      status: "ok", mode: "answer", tier: "L", coverage: "complete",
+      blocks: [{{ file: "a.py", lines: "L1-L1", text: "1: x = 1" }}],
+      grounding: {{ verified_count: 1, flagged_count: 0, verified_pct: 100 }},
+      metrics: {{ net_tokens_saved: 100, elapsed_s: 0.1 }},
+    }};
+  }},
+}};
+await executeApprenticeRead({{ files: ["a.py"], task: "check" }}, {{ cwd: {json.dumps(str(ws))}, policy: p, worker: fakeWorker }});
+
+// AbortSignal exits awaitCalibration immediately without hanging
+const ac = new AbortController();
+let neverRelease;
+p.setCalibrationWaiter(new Promise((r) => {{ neverRelease = r; }}));
+const t0 = performance.now();
+setTimeout(() => ac.abort(), 30);
+await p.awaitCalibration(5000, ac.signal);
+const abortMs = performance.now() - t0;
+p.setCalibrationWaiter(null);
+neverRelease();
+
+// BashHookManager emits clear self-explanatory sieve prefix
+const bh = new BashHookManager("hdr-sid");
+const bigLog = Array.from({{ length: 60 }}, (_, i) => `line ${{i}}: ` + "z".repeat(120)).join("\\n") + "\\n";
+const sieved = await bh.handleToolResult(
+  {{ input: {{ command: "pytest" }}, content: [{{ type: "text", text: bigLog }}], isError: false }},
+  {{
+    policy: p,
+    worker: {{
+      callTool: async () => ({{ status: "ok", mode: "sieve", tier: "0-GPU", summary: "CPU log sieve", metrics: {{ net_tokens_saved: 500 }} }}),
+    }},
+  }},
+);
+bh.cleanup();
+
+console.log(JSON.stringify({{
+  events,
+  abortMs,
+  sievedText: sieved?.content?.[0]?.text || "",
+}}));
+"""
+            res = _run_node_script(script)
+            self.assertEqual(res["events"], ["cal_done", "tool:apprentice_read:auto"])
+            self.assertLess(res["abortMs"], 1000)
+            self.assertIn("[Apprentice sieved large bash stdout (", res["sievedText"])
+
 
 if __name__ == "__main__":
     unittest.main()

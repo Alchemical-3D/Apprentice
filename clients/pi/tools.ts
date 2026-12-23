@@ -12,14 +12,17 @@ import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { type AsyncCoordinator } from "./async.ts";
 import { type SessionPolicy } from "./policy.ts";
-import { assertSpecsSafe, executeApprenticeRead, executeSmartRead } from "./read-core.ts";
+import { assertSpecsSafe, executeApprenticeRead, executeSmartRead, extractWorkerTelemetry } from "./read-core.ts";
 import { resolveInputPath } from "./security.ts";
 import { type ApprenticeWorker } from "./worker.ts";
 
-const readModeUnion = Type.Union([
-  Type.Literal("auto"), Type.Literal("outline"), Type.Literal("extract"),
-  Type.Literal("sieve"), Type.Literal("slice"), Type.Literal("answer"),
-]);
+const readModeUnion = Type.Union(
+  [
+    Type.Literal("auto"), Type.Literal("answer"), Type.Literal("outline"),
+    Type.Literal("extract"), Type.Literal("sieve"), Type.Literal("slice"),
+  ],
+  { description: "Default 'auto' (recommended: routes Q&A to local GPU when online, 0-GPU otherwise)" },
+);
 
 const smartReadSchema = Type.Object({
   path: Type.String({ description: "Path to the file to read (relative or absolute)" }),
@@ -36,7 +39,7 @@ const readOutputSchema = Type.Union([
 
 const apprenticeReadSchema = Type.Object({
   files: Type.Array(Type.String(), { minItems: 1, description: "Files, dirs, or globs (<=40 files) to inspect in one batch" }),
-  task: Type.Optional(Type.String({ description: "Targeted question or extraction keywords across these files" })),
+  task: Type.Optional(Type.String({ description: "Targeted question or audit query across these files" })),
   mode: Type.Optional(readModeUnion),
   repo: Type.Optional(Type.String({ description: "Optional repo root (defaults to cwd)" })),
   async_job: Type.Optional(Type.Boolean({ description: "Overlap in background while you do other work; auto-delivered on completion" })),
@@ -132,10 +135,13 @@ export function registerCoreTools(
         );
       }
       onStatusUpdate(ctx);
+      const details: Record<string, unknown> = {};
+      if (outcome.badge) details.apprenticeBadge = outcome.badge;
+      if (outcome.telemetry) details.telemetry = outcome.telemetry;
       return {
         content: [{ type: "text", text: outcome.text }],
         structuredContent: outcome.text,
-        details: outcome.badge ? { apprenticeBadge: outcome.badge } : undefined,
+        details: Object.keys(details).length > 0 ? details : undefined,
       };
     },
   };
@@ -173,7 +179,12 @@ export function registerCoreTools(
       onStatusUpdate(ctx);
       return {
         content: [{ type: "text", text: outcome.text }],
-        details: { apprenticeBadge: outcome.badge, mode: outcome.mode, tier: outcome.tier },
+        details: {
+          apprenticeBadge: outcome.badge,
+          mode: outcome.mode,
+          tier: outcome.tier,
+          ...(outcome.telemetry ? { telemetry: outcome.telemetry } : {}),
+        },
       };
     },
   };
@@ -195,6 +206,10 @@ export function registerCoreTools(
       const repo = resolveInputPath(params.repo || cwd, cwd);
       assertSpecsSafe(params.files, repo);
       policy.syncHostGate();
+      if (policy.effectiveGpuAllowed() && (params.focus || "").toLowerCase().includes("gpu")) {
+        await policy.awaitCalibration(12_000, signal);
+      }
+      const t0 = performance.now();
       const resp = await worker.callTool(
         "apprentice_review",
         {
@@ -207,16 +222,23 @@ export function registerCoreTools(
         },
         { signal },
       );
-      policy.recordWorkerResult(resp);
+      const saved = policy.recordWorkerResult(resp);
       if (resp.status === "submitted" && typeof resp.job_id === "string" && resp.job_id) {
         asyncCoord?.trackExplicitJob(resp.job_id, String(resp.kind || "review"), `review ${params.focus || "diff"}`);
       }
       onStatusUpdate(ctx);
       const verdict = String(resp.verdict || resp.status || "ok");
       const tier = String(resp.tier || "0-GPU");
+      const outText = JSON.stringify(resp);
+      const telemetry = extractWorkerTelemetry("apprentice_review", resp, saved, performance.now() - t0, {
+        mode: params.focus || "diff",
+        tier,
+        verdict,
+        out_bytes: Buffer.byteLength(outText, "utf8"),
+      });
       return {
-        content: [{ type: "text", text: JSON.stringify(resp) }],
-        details: { status: resp.status, tier, apprenticeBadge: `apprentice:review · ${tier} · ${verdict}` },
+        content: [{ type: "text", text: outText }],
+        details: { status: resp.status, tier, apprenticeBadge: `apprentice:review · ${tier} · ${verdict}`, telemetry },
       };
     },
   };
@@ -238,6 +260,7 @@ export function registerCoreTools(
       if (action === "0gpu" || action === "off" || action === "on") policy.setUserOverride(action);
       else policy.syncHostGate();
 
+      const t0 = performance.now();
       const resp = await worker.callTool(
         "apprentice_runtime",
         {
@@ -255,9 +278,15 @@ export function registerCoreTools(
       const enriched = { ...resp, pi_worker: worker.health(), pi_policy: policy.getStats() };
       const tier = String(resp.tier || "0-GPU");
       const state = resp.backend_state ? ` (${String(resp.backend_state)})` : "";
+      const outText = JSON.stringify(enriched);
+      const telemetry = extractWorkerTelemetry("apprentice_runtime", resp, 0, performance.now() - t0, {
+        mode: action,
+        tier,
+        out_bytes: Buffer.byteLength(outText, "utf8"),
+      });
       return {
-        content: [{ type: "text", text: JSON.stringify(enriched) }],
-        details: { action, tier, apprenticeBadge: `apprentice:runtime · ${action} · ${tier}${state}` },
+        content: [{ type: "text", text: outText }],
+        details: { action, tier, apprenticeBadge: `apprentice:runtime · ${action} · ${tier}${state}`, telemetry },
       };
     },
   };

@@ -31,6 +31,57 @@ const FALLBACK_STATUSES: ReadonlySet<string> = new Set(["handoff_to_cloud", "bus
 const JSONC_FILE_RE = /^(?:tsconfig(?:\.[^.]+)?|jsconfig(?:\.[^.]+)?|devcontainer|biome|tslint|cspell)\.json$/i;
 const JSONC_DIR_SEGMENTS: ReadonlySet<string> = new Set([".vscode", ".devcontainer", ".zed"]);
 
+export interface ApprenticeTelemetry {
+  tool: "read" | "apprentice_read" | "apprentice_review" | "apprentice_runtime" | "bash_sieve";
+  route?: string;
+  mode?: string;
+  tier?: string;
+  status?: string;
+  net_tokens_saved?: number;
+  native_baseline_tokens?: number;
+  elapsed_ms?: number;
+  anchored_pct?: number;
+  raw_bytes?: number;
+  out_bytes?: number;
+  verdict?: string;
+}
+
+export function extractWorkerTelemetry(
+  tool: ApprenticeTelemetry["tool"],
+  resp: Record<string, unknown>,
+  savedTokens: number,
+  wallMs: number,
+  extras?: Partial<ApprenticeTelemetry>,
+): ApprenticeTelemetry {
+  const metrics = (resp.metrics && typeof resp.metrics === "object")
+    ? (resp.metrics as Record<string, unknown>)
+    : null;
+  const grounding = (resp.grounding && typeof resp.grounding === "object")
+    ? (resp.grounding as Record<string, unknown>)
+    : null;
+  const workerElapsedMs = typeof metrics?.elapsed_s === "number"
+    ? Math.round(metrics.elapsed_s * 1000 * 100) / 100
+    : Math.round(wallMs * 100) / 100;
+  const nativeBase = typeof metrics?.native_baseline_tokens === "number"
+    ? metrics.native_baseline_tokens
+    : (typeof resp.native_baseline_tokens === "number" ? resp.native_baseline_tokens : undefined);
+  const anchored = typeof grounding?.verified_pct === "number"
+    ? grounding.verified_pct
+    : undefined;
+  const out: ApprenticeTelemetry = {
+    tool,
+    mode: typeof resp.mode === "string" ? resp.mode : extras?.mode,
+    tier: typeof resp.tier === "string" ? resp.tier : (extras?.tier || "0-GPU"),
+    status: typeof resp.status === "string" ? resp.status : (extras?.status || "ok"),
+    net_tokens_saved: savedTokens,
+    elapsed_ms: workerElapsedMs,
+    ...extras,
+  };
+  if (nativeBase !== undefined) out.native_baseline_tokens = nativeBase;
+  if (anchored !== undefined) out.anchored_pct = anchored;
+  return out;
+}
+
 export interface SmartReadParams {
   path: string;
   offset?: number;
@@ -48,6 +99,7 @@ export type SmartReadOutcome =
       mode?: string;
       tier?: string;
       badge?: string;
+      telemetry?: ApprenticeTelemetry;
     }
   | { kind: "delegate_native_image"; absolutePath: string };
 
@@ -67,6 +119,7 @@ export interface ApprenticeReadOutcome {
   savedTokens: number;
   submittedJobId?: string;
   submittedKind?: string;
+  telemetry?: ApprenticeTelemetry;
 }
 
 const OUTLINE_EXTENSIONS: ReadonlySet<string> = new Set([
@@ -184,6 +237,7 @@ export async function executeSmartRead(
 ): Promise<SmartReadOutcome> {
   const { cwd, worker, policy, signal } = opts;
 
+  const t0 = performance.now();
   const sec = inspectPathSecurity(params.path, cwd);
   if (sec.blocked) throw new Error(`[APPRENTICE_SECURITY_BLOCKED] ${sec.blocked}`);
   const { unresolved: absolutePath, realPath: realTarget, realCwd } = sec;
@@ -203,12 +257,25 @@ export async function executeSmartRead(
   try {
     const st = fs.fstatSync(fd);
     if (st.isDirectory()) throw new Error(`EISDIR: illegal operation on a directory, read '${params.path}'`);
-    const binaryNotice = (): SmartReadOutcome => ({
-      kind: "text",
-      text: `[Binary file: ${params.path} (${st.size} bytes) — not decoded as UTF-8 text]`,
-      route: "binary_notice",
-      savedTokens: 0,
-    });
+    const binaryNotice = (): SmartReadOutcome => {
+      const text = `[Binary file: ${params.path} (${st.size} bytes) — not decoded as UTF-8 text]`;
+      return {
+        kind: "text",
+        text,
+        route: "binary_notice",
+        savedTokens: 0,
+        telemetry: {
+          tool: "read",
+          route: "binary_notice",
+          tier: "0-GPU",
+          status: "ok",
+          net_tokens_saved: 0,
+          raw_bytes: st.size,
+          out_bytes: Buffer.byteLength(text, "utf8"),
+          elapsed_ms: Math.round((performance.now() - t0) * 100) / 100,
+        },
+      };
+    };
     if (isBinaryExtension(absolutePath)) return binaryNotice();
 
     const probeCap = st.size < READ_FLOOR_BYTES || wantBoundedSlice ? FAST_READ_SCRATCH.length : Math.min(512, st.size);
@@ -219,11 +286,22 @@ export async function executeSmartRead(
 
     if (st.size < READ_FLOOR_BYTES && !explicitWorkerReq) {
       policy.recordFastPath();
+      const text = sliceLines(FAST_READ_SCRATCH.toString("utf8", 0, bytesRead), params.offset, params.limit);
       return {
         kind: "text",
-        text: sliceLines(FAST_READ_SCRATCH.toString("utf8", 0, bytesRead), params.offset, params.limit),
+        text,
         route: "fast_path",
         savedTokens: 0,
+        telemetry: {
+          tool: "read",
+          route: "fast_path",
+          tier: "0-GPU",
+          status: "ok",
+          net_tokens_saved: 0,
+          raw_bytes: st.size,
+          out_bytes: Buffer.byteLength(text, "utf8"),
+          elapsed_ms: Math.round((performance.now() - t0) * 100) / 100,
+        },
       };
     }
 
@@ -231,7 +309,22 @@ export async function executeSmartRead(
       const fastSlice = tryBoundedFastSliceFromFd(fd, bytesRead, params.offset, params.limit ?? 120);
       if (fastSlice !== null) {
         policy.recordFastPath();
-        return { kind: "text", text: fastSlice, route: "fast_slice", savedTokens: 0 };
+        return {
+          kind: "text",
+          text: fastSlice,
+          route: "fast_slice",
+          savedTokens: 0,
+          telemetry: {
+            tool: "read",
+            route: "fast_slice",
+            tier: "0-GPU",
+            status: "ok",
+            net_tokens_saved: 0,
+            raw_bytes: st.size,
+            out_bytes: Buffer.byteLength(fastSlice, "utf8"),
+            elapsed_ms: Math.round((performance.now() - t0) * 100) / 100,
+          },
+        };
       }
     }
   } finally {
@@ -239,11 +332,23 @@ export async function executeSmartRead(
   }
 
   if (policy.isDisabled()) {
+    const raw = await fsp.readFile(realTarget, "utf8");
+    const text = sliceLines(raw, params.offset, params.limit);
     return {
       kind: "text",
-      text: sliceLines(await fsp.readFile(realTarget, "utf8"), params.offset, params.limit),
+      text,
       route: "disabled_native",
       savedTokens: 0,
+      telemetry: {
+        tool: "read",
+        route: "disabled_native",
+        tier: "OFF",
+        status: "ok",
+        net_tokens_saved: 0,
+        raw_bytes: Buffer.byteLength(raw, "utf8"),
+        out_bytes: Buffer.byteLength(text, "utf8"),
+        elapsed_ms: Math.round((performance.now() - t0) * 100) / 100,
+      },
     };
   }
 
@@ -264,6 +369,7 @@ export async function executeSmartRead(
   }
 
   const out = await runWorkerReadWithFallback({
+    toolName: "read",
     worker,
     policy,
     repo,
@@ -285,6 +391,7 @@ function isEmptyExtract(resp: Record<string, unknown>): boolean {
 }
 
 async function runWorkerReadWithFallback(opts: {
+  toolName: "read" | "apprentice_read";
   worker: ApprenticeWorker;
   policy: SessionPolicy;
   repo: string;
@@ -297,10 +404,14 @@ async function runWorkerReadWithFallback(opts: {
   asyncJob?: boolean;
   signal?: AbortSignal;
 }): Promise<ApprenticeReadOutcome> {
-  const { worker, policy, repo, files, task, explicitMode, fallback0GpuMode, scopeLabel, asyncJob, signal } = opts;
+  const { toolName, worker, policy, repo, files, task, explicitMode, fallback0GpuMode, scopeLabel, asyncJob, signal } = opts;
+  const t0 = performance.now();
   let mode = opts.mode;
   if (mode === "answer" && !policy.effectiveGpuAllowed()) {
     mode = task ? "extract" : fallback0GpuMode;
+  }
+  if (policy.effectiveGpuAllowed() && (mode === "auto" || mode === "answer")) {
+    await policy.awaitCalibration(12_000, signal);
   }
 
   const readArgs: Record<string, unknown> = { repo, files, mode, task };
@@ -309,14 +420,22 @@ async function runWorkerReadWithFallback(opts: {
   if (asyncJob && resp.status === "submitted" && typeof resp.job_id === "string" && resp.job_id) {
     const jobId = resp.job_id;
     const kind = String(resp.kind || "read");
+    const text = JSON.stringify({ status: "submitted", job_id: jobId, kind, auto_delivery: true });
+    const tier = String(resp.tier || policy.getStats().backendTier || "GPU");
     return {
-      text: JSON.stringify({ status: "submitted", job_id: jobId, kind, auto_delivery: true }),
+      text,
       badge: `apprentice:async · ${jobId}`,
       mode: "async",
-      tier: String(resp.tier || policy.getStats().backendTier || "GPU"),
+      tier,
       savedTokens: 0,
       submittedJobId: jobId,
       submittedKind: kind,
+      telemetry: extractWorkerTelemetry(toolName, resp, 0, performance.now() - t0, {
+        route: "worker_async",
+        mode: "async",
+        tier,
+        out_bytes: Buffer.byteLength(text, "utf8"),
+      }),
     };
   }
   if (FALLBACK_STATUSES.has(String(resp.status || "")) && (mode === "answer" || mode === "auto")) {
@@ -345,13 +464,32 @@ async function runWorkerReadWithFallback(opts: {
     const cov = typeof resp.coverage === "string" && resp.coverage ? `, ${resp.coverage}` : "";
     parts.unshift(`Apprentice verified spans across ${scopeLabel} (${blocks.length} verbatim block(s)${cov}):`);
   }
+  const grounding = (resp.grounding && typeof resp.grounding === "object")
+    ? (resp.grounding as Record<string, unknown>)
+    : null;
+  const fullyVerifiedAnswer =
+    effMode === "answer" &&
+    grounding?.verified_pct === 100 &&
+    Number(grounding?.flagged_count ?? 0) === 0 &&
+    resp.coverage !== "partial";
   const nextHint =
     effMode === "outline"
       ? "use apprentice_read(files=[...], task) for Q&A/audits, or read(path, offset, limit) for exact lines"
-      : "use read(path, offset, limit) for exact lines";
+      : effMode === "answer"
+        ? (fullyVerifiedAnswer
+          ? "100% line-verified verbatim spans — cite directly; only slice via read(path, offset, limit) if needed lines were omitted"
+          : "partial/flagged coverage — verify missing lines via read(path, offset, limit)")
+        : "use read(path, offset, limit) for exact lines";
   parts.push(`[apprentice:${effMode} | ${effTier} | saved ~${saved} tok | ${scopeLabel} — ${nextHint}]`);
   const badge = `apprentice:${effMode} · ${effTier}${saved > 0 ? ` · -${formatTokenCount(saved)} tok` : ""}`;
-  return { text: parts.join("\n\n"), badge, mode: effMode, tier: effTier, savedTokens: saved };
+  const text = parts.join("\n\n");
+  const telemetry = extractWorkerTelemetry(toolName, resp, saved, performance.now() - t0, {
+    route: "worker",
+    mode: effMode,
+    tier: effTier,
+    out_bytes: Buffer.byteLength(text, "utf8"),
+  });
+  return { text, badge, mode: effMode, tier: effTier, savedTokens: saved, telemetry };
 }
 
 function stripSliceSpec(spec: string): string {
@@ -422,6 +560,7 @@ export async function executeApprenticeRead(
   const task = (params.task || "").trim();
   const explicitMode = (params.mode || "").trim().toLowerCase();
   return runWorkerReadWithFallback({
+    toolName: "apprentice_read",
     worker,
     policy,
     repo,

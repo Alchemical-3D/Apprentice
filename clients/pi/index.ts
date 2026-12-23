@@ -71,10 +71,30 @@ export default function apprenticePiExtension(pi: ExtensionAPI): void {
     policy.syncHostGate(true);
     updateStatus(ctx);
     worker.warmup();
-    if (!policy.getStats().apprenticeApiUrl) {
-      void worker.callTool("apprentice_runtime", { action: "status" }, { timeoutMs: 5_000, retryOnCrash: false })
-        .then((resp) => { policy.recordWorkerResult(resp); updateStatus(ctx); })
-        .catch(() => { /* fail-closed: split-compute stays off */ });
+    if (!policy.isDisabled()) {
+      const startupProbe = worker
+        .callTool("apprentice_runtime", { action: "status" }, { timeoutMs: 5_000, retryOnCrash: false })
+        .then(async (resp) => {
+          policy.recordWorkerResult(resp);
+          updateStatus(ctx);
+          const prof = (resp.profile && typeof resp.profile === "object")
+            ? (resp.profile as Record<string, unknown>)
+            : null;
+          // Auto-verify unmeasured Day-1 heuristic degraded_offload (e.g., dual-GPU split-compute
+          // where another GPU runs the main LLM) via one bounded empirical calibration probe.
+          if (
+            policy.effectiveGpuAllowed() &&
+            prof?.state === "ONLINE_READY" &&
+            prof?.vram_regime === "degraded_offload" &&
+            Number(prof?.samples ?? 0) === 0
+          ) {
+            const cal = await worker.callTool("apprentice_runtime", { action: "calibrate" }, { timeoutMs: 25_000, retryOnCrash: false });
+            policy.recordWorkerResult(cal);
+            updateStatus(ctx);
+          }
+        })
+        .catch(() => { /* fail-closed: split-compute stays off or keeps conservative heuristic */ });
+      policy.setCalibrationWaiter(startupProbe);
     }
   });
 
@@ -96,7 +116,14 @@ export default function apprenticePiExtension(pi: ExtensionAPI): void {
       const sieved = await bashHook.handleToolResult(event, { worker, policy, signal: ctx.signal });
       if (!sieved) return undefined;
       updateStatus(ctx);
-      return { content: sieved.content, structuredContent: sieved.structuredContent as any };
+      const prevDetails = (event.details && typeof event.details === "object")
+        ? (event.details as Record<string, unknown>)
+        : {};
+      return {
+        content: sieved.content,
+        structuredContent: sieved.structuredContent as any,
+        details: { ...prevDetails, telemetry: sieved.telemetry },
+      };
     }
 
     // Silent-when-clean 0-GPU post-edit syntax guard for .py and .json files
@@ -121,6 +148,7 @@ export default function apprenticePiExtension(pi: ExtensionAPI): void {
 
   pi.on("session_shutdown", async (_event, ctx) => {
     process.removeListener("exit", onProcessExit);
+    policy.setCalibrationWaiter(null);
     asyncCoord.dispose();
     if (ctx?.hasUI) ctx.ui.setStatus("apprentice", undefined);
     bashHook.cleanup();
