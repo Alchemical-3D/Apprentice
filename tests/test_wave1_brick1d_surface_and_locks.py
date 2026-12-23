@@ -131,7 +131,8 @@ class TestWave1Brick1DSurfaceAndLocks(unittest.TestCase):
         self.assertLessEqual(agents_p.stat().st_size, 3500)
         self.assertLessEqual(skill_p.stat().st_size, 3500)
         txt = skill_p.read_text(encoding="utf-8")
-        for req in ("# Apprentice r1.4.0", "Portability > Efficiency > Speed", "`auto`", "`answer`", "`extract`", "calibrate", "collect", "async_job", "<4KB", "1-file", "<=80L/8KB", "apprentice_draft", "tasks=", "deep=True", "APPRENTICE_WIRE_CAP_BYTES", "compare-models"):
+        from apprentice import __version__
+        for req in (f"# Apprentice r{__version__}", "Portability > Efficiency > Speed", "`auto`", "`answer`", "`extract`", "calibrate", "collect", "async_job", "<4KB", "1-file", "<=80L/8KB", "apprentice_draft", "tasks=", "deep=True", "APPRENTICE_WIRE_CAP_BYTES", "compare-models"):
             self.assertIn(req, txt, f"SKILL.md missing {req!r}")
         for forbidden in ('mode="map"', "mode='map'", "wave 0", "wave-4"):
             self.assertNotIn(forbidden, txt.lower(), f"SKILL.md leaked retired/deferred token {forbidden!r}")

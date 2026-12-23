@@ -1,10 +1,10 @@
-# Apprentice Release `r1.4.0` — Tier Capability & Gate Matrix (`0-GPU` / `S` / `M` / `L`)
+# Apprentice Release `r1.4.1` — Tier Capability & Gate Matrix (`0-GPU` / `S` / `M` / `L`)
 
-> **Governing Priority Law**: `Portability > Efficiency > Speed` (pure Python `3.10+` stdlib, Wave-free, OS- & host-agnostic; Truth & Accuracy governance belongs to Homunculus while Apprentice preserves disk-verbatim grounding & fail-closed safety locally)
+> **Governing Priority Law**: `Portability > Efficiency > Speed` (pure Python `3.10+` stdlib, OS- & host-agnostic; Truth & Accuracy governance belongs to Homunculus while Apprentice preserves disk-verbatim grounding & fail-closed safety locally)
 > **4 Core Goals**: `1. Reduce Quota Usage -> 2. Provide Accuracy Support -> 3. Help With Simple Tasks -> 4. Agile-Sprint Parallelism`
 > **Authoritative Code Owners**: `apprentice/tiers.py`, `apprentice/capabilities.py`, `apprentice/backends.py`, `apprentice/planner.py`, `apprentice/wire_budget.py`, `apprentice/review_critic.py`, `apprentice/review_engine.py`, `apprentice/draft_engine.py`, `apprentice/core.py`, `apprentice/hook.py`
 
-This specification defines **exact model-sizing cutoffs**, **dynamic resource bounds**, and **what passes through every Tier & VRAM gate** across the unified Wave-free portable core. Unit tests in `tests/test_wave2_tier_cutoffs_and_matrix.py` enforce direct code-to-doc parity so runtime code and documentation never silently drift.
+This specification defines **exact model-sizing cutoffs**, **dynamic resource bounds**, and **what passes through every Tier & VRAM gate** across the unified portable core. Unit tests in `tests/test_wave2_tier_cutoffs_and_matrix.py` enforce direct code-to-doc parity so runtime code and documentation never silently drift.
 
 ---
 
@@ -26,7 +26,7 @@ Apprentice classifies any 100%-VRAM-resident local model portably from live back
 
 ---
 
-## 2. Unified Wave-Free Capability Pass-Through Matrix (`23` Capabilities)
+## 2. Unified Tier Capability Pass-Through Matrix (`23` Capabilities)
 
 Every capability is gated fail-closed in one deterministic pass by **Deferred Status (`status="unsupported"`, `0` backend probes)** → **Tier & VRAM Regime (`status="handoff_to_cloud"`, except `read.auto` which degrades cleanly to `0-GPU extract`/`outline`)**:
 

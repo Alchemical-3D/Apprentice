@@ -23,26 +23,26 @@
     <rect x="0" y="0" width="1680" height="865" fill="#1E1E24"/>
     <rect x="24" y="18" width="1632" height="84" rx="10" fill="url(#banner-grad)" stroke="#FF3985" stroke-width="1.5" filter="url(#card-shadow)"/>
     <text x="48" y="54" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="23" font-weight="bold" fill="#FFFFFF">HOW APPRENTICE WORKS — YOUR MODULAR LOCAL AI SIDECAR</text>
-    <text x="48" y="82" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14" fill="#FF79AE">Instant 0-GPU Speed on Any Rig • Native Pi ExtensionAPI &amp; MCP • Opt-In Async Push &amp; Split-Compute Review</text>
+    <text x="48" y="82" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14" fill="#FF79AE">Instant Zero-GPU Filtering on Any Rig • Pi-First Native Extension &amp; MCP • Optional Local GPU Split-Compute</text>
     <rect x="1418" y="38" width="214" height="36" rx="18" fill="#141417" stroke="#FF3985" stroke-width="1.5"/>
-    <text x="1525.0" y="61" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13" font-weight="bold" fill="#FFFFFF">r1.4.0 ARCHITECTURE</text>
+    <text x="1525.0" y="61" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13" font-weight="bold" fill="#FFFFFF">r1.4.1 ARCHITECTURE</text>
 
     <rect x="32" y="124" width="1616" height="177" rx="10" fill="#24242C" stroke="#FF3985" stroke-width="1.6"/>
     <rect x="32" y="124" width="1616" height="30" rx="10" fill="#FF3985"/>
     <rect x="32" y="144" width="1616" height="10" fill="#FF3985"/>
-    <text x="50.0" y="144" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14" font-weight="bold" fill="#FFFFFF">LAYER 1 — YOUR AI CLIENTS &amp; CLOUD WORKFLOW (WINDOWS • MACOS • LINUX)</text>
+    <text x="50.0" y="144" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14" font-weight="bold" fill="#FFFFFF">LAYER 1 — YOUR AI CLIENTS &amp; CLOUD WORKFLOW (LINUX • MACOS • WINDOWS)</text>
 
     <rect x="32" y="357" width="1616" height="195" rx="10" fill="#18181D" stroke="#C90448" stroke-width="1.6"/>
     <rect x="32" y="357" width="1616" height="30" rx="10" fill="#C90448"/>
     <rect x="32" y="377" width="1616" height="10" fill="#C90448"/>
-    <text x="50.0" y="377" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14" font-weight="bold" fill="#FFFFFF">LAYER 2 — APPRENTICE LOCAL SIDECAR (0-GPU FAST PATH, ASYNC GPU ENGINE &amp; SAFETY SHIELD)</text>
+    <text x="50.0" y="377" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14" font-weight="bold" fill="#FFFFFF">LAYER 2 — APPRENTICE LOCAL SIDECAR (0-GPU FAST PATH, LOCAL GPU ENGINE &amp; SAFETY SHIELD)</text>
 
     <rect x="32" y="608" width="1616" height="177" rx="10" fill="#24242C" stroke="#2ECC71" stroke-width="1.6"/>
     <rect x="32" y="608" width="1616" height="30" rx="10" fill="#2ECC71"/>
     <rect x="32" y="628" width="1616" height="10" fill="#2ECC71"/>
     <text x="50.0" y="628" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14" font-weight="bold" fill="#141417">LAYER 3 — AUTOMATIC HARDWARE SCALING (SELF-CALIBRATING ACROSS 0-GPU TO MULTI-GPU)</text>
 
-    <text x="32" y="849" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" fill="#B4B4C0">Alchemical-3D • Apprentice r1.4.0 — Modular Local AI Sidecar (479/479 Tests • SHA-256 Sealed Dual-Scorecard)</text>
+    <text x="32" y="849" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" fill="#B4B4C0">Alchemical-3D • Apprentice r1.4.1 — Modular Local AI Sidecar (479/479 Tests • SHA-256 Sealed BASE-V1)</text>
     <text x="1648" y="849" text-anchor="end" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" fill="#B4B4C0">github.com/Alchemical-3D/Apprentice</text>
   </g>
 
@@ -51,23 +51,23 @@
     <rect x="48.0" y="166.0" width="760.0" height="123.0" rx="8" fill="#282830" stroke="#FF3985" stroke-width="1.8" filter="url(#card-shadow)"/>
     <rect x="48.0" y="166.0" width="760.0" height="34" rx="8" fill="#FF3985"/>
     <rect x="48.0" y="192.0" width="760.0" height="8" fill="#FF3985"/>
-    <text x="62.0" y="188.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14" font-weight="bold" fill="#FFFFFF">Your AI Editor, Native Pi Extension or CLI</text>
+    <text x="62.0" y="188.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14" font-weight="bold" fill="#FFFFFF">Native Pi Extension, MCP Stdio Server or CLI</text>
     <rect x="720.0" y="173.0" width="76.0" height="20" rx="10" fill="#141417" stroke="#FF3985" stroke-width="1"/>
-    <text x="758.0" y="187.0" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10.5" font-weight="bold" fill="#FFFFFF">DROP-IN</text>
-    <text x="62.0" y="222.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Works with Antigravity, Native Pi ExtensionAPI, Claude Code, Cursor &amp; MCP</text>
+    <text x="758.0" y="187.0" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10.5" font-weight="bold" fill="#FFFFFF">PI-FIRST</text>
+    <text x="62.0" y="222.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Official Pi ExtensionAPI client (clients/pi/) + portable stdio MCP &amp; CLI</text>
     <text x="62.0" y="243.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Pure Python 3.10+ stdlib — zero pip installs, zero venvs, zero Docker</text>
-    <text x="62.0" y="264.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Persistent warm NDJSON worker: 7.96 ms prewarmed first call &amp; 0 orphan PIDs</text>
+    <text x="62.0" y="264.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Isolated ~/.cache/apprentice-pi worker with zero-token status telemetry</text>
 
     <!-- Layer 1 Card 2 -->
     <rect x="824.0" y="166.0" width="808.0" height="123.0" rx="8" fill="#282830" stroke="#C90448" stroke-width="1.8" filter="url(#card-shadow)"/>
     <rect x="824.0" y="166.0" width="808.0" height="34" rx="8" fill="#C90448"/>
     <rect x="824.0" y="192.0" width="808.0" height="8" fill="#C90448"/>
-    <text x="838.0" y="188.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14" font-weight="bold" fill="#FFFFFF">Your Cloud or Frontier AI Assistant</text>
+    <text x="838.0" y="188.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14" font-weight="bold" fill="#FFFFFF">Your Cloud or Primary Coding Model</text>
     <rect x="1522.0" y="173.0" width="98.0" height="20" rx="10" fill="#141417" stroke="#C90448" stroke-width="1"/>
     <text x="1571.0" y="187.0" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10.5" font-weight="bold" fill="#FFFFFF">QUOTA SAVED</text>
-    <text x="838.0" y="222.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Keeps cloud quota for planning, architecture, deep reasoning &amp; final edits</text>
-    <text x="838.0" y="243.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Receives compact, line-verified micro-payloads instead of raw file/log dumps</text>
-    <text x="838.0" y="264.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Opt-in zero-poll async push (5.72 ms RTT) &amp; silent split-compute reviews</text>
+    <text x="838.0" y="222.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Keeps primary model quota for planning, architecture, and final edits</text>
+    <text x="838.0" y="243.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Receives compact, line-verified payloads instead of raw file or log dumps</text>
+    <text x="838.0" y="264.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Whole-suite cloud savings: -36.0% to -38.3% USD (Astra) · -27.6% to -32.2% (Neon)</text>
 
     <!-- Layer 2 Card 1 -->
     <rect x="48.0" y="399.0" width="501.4" height="141.0" rx="8" fill="#192B22" stroke="#2ECC71" stroke-width="1.8" filter="url(#card-shadow)"/>
@@ -75,10 +75,10 @@
     <rect x="48.0" y="425.0" width="501.4" height="8" fill="#2ECC71"/>
     <text x="62.0" y="421.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14" font-weight="bold" fill="#141417">Instant 0-GPU Tools (Always On)</text>
     <rect x="415.0" y="406.0" width="124.0" height="20" rx="10" fill="#141417" stroke="#2ECC71" stroke-width="1"/>
-    <text x="477.0" y="420.0" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10.5" font-weight="bold" fill="#FFFFFF">&lt;1 MS FAST-PATH</text>
-    <text x="62.0" y="455.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Sub-100 µs &lt;4 KB reads &amp; bounded slices (0.074–0.080 ms)</text>
-    <text x="62.0" y="476.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• 87.0%–99.6% smaller outlines, extracts &amp; 250 KB log sieves</text>
-    <text x="62.0" y="497.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Runs from Turn 1 on any machine — zero GPU required</text>
+    <text x="477.0" y="420.0" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10.5" font-weight="bold" fill="#FFFFFF">CPU FAST-PATH</text>
+    <text x="62.0" y="455.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Deterministic AST outlines, symbol extracts &amp; bounded slices</text>
+    <text x="62.0" y="476.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• bash_sieve strips noisy test/build logs while retaining failures</text>
+    <text x="62.0" y="497.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Runs from Turn 1 on any machine — 0 GB VRAM required</text>
 
     <!-- Layer 2 Card 2 -->
     <rect x="565.4" y="399.0" width="549.2" height="141.0" rx="8" fill="#282830" stroke="#FF3985" stroke-width="1.8" filter="url(#card-shadow)"/>
@@ -87,9 +87,9 @@
     <text x="579.4" y="421.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14" font-weight="bold" fill="#FFFFFF">Optional Local GPU + Async Engine</text>
     <rect x="971.4" y="406.0" width="133.2" height="20" rx="10" fill="#141417" stroke="#FF3985" stroke-width="1"/>
     <text x="1038.0" y="420.0" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10.5" font-weight="bold" fill="#FFFFFF">AUTO / ASK / OFF</text>
-    <text x="579.4" y="455.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Auto-connects llama.cpp, LM Studio, or Ollama locally</text>
-    <text x="579.4" y="476.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Semantic reads, PR reviews, bounded drafts &amp; deep=True</text>
-    <text x="579.4" y="497.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• 99.8% dual-GPU overlap &amp; 750 ms debounced Track 2 review</text>
+    <text x="579.4" y="455.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Auto-connects llama.cpp, LM Studio, or Ollama on 127.0.0.1</text>
+    <text x="579.4" y="476.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Grounded multi-file reads, compound reviews &amp; bounded drafts</text>
+    <text x="579.4" y="497.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Opt-in non-blocking background review on split-compute rigs</text>
 
     <!-- Layer 2 Card 3 -->
     <rect x="1130.6" y="399.0" width="501.4" height="141.0" rx="8" fill="#2B2414" stroke="#FFB800" stroke-width="1.8" filter="url(#card-shadow)"/>
@@ -98,7 +98,7 @@
     <text x="1144.6" y="421.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14" font-weight="bold" fill="#141417">Safety &amp; Grounding Firewall</text>
     <rect x="1532.0" y="406.0" width="90.0" height="20" rx="10" fill="#141417" stroke="#FFB800" stroke-width="1"/>
     <text x="1577.0" y="420.0" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10.5" font-weight="bold" fill="#FFFFFF">100% LOCAL</text>
-    <text x="1144.6" y="455.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Proves every quote exists verbatim (100% BASE-V1 VRF)</text>
+    <text x="1144.6" y="455.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Proves every quote exists verbatim (100.0% BASE-V1 VRF)</text>
     <text x="1144.6" y="476.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Loopback only (127.0.0.1) — zero external network calls</text>
     <text x="1144.6" y="497.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Blocks .env, auth.json, SSH keys, symlinks &amp; overwrites</text>
 
@@ -110,7 +110,7 @@
     <rect x="329.8" y="657.0" width="82.8" height="20" rx="10" fill="#141417" stroke="#808080" stroke-width="1"/>
     <text x="371.2" y="671.0" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10.5" font-weight="bold" fill="#FFFFFF">0 GB VRAM</text>
     <text x="62.0" y="706.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Pure Python CPU tools (0.5 ms geomean)</text>
-    <text x="62.0" y="727.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• 8/8 BASE-V1 PASS • 82.1% dir-glob cut</text>
+    <text x="62.0" y="727.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• 8/8 BASE-V1 PASS • 0 leaks / escapes</text>
     <text x="62.0" y="748.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Ideal on battery or no-GPU workstations</text>
 
     <!-- Layer 3 Card 2 -->
@@ -143,7 +143,7 @@
     <rect x="1503.2" y="657.0" width="118.8" height="20" rx="10" fill="#141417" stroke="#2ECC71" stroke-width="1"/>
     <text x="1562.6" y="671.0" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10.5" font-weight="bold" fill="#FFFFFF">24–32+ GB VRAM</text>
     <text x="1271.4" y="706.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• 30B+ models (2–3 parallel slots)</text>
-    <text x="1271.4" y="727.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• 15/15 BASE-V1 • 84.3–88.8 STRESS-V1</text>
+    <text x="1271.4" y="727.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• 15/15 BASE-V1 • 84.3 STRESS-V1 headroom</text>
     <text x="1271.4" y="748.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Async deep=True &amp; split-compute review</text>
   </g>
 
@@ -153,7 +153,7 @@
   </g>
   <g id="layer-pills">
     <rect x="470.0" y="315.5" width="740.0" height="24" rx="12" fill="#141417" stroke="#FF3985" stroke-width="1.5" filter="url(#pill-shadow)"/>
-    <text x="840.0" y="332.0" text-anchor="middle" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" font-weight="bold" fill="#F5F5F7">4 Focused Tools • Compact Prompt Footprint (71 est. tok on Pi) • Verified Answers &amp; Push Receipts</text>
+    <text x="840.0" y="332.0" text-anchor="middle" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" font-weight="bold" fill="#F5F5F7">4 Focused Tools • 42.4% Smaller BASE-V1 Wire Payload • Verified Line-Anchored Receipts</text>
     <rect x="460.0" y="566.5" width="760.0" height="24" rx="12" fill="#141417" stroke="#2ECC71" stroke-width="1.5" filter="url(#pill-shadow)"/>
     <text x="840.0" y="583.0" text-anchor="middle" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" font-weight="bold" fill="#F5F5F7">Auto-Detects GPU Speed, VRAM &amp; Parallel Slots • APPRENTICE_GPU Pin Guard • Clean 0-GPU Fallback</text>
   </g>

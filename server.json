@@ -6,12 +6,12 @@
     "url": "https://github.com/Alchemical-3D/Apprentice",
     "source": "github"
   },
-  "version": "1.4.0",
+  "version": "1.4.1",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "apprentice-mcp",
-      "version": "1.4.0",
+      "version": "1.4.1",
       "transport": {
         "type": "stdio"
       }

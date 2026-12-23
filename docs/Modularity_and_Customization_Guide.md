@@ -39,7 +39,7 @@ Apprentice never hardcodes a graphics-card brand table. It reads your loaded mod
 - **`0-GPU` (Any CPU)**: Pure Python `3.10+` extracts, outlines, log cleanup, syntax/secret checks, and short test receipts.
 - **`Tier S` (`~8 GB` VRAM, `1` slot)**: Compact `4B`–`8B` models for single-file reads and diff reviews (`<= 80` lines / `<= 8 KB`), falling back cleanly to `0-GPU` on oversized tasks.
 - **`Tier M` (`12`–`24 GB` VRAM, `<= 2` parallel slots on `1` GPU)**: Daily `12B`–`26B` workhorse unlocking parallel 2-slot reads on a single GPU, full PR reviews, and `30`–`80` line local file drafting.
-- **`Tier L` (`24+ GB` VRAM, `2`–`3` slots — Wave 4 Active)**: Powerhouse `30B+` (`>= 49K` ctx) models unlocking asynchronous exclusive deep thinking (`deep=True` on reads & reviews), wide `<= 12`-file GPU diff reviews, `<= 130`-line brand-new drafts, and up to `3`-slot concurrency.
+- **`Tier L` (`24+ GB` VRAM, `2`–`3` slots)**: Powerhouse `30B+` (`>= 49K` ctx) models unlocking asynchronous exclusive deep thinking (`deep=True` on reads & reviews), wide `<= 12`-file GPU diff reviews, `<= 130`-line brand-new drafts, and up to `3`-slot concurrency.
 
 Need a manual override on a custom setup? Set `APPRENTICE_TIER` (`S`/`M`/`L`), `APPRENTICE_CTX`, or `APPRENTICE_SLOTS` (`1`–`4`). See exact cutoffs in [TIER_CAPABILITY_MATRIX.md](../TIER_CAPABILITY_MATRIX.md).
 
@@ -95,9 +95,9 @@ Trigger anytime via `apprentice_review(focus="validators:doc_links")`.
 
 ---
 
-## 6. Dial 5 — Instant Wave Rollback & Server Lifecycle Hooks
+## 6. Dial 5 — Wire Budgets & Server Lifecycle Hooks
 
-- **Feature-Wave Rollback (`APPRENTICE_WAVE_OVERRIDE`)**: Step back cleanly to `0` (pure `0-GPU`), `1` (1-file GPU reads), `2` (async + 1-file critic), `3A` (multi-slot + multi-file critic), or `3B` (bounded drafting, pre-Wave-4) without reinstalling.
+- **Dynamic Wire Budget Override (`APPRENTICE_WIRE_CAP_BYTES`)**: Apprentice automatically scales wire caps between `12 KB` and `24 KB` (`4,096–65,536 B` override range) so single-file and multi-file replies stay compact without truncating grounded findings.
 - **Opt-In Lifecycle Commands (`APPRENTICE_CMD_START` / `_LOAD` / `_UNLOAD` / `_STOP`)**: Wire allowlisted commands so Apprentice can help load or unload your local model server on request—strictly guarded behind `user_confirmed=True` and running-job locks so active work is never killed mid-flight.
 
 ---

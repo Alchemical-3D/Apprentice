@@ -35,7 +35,7 @@ from apprentice.foundation import (  # noqa: E402
     replace_with_win_retry as _replace_with_win_retry,
 )
 
-_FALLBACK_VERSION = "1.4.0"
+_FALLBACK_VERSION = "1.4.1"
 MANIFEST_NAME = ".apprentice-manifest.json"
 VALID_CLIENTS = ("antigravity", "claude", "cursor", "generic", "pi", "all")
 MIN_WIRE_CAP_BYTES = 4_096

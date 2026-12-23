@@ -4,6 +4,22 @@ All notable releases of **Apprentice** are documented here with a structured **U
 
 ---
 
+## `r1.4.1` — `2026-12-23` *(Pi-First Front-Page & Documentation Rebuild, Cumulative Benchmark Alignment & Version Sync)*
+
+| Upgrade Impact | Value |
+| :--- | :--- |
+| **Plugin Re-Sync Required** | **Yes** (`python3 -B scripts/install.py --client pi` updates the native Pi extension metadata to `r1.4.1`; restart `pi` cleanly) |
+| **GPU Recalibration Required** | **No** |
+| **Breaking Changes** | **None** (zero runtime logic changes in `apprentice/`, `clients/pi/`, or `tests/`) |
+| **Migration Notes** | `APPRENTICE_START_HERE.md` is retired into `docs/Quick_Start_and_Setup_Guide.md`; `APPRENTICE_GPU_OPTIMIZATION_GUIDE.md` moved to `docs/Local_GPU_Tuning_Guide.md`. |
+
+### What's New
+- **Pi-First Landing Page & Hero Card (`README.md`, `docs/images/apprentice_hero_card.svg`)**: Rebuilt the front page as a linear, scannable Pi-first guide backed strictly by matched whole-suite cumulative totals from `Alchemical-Benchmarks` (`packs/pi_e2e`, `packs/apprentice_local`, `packs/co_residency`), keeping paid cloud USD/quota strictly separated from `$0` local split-compute.
+- **Consolidated Documentation & SVG Cleanup**: Folded AI-guided setup into `docs/Quick_Start_and_Setup_Guide.md`, moved and trimmed GPU tuning into `docs/Local_GPU_Tuning_Guide.md`, pruned 4 duplicated legacy chart SVGs in favor of live `Alchemical-Benchmarks` cumulative summaries, and stripped retired micro-slice, v4 headline, and Wave rollout framing across all retained guides.
+- **Anti-Drift Enforcement (`docs/PUBLISHED_METRICS.json`, `scripts/check_metrics_drift.py`)**: Added retired micro-slice and v4 tokens to `superseded_stale_tokens`, synced `r1.4.1` version parity across all manifests, and verified `479/479` offline unit tests PASS.
+
+---
+
 ## `r1.4.0` — `2026-12-22` *(Public Beta — Native Pi ExtensionAPI Client, Opt-In Async Push & Split-Compute Speculative Review)*
 
 | Upgrade Impact | Value |

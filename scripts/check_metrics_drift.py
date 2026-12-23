@@ -12,23 +12,18 @@ REPO = Path(__file__).resolve().parents[1]
 MANIFEST = REPO / "docs" / "PUBLISHED_METRICS.json"
 TARGETS = [
     REPO / "README.md",
-    REPO / "APPRENTICE_START_HERE.md",
     REPO / "APPRENTICE_UPDATE.md",
-    REPO / "APPRENTICE_GPU_OPTIMIZATION_GUIDE.md",
     REPO / "ARCHITECTURE.md",
     REPO / "TIER_CAPABILITY_MATRIX.md",
     REPO / "docs" / "FAQ.md",
     REPO / "docs" / "Quick_Start_and_Setup_Guide.md",
+    REPO / "docs" / "Local_GPU_Tuning_Guide.md",
     REPO / "docs" / "Modularity_and_Customization_Guide.md",
     REPO / "docs" / "Benchmarks_and_Savings_Explained.md",
     REPO / "docs" / "CLI_and_Headless_Automation_Guide.md",
     REPO / "plugin" / "rules" / "AGENTS.md",
     REPO / "plugin" / "skills" / "apprentice" / "SKILL.md",
     REPO / "docs" / "images" / "apprentice_hero_card.svg",
-    REPO / "docs" / "images" / "chart_quota_shrinkage.svg",
-    REPO / "docs" / "images" / "chart_zero_gpu_vs_local_gpu.svg",
-    REPO / "docs" / "images" / "chart_time_and_parallel_savings.svg",
-    REPO / "docs" / "images" / "chart_real_world_proof_dashboard.svg",
     REPO / "docs" / "images" / "diagram_how_apprentice_works.svg",
 ]
 _INTERNAL_TAG_RE = re.compile(r"(\[CALC:|\[TBD:|VRF-[0-9a-f]{6,})")
@@ -101,9 +96,6 @@ def main() -> int:
         for clone_doc in (REPO / "README.md", REPO / "docs" / "Quick_Start_and_Setup_Guide.md"):
             if clone_doc.exists() and pinned_clone_flag not in clone_doc.read_text(encoding="utf-8"):
                 hits.append(f"MISSING pinned release clone {pinned_clone_flag!r} in {clone_doc.relative_to(REPO)}")
-        start_here = REPO / "APPRENTICE_START_HERE.md"
-        if start_here.exists() and "Phase 0" not in start_here.read_text(encoding="utf-8"):
-            hits.append("MISSING 'Phase 0' release-acquisition guard in APPRENTICE_START_HERE.md")
 
     # Verify PUBLISHED_METRICS.json unit_tests.offline_count matches live unittest discovery
     pub_tests = int((data.get("unit_tests") or {}).get("offline_count") or 0)
