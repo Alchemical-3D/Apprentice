@@ -5,7 +5,7 @@
       <stop offset="55%" stop-color="#1B1B23"/>
       <stop offset="100%" stop-color="#141720"/>
     </linearGradient>
-    <radialGradient id="pinkGlow" cx="50%" cy="46%" r="45%">
+    <radialGradient id="pinkGlow" cx="50%" cy="42%" r="48%">
       <stop offset="0%" stop-color="#FF3985" stop-opacity="0.14"/>
       <stop offset="60%" stop-color="#C90448" stop-opacity="0.04"/>
       <stop offset="100%" stop-color="#141419" stop-opacity="0"/>
@@ -25,87 +25,133 @@
   <rect x="1.5" y="1.5" width="1277" height="637" rx="19" fill="none" stroke="#363644" stroke-width="2"/>
 
   <!-- Top Header Bar -->
-  <rect x="32" y="26" width="6" height="66" rx="3" fill="url(#pinkBorder)"/>
-  <text x="52" y="61" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="34" font-weight="800" fill="#FFFFFF" letter-spacing="0.5">APPRENTICE</text>
-  <rect x="288" y="34" width="76" height="28" rx="14" fill="#2A1824" stroke="#FF3985" stroke-width="1.5"/>
-  <text x="326" y="53" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13.5" font-weight="700" fill="#FF3985">r1.4.1</text>
-  <text x="52" y="88" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="15.5" font-weight="500" fill="#C4C4D0">Stretch Cloud AI Quota &amp; Cut Context Bloat — Instant Zero-GPU Filtering + Local GPU Split-Compute.</text>
+  <rect x="32" y="24" width="6" height="64" rx="3" fill="url(#pinkBorder)"/>
+  <text x="52" y="58" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="34" font-weight="800" fill="#FFFFFF" letter-spacing="0.5">APPRENTICE</text>
+  <rect x="288" y="31" width="76" height="28" rx="14" fill="#2A1824" stroke="#FF3985" stroke-width="1.5"/>
+  <text x="326" y="50" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13.5" font-weight="700" fill="#FF3985">r1.4.1</text>
+  <text x="52" y="84" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="15" font-weight="500" fill="#C4C4D0">Stretch Cloud AI Quota &amp; Cut Context Bloat — Whole-Suite Cumulative Savings (Zero Micro-Slices).</text>
 
   <!-- Right Header Pill -->
-  <rect x="974" y="34" width="274" height="36" rx="18" fill="#1D1D26" stroke="#484856" stroke-width="1.5"/>
-  <circle cx="998" cy="52" r="5" fill="#2ECC71"/>
-  <text x="1012" y="57" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13" font-weight="700" fill="#E6E6EE">PURE PYTHON 3.10+ • 0 DEPS</text>
+  <rect x="974" y="31" width="274" height="36" rx="18" fill="#1D1D26" stroke="#484856" stroke-width="1.5"/>
+  <circle cx="998" cy="49" r="5" fill="#2ECC71"/>
+  <text x="1012" y="54" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13" font-weight="700" fill="#E6E6EE">PURE PYTHON 3.10+ • 0 DEPS</text>
 
   <!-- Divider -->
-  <line x1="32" y1="108" x2="1248" y2="108" stroke="#2D2D3A" stroke-width="1.2"/>
+  <line x1="32" y1="104" x2="1248" y2="104" stroke="#2D2D3A" stroke-width="1.2"/>
 
-  <!-- ================= PILLAR 1: ZERO-GPU FILTERING ================= -->
+  <!-- ================= HERO KPI ROW: WHOLE-SUITE CUMULATIVE SAVINGS ================= -->
+  <!-- KPI 1: PAID CLOUD USD (GPT-6 ASTRA) -->
   <g filter="url(#cardShadow)">
-    <rect x="32" y="130" width="596" height="196" rx="16" fill="#1B2230" stroke="#4DA3FF" stroke-width="1.8"/>
-    <rect x="32" y="130" width="596" height="42" rx="16" fill="#15243A"/>
-    <rect x="32" y="156" width="596" height="16" fill="#15243A"/>
-    <circle cx="54" cy="151" r="5.5" fill="#4DA3FF"/>
-    <text x="69" y="156" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" font-weight="800" fill="#8CC4FF" letter-spacing="0.8">1. ZERO-GPU FILTERING (0 GB VRAM)</text>
-    <rect x="498" y="138" width="114" height="24" rx="12" fill="#101A28" stroke="#4DA3FF" stroke-width="1.2"/>
-    <text x="555" y="154" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11.5" font-weight="700" fill="#4DA3FF">0-GPU TIER</text>
+    <rect x="32" y="122" width="392" height="172" rx="16" fill="#172620" stroke="#2ECC71" stroke-width="2"/>
+    <rect x="32" y="122" width="392" height="38" rx="16" fill="#133023"/>
+    <rect x="32" y="146" width="392" height="14" fill="#133023"/>
+    <circle cx="52" cy="141" r="5" fill="#2ECC71"/>
+    <text x="66" y="146" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" font-weight="800" fill="#86E3B0" letter-spacing="0.8">PAID CLOUD · GPT-6 ASTRA</text>
+    <rect x="312" y="129" width="98" height="24" rx="12" fill="#0F2018" stroke="#2ECC71" stroke-width="1.2"/>
+    <text x="361" y="145" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11" font-weight="700" fill="#2ECC71">REAL USD</text>
   </g>
-  <text x="54" y="200" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="18.5" font-weight="700" fill="#FFFFFF">Cut Cloud Spend &amp; Bloat Instantly</text>
-  <text x="54" y="226" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" fill="#D4DCE8">• Deterministic AST outlines, targeted extracts &amp; bash_sieve log filtering</text>
-  <text x="54" y="249" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" fill="#B4C4D8">• Whole-suite CPU savings: -36.0% USD (Astra) · -32.2% Quota (Neon)</text>
-  <rect x="54" y="270" width="552" height="38" rx="9" fill="#121A26" stroke="#2D4A6E" stroke-width="1.1"/>
-  <text x="330" y="294" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12.5" font-weight="700" fill="#8CC4FF">outline • extract • sieve • slice  (works on any CPU)</text>
+  <text x="52" y="206" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="36" font-weight="800" fill="#2ECC71">-38.3%</text>
+  <text x="206" y="202" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF">Local GPU</text>
+  <text x="206" y="220" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13" font-weight="700" fill="#86E3B0">-36.0% on 0-GPU CPU</text>
+  <rect x="52" y="242" width="352" height="34" rx="8" fill="#101C17" stroke="#27523D" stroke-width="1"/>
+  <text x="228" y="264" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" font-weight="700" fill="#CBEAD7">Full: -33.0% USD  •  Peak Ctx: -41.8%</text>
 
-  <!-- ================= PILLAR 2: OPTIONAL LOCAL GPU ================= -->
+  <!-- KPI 2: PAID CLOUD QUOTA (GEMINI NEON) -->
   <g filter="url(#cardShadow)">
-    <rect x="652" y="130" width="596" height="196" rx="16" fill="#25221B" stroke="#F2C258" stroke-width="1.8"/>
-    <rect x="652" y="130" width="596" height="42" rx="16" fill="#302A1A"/>
-    <rect x="652" y="156" width="596" height="16" fill="#302A1A"/>
-    <circle cx="674" cy="151" r="5.5" fill="#F2C258"/>
-    <text x="689" y="156" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" font-weight="800" fill="#F7D788" letter-spacing="0.8">2. OPTIONAL LOCAL GPU (TIER S / M / L)</text>
-    <rect x="1098" y="138" width="134" height="24" rx="12" fill="#211D12" stroke="#F2C258" stroke-width="1.2"/>
-    <text x="1165" y="154" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11.5" font-weight="700" fill="#F2C258">SPLIT-COMPUTE</text>
+    <rect x="444" y="122" width="392" height="172" rx="16" fill="#182230" stroke="#4DA3FF" stroke-width="2"/>
+    <rect x="444" y="122" width="392" height="38" rx="16" fill="#13253D"/>
+    <rect x="444" y="146" width="392" height="14" fill="#13253D"/>
+    <circle cx="464" cy="141" r="5" fill="#4DA3FF"/>
+    <text x="478" y="146" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" font-weight="800" fill="#8CC4FF" letter-spacing="0.8">PAID CLOUD · GEMINI NEON</text>
+    <rect x="720" y="129" width="102" height="24" rx="12" fill="#0F1B2B" stroke="#4DA3FF" stroke-width="1.2"/>
+    <text x="771" y="145" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11" font-weight="700" fill="#4DA3FF">CLOUD QUOTA</text>
   </g>
-  <text x="674" y="200" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="18.5" font-weight="700" fill="#FFFFFF">Grounded Reads, Reviews &amp; Drafting</text>
-  <text x="674" y="226" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" fill="#EAE2CE">• Auto-connects llama.cpp, LM Studio, or Ollama with VRAM &amp; calibration guards</text>
-  <text x="674" y="249" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" fill="#CFC4A8">• GPU totals: -38.3% USD (Astra) · -37.8% Quota (NemoChonk, $0 local)</text>
-  <rect x="674" y="270" width="552" height="38" rx="9" fill="#1C1912" stroke="#6B5624" stroke-width="1.1"/>
-  <text x="950" y="294" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12.5" font-weight="700" fill="#F7D788">apprentice_read • apprentice_review • apprentice_draft</text>
+  <text x="464" y="206" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="36" font-weight="800" fill="#4DA3FF">-32.2%</text>
+  <text x="618" y="202" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF">0-GPU CPU</text>
+  <text x="618" y="220" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13" font-weight="700" fill="#8CC4FF">-27.8% on Local GPU</text>
+  <rect x="464" y="242" width="352" height="34" rx="8" fill="#101824" stroke="#29486E" stroke-width="1"/>
+  <text x="640" y="264" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" font-weight="700" fill="#D4E4F7">Full: -27.6% Quota  •  Peak Ctx: -64.1%</text>
 
-  <!-- ================= PILLAR 3: NATIVE PI EXTENSION ================= -->
+  <!-- KPI 3: $0 LOCAL SPLIT-COMPUTE (NEMOCHONK) -->
   <g filter="url(#cardShadow)">
-    <rect x="32" y="348" width="596" height="196" rx="16" fill="#1B2623" stroke="#2ECC71" stroke-width="1.8"/>
-    <rect x="32" y="348" width="596" height="42" rx="16" fill="#152E24"/>
-    <rect x="32" y="374" width="596" height="16" fill="#152E24"/>
-    <circle cx="54" cy="369" r="5.5" fill="#2ECC71"/>
-    <text x="69" y="374" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" font-weight="800" fill="#86E3B0" letter-spacing="0.8">3. NATIVE PI EXTENSION &amp; ASYNC</text>
-    <rect x="498" y="356" width="114" height="24" rx="12" fill="#10211A" stroke="#2ECC71" stroke-width="1.2"/>
-    <text x="555" y="372" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11.5" font-weight="700" fill="#2ECC71">PI-FIRST</text>
+    <rect x="856" y="122" width="392" height="172" rx="16" fill="#262219" stroke="#F2C258" stroke-width="2"/>
+    <rect x="856" y="122" width="392" height="38" rx="16" fill="#332B19"/>
+    <rect x="856" y="146" width="392" height="14" fill="#332B19"/>
+    <circle cx="876" cy="141" r="5" fill="#F2C258"/>
+    <text x="890" y="146" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" font-weight="800" fill="#F7D788" letter-spacing="0.8">LOCAL MODEL · NEMOCHONK</text>
+    <rect x="1138" y="129" width="96" height="24" rx="12" fill="#211C10" stroke="#F2C258" stroke-width="1.2"/>
+    <text x="1186" y="145" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11" font-weight="700" fill="#F2C258">$0 LOCAL</text>
   </g>
-  <text x="54" y="418" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="18.5" font-weight="700" fill="#FFFFFF">Direct ExtensionAPI &amp; Background Review</text>
-  <text x="54" y="444" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" fill="#D4E8DC">• Isolated ~/.cache/apprentice-pi runtime &amp; zero-token status bar telemetry</text>
-  <text x="54" y="467" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" fill="#A8C4B6">• 170/170 matched Pi E2E trials PASS (100.0%, 0 PRIN-09 drift)</text>
-  <rect x="54" y="488" width="552" height="38" rx="9" fill="#121F1A" stroke="#285942" stroke-width="1.1"/>
-  <text x="330" y="512" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12.5" font-weight="700" fill="#86E3B0">clients/pi/  •  isolated cache  •  non-blocking review</text>
+  <text x="876" y="206" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="36" font-weight="800" fill="#F2C258">-43.8%</text>
+  <text x="1030" y="202" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF">0-GPU CPU</text>
+  <text x="1030" y="220" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13" font-weight="700" fill="#F7D788">-37.8% on Local GPU</text>
+  <rect x="876" y="242" width="352" height="34" rx="8" fill="#1C1810" stroke="#6B5624" stroke-width="1"/>
+  <text x="1052" y="264" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" font-weight="700" fill="#EAE0C6">Full: -37.2% Quota  •  Peak Ctx: -61.5%</text>
 
-  <!-- ================= PILLAR 4: FAIL-CLOSED GROUNDING & SAFETY ================= -->
+  <!-- ================= 4 ARCHITECTURE & PROOF PILLARS ================= -->
+  <!-- Pillar 1 -->
   <g filter="url(#cardShadow)">
-    <rect x="652" y="348" width="596" height="196" rx="16" fill="#251C25" stroke="#FF3985" stroke-width="1.8"/>
-    <rect x="652" y="348" width="596" height="42" rx="16" fill="#321828"/>
-    <rect x="652" y="374" width="596" height="16" fill="#321828"/>
-    <circle cx="674" cy="369" r="5.5" fill="#FF3985"/>
-    <text x="689" y="374" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" font-weight="800" fill="#FF85B6" letter-spacing="0.8">4. FAIL-CLOSED GROUNDING &amp; SAFETY</text>
-    <rect x="1098" y="356" width="134" height="24" rx="12" fill="#21121B" stroke="#FF3985" stroke-width="1.2"/>
-    <text x="1165" y="372" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11.5" font-weight="700" fill="#FF3985">BASE-V1 SEALED</text>
+    <rect x="32" y="314" width="290" height="230" rx="14" fill="#1D202A" stroke="#4DA3FF" stroke-width="1.5"/>
+    <rect x="32" y="314" width="290" height="36" rx="14" fill="#162233"/>
+    <rect x="32" y="336" width="290" height="14" fill="#162233"/>
+    <text x="48" y="337" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" font-weight="800" fill="#8CC4FF" letter-spacing="0.6">1. ZERO-GPU FILTERING</text>
   </g>
-  <text x="674" y="418" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="18.5" font-weight="700" fill="#FFFFFF">Line-Anchored Proof &amp; Hard Laws</text>
-  <text x="674" y="444" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" fill="#E8D4DF">• BASE-V1 15/15 PASS (100.0% VRF) · 42.4% smaller wire payload</text>
-  <text x="674" y="467" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" fill="#CCA8BA">• Loopback only (127.0.0.1) · 0 secret leaks, 0 symlink escapes</text>
-  <rect x="674" y="488" width="552" height="38" rx="9" fill="#1C131A" stroke="#6E2849" stroke-width="1.1"/>
-  <text x="950" y="512" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12.5" font-weight="700" fill="#FF85B6">479/479 unit tests  •  0 pip deps  •  0 phone-home</text>
+  <text x="48" y="378" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#FFFFFF">Instant CPU Bloat Cut</text>
+  <text x="48" y="404" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#D4DCE8">• Deterministic AST outlines</text>
+  <text x="48" y="426" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#D4DCE8">• Targeted symbol extracts</text>
+  <text x="48" y="448" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#D4DCE8">• bash_sieve log compaction</text>
+  <text x="48" y="470" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#9BB4CE">• Works on any laptop (0 VRAM)</text>
+  <rect x="48" y="492" width="258" height="34" rx="8" fill="#121822" stroke="#2D4A6E" stroke-width="1"/>
+  <text x="177" y="514" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11.5" font-weight="700" fill="#8CC4FF">outline • extract • sieve</text>
+
+  <!-- Pillar 2 -->
+  <g filter="url(#cardShadow)">
+    <rect x="340" y="314" width="290" height="230" rx="14" fill="#23201B" stroke="#F2C258" stroke-width="1.5"/>
+    <rect x="340" y="314" width="290" height="36" rx="14" fill="#2E2718"/>
+    <rect x="340" y="336" width="290" height="14" fill="#2E2718"/>
+    <text x="356" y="337" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" font-weight="800" fill="#F7D788" letter-spacing="0.6">2. LOCAL GPU (S / M / L)</text>
+  </g>
+  <text x="356" y="378" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#FFFFFF">Split-Compute Offload</text>
+  <text x="356" y="404" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#EAE2CE">• Grounded multi-file Q&amp;A</text>
+  <text x="356" y="426" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#EAE2CE">• Compound GPU+test reviews</text>
+  <text x="356" y="448" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#EAE2CE">• Bounded file drafting</text>
+  <text x="356" y="470" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#CFC4A8">• llama.cpp / LM Studio / Ollama</text>
+  <rect x="356" y="492" width="258" height="34" rx="8" fill="#1C1810" stroke="#6B5624" stroke-width="1"/>
+  <text x="485" y="514" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11.5" font-weight="700" fill="#F7D788">read • review • draft</text>
+
+  <!-- Pillar 3 -->
+  <g filter="url(#cardShadow)">
+    <rect x="648" y="314" width="290" height="230" rx="14" fill="#1A2421" stroke="#2ECC71" stroke-width="1.5"/>
+    <rect x="648" y="314" width="290" height="36" rx="14" fill="#142C22"/>
+    <rect x="648" y="336" width="290" height="14" fill="#142C22"/>
+    <text x="664" y="337" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" font-weight="800" fill="#86E3B0" letter-spacing="0.6">3. NATIVE PI EXTENSION</text>
+  </g>
+  <text x="664" y="378" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#FFFFFF">Pi-First &amp; Async Ready</text>
+  <text x="664" y="404" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#D4E8DC">• Direct Pi ExtensionAPI</text>
+  <text x="664" y="426" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#D4E8DC">• Isolated ~/.cache/apprentice-pi</text>
+  <text x="664" y="448" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#D4E8DC">• Zero-token status telemetry</text>
+  <text x="664" y="470" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#A8C4B6">• 170/170 E2E PASS (0 drift)</text>
+  <rect x="664" y="492" width="258" height="34" rx="8" fill="#111E19" stroke="#285942" stroke-width="1"/>
+  <text x="793" y="514" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11.5" font-weight="700" fill="#86E3B0">clients/pi/ • MCP • CLI</text>
+
+  <!-- Pillar 4 -->
+  <g filter="url(#cardShadow)">
+    <rect x="956" y="314" width="292" height="230" rx="14" fill="#241B24" stroke="#FF3985" stroke-width="1.5"/>
+    <rect x="956" y="314" width="292" height="36" rx="14" fill="#321828"/>
+    <rect x="956" y="336" width="292" height="14" fill="#321828"/>
+    <text x="972" y="337" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" font-weight="800" fill="#FF85B6" letter-spacing="0.6">4. FAIL-CLOSED SAFETY</text>
+  </g>
+  <text x="972" y="378" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#FFFFFF">Sealed BASE-V1 Floor</text>
+  <text x="972" y="404" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#E8D4DF">• 15/15 PASS (100.0% VRF)</text>
+  <text x="972" y="426" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#E8D4DF">• 42.4% smaller wire payload</text>
+  <text x="972" y="448" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#E8D4DF">• 127.0.0.1 loopback only</text>
+  <text x="972" y="470" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#CCA8BA">• 0 secret leaks · 0 escapes</text>
+  <rect x="972" y="492" width="260" height="34" rx="8" fill="#1C131A" stroke="#6E2849" stroke-width="1"/>
+  <text x="1102" y="514" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11.5" font-weight="700" fill="#FF85B6">479/479 unit tests PASS</text>
 
   <!-- Bottom Ecosystem Footer Strip -->
   <rect x="32" y="564" width="1216" height="52" rx="12" fill="#1A1A22" stroke="#30303E" stroke-width="1.2"/>
   <text x="56" y="595" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13.5" font-weight="700" fill="#FFFFFF">Pi-First (r1.4.1)  •  MCP  •  CLI</text>
-  <text x="680" y="595" text-anchor="middle" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" font-weight="600" fill="#B4B4C0">Linux  •  macOS  •  Windows  •  479/479 Tests</text>
+  <text x="665" y="595" text-anchor="middle" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13" font-weight="600" fill="#B4B4C0">Whole-Suite Totals via Alchemical-Benchmarks (170 Trials)  •  Linux / macOS / Windows</text>
   <text x="1224" y="595" text-anchor="end" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13.5" font-weight="700" fill="#FF3985">Apache 2.0  •  Alchemical-3D</text>
 </svg>
