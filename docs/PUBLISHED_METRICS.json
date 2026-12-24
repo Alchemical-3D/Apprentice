@@ -4,7 +4,7 @@
   "updated_utc": "2026-12-23T19:55:00Z",
   "git_base_sha": "e3e9963",
   "unit_tests": {
-    "offline_count": 479,
+    "offline_count": 487,
     "status": "PASS"
   },
   "pi_e2e_cumulative": {

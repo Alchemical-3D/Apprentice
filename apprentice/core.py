@@ -7,7 +7,19 @@ from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
-from .backends import calibrate_profile, chat_completion, discover_backend, record_profile_timeout, run_lifecycle_action, tier_effective_slots, validate_lifecycle_request
+from .backends import (
+    RequestCancelledError,
+    calibrate_profile,
+    chat_completion,
+    discover_backend,
+    get_cancel_token,
+    record_profile_timeout,
+    reset_cancel_token,
+    run_lifecycle_action,
+    set_cancel_token,
+    tier_effective_slots,
+    validate_lifecycle_request,
+)
 from .tiers import MIN_READ_FLOOR_BYTES, TIER_PROFILES, check_allowed, get_tier_profile, get_tier_strategy
 from .draft_engine import execute_bounded_draft, prepare_draft_request, validate_draft_inputs
 from .extractors import (
@@ -488,6 +500,9 @@ def _reject_sync_deep(tool_name: str) -> dict[str, Any]:
 
 def _effective_deep_input_cap(prof: Any, spec: Any) -> int:
     base = int(getattr(spec, "deep_max_input_tokens", 0) or 28_000)
+    large = int(getattr(spec, "deep_max_input_tokens_large_ctx", 0) or 0)
+    if large > base and int(getattr(prof, "context_length", 0) or 0) >= 196_608:
+        base = large
     return min(base, max(4096, int(prof.context_length * 0.50)))
 
 
@@ -506,71 +521,84 @@ def _exec_arch_c_chunk_batch(
     sys_prompt = strat.build_arch_c_system()
     max_out_tok = _read_max_out(strat.spec, deep)
     turn_deadline = time.monotonic() + turn_budget_s
+    cancel_token = get_cancel_token()
 
     def _run_single_chunk(idx: int, ch: Any, *, is_first: bool | None = None) -> dict[str, Any]:
-        first_exec = (idx == 0) if is_first is None else is_first
-        rem_s = turn_deadline - time.monotonic()
-        if not first_exec and rem_s < 8.0:
-            return {"status": "budget_skip", "err": f"{'Async' if is_async else 'Sync'} budget ({turn_budget_s:.0f}s) reached before chunk {idx + 1}/{len(active_chunks)}."}
-        ch_files = sorted({s.split("#", 1)[0] for s in ch.slices}) or [context_items[0][0].name]
-        t_line = _build_chunk_target_hint(task, ch.text, ch_files)
-        mf_line = (
-            f"\nMulti-file chunk ({len(ch_files)} files: {', '.join(ch_files)}): "
-            "emit verified spans from EVERY relevant file (do not spend all items on the first file)."
-            if len(ch_files) > 1
-            else ""
-        )
-        ch_max_items = (
-            min(16, (strat.spec.arch_c_max_items or 8) + 2 * (len(ch_files) - 1))
-            if len(ch_files) > 1
-            else None
-        )
-        user_p = f"Task: {task}{t_line}{mf_line}\n\nContext:\n{ch.text}"
-        if mgr is not None:
-            slot_cm = mgr.gpu_slot(
-                priority=(1 if is_async else 0), is_deep=bool(deep),
-                timeout_s=(min(300.0, max(15.0, rem_s)) if is_async else gate_wait_s), max_slots=(1 if deep else gate_max_slots),
+        ctx_tok = set_cancel_token(cancel_token) if cancel_token is not None else None
+        try:
+            if cancel_token is not None and cancel_token.is_cancelled:
+                return {"status": "cancelled", "err": "Request cancelled by client."}
+            first_exec = (idx == 0) if is_first is None else is_first
+            rem_s = turn_deadline - time.monotonic()
+            if not first_exec and rem_s < 8.0:
+                return {"status": "budget_skip", "err": f"{'Async' if is_async else 'Sync'} budget ({turn_budget_s:.0f}s) reached before chunk {idx + 1}/{len(active_chunks)}."}
+            ch_files = sorted({s.split("#", 1)[0] for s in ch.slices}) or [context_items[0][0].name]
+            t_line = _build_chunk_target_hint(task, ch.text, ch_files)
+            mf_line = (
+                f"\nMulti-file chunk ({len(ch_files)} files: {', '.join(ch_files)}): "
+                "emit verified spans from EVERY relevant file (do not spend all items on the first file)."
+                if len(ch_files) > 1
+                else ""
             )
-        else:
-            slot_cm = nullcontext((True, None))
-        with slot_cm as (acquired, owner):
-            if not acquired:
-                return {"status": "busy", "owner": owner, "err": f"Local GPU gate busy ({owner}) before chunk {idx + 1}/{len(active_chunks)}."}
-            rem_exec = turn_deadline - time.monotonic()
-            if not first_exec and rem_exec < 8.0:
-                return {"status": "budget_skip", "err": f"{'Async' if is_async else 'Sync'} budget ({turn_budget_s:.0f}s) reached after queue wait before chunk {idx + 1}/{len(active_chunks)}."}
-            ch_t0 = time.perf_counter()
-            dyn_cap = compute_call_timeout_s(
-                prof, in_tokens=ch.est_tokens, max_output_tokens=max_out_tok,
-                workers=(1 if deep else req_workers), is_async=is_async, deep=bool(deep),
+            ch_max_items = (
+                min(16, (strat.spec.arch_c_max_items or 8) + 2 * (len(ch_files) - 1))
+                if len(ch_files) > 1
+                else None
             )
-            req_to = max(12.0, min(dyn_cap, rem_exec))
-            try:
-                res = chat_completion(
-                    prof, system_prompt=sys_prompt, user_prompt=user_p, max_tokens=max_out_tok,
-                    deep=bool(deep), temperature=0.1, timeout_s=req_to, workers=(1 if deep else req_workers),
-                    response_format=strat.build_arch_c_schema(ch_files, max_items=ch_max_items),
+            user_p = f"Task: {task}{t_line}{mf_line}\n\nContext:\n{ch.text}"
+            if mgr is not None:
+                slot_cm = mgr.gpu_slot(
+                    priority=(1 if is_async else 0), is_deep=bool(deep),
+                    timeout_s=(min(300.0, max(15.0, rem_s)) if is_async else gate_wait_s), max_slots=(1 if deep else gate_max_slots),
                 )
-            except RuntimeError as exc:
-                ch_dt = round(time.perf_counter() - ch_t0, 3)
-                err_s = str(exc)
-                is_to = "timed out" in err_s.lower() or "timeout" in err_s.lower()
-                if is_to and req_to >= min(20.0, dyn_cap):
-                    record_profile_timeout(prof, prompt_tokens=ch.est_tokens, elapsed_s=ch_dt, workers=req_workers)
-                return {"status": "error", "err": err_s[:240], "timeout": is_to, "conn_fail": ("connection failed" in err_s.lower() and not is_to), "gpu_s": ch_dt}
-        parsed = parse_structured_response(str(res.get("content") or ""))
-        ch_items = [
-            ({**it, "file": ch_files[0]} if (len(ch_files) == 1 and not it.get("file")) else it)
-            for it in (parsed.get("items") or [])
-            if isinstance(it, dict)
-        ]
-        return {
-            "status": "ok", "items": ch_items, "parsed_json": bool(parsed.get("parsed_json")),
-            "truncated": bool(res.get("context_truncated_by_server")),
-            "gpu_s": float(res.get("elapsed_s") or 0.0),
-            "prompt_tokens": int(res.get("prompt_tokens") or 0),
-            "completion_tokens": int(res.get("completion_tokens") or 0),
-        }
+            else:
+                slot_cm = nullcontext((True, None))
+            with slot_cm as (acquired, owner):
+                if cancel_token is not None and cancel_token.is_cancelled:
+                    return {"status": "cancelled", "err": "Request cancelled by client."}
+                if not acquired:
+                    return {"status": "busy", "owner": owner, "err": f"Local GPU gate busy ({owner}) before chunk {idx + 1}/{len(active_chunks)}."}
+                rem_exec = turn_deadline - time.monotonic()
+                if not first_exec and rem_exec < 8.0:
+                    return {"status": "budget_skip", "err": f"{'Async' if is_async else 'Sync'} budget ({turn_budget_s:.0f}s) reached after queue wait before chunk {idx + 1}/{len(active_chunks)}."}
+                ch_t0 = time.perf_counter()
+                dyn_cap = compute_call_timeout_s(
+                    prof, in_tokens=ch.est_tokens, max_output_tokens=max_out_tok,
+                    workers=(1 if deep else req_workers), is_async=is_async, deep=bool(deep),
+                )
+                req_to = max(12.0, min(dyn_cap, rem_exec))
+                try:
+                    res = chat_completion(
+                        prof, system_prompt=sys_prompt, user_prompt=user_p, max_tokens=max_out_tok,
+                        deep=bool(deep), temperature=0.1, timeout_s=req_to, workers=(1 if deep else req_workers),
+                        response_format=strat.build_arch_c_schema(ch_files, max_items=ch_max_items),
+                    )
+                except RequestCancelledError:
+                    ch_dt = round(time.perf_counter() - ch_t0, 3)
+                    return {"status": "cancelled", "err": "Request cancelled by client.", "gpu_s": ch_dt}
+                except RuntimeError as exc:
+                    ch_dt = round(time.perf_counter() - ch_t0, 3)
+                    err_s = str(exc)
+                    is_to = "timed out" in err_s.lower() or "timeout" in err_s.lower()
+                    if is_to and req_to >= min(20.0, dyn_cap):
+                        record_profile_timeout(prof, prompt_tokens=ch.est_tokens, elapsed_s=ch_dt, workers=req_workers)
+                    return {"status": "error", "err": err_s[:240], "timeout": is_to, "conn_fail": ("connection failed" in err_s.lower() and not is_to), "gpu_s": ch_dt}
+            parsed = parse_structured_response(str(res.get("content") or ""))
+            ch_items = [
+                ({**it, "file": ch_files[0]} if (len(ch_files) == 1 and not it.get("file")) else it)
+                for it in (parsed.get("items") or [])
+                if isinstance(it, dict)
+            ]
+            return {
+                "status": "ok", "items": ch_items, "parsed_json": bool(parsed.get("parsed_json")),
+                "truncated": bool(res.get("context_truncated_by_server")),
+                "gpu_s": float(res.get("elapsed_s") or 0.0),
+                "prompt_tokens": int(res.get("prompt_tokens") or 0),
+                "completion_tokens": int(res.get("completion_tokens") or 0),
+            }
+        finally:
+            if ctx_tok is not None:
+                reset_cancel_token(ctx_tok)
 
     raw_items: list[dict[str, Any]] = []
     gpu_elapsed_s = 0.0
@@ -612,6 +640,11 @@ def _exec_arch_c_chunk_batch(
         for idx, ch in enumerate(active_chunks):
             cr = _run_single_chunk(idx, ch)
             st_c = cr["status"]
+            if st_c == "cancelled":
+                gpu_elapsed_s += float(cr.get("gpu_s") or 0.0)
+                chunks_failed += len(active_chunks) - idx
+                last_err = cr["err"]
+                break
             if st_c == "budget_skip":
                 chunks_failed += len(active_chunks) - idx
                 last_err = cr["err"]
@@ -1112,7 +1145,7 @@ def _execute_arch_c_read(
         prof, prompt=task, context_items=context_items, repo_root=repo_root,
         include_git_diff=include_git_diff, precomputed_diff=(diff_txt if include_git_diff else None),
         multi_slot=(False if deep else (multi_slot_hint or eff_slots > 1)),
-        deep=bool(deep), max_output_tokens=plan_max_out, max_chunks=raw_cap,
+        deep=bool(deep), is_async=bool(async_job or is_async_context), max_output_tokens=plan_max_out, max_chunks=raw_cap,
     )
     if not plan.allowed:
         return {
@@ -1136,7 +1169,7 @@ def _execute_arch_c_read(
             ser_plan = build_execution_plan(
                 prof, prompt=task, context_items=context_items, repo_root=repo_root,
                 include_git_diff=include_git_diff, precomputed_diff=(diff_txt if include_git_diff else None),
-                multi_slot=True, concurrent_chunks=False, deep=False,
+                multi_slot=True, concurrent_chunks=False, deep=False, is_async=bool(async_job or is_async_context),
                 max_output_tokens=(spec.arch_c_max_out or ARCH_C_MAX_OUTPUT_TOKENS), max_chunks=raw_cap,
             )
             if ser_plan.allowed and 0 < len(ser_plan.chunks) < len(active_chunks):
@@ -1200,16 +1233,21 @@ def _execute_arch_c_read(
         "diff_lines_all": (diff_lines_all or None), "emit_telemetry": emit_telemetry, "max_hunk_budget": max_hunk_budget,
         "deep": bool(deep), "in_tasks_batch": bool(multi_slot_hint or in_tasks_batch),
     }
+    async_budget_s = (
+        max(ASYNC_JOB_BUDGET_S, float(getattr(spec, "deep_async_budget_s", 0.0) or 0.0))
+        if deep
+        else ASYNC_JOB_BUDGET_S
+    )
     if async_job:
         sub = mgr.submit_gpu_managed(
             "read[deep]" if deep else "read",
-            lambda: _run_arch_c_chunks(**ch_kw, turn_budget_s=ASYNC_JOB_BUDGET_S, is_async=True, t0=time.perf_counter()),
+            lambda: _run_arch_c_chunks(**ch_kw, turn_budget_s=async_budget_s, is_async=True, t0=time.perf_counter()),
             max_slots=(1 if deep else eff_slots),
         )
         return {**sub, "mode": "answer", "tier": prof.tier, **({"deep": True} if deep else {}), **({"routed_from": routed_from} if routed_from else {})}
 
     if is_async_context:
-        return _run_arch_c_chunks(**ch_kw, turn_budget_s=ASYNC_JOB_BUDGET_S, is_async=True, t0=t0)
+        return _run_arch_c_chunks(**ch_kw, turn_budget_s=async_budget_s, is_async=True, t0=t0)
 
     with mgr.track_gpu_job():
         return _run_arch_c_chunks(**ch_kw, turn_budget_s=SYNC_TURN_BUDGET_S, is_async=False, t0=t0)

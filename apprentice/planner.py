@@ -126,11 +126,14 @@ def compute_call_timeout_s(
     Empirically calibrated (Sub-Phase 3.3 Soft Target 3): cuts dead-socket hang time by ~60% on fast
     Tier-L light calls while giving slow Tier-S / heavy payloads sufficient headroom to avoid premature kills.
     """
-    out_est = (
-        max(0.0, float(expected_out_tokens))
-        if expected_out_tokens is not None
-        else float(min(max(64, int(max_output_tokens)), 1800 if deep else 600))
-    )
+    if expected_out_tokens is not None:
+        out_est = max(0.0, float(expected_out_tokens))
+    elif deep:
+        spec = get_tier_profile(getattr(profile, "tier", "L"))
+        deep_cap = int(getattr(spec, "deep_expected_out_tokens", 0) or 1800)
+        out_est = float(min(max(64, int(max_output_tokens)), deep_cap))
+    else:
+        out_est = float(min(max(64, int(max_output_tokens)), 600))
     eta_s = estimate_call_eta_s(profile, in_tokens, out_est, workers=workers, deep=deep)
     if deep:
         dyn = max(60.0, min(300.0, round(eta_s * 2.8 + 30.0, 1)))
@@ -185,7 +188,7 @@ def evaluate_sync_tasks_budget(
     kv_cap_bytes = max(16_000, int(kv_max_tok * bpt))
 
     eta_frac = float(getattr(spec, "tasks_sync_eta_fraction", 0.40) or 0.40)
-    eta_limit_s = round(max(15.0, min(sync_turn_budget_s * 0.72, sync_turn_budget_s * eta_frac)), 1)
+    eta_limit_s = round(max(15.0, min(sync_turn_budget_s * 0.85, sync_turn_budget_s * eta_frac)), 1)
 
     est_tot_tok = max(0.0, float(total_bytes)) / bpt
     attn_div = (1.0 + (est_tot_tok / UNIFIED_KV_ATTN_DECAY_KNEE_TOK)) if kv_unified else (1.0 + ((est_tot_tok / n_tasks) / UNIFIED_KV_ATTN_DECAY_KNEE_TOK))
@@ -263,7 +266,7 @@ def recommended_concurrency_slots(
 
 def compute_effective_chunk_cap(
     profile: ModelProfile, *, input_budget: int, deep: bool, multi_slot: bool = False,
-    concurrent_chunks: bool = True, single_shot: bool = False,
+    concurrent_chunks: bool = True, single_shot: bool = False, is_async: bool = False,
     max_output_tokens: int | None = None, now: float | None = None,
 ) -> int:
     """Scale-invariant 2-Law chunk cap: min(Memory/KV Law, Prefill-Time Law, Reactive Timeout Guard)."""
@@ -281,7 +284,11 @@ def compute_effective_chunk_cap(
         cap = min(mem_cap, max(2048, int(profile.pp_tok_s * 30.0)))
         return max(min(2048, mem_cap), min(cap, active_ceil) if active_ceil else cap)
     slot_div = (1.0 + 0.5 * (eff_slots - 1)) if (multi_slot and concurrent_chunks and eff_slots > 1) else 1.0
-    cap = min(mem_cap, max(2048, int((profile.pp_tok_s / slot_div) * 20.0)))
+    pf_window_s = 20.0
+    if is_async:
+        spec = get_tier_profile(getattr(profile, "tier", "M"))
+        pf_window_s = max(20.0, float(getattr(spec, "async_chunk_prefill_window_s", 0.0) or 0.0))
+    cap = min(mem_cap, max(2048, int((profile.pp_tok_s / slot_div) * pf_window_s)))
     if profile.safe_chunk_tokens > 0:
         cap = min(cap, int(profile.safe_chunk_tokens / slot_div) if (slot_div > 1.0) else profile.safe_chunk_tokens)
     if active_ceil:
@@ -345,7 +352,7 @@ def build_execution_plan(
     system_prompt_tokens: int = 320, precomputed_diff: str | None = None,
     preformatted_sections: list[tuple[str, list[str], int, str, bool]] | None = None,
     multi_slot: bool = False,
-    concurrent_chunks: bool = True, single_shot: bool = False, max_output_tokens: int | None = None,
+    concurrent_chunks: bool = True, single_shot: bool = False, is_async: bool = False, max_output_tokens: int | None = None,
     overlap_lines: int = 6, max_chunks: int = 32,
 ) -> ExecutionPlan:
     """Build a dynamically sized, Tier-governed execution plan with structural-boundary chunking."""
@@ -412,13 +419,13 @@ def build_execution_plan(
     eff_tier_slots = tier_effective_slots(profile, tier_slots, deep=deep)
     base_cap = compute_effective_chunk_cap(
         profile, input_budget=payload_budget, deep=deep, multi_slot=bool(multi_slot),
-        concurrent_chunks=concurrent_chunks, single_shot=single_shot, max_output_tokens=max_out,
+        concurrent_chunks=concurrent_chunks, single_shot=single_shot, is_async=is_async, max_output_tokens=max_out,
     )
     will_split = est_in_tok > base_cap and bool(sections)
     eff_cap = compute_effective_chunk_cap(
         profile, input_budget=payload_budget, deep=deep,
         multi_slot=(bool(multi_slot) or (not single_shot and will_split and eff_tier_slots > 1)),
-        concurrent_chunks=concurrent_chunks, single_shot=single_shot, max_output_tokens=max_out,
+        concurrent_chunks=concurrent_chunks, single_shot=single_shot, is_async=is_async, max_output_tokens=max_out,
     )
 
     chunk_tok_cap = max(512, min(int(payload_budget * 0.85), eff_cap) if deep else min(payload_budget, eff_cap))

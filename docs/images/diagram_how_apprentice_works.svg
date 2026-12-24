@@ -42,7 +42,7 @@
     <rect x="32" y="628" width="1616" height="10" fill="#2ECC71"/>
     <text x="50.0" y="628" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14" font-weight="bold" fill="#141417">LAYER 3 — AUTOMATIC HARDWARE SCALING (SELF-CALIBRATING ACROSS 0-GPU TO MULTI-GPU)</text>
 
-    <text x="32" y="849" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" fill="#B4B4C0">Alchemical-3D • Apprentice r1.4.1 — Modular Local AI Sidecar (479/479 Tests • SHA-256 Sealed BASE-V1)</text>
+    <text x="32" y="849" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" fill="#B4B4C0">Alchemical-3D • Apprentice r1.4.1 — Modular Local AI Sidecar (487/487 Tests • SHA-256 Sealed BASE-V1)</text>
     <text x="1648" y="849" text-anchor="end" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" fill="#B4B4C0">github.com/Alchemical-3D/Apprentice</text>
   </g>
 

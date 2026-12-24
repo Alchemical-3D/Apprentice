@@ -35,7 +35,7 @@ const MAX_RESTARTS_IN_WINDOW = 4;
 const RESTART_WINDOW_MS = 15_000;
 const PASSTHROUGH_ENV = [
   "APPRENTICE_GPU", "APPRENTICE_GPU_GATE", "APPRENTICE_API_URL", "APPRENTICE_MODEL_ALLOWLIST",
-  "APPRENTICE_MODEL_DENYLIST", "APPRENTICE_FORBIDDEN_SEGMENTS",
+  "APPRENTICE_MODEL_DENYLIST", "APPRENTICE_FORBIDDEN_SEGMENTS", "APPRENTICE_SYNC_BUDGET_S",
   "XDG_CACHE_HOME", "USERPROFILE", "SYSTEMROOT",
 ] as const;
 
@@ -244,6 +244,14 @@ export class ApprenticeWorker {
     req.settle(null, msg.result);
   }
 
+  private sendNotification(method: string, params: Record<string, unknown>): void {
+    const proc = this.child;
+    if (!proc?.stdin || proc.exitCode !== null || proc.killed) return;
+    try {
+      proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", method, params }) + "\n");
+    } catch { /* child exited */ }
+  }
+
   private sendRpc(
     method: string,
     params: Record<string, unknown>,
@@ -270,8 +278,21 @@ export class ApprenticeWorker {
         if (err) reject(err);
         else resolve(value);
       };
-      const onAbort = () => settle(new Error("Operation aborted"));
-      const timer = timeoutMs > 0 ? setTimeout(() => settle(new Error(`Apprentice worker timed out after ${timeoutMs}ms on ${method}`)), timeoutMs) : null;
+      const cancelInFlight = (reason: string) => {
+        if (!settled && method === "tools/call") {
+          this.sendNotification("notifications/cancelled", { requestId: id, reason });
+        }
+      };
+      const onAbort = () => {
+        cancelInFlight("client_abort");
+        settle(new Error("Operation aborted"));
+      };
+      const timer = timeoutMs > 0
+        ? setTimeout(() => {
+            cancelInFlight(`timeout_${timeoutMs}ms`);
+            settle(new Error(`Apprentice worker timed out after ${timeoutMs}ms on ${method}`));
+          }, timeoutMs)
+        : null;
       timer?.unref();
       opts?.signal?.addEventListener("abort", onAbort, { once: true });
 

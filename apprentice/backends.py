@@ -40,6 +40,16 @@ try:
 except ImportError:  # Non-Windows
     winreg = None  # type: ignore[assignment]
 
+from .cancel import (
+    AbortableHTTPHandler,
+    AbortableHTTPSHandler,
+    CancelToken,
+    RequestCancelledError,
+    get_cancel_token,
+    is_request_cancelled,
+    reset_cancel_token,
+    set_cancel_token,
+)
 from .telemetry import invalidate_backend_probe_cache, parse_utc_iso as _parse_utc_iso
 from .foundation import (
     PROFILE_VIEW_FIELDS,
@@ -483,6 +493,8 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 _LOOPBACK_OPENER = urllib.request.build_opener(
     urllib.request.ProxyHandler({}),
+    AbortableHTTPHandler(),
+    AbortableHTTPSHandler(),
     _NoRedirectHandler(),
 )
 
@@ -490,6 +502,9 @@ _LOOPBACK_OPENER = urllib.request.build_opener(
 def http_json(url: str, payload: dict[str, Any] | None = None, *, timeout_s: float = 5.0) -> dict[str, Any]:
     """Perform a loopback-only HTTP GET or POST bypassing env proxies and redirects."""
     validate_loopback_url(url)
+    tok = get_cancel_token()
+    if tok is not None:
+        tok.raise_if_cancelled()
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     headers = {"Accept": "application/json", **({"Content-Type": "application/json"} if data is not None else {})}
     req = urllib.request.Request(url, data=data, headers=headers, method="POST" if data is not None else "GET")
@@ -499,7 +514,11 @@ def http_json(url: str, payload: dict[str, Any] | None = None, *, timeout_s: flo
             parsed = json.loads(raw) if raw.strip() else {}
     except SafetyFirewallError:
         raise
+    except RequestCancelledError:
+        raise
     except json.JSONDecodeError as exc:
+        if tok is not None and tok.is_cancelled:
+            raise RequestCancelledError("Request cancelled by client.") from exc
         raise RuntimeError(f"Invalid JSON from {url}: {exc}") from exc
     except urllib.error.HTTPError as exc:
         body = ""
@@ -507,6 +526,8 @@ def http_json(url: str, payload: dict[str, Any] | None = None, *, timeout_s: flo
             body = exc.read().decode("utf-8", errors="replace")[:400]
         raise RuntimeError(f"HTTP {exc.code} from {url}: {body}") from exc
     except Exception as exc:
+        if tok is not None and tok.is_cancelled:
+            raise RequestCancelledError("Request cancelled by client.") from exc
         raise RuntimeError(f"Connection failed to {url}: {exc}") from exc
     if not isinstance(parsed, dict):
         raise RuntimeError(f"Invalid JSON object from {url}: expected dict, got {type(parsed).__name__}")
@@ -1152,6 +1173,8 @@ def chat_completion(
         try:
             raw = http_json(f"{profile.api_url}/chat/completions", payload=body, timeout_s=timeout_s)
             break
+        except RequestCancelledError:
+            raise
         except RuntimeError as exc:
             err_s = str(exc)
             if "HTTP 400" not in err_s:

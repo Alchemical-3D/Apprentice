@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
+from .cancel import CancelToken, reset_cancel_token, set_cancel_token
 from .capabilities import (
     active_tool_definitions,
     server_instructions,
@@ -231,6 +232,7 @@ def serve_stdio() -> int:
     """Run the pure-stdlib MCP JSON-RPC stdio event loop with concurrent tools/call dispatch."""
     stdin, stdout, use_content_length, write_lock = sys.stdin.buffer, sys.stdout.buffer, False, threading.Lock()
     pending_futs: set[Future[None]] = set()
+    active_cancels: dict[Any, CancelToken] = {}
     futs_lock = threading.Lock()
     mgr, push_active = get_sprint_manager(), False
 
@@ -247,9 +249,18 @@ def serve_stdio() -> int:
     if _push_notifications_enabled():
         _enable_push()
 
-    def _run_tool(request: dict[str, Any], framed: bool) -> None:
-        if (res := handle_jsonrpc_message(request)) is not None:
-            _write_reply(stdout, res, framed, write_lock)
+    def _run_tool(request: dict[str, Any], framed: bool, tok: CancelToken, req_id: Any) -> None:
+        ctx_tok = set_cancel_token(tok)
+        try:
+            res = handle_jsonrpc_message(request)
+            if res is not None and not tok.is_cancelled:
+                _write_reply(stdout, res, framed, write_lock)
+        finally:
+            reset_cancel_token(ctx_tok)
+            if req_id is not None:
+                with futs_lock:
+                    if active_cancels.get(req_id) is tok:
+                        active_cancels.pop(req_id, None)
 
     pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="apprentice-mcp")
     try:
@@ -320,8 +331,23 @@ def serve_stdio() -> int:
                 continue
             if _client_requested_push(msg):
                 _enable_push()
-            if str(msg.get("method") or "") == "tools/call":
-                fut = pool.submit(_run_tool, msg, use_content_length)
+            method_name = str(msg.get("method") or "")
+            if method_name == "notifications/cancelled":
+                c_params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+                c_id = c_params.get("requestId")
+                if c_id is not None:
+                    with futs_lock:
+                        c_tok = active_cancels.get(c_id)
+                    if c_tok is not None:
+                        c_tok.cancel()
+                continue
+            if method_name == "tools/call":
+                req_id = msg.get("id")
+                tok = CancelToken()
+                if req_id is not None:
+                    with futs_lock:
+                        active_cancels[req_id] = tok
+                fut = pool.submit(_run_tool, msg, use_content_length, tok, req_id)
                 with futs_lock:
                     pending_futs.add(fut)
                 fut.add_done_callback(lambda f: _discard_future(futs_lock, pending_futs, f))
@@ -335,6 +361,10 @@ def serve_stdio() -> int:
             to_drain = list(pending_futs)
         if to_drain:
             _wait_futures(to_drain, timeout=_EOF_DRAIN_TIMEOUT_S)
+        with futs_lock:
+            to_cancel = list(active_cancels.values())
+        for c_tok in to_cancel:
+            c_tok.cancel()
         pool.shutdown(wait=False, cancel_futures=True)
     return 0
 

@@ -416,7 +416,9 @@ async function runWorkerReadWithFallback(opts: {
 
   const readArgs: Record<string, unknown> = { repo, files, mode, task };
   if (asyncJob) readArgs.async_job = true;
-  let resp = await worker.callTool("apprentice_read", readArgs, { signal });
+  const isSyncGpuRead = !asyncJob && (mode === "answer" || mode === "auto") && policy.effectiveGpuAllowed();
+  const readTimeoutMs = asyncJob ? 15_000 : isSyncGpuRead ? policy.syncGpuCallTimeoutMs() : 30_000;
+  let resp = await worker.callTool("apprentice_read", readArgs, { signal, timeoutMs: readTimeoutMs });
   if (asyncJob && resp.status === "submitted" && typeof resp.job_id === "string" && resp.job_id) {
     const jobId = resp.job_id;
     const kind = String(resp.kind || "read");
@@ -442,11 +444,11 @@ async function runWorkerReadWithFallback(opts: {
     resp = await worker.callTool(
       "apprentice_read",
       { repo, files, mode: task ? "extract" : fallback0GpuMode, task },
-      { signal },
+      { signal, timeoutMs: 30_000 },
     );
   }
   if (explicitMode !== "extract" && isEmptyExtract(resp)) {
-    resp = await worker.callTool("apprentice_read", { repo, files, mode: "outline", task: "" }, { signal });
+    resp = await worker.callTool("apprentice_read", { repo, files, mode: "outline", task: "" }, { signal, timeoutMs: 30_000 });
   }
   if (resp.status === "error") {
     throw new Error(String(resp.error || resp.reason || "apprentice_read failed"));

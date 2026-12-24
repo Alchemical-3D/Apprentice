@@ -209,6 +209,8 @@ export function registerCoreTools(
       if (policy.effectiveGpuAllowed() && (params.focus || "").toLowerCase().includes("gpu")) {
         await policy.awaitCalibration(12_000, signal);
       }
+      const isSyncGpu = !params.async_job && policy.effectiveGpuAllowed() && (params.focus || "").toLowerCase().includes("gpu");
+      const reviewTimeoutMs = params.async_job ? 15_000 : isSyncGpu ? policy.syncGpuCallTimeoutMs() : 60_000;
       const t0 = performance.now();
       const resp = await worker.callTool(
         "apprentice_review",
@@ -220,7 +222,7 @@ export function registerCoreTools(
           deep: Boolean(params.deep),
           async_job: Boolean(params.async_job),
         },
-        { signal },
+        { signal, timeoutMs: reviewTimeoutMs },
       );
       const saved = policy.recordWorkerResult(resp);
       if (resp.status === "submitted" && typeof resp.job_id === "string" && resp.job_id) {

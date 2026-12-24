@@ -83,6 +83,10 @@ class TierProfileSpec:
     deep_read_max_out: int = 0
     deep_review_max_out: int = 0
     deep_max_input_tokens: int = 0
+    deep_max_input_tokens_large_ctx: int = 0
+    deep_async_budget_s: float = 0.0
+    deep_expected_out_tokens: int = 0
+    async_chunk_prefill_window_s: float = 0.0
     review_max_gpu_files: int = 8
     review_crossfile_deep: bool = False
 
@@ -396,8 +400,10 @@ class TierLStrategy(MultiSlotTierStrategy):
         schema_include_summary=False, arch_c_max_items=8,
         eta_guard_enabled=False, multi_file_auto_fallback=False, allow_second_eyes_nudge=True,
         draft_max_out=4096, bpt_low_max=2.25, bpt_mid_max=3.45,
-        tasks_sync_max_bytes=160_000, tasks_sync_eta_fraction=0.67, tasks_wire_budget=18_000,
-        deep_read_max_out=6144, deep_review_max_out=4096, deep_max_input_tokens=28_000, review_max_gpu_files=12,
+        tasks_sync_max_bytes=160_000, tasks_sync_eta_fraction=0.80, tasks_wire_budget=18_000,
+        deep_read_max_out=6144, deep_review_max_out=4096, deep_max_input_tokens=28_000,
+        deep_max_input_tokens_large_ctx=48_000, deep_async_budget_s=360.0, deep_expected_out_tokens=4096,
+        async_chunk_prefill_window_s=35.0, review_max_gpu_files=12,
         review_crossfile_deep=True,
     )
 

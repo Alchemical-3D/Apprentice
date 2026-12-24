@@ -22,10 +22,11 @@ RETIRED_MODULE2_PATHS = (
 )
 
 MODULE2_ALLOWED_DEPS: dict[str, set[str]] = {
+    "cancel": set(),
     "gpu_probe": {"foundation"},
     "tiers": set(),
     "capabilities": {"__version__", "tiers"},
-    "backends": {"foundation", "safety", "telemetry", "gpu_probe", "tiers"},
+    "backends": {"cancel", "foundation", "safety", "telemetry", "gpu_probe", "tiers"},
     "planner": {"foundation", "safety", "git_diff", "tiers", "backends", "chunking", "extractors"},
     "sprint": {"foundation", "safety", "session_store", "telemetry", "backends", "capabilities", "validators"},
 }
@@ -79,7 +80,7 @@ class TestModule2RuntimeConsolidation(unittest.TestCase):
 
         # Strict cycle check across the entire Layer-0 + Layer-1 + Layer-2 runtime DAG
         dag_mods = {
-            "foundation", "session_store", "safety", "git_diff", "telemetry",
+            "cancel", "foundation", "session_store", "safety", "git_diff", "telemetry",
             "gpu_probe", "tiers", "capabilities",
             "backends", "validators", "chunking", "extractors", "planner", "sprint",
         }

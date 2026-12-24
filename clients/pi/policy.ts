@@ -92,6 +92,10 @@ export class SessionPolicy {
   private lastGateWriteKey = "";
   private lastGateWriteAt = 0;
   private calibrationWaiter: Promise<void> | null = null;
+  private syncTurnBudgetMs: number = (() => {
+    const raw = Number(process.env.APPRENTICE_SYNC_BUDGET_S);
+    return Number.isFinite(raw) && raw >= 15 ? Math.round(raw * 1000) : 90_000;
+  })();
 
   constructor(cacheDir: string) {
     this.cacheDir = cacheDir;
@@ -215,6 +219,9 @@ export class SessionPolicy {
     if (typeof resp.api_url === "string" && resp.api_url.trim()) {
       this.apprenticeApiUrl = resp.api_url.trim();
     }
+    if (typeof resp.sync_turn_budget_s === "number" && Number.isFinite(resp.sync_turn_budget_s) && resp.sync_turn_budget_s >= 15) {
+      this.syncTurnBudgetMs = Math.round(resp.sync_turn_budget_s * 1000);
+    }
 
     const rawSaved = (resp.metrics as Record<string, unknown> | undefined)?.net_tokens_saved;
     const saved = typeof rawSaved === "number" && Number.isFinite(rawSaved) ? Math.max(0, Math.round(rawSaved)) : 0;
@@ -225,6 +232,11 @@ export class SessionPolicy {
   setApprenticeApiUrl(url?: string | null): void {
     const clean = String(url || "").trim();
     if (clean) this.apprenticeApiUrl = clean;
+  }
+
+  /** Client RPC timeout for sync GPU calls: always strictly exceeds Apprentice's SYNC_TURN_BUDGET_S so graceful partial returns land before client timeout. */
+  syncGpuCallTimeoutMs(): number {
+    return Math.max(90_000, this.syncTurnBudgetMs + 30_000);
   }
 
   isSplitCompute(): boolean {

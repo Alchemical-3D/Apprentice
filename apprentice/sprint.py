@@ -30,7 +30,7 @@ from .capabilities import (
     check_allowed,
     zero_gpu_profile_dict,
 )
-from .foundation import atomic_write_json, current_user_tag, is_symlink_or_junction, load_apprentice_config, resolve_cache_dir
+from .foundation import atomic_write_json, current_user_tag, env_float, is_symlink_or_junction, load_apprentice_config, resolve_cache_dir
 from .safety import redact_extended_secrets
 from .session_store import (
     get_host_tier_gate as _io_get_host_tier_gate,
@@ -737,6 +737,7 @@ def execute_runtime(
     return {
         "status": "ok", "tier": tier_eff, "gpu_gate": gate,
         "gpu_enabled": is_session_gpu_allowed(target_sid, via_mcp=True),
+        "sync_turn_budget_s": env_float("APPRENTICE_SYNC_BUDGET_S", 90.0, minimum=15.0),
         "profile": p_dict, "control": get_session_control(target_sid),
         "registered_validators": reg_vals, **({"validator_config_error": val_err} if val_err else {}),
         "session_metrics": sess_metrics, "goal_metrics": metrics,
