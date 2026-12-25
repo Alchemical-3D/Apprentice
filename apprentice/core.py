@@ -1328,11 +1328,12 @@ def _run_read_tasks_fanout(
             return {**(rej_tk or {"status": "handoff_to_cloud", "capability": "read.tasks"}), "mode": "tasks", "backend_state": prof.state, "vram_regime": prof.vram_regime}
         spec = get_tier_profile(prof.tier)
         eff_slots = tier_effective_slots(prof, spec.max_slots)
-        if not async_job and len(gpu_indices) > eff_slots:
+        max_sync_tasks = max(eff_slots, int(getattr(spec, "tasks_sync_min_batch", 0) or 0))
+        if not async_job and len(gpu_indices) > max_sync_tasks:
             return {
                 "status": "handoff_to_cloud", "capability": "read.tasks", "mode": "tasks", "tier": prof.tier,
-                "gpu_tasks": len(gpu_indices), "max_sync_slots": eff_slots,
-                "reason": f"Sync tasks=[...] accepts <={eff_slots} GPU sub-task(s) on Tier {prof.tier} (got {len(gpu_indices)}); split batch or pass async_job=True.",
+                "gpu_tasks": len(gpu_indices), "max_sync_slots": max_sync_tasks,
+                "reason": f"Sync tasks=[...] accepts <={max_sync_tasks} GPU sub-task(s) on Tier {prof.tier} (got {len(gpu_indices)}); split batch or pass async_job=True.",
             }
         tot_gpu_b = sum(
             (p_f.stat().st_size if sl is None else min(p_f.stat().st_size, max(0, sl[1] - sl[0] + 1) * 80))
@@ -1405,7 +1406,7 @@ def _run_read_tasks_fanout(
                     api_url=api_url, routed_from=item["routed_from"], route_reason=item["route_reason"],
                     async_job=False, include_git_diff=item["include_git_diff"], pre_prof=prof,
                     max_gpu_slots=per_task_chunk_slots, slot_cap=eff_slots, workers_hint=gpu_workers,
-                    multi_slot_hint=(len(gpu_jobs) > 1), emit_telemetry=False, is_async_context=as_async,
+                    multi_slot_hint=(gpu_workers > 1), emit_telemetry=False, is_async_context=as_async,
                     max_hunk_budget=gpu_wire or 4800, in_tasks_batch=(len(prepared) > 1),
                 )
             except Exception as exc:

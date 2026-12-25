@@ -69,7 +69,7 @@ Benchmarked independently in **[Alchemical-Benchmarks](https://github.com/Alchem
 | **Pi E2E Reliability & Co-Residency** | **`170/170`** valid trials PASS (**`100.0%`**, **`0`** `PRIN-09` drift) | [`packs/pi_e2e`](https://github.com/Alchemical-3D/Alchemical-Benchmarks/tree/main/packs/pi_e2e) · [`packs/co_residency`](https://github.com/Alchemical-3D/Alchemical-Benchmarks/tree/main/packs/co_residency) |
 | **Local Sealed Floor (`BASE-V1` / `STRESS-V1`)** | **`15/15`** PASS (**`100.0%`** VRF, **`0`** leaks) · **`84.3 / 100`** headroom · **`42.4%`** wire shrinkage | [`packs/apprentice_local`](https://github.com/Alchemical-3D/Alchemical-Benchmarks/tree/main/packs/apprentice_local) |
 
-Verified locally (`487` offline unit tests via `python3 -B -m unittest discover -s tests`).
+Verified locally (`488` offline unit tests via `python3 -B -m unittest discover -s tests`).
 
 ---
 

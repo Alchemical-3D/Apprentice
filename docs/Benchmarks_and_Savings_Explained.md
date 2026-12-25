@@ -49,7 +49,7 @@ To prevent silent regressions or fabricated line citations, every release is gat
 ## 3. Co-Residency & Offline Test Suite
 
 - **Co-Residency (`packs/co_residency`):** Verifies Apprentice and Homunculus run cleanly side-by-side in Pi with isolated caches, zero hook collisions, and zero silent drift ([`packs/co_residency`](https://github.com/Alchemical-3D/Alchemical-Benchmarks/tree/main/packs/co_residency)).
-- **Local Offline Unit Tests:** **`487`** offline unit tests pass (`python3 -B -m unittest discover -s tests`) with zero network calls and zero external dependencies.
+- **Local Offline Unit Tests:** **`488`** offline unit tests pass (`python3 -B -m unittest discover -s tests`) with zero network calls and zero external dependencies.
 
 ---
 

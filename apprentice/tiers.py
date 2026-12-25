@@ -79,6 +79,7 @@ class TierProfileSpec:
     bpt_mid_max: float = 3.14
     tasks_sync_max_bytes: int = 80_000
     tasks_sync_eta_fraction: float = 0.40
+    tasks_sync_min_batch: int = 0
     tasks_wire_budget: int = 7_000
     deep_read_max_out: int = 0
     deep_review_max_out: int = 0
@@ -400,7 +401,7 @@ class TierLStrategy(MultiSlotTierStrategy):
         schema_include_summary=False, arch_c_max_items=8,
         eta_guard_enabled=False, multi_file_auto_fallback=False, allow_second_eyes_nudge=True,
         draft_max_out=4096, bpt_low_max=2.25, bpt_mid_max=3.45,
-        tasks_sync_max_bytes=160_000, tasks_sync_eta_fraction=0.80, tasks_wire_budget=18_000,
+        tasks_sync_max_bytes=160_000, tasks_sync_eta_fraction=0.80, tasks_sync_min_batch=2, tasks_wire_budget=18_000,
         deep_read_max_out=6144, deep_review_max_out=4096, deep_max_input_tokens=28_000,
         deep_max_input_tokens_large_ctx=48_000, deep_async_budget_s=360.0, deep_expected_out_tokens=4096,
         async_chunk_prefill_window_s=35.0, review_max_gpu_files=12,
@@ -409,10 +410,11 @@ class TierLStrategy(MultiSlotTierStrategy):
 
     def build_routing_hint(self, *, kb: int, eff_slots: int) -> str:
         slot_lbl = f"{eff_slots} slots" if eff_slots > 1 else "1-file sync"
+        sync_tasks_cap = max(eff_slots, int(self.spec.tasks_sync_min_batch or 0))
         cap_f = self.spec.review_max_gpu_files
         cap_kb = self.spec.tasks_sync_max_bytes // 1000
         parts = [
-            f"Tier L ({slot_lbl}, <~{kb}KB/chunk): triage/Q&A/diffs/multi-file >=4KB -> `apprentice_read` (`tasks=[<= {eff_slots} sync]` <={cap_kb}KB)",
+            f"Tier L ({slot_lbl}, <~{kb}KB/chunk): triage/Q&A/diffs/multi-file >=4KB -> `apprentice_read` (`tasks=[<= {sync_tasks_cap} sync]` <={cap_kb}KB)",
             f"dirty diffs/tests -> `apprentice_review(focus='tests:<path>' | 'gpu' <={cap_f}f | 'gpu+tests+validators')`",
             "native edits/reads ONLY for <4KB or verified `#L` ranges",
             "call tools directly (skip MCP schema `.json`)",

@@ -91,6 +91,44 @@ class TestTierProfileSpecScalingAndIsolation(unittest.TestCase):
         self.assertEqual(b["eta_limit_s"], 72.0)
         self.assertTrue(b["allowed_sync"])
 
+    def test_tier_l_single_slot_sync_tasks_min_batch_and_isolation(self) -> None:
+        from pathlib import Path
+        from unittest.mock import patch
+        from apprentice.core import run_read
+        from apprentice.tiers import get_tier_strategy
+
+        repo_root = str(Path(__file__).resolve().parents[1])
+
+        # Tier 0-GPU/S/M keep tasks_sync_min_batch == 0; Tier L allows 2 sequential sync tasks on 1-slot fast engines
+        for t in ("0-GPU", "S", "M"):
+            self.assertEqual(get_tier_profile(t).tasks_sync_min_batch, 0)
+        self.assertEqual(get_tier_profile("L").tasks_sync_min_batch, 2)
+
+        # Routing hint advertises tasks=[<= 2 sync] on 1-slot Tier L while keeping 1-file sync label
+        h_l1 = get_tier_strategy("L").build_routing_hint(kb=72, eff_slots=1)
+        self.assertIn("tasks=[<= 2 sync]", h_l1)
+        self.assertIn("1-file sync", h_l1)
+        # Tier M 1-slot remains strictly <= 1 sync
+        h_m1 = get_tier_strategy("M").build_routing_hint(kb=24, eff_slots=1)
+        self.assertIn("tasks=[<= 1 sync]", h_m1)
+
+        # Live dispatch check: Tier L eff_slots=1 rejects 3 tasks (max_sync_slots=2), Tier M eff_slots=1 rejects 2 tasks (max_sync_slots=1)
+        pl_1s = _mk("L", ctx=262144, pp=3500.0, tg=120.0, slots=1)
+        pm_1s = _mk("M", ctx=32768, pp=1000.0, tg=60.0, slots=1)
+        sample_tasks = [
+            {"task": "q1", "files": ["apprentice/tiers.py"], "mode": "answer"},
+            {"task": "q2", "files": ["apprentice/planner.py"], "mode": "answer"},
+            {"task": "q3", "files": ["apprentice/core.py"], "mode": "answer"},
+        ]
+        with patch("apprentice.core.is_session_gpu_allowed", return_value=True), \
+             patch("apprentice.core.discover_backend", return_value=pl_1s):
+            r_l3 = run_read(repo=repo_root, tasks=sample_tasks, async_job=False)
+            self.assertEqual((r_l3["status"], r_l3["max_sync_slots"]), ("handoff_to_cloud", 2))
+        with patch("apprentice.core.is_session_gpu_allowed", return_value=True), \
+             patch("apprentice.core.discover_backend", return_value=pm_1s):
+            r_m2 = run_read(repo=repo_root, tasks=sample_tasks[:2], async_job=False)
+            self.assertEqual((r_m2["status"], r_m2["max_sync_slots"]), ("handoff_to_cloud", 1))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
