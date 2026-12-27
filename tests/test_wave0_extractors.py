@@ -287,6 +287,29 @@ class TestWave0Extractors(unittest.TestCase):
         self.assertEqual([b["name"] for b in r3["blocks"]], [f"sym_{k}" for k in range(1, 7)])
         self.assertEqual(r3["coverage"], "partial")
 
+    def test_slice_files_honest_raw_bytes_and_zero_phantom_savings(self) -> None:
+        from apprentice.core import run_read
+
+        big = self.repo / "huge_module.py"
+        lines = [f"ITEM_{i:04d} = {i}  # payload padding 0123456789abcdef0123456789" for i in range(1, 501)]
+        big.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        full_size = big.stat().st_size
+        self.assertGreater(full_size, 25_000)
+
+        # Explicit #L10-L109 (100 lines) MUST report requested-range bytes, NOT full_size, and 0 phantom saved tokens
+        sl = slice_files([(big, (10, 109))], repo_root=self.repo, max_total_chars=16_000)
+        expected_range_b = sum(len(lines[i - 1].encode("utf-8")) + 1 for i in range(10, 110))
+        self.assertEqual(sl["raw_bytes"], expected_range_b)
+        self.assertLess(sl["raw_bytes"], full_size // 3)
+
+        rd = run_read(mode="slice", files=["huge_module.py#L10-L109"], repo=str(self.repo))
+        self.assertEqual(rd["status"], "ok")
+        self.assertLessEqual(rd["metrics"]["net_tokens_saved"], 0)
+
+        # Unsliced read still reports full st_size
+        sl_unsliced = slice_files([(big, None)], repo_root=self.repo)
+        self.assertEqual(sl_unsliced["raw_bytes"], full_size)
+
 
 if __name__ == "__main__":
     unittest.main()

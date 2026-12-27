@@ -1539,7 +1539,12 @@ def slice_files(
             if lslice is not None and p.suffix.lower() == ".py" and sl > 1 and sel:
                 if (hdr_ln := _parent_header_line(rel, all_lines, sl)) and hdr_ln < sl:
                     sel.insert(0, f"{hdr_ln}: {redact_secrets(all_lines[hdr_ln - 1])}")
-            e_eff, raw_b = el, st_size
+            raw_b = (
+                sum(len(all_lines[idx - 1].encode("utf-8", errors="ignore")) + 1 for idx in range(sl, el + 1))
+                if (lslice is not None and tot > 0 and el >= sl)
+                else (0 if lslice is not None else st_size)
+            )
+            e_eff = el
         total_raw += raw_b
         txt = "\n".join(sel)
         staged.append((rel, sl, e_eff, tot, lslice is None and st_size <= SMALL_PASSTHROUGH_BYTES, partial, sel, txt, json_str_bytes(txt)))

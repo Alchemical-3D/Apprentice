@@ -34,6 +34,7 @@ export interface BashSieveOutcome {
 
 const SIEVE_MAX_DENSE_LINES = 45;
 const SIEVE_FORCE_BYTES = 12_288;
+const LOCAL_HIGH_CTX_BASH_PASSTHROUGH_BYTES = 24_576;
 
 function countLinesUpTo(text: string, stopAfter: number): number {
   if (!text) return 0;
@@ -96,23 +97,29 @@ export class BashHookManager {
       .map((b) => b.text)
       .join("\n");
     const fullPath = event.details?.fullOutputPath;
-    if (!fullPath && rawText.length < 1365) return undefined;
+    const highCtxLocal = opts.policy.isHighContextLocal();
+    if (!fullPath && rawText.length < (highCtxLocal ? 8_192 : 1_365)) return undefined;
 
+    const minSieveBytes = highCtxLocal ? LOCAL_HIGH_CTX_BASH_PASSTHROUGH_BYTES + 1 : READ_FLOOR_BYTES;
     let rawBytes = Buffer.byteLength(rawText, "utf8");
     let useFullPath = false;
     if (fullPath) {
       try {
         const st = await fsp.stat(fullPath);
-        if (st.isFile() && st.size >= READ_FLOOR_BYTES) {
+        if (st.isFile() && st.size >= minSieveBytes) {
           rawBytes = st.size;
           useFullPath = true;
         }
       } catch { /* fall back to inline content */ }
     }
-    if (rawBytes < READ_FLOOR_BYTES) return undefined;
-    // Preserve short, dense structured outputs (e.g. <=45-line rg matches or tables under 12KB) intact.
-    if (!useFullPath && rawBytes < SIEVE_FORCE_BYTES && countLinesUpTo(rawText, SIEVE_MAX_DENSE_LINES) <= SIEVE_MAX_DENSE_LINES) {
-      return undefined;
+    if (highCtxLocal) {
+      if (rawBytes <= LOCAL_HIGH_CTX_BASH_PASSTHROUGH_BYTES) return undefined;
+    } else {
+      if (rawBytes < READ_FLOOR_BYTES) return undefined;
+      // Preserve short, dense structured outputs (e.g. <=45-line rg matches or tables under 12KB) intact.
+      if (!useFullPath && rawBytes < SIEVE_FORCE_BYTES && countLinesUpTo(rawText, SIEVE_MAX_DENSE_LINES) <= SIEVE_MAX_DENSE_LINES) {
+        return undefined;
+      }
     }
 
     const dir = this.ensureSpillDir();

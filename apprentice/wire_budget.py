@@ -227,8 +227,9 @@ def slim_wire_dict(obj: Any) -> Any:
         ]
 
     has_verbatim = bool(out.get("blocks") or out.get("diff_blocks") or out.get("slices"))
+    is_multifile_answer = isinstance(out.get("files"), list) and len(out["files"]) > 1
     if is_clean_ok:
-        if out.get("mode") == "answer" and (out.get("blocks") or out.get("diff_blocks")):
+        if out.get("mode") == "answer" and (out.get("blocks") or out.get("diff_blocks")) and not is_multifile_answer:
             out.pop("summary", None)
         if out.get("coverage") == "complete":
             out.pop("coverage", None)

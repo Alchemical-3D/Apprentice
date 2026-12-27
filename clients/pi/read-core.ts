@@ -8,6 +8,7 @@
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { type SessionPolicy, formatTokenCount } from "./policy.ts";
 import {
   READ_FLOOR_BYTES,
@@ -23,7 +24,10 @@ import {
 } from "./security.ts";
 import { type ApprenticeWorker } from "./worker.ts";
 
-const FAST_READ_SCRATCH = Buffer.allocUnsafe(16_384);
+const FAST_READ_SCRATCH = Buffer.allocUnsafe(65_536);
+const LOCAL_HIGH_CTX_SLICE_BYTES = 49_152;
+const LOCAL_HIGH_CTX_BATCH_FAST_BYTES = 16_384;
+const INFLIGHT_SYNC_GPU_OWNERS = new WeakMap<SessionPolicy, symbol[]>();
 const POST_EDIT_MAX_BYTES = 512 * 1024;
 const SLICE_SUFFIX_RE = /(?:#L?\d+(?:-L?\d+)?|:L?\d+(?:-L?\d+)?)$/i;
 const GLOB_META_RE = /[*?[\]{}]/;
@@ -59,27 +63,18 @@ export function extractWorkerTelemetry(
   const grounding = (resp.grounding && typeof resp.grounding === "object")
     ? (resp.grounding as Record<string, unknown>)
     : null;
-  const workerElapsedMs = typeof metrics?.elapsed_s === "number"
-    ? Math.round(metrics.elapsed_s * 1000 * 100) / 100
-    : Math.round(wallMs * 100) / 100;
-  const nativeBase = typeof metrics?.native_baseline_tokens === "number"
-    ? metrics.native_baseline_tokens
-    : (typeof resp.native_baseline_tokens === "number" ? resp.native_baseline_tokens : undefined);
-  const anchored = typeof grounding?.verified_pct === "number"
-    ? grounding.verified_pct
-    : undefined;
-  const out: ApprenticeTelemetry = {
+  const nativeBase = typeof metrics?.native_baseline_tokens === "number" ? metrics.native_baseline_tokens : typeof resp.native_baseline_tokens === "number" ? resp.native_baseline_tokens : undefined;
+  return {
     tool,
     mode: typeof resp.mode === "string" ? resp.mode : extras?.mode,
     tier: typeof resp.tier === "string" ? resp.tier : (extras?.tier || "0-GPU"),
     status: typeof resp.status === "string" ? resp.status : (extras?.status || "ok"),
     net_tokens_saved: savedTokens,
-    elapsed_ms: workerElapsedMs,
+    elapsed_ms: Math.round((typeof metrics?.elapsed_s === "number" ? metrics.elapsed_s * 1000 : wallMs) * 100) / 100,
+    ...(nativeBase !== undefined ? { native_baseline_tokens: nativeBase } : {}),
+    ...(typeof grounding?.verified_pct === "number" ? { anchored_pct: grounding.verified_pct } : {}),
     ...extras,
   };
-  if (nativeBase !== undefined) out.native_baseline_tokens = nativeBase;
-  if (anchored !== undefined) out.anchored_pct = anchored;
-  return out;
 }
 
 export interface SmartReadParams {
@@ -88,6 +83,7 @@ export interface SmartReadParams {
   limit?: number;
   task?: string;
   mode?: string;
+  async_job?: boolean;
 }
 
 export type SmartReadOutcome =
@@ -99,6 +95,8 @@ export type SmartReadOutcome =
       mode?: string;
       tier?: string;
       badge?: string;
+      submittedJobId?: string;
+      submittedKind?: string;
       telemetry?: ApprenticeTelemetry;
     }
   | { kind: "delegate_native_image"; absolutePath: string };
@@ -153,24 +151,34 @@ function sliceLines(content: string, offset?: number, limit?: number): string {
   return end < lines.length ? `${body}\n\n[${lines.length - end} more lines in file. Use offset=${end + 1} to continue.]` : body;
 }
 
-function tryBoundedFastSliceFromFd(fd: number, initialBytesRead: number, offset: number, limit: number): string | null {
+function tryBoundedFastSliceFromFd(
+  fd: number,
+  initialBytesRead: number,
+  fileSize: number,
+  offset: number,
+  limit: number,
+  maxBytes = READ_FLOOR_BYTES,
+): string | null {
   if (!Number.isInteger(offset) || offset < 1 || !Number.isInteger(limit) || limit < 1) return null;
   const startLine = offset - 1;
   const endLine = startLine + limit;
   const selected: string[] = [];
+  const decoder = new StringDecoder("utf8");
   let lineIdx = 0;
   let selectedBytes = 0;
   let carry = "";
   let hasMore = false;
   let bytesRead = initialBytesRead;
+  let filePos = initialBytesRead;
 
   while (bytesRead > 0) {
-    const parts = (carry + FAST_READ_SCRATCH.toString("utf8", 0, bytesRead)).split("\n");
+    const chunkText = decoder.write(FAST_READ_SCRATCH.subarray(0, bytesRead));
+    const parts = (carry + chunkText).split("\n");
     carry = parts.pop() ?? "";
     for (const ln of parts) {
       if (lineIdx >= startLine && lineIdx < endLine) {
         selectedBytes += Buffer.byteLength(ln, "utf8") + (selected.length > 0 ? 1 : 0);
-        if (selectedBytes > READ_FLOOR_BYTES) return null;
+        if (selectedBytes > maxBytes) return null;
         selected.push(ln);
       } else if (lineIdx >= endLine) {
         hasMore = true;
@@ -178,18 +186,22 @@ function tryBoundedFastSliceFromFd(fd: number, initialBytesRead: number, offset:
       }
       lineIdx++;
     }
-    if (hasMore) break;
-    bytesRead = fs.readSync(fd, FAST_READ_SCRATCH, 0, FAST_READ_SCRATCH.length, null);
+    if (hasMore || filePos >= fileSize) break;
+    bytesRead = fs.readSync(fd, FAST_READ_SCRATCH, 0, FAST_READ_SCRATCH.length, filePos);
+    filePos += bytesRead;
   }
 
-  if (!hasMore && carry.length > 0) {
-    if (lineIdx >= startLine && lineIdx < endLine) {
-      if (selectedBytes + Buffer.byteLength(carry, "utf8") + (selected.length > 0 ? 1 : 0) > READ_FLOOR_BYTES) return null;
-      selected.push(carry);
-    } else if (lineIdx >= endLine) {
-      hasMore = true;
+  if (!hasMore) {
+    const tail = carry + decoder.end();
+    if (tail.length > 0) {
+      if (lineIdx >= startLine && lineIdx < endLine) {
+        if (selectedBytes + Buffer.byteLength(tail, "utf8") + (selected.length > 0 ? 1 : 0) > maxBytes) return null;
+        selected.push(tail);
+      } else if (lineIdx >= endLine) {
+        hasMore = true;
+      }
+      lineIdx++;
     }
-    lineIdx++;
   }
 
   if (startLine >= Math.max(lineIdx, 1) && selected.length === 0) {
@@ -209,19 +221,21 @@ export function formatWorkerSections(resp: Record<string, unknown>, includeSlice
     if (typeof sl.text === "string" && sl.text.trim()) parts.push(sl.text.trimEnd());
   }
 
-  const blocks = Array.isArray(resp.blocks) ? (resp.blocks as Array<Record<string, unknown>>) : [];
-  for (const blk of blocks) {
+  for (const blk of (Array.isArray(resp.blocks) ? (resp.blocks as Array<Record<string, unknown>>) : [])) {
     const txt = typeof blk.text === "string" ? blk.text.trimEnd() : "";
     if (!txt) continue;
     const hdr = [blk.file, blk.lines].filter(Boolean).join("#");
-    parts.push(hdr ? `--- ${hdr} ---\n${txt}` : txt);
+    const labels = Array.isArray(blk.labels) ? (blk.labels as unknown[]).map((x) => (typeof x === "string" ? x.trim() : "")).filter(Boolean) : [];
+    const sfx = labels.length > 0 ? ` [${labels.join("; ")}]` : "";
+    parts.push(hdr ? `--- ${hdr}${sfx} ---\n${txt}` : sfx ? `${sfx.trim()}\n${txt}` : txt);
   }
-
   const items = Array.isArray(resp.items) ? resp.items : [];
   if (items.length > 0 && slices.length === 0) {
     const rendered = items.map((it) => (typeof it === "string" ? it : JSON.stringify(it))).join("\n");
     if (rendered) parts.push(rendered);
   }
+  const anchors = Array.isArray(resp.outline_anchors) ? (resp.outline_anchors as unknown[]).map((x) => (typeof x === "string" ? x.trim() : "")).filter(Boolean) : [];
+  if (anchors.length > 0) parts.push(`Outline anchors:\n${anchors.join("\n")}`);
   return parts;
 }
 
@@ -231,11 +245,34 @@ function chooseDefaultWorkerMode(filePath: string, task: string): string {
   return LOG_EXTENSIONS.has(ext) ? "sieve" : OUTLINE_EXTENSIONS.has(ext) ? "outline" : "extract";
 }
 
+const BURST_SUBMIT_NOTE = "Queued behind active 1-slot sidecar call; full result will auto-deliver on completion.";
+
+function localReadOutcome(
+  route: "fast_path" | "fast_slice" | "binary_notice" | "disabled_native",
+  text: string,
+  rawBytes: number,
+  t0: number,
+  tier = "0-GPU",
+): SmartReadOutcome {
+  return {
+    kind: "text", text, route, savedTokens: 0,
+    telemetry: {
+      tool: "read", route, tier, status: "ok", net_tokens_saved: 0,
+      raw_bytes: rawBytes, out_bytes: Buffer.byteLength(text, "utf8"),
+      elapsed_ms: Math.round((performance.now() - t0) * 100) / 100,
+    },
+  };
+}
+
+function submittedBadge(jobId: string, burst: boolean): string {
+  return burst ? `apprentice:async(burst) · ${jobId}` : `apprentice:async · ${jobId}`;
+}
+
 export async function executeSmartRead(
   params: SmartReadParams,
-  opts: { cwd: string; worker: ApprenticeWorker; policy: SessionPolicy; signal?: AbortSignal },
+  opts: { cwd: string; worker: ApprenticeWorker; policy: SessionPolicy; signal?: AbortSignal; allowBurstAutoEnqueue?: boolean },
 ): Promise<SmartReadOutcome> {
-  const { cwd, worker, policy, signal } = opts;
+  const { cwd, worker, policy, signal, allowBurstAutoEnqueue } = opts;
 
   const t0 = performance.now();
   const sec = inspectPathSecurity(params.path, cwd);
@@ -249,7 +286,7 @@ export async function executeSmartRead(
     return { kind: "delegate_native_image", absolutePath };
   }
 
-  const explicitWorkerReq = Boolean(params.task?.trim() || params.mode?.trim());
+  const explicitWorkerReq = Boolean(params.task?.trim() || params.mode?.trim() || params.async_job);
   const wantBoundedSlice =
     params.offset !== undefined && !explicitWorkerReq && !policy.isDisabled();
 
@@ -257,28 +294,16 @@ export async function executeSmartRead(
   try {
     const st = fs.fstatSync(fd);
     if (st.isDirectory()) throw new Error(`EISDIR: illegal operation on a directory, read '${params.path}'`);
-    const binaryNotice = (): SmartReadOutcome => {
-      const text = `[Binary file: ${params.path} (${st.size} bytes) — not decoded as UTF-8 text]`;
-      return {
-        kind: "text",
-        text,
-        route: "binary_notice",
-        savedTokens: 0,
-        telemetry: {
-          tool: "read",
-          route: "binary_notice",
-          tier: "0-GPU",
-          status: "ok",
-          net_tokens_saved: 0,
-          raw_bytes: st.size,
-          out_bytes: Buffer.byteLength(text, "utf8"),
-          elapsed_ms: Math.round((performance.now() - t0) * 100) / 100,
-        },
-      };
-    };
+    const binaryNotice = (): SmartReadOutcome =>
+      localReadOutcome("binary_notice", `[Binary file: ${params.path} (${st.size} bytes) — not decoded as UTF-8 text]`, st.size, t0);
     if (isBinaryExtension(absolutePath)) return binaryNotice();
 
-    const probeCap = st.size < READ_FLOOR_BYTES || wantBoundedSlice ? FAST_READ_SCRATCH.length : Math.min(512, st.size);
+    const maxSliceBytes = policy.isHighContextLocal() ? LOCAL_HIGH_CTX_SLICE_BYTES : READ_FLOOR_BYTES;
+    const probeCap = st.size < READ_FLOOR_BYTES
+      ? st.size
+      : wantBoundedSlice
+        ? Math.min(st.size, Math.max(16_384, maxSliceBytes), FAST_READ_SCRATCH.length)
+        : Math.min(512, st.size);
     const bytesRead = probeCap > 0 ? fs.readSync(fd, FAST_READ_SCRATCH, 0, probeCap, 0) : 0;
     const sample = FAST_READ_SCRATCH.subarray(0, bytesRead);
     if (detectImageMagic(sample)) return { kind: "delegate_native_image", absolutePath };
@@ -286,45 +311,14 @@ export async function executeSmartRead(
 
     if (st.size < READ_FLOOR_BYTES && !explicitWorkerReq) {
       policy.recordFastPath();
-      const text = sliceLines(FAST_READ_SCRATCH.toString("utf8", 0, bytesRead), params.offset, params.limit);
-      return {
-        kind: "text",
-        text,
-        route: "fast_path",
-        savedTokens: 0,
-        telemetry: {
-          tool: "read",
-          route: "fast_path",
-          tier: "0-GPU",
-          status: "ok",
-          net_tokens_saved: 0,
-          raw_bytes: st.size,
-          out_bytes: Buffer.byteLength(text, "utf8"),
-          elapsed_ms: Math.round((performance.now() - t0) * 100) / 100,
-        },
-      };
+      return localReadOutcome("fast_path", sliceLines(FAST_READ_SCRATCH.toString("utf8", 0, bytesRead), params.offset, params.limit), st.size, t0);
     }
 
     if (wantBoundedSlice && params.offset !== undefined) {
-      const fastSlice = tryBoundedFastSliceFromFd(fd, bytesRead, params.offset, params.limit ?? 120);
+      const fastSlice = tryBoundedFastSliceFromFd(fd, bytesRead, st.size, params.offset, params.limit ?? 120, maxSliceBytes);
       if (fastSlice !== null) {
         policy.recordFastPath();
-        return {
-          kind: "text",
-          text: fastSlice,
-          route: "fast_slice",
-          savedTokens: 0,
-          telemetry: {
-            tool: "read",
-            route: "fast_slice",
-            tier: "0-GPU",
-            status: "ok",
-            net_tokens_saved: 0,
-            raw_bytes: st.size,
-            out_bytes: Buffer.byteLength(fastSlice, "utf8"),
-            elapsed_ms: Math.round((performance.now() - t0) * 100) / 100,
-          },
-        };
+        return localReadOutcome("fast_slice", fastSlice, st.size, t0);
       }
     }
   } finally {
@@ -333,23 +327,7 @@ export async function executeSmartRead(
 
   if (policy.isDisabled()) {
     const raw = await fsp.readFile(realTarget, "utf8");
-    const text = sliceLines(raw, params.offset, params.limit);
-    return {
-      kind: "text",
-      text,
-      route: "disabled_native",
-      savedTokens: 0,
-      telemetry: {
-        tool: "read",
-        route: "disabled_native",
-        tier: "OFF",
-        status: "ok",
-        net_tokens_saved: 0,
-        raw_bytes: Buffer.byteLength(raw, "utf8"),
-        out_bytes: Buffer.byteLength(text, "utf8"),
-        elapsed_ms: Math.round((performance.now() - t0) * 100) / 100,
-      },
-    };
+    return localReadOutcome("disabled_native", sliceLines(raw, params.offset, params.limit), Buffer.byteLength(raw, "utf8"), t0, "OFF");
   }
 
   policy.syncHostGate();
@@ -379,6 +357,8 @@ export async function executeSmartRead(
     explicitMode,
     fallback0GpuMode: chooseDefaultWorkerMode(absolutePath, ""),
     scopeLabel: relPath,
+    asyncJob: Boolean(params.async_job),
+    allowBurstAutoEnqueue,
     signal,
   });
   return { kind: "text", route: "worker", ...out };
@@ -388,6 +368,43 @@ function isEmptyExtract(resp: Record<string, unknown>): boolean {
   if (resp.status !== "ok" || resp.mode !== "extract") return false;
   const has = (k: string) => Array.isArray(resp[k]) && (resp[k] as unknown[]).length > 0;
   return !has("blocks") && !has("items") && !has("slices") && !has("chunks");
+}
+
+export async function withSyncGpuSlot<T>(
+  policy: SessionPolicy,
+  enabled: boolean,
+  awaitCal: boolean,
+  signal: AbortSignal | undefined,
+  fn: (autoEnqueuedBurst: boolean) => Promise<T>,
+): Promise<T> {
+  if (!enabled) {
+    if (awaitCal) await policy.awaitCalibration(12_000, signal);
+    return fn(false);
+  }
+  const token = Symbol("sync_gpu");
+  let q = INFLIGHT_SYNC_GPU_OWNERS.get(policy);
+  if (!q) { q = []; INFLIGHT_SYNC_GPU_OWNERS.set(policy, q); }
+  if (q.length >= 1 && policy.isSingleSlotSplitCompute()) {
+    if (awaitCal) await policy.awaitCalibration(12_000, signal);
+    return fn(true);
+  }
+  q.push(token);
+  let active = true;
+  const release = () => {
+    if (!active) return;
+    active = false;
+    const cur = INFLIGHT_SYNC_GPU_OWNERS.get(policy);
+    if (!cur) return;
+    const idx = cur.indexOf(token);
+    if (idx !== -1) cur.splice(idx, 1);
+    if (cur.length === 0) INFLIGHT_SYNC_GPU_OWNERS.delete(policy);
+  };
+  try {
+    if (awaitCal) await policy.awaitCalibration(12_000, signal);
+    const cur = INFLIGHT_SYNC_GPU_OWNERS.get(policy);
+    if (policy.isSingleSlotSplitCompute() && cur && cur[0] !== token) { release(); return await fn(true); }
+    return await fn(false);
+  } finally { release(); }
 }
 
 async function runWorkerReadWithFallback(opts: {
@@ -402,96 +419,85 @@ async function runWorkerReadWithFallback(opts: {
   fallback0GpuMode: string;
   scopeLabel: string;
   asyncJob?: boolean;
+  allowBurstAutoEnqueue?: boolean;
   signal?: AbortSignal;
 }): Promise<ApprenticeReadOutcome> {
-  const { toolName, worker, policy, repo, files, task, explicitMode, fallback0GpuMode, scopeLabel, asyncJob, signal } = opts;
+  const { toolName, worker, policy, repo, files, task, explicitMode, fallback0GpuMode, scopeLabel, asyncJob, allowBurstAutoEnqueue, signal } = opts;
   const t0 = performance.now();
   let mode = opts.mode;
-  if (mode === "answer" && !policy.effectiveGpuAllowed()) {
-    mode = task ? "extract" : fallback0GpuMode;
-  }
-  if (policy.effectiveGpuAllowed() && (mode === "auto" || mode === "answer")) {
-    await policy.awaitCalibration(12_000, signal);
-  }
+  if (mode === "answer" && !policy.effectiveGpuAllowed()) mode = task ? "extract" : fallback0GpuMode;
+  const awaitCal = policy.effectiveGpuAllowed() && (mode === "auto" || mode === "answer");
+  const gpuEligible = policy.effectiveGpuAllowed() && (mode === "answer" || (mode === "auto" && Boolean(task)));
 
-  const readArgs: Record<string, unknown> = { repo, files, mode, task };
-  if (asyncJob) readArgs.async_job = true;
-  const isSyncGpuRead = !asyncJob && (mode === "answer" || mode === "auto") && policy.effectiveGpuAllowed();
-  const readTimeoutMs = asyncJob ? 15_000 : isSyncGpuRead ? policy.syncGpuCallTimeoutMs() : 30_000;
-  let resp = await worker.callTool("apprentice_read", readArgs, { signal, timeoutMs: readTimeoutMs });
-  if (asyncJob && resp.status === "submitted" && typeof resp.job_id === "string" && resp.job_id) {
-    const jobId = resp.job_id;
-    const kind = String(resp.kind || "read");
-    const text = JSON.stringify({ status: "submitted", job_id: jobId, kind, auto_delivery: true });
-    const tier = String(resp.tier || policy.getStats().backendTier || "GPU");
-    return {
-      text,
-      badge: `apprentice:async · ${jobId}`,
-      mode: "async",
-      tier,
-      savedTokens: 0,
-      submittedJobId: jobId,
-      submittedKind: kind,
-      telemetry: extractWorkerTelemetry(toolName, resp, 0, performance.now() - t0, {
-        route: "worker_async",
-        mode: "async",
-        tier,
-        out_bytes: Buffer.byteLength(text, "utf8"),
-      }),
-    };
-  }
-  if (FALLBACK_STATUSES.has(String(resp.status || "")) && (mode === "answer" || mode === "auto")) {
-    resp = await worker.callTool(
-      "apprentice_read",
-      { repo, files, mode: task ? "extract" : fallback0GpuMode, task },
-      { signal, timeoutMs: 30_000 },
-    );
-  }
-  if (explicitMode !== "extract" && isEmptyExtract(resp)) {
-    resp = await worker.callTool("apprentice_read", { repo, files, mode: "outline", task: "" }, { signal, timeoutMs: 30_000 });
-  }
-  if (resp.status === "error") {
-    throw new Error(String(resp.error || resp.reason || "apprentice_read failed"));
-  }
+  return withSyncGpuSlot(policy, !asyncJob && gpuEligible && Boolean(allowBurstAutoEnqueue), awaitCal, signal, async (autoEnqueuedBurst) => {
+    const effectiveAsyncJob = Boolean(asyncJob) || autoEnqueuedBurst;
 
-  const saved = policy.recordWorkerResult(resp);
-  const parts = formatWorkerSections(resp, true);
-  if (parts.length === 0) {
-    parts.push(String(resp.reason || resp.error || JSON.stringify(resp)));
-  }
-  const effMode = String(resp.mode || mode);
-  const effTier = String(resp.tier || "0-GPU");
-  const blocks = Array.isArray(resp.blocks) ? resp.blocks : [];
-  if (effMode === "answer" && !resp.summary && blocks.length > 0) {
-    const cov = typeof resp.coverage === "string" && resp.coverage ? `, ${resp.coverage}` : "";
-    parts.unshift(`Apprentice verified spans across ${scopeLabel} (${blocks.length} verbatim block(s)${cov}):`);
-  }
-  const grounding = (resp.grounding && typeof resp.grounding === "object")
-    ? (resp.grounding as Record<string, unknown>)
-    : null;
-  const fullyVerifiedAnswer =
-    effMode === "answer" &&
-    grounding?.verified_pct === 100 &&
-    Number(grounding?.flagged_count ?? 0) === 0 &&
-    resp.coverage !== "partial";
-  const nextHint =
-    effMode === "outline"
-      ? "use apprentice_read(files=[...], task) for Q&A/audits, or read(path, offset, limit) for exact lines"
-      : effMode === "answer"
-        ? (fullyVerifiedAnswer
-          ? "100% line-verified verbatim spans — cite directly; only slice via read(path, offset, limit) if needed lines were omitted"
-          : "partial/flagged coverage — verify missing lines via read(path, offset, limit)")
-        : "use read(path, offset, limit) for exact lines";
-  parts.push(`[apprentice:${effMode} | ${effTier} | saved ~${saved} tok | ${scopeLabel} — ${nextHint}]`);
-  const badge = `apprentice:${effMode} · ${effTier}${saved > 0 ? ` · -${formatTokenCount(saved)} tok` : ""}`;
-  const text = parts.join("\n\n");
-  const telemetry = extractWorkerTelemetry(toolName, resp, saved, performance.now() - t0, {
-    route: "worker",
-    mode: effMode,
-    tier: effTier,
-    out_bytes: Buffer.byteLength(text, "utf8"),
+    const readArgs: Record<string, unknown> = { repo, files, mode, task };
+    if (effectiveAsyncJob) readArgs.async_job = true;
+    const isSyncGpuRead = !effectiveAsyncJob && (mode === "answer" || mode === "auto") && policy.effectiveGpuAllowed();
+    const readTimeoutMs = effectiveAsyncJob ? 15_000 : isSyncGpuRead ? policy.syncGpuCallTimeoutMs() : 30_000;
+    let resp = await worker.callTool("apprentice_read", readArgs, { signal, timeoutMs: readTimeoutMs });
+    if (effectiveAsyncJob && resp.status === "submitted" && typeof resp.job_id === "string" && resp.job_id) {
+      const jobId = resp.job_id, kind = String(resp.kind || "read"), tier = String(resp.tier || policy.getStats().backendTier || "GPU");
+      const text = JSON.stringify({ status: "submitted", job_id: jobId, kind, auto_delivery: true, ...(autoEnqueuedBurst ? { auto_enqueued_burst: true, note: BURST_SUBMIT_NOTE } : {}) });
+      return {
+        text, badge: submittedBadge(jobId, autoEnqueuedBurst), mode: "async", tier, savedTokens: 0, submittedJobId: jobId, submittedKind: kind,
+        telemetry: extractWorkerTelemetry(toolName, resp, 0, performance.now() - t0, { route: autoEnqueuedBurst ? "worker_async_burst" : "worker_async", mode: "async", tier, out_bytes: Buffer.byteLength(text, "utf8") }),
+      };
+    }
+    if (FALLBACK_STATUSES.has(String(resp.status || "")) && (mode === "answer" || mode === "auto")) {
+      resp = await worker.callTool(
+        "apprentice_read",
+        { repo, files, mode: task ? "extract" : fallback0GpuMode, task },
+        { signal, timeoutMs: 30_000 },
+      );
+    }
+    if (explicitMode !== "extract" && isEmptyExtract(resp)) {
+      resp = await worker.callTool("apprentice_read", { repo, files, mode: "outline", task: "" }, { signal, timeoutMs: 30_000 });
+    }
+    if (resp.status === "error") {
+      throw new Error(String(resp.error || resp.reason || "apprentice_read failed"));
+    }
+
+    const saved = policy.recordWorkerResult(resp);
+    const parts = formatWorkerSections(resp, true);
+    if (parts.length === 0) {
+      parts.push(String(resp.reason || resp.error || JSON.stringify(resp)));
+    }
+    const effMode = String(resp.mode || mode);
+    const effTier = String(resp.tier || "0-GPU");
+    const blocks = Array.isArray(resp.blocks) ? resp.blocks : [];
+    if (effMode === "answer" && !resp.summary && blocks.length > 0) {
+      const cov = typeof resp.coverage === "string" && resp.coverage ? `, ${resp.coverage}` : "";
+      parts.unshift(`Apprentice verified spans across ${scopeLabel} (${blocks.length} verbatim block(s)${cov}):`);
+    }
+    const grounding = (resp.grounding && typeof resp.grounding === "object")
+      ? (resp.grounding as Record<string, unknown>)
+      : null;
+    const fullyVerifiedAnswer =
+      effMode === "answer" &&
+      grounding?.verified_pct === 100 &&
+      Number(grounding?.flagged_count ?? 0) === 0 &&
+      resp.coverage !== "partial";
+    const nextHint =
+      effMode === "outline"
+        ? "use apprentice_read(files=[...], task) for Q&A/audits, or read(path, offset, limit) for exact lines"
+        : effMode === "answer"
+          ? (fullyVerifiedAnswer
+            ? "100% line-verified verbatim spans — cite directly; only slice via read(path, offset, limit) if needed lines were omitted"
+            : "partial/flagged coverage — verify missing lines via read(path, offset, limit)")
+          : "use read(path, offset, limit) for exact lines";
+    parts.push(`[apprentice:${effMode} | ${effTier} | saved ~${saved} tok | ${scopeLabel} — ${nextHint}]`);
+    const badge = `apprentice:${effMode} · ${effTier}${saved > 0 ? ` · -${formatTokenCount(saved)} tok` : ""}`;
+    const text = parts.join("\n\n");
+    const telemetry = extractWorkerTelemetry(toolName, resp, saved, performance.now() - t0, {
+      route: "worker",
+      mode: effMode,
+      tier: effTier,
+      out_bytes: Buffer.byteLength(text, "utf8"),
+    });
+    return { text, badge, mode: effMode, tier: effTier, savedTokens: saved, telemetry };
   });
-  return { text, badge, mode: effMode, tier: effTier, savedTokens: saved, telemetry };
 }
 
 function stripSliceSpec(spec: string): string {
@@ -537,11 +543,50 @@ export function assertSpecsSafe(specs: string[] | undefined, repo: string): void
  * Auto-uses local GPU when online & allowed; cleanly falls back to 0-GPU extract/outline
  * when offline, busy, over-cap, Tier S, or in 0-GPU mode.
  */
+function tryLocalSmallBatchFastRead(files: string[], repo: string, t0: number): ApprenticeReadOutcome | null {
+  const seen = new Set<string>();
+  const resolved: Array<{ real: string; rel: string }> = [];
+  let totalBytes = 0;
+  for (const rawSpec of files) {
+    const spec = (rawSpec || "").trim();
+    if (!spec || GLOB_META_RE.test(spec) || SLICE_SUFFIX_RE.test(spec)) return null;
+    const sec = inspectPathSecurity(spec, repo);
+    if (sec.blocked || isImageExtension(sec.unresolved) || isBinaryExtension(sec.unresolved) || LOG_EXTENSIONS.has(path.extname(sec.unresolved).toLowerCase())) return null;
+    if (seen.has(sec.realPath)) continue;
+    seen.add(sec.realPath);
+    let st: fs.Stats;
+    try { st = fs.statSync(sec.realPath); } catch { return null; }
+    if (!st.isFile() || (totalBytes += st.size) > LOCAL_HIGH_CTX_BATCH_FAST_BYTES) return null;
+    const rel = isPathWithin(sec.realPath, repo) ? path.relative(repo, sec.realPath).split(path.sep).join("/") : path.basename(sec.realPath);
+    resolved.push({ real: sec.realPath, rel });
+  }
+  if (resolved.length === 0 || totalBytes === 0) return null;
+  const sections: string[] = [];
+  for (const item of resolved) {
+    let buf: Buffer;
+    try { buf = fs.readFileSync(item.real); } catch { return null; }
+    if (hasBinaryNul(buf) || detectImageMagic(buf)) return null;
+    const raw = buf.toString("utf8");
+    const lines = raw.endsWith("\n") ? raw.slice(0, -1).split("\n") : raw.split("\n");
+    sections.push(`--- ${item.rel}#L1-L${lines.length} ---\n${lines.map((ln, i) => `${i + 1}: ${ln}`).join("\n")}`);
+  }
+  sections.push(`[apprentice:fast_batch | 0-GPU | ${resolved.length} file(s), ${totalBytes} B — full verbatim source; cite directly without re-reading]`);
+  const text = sections.join("\n\n");
+  return {
+    text, badge: `apprentice:fast_batch · 0-GPU · ${resolved.length}f`, mode: "fast_batch", tier: "0-GPU", savedTokens: 0,
+    telemetry: {
+      tool: "apprentice_read", route: "fast_batch", mode: "fast_batch", tier: "0-GPU", status: "ok",
+      net_tokens_saved: 0, raw_bytes: totalBytes, out_bytes: Buffer.byteLength(text, "utf8"),
+      elapsed_ms: Math.round((performance.now() - t0) * 100) / 100,
+    },
+  };
+}
+
 export async function executeApprenticeRead(
   params: ApprenticeReadParams,
-  opts: { cwd: string; worker: ApprenticeWorker; policy: SessionPolicy; signal?: AbortSignal },
+  opts: { cwd: string; worker: ApprenticeWorker; policy: SessionPolicy; signal?: AbortSignal; allowBurstAutoEnqueue?: boolean },
 ): Promise<ApprenticeReadOutcome> {
-  const { cwd, worker, policy, signal } = opts;
+  const { cwd, worker, policy, signal, allowBurstAutoEnqueue } = opts;
   if (policy.isDisabled()) {
     return {
       text: "Apprentice is OFF (user override). Use read(path) or apprentice_runtime(action='on'|'0gpu') to re-enable.",
@@ -561,6 +606,10 @@ export async function executeApprenticeRead(
 
   const task = (params.task || "").trim();
   const explicitMode = (params.mode || "").trim().toLowerCase();
+  if (policy.isHighContextLocal() && !params.async_job && (!explicitMode || explicitMode === "auto")) {
+    const fastBatch = tryLocalSmallBatchFastRead(params.files, repo, performance.now());
+    if (fastBatch) { policy.recordFastPath(); return fastBatch; }
+  }
   return runWorkerReadWithFallback({
     toolName: "apprentice_read",
     worker,
@@ -573,7 +622,45 @@ export async function executeApprenticeRead(
     fallback0GpuMode: "outline",
     scopeLabel: `${params.files.length} spec(s)`,
     asyncJob: Boolean(params.async_job),
+    allowBurstAutoEnqueue,
     signal,
+  });
+}
+
+export async function executeApprenticeReview(
+  params: { repo?: string; files?: string[]; include_git_diff?: boolean; focus?: string; deep?: boolean; async_job?: boolean },
+  opts: { cwd: string; worker: ApprenticeWorker; policy: SessionPolicy; signal?: AbortSignal; allowBurstAutoEnqueue?: boolean },
+) {
+  const { cwd, worker, policy, signal, allowBurstAutoEnqueue } = opts;
+  const repo = resolveInputPath(params.repo || cwd, cwd);
+  assertSpecsSafe(params.files, repo);
+  policy.syncHostGate();
+  const focus = params.focus || "";
+  const gpuRequested = policy.effectiveGpuAllowed() && focus.toLowerCase().includes("gpu");
+  const t0 = performance.now();
+  return withSyncGpuSlot(policy, !params.async_job && gpuRequested && Boolean(allowBurstAutoEnqueue), gpuRequested, signal, async (autoEnqueuedBurst) => {
+    const effectiveAsyncJob = Boolean(params.async_job) || autoEnqueuedBurst;
+    const timeoutMs = effectiveAsyncJob ? 15_000 : gpuRequested ? policy.syncGpuCallTimeoutMs() : 60_000;
+    const resp = await worker.callTool(
+      "apprentice_review",
+      { repo, files: params.files, include_git_diff: params.include_git_diff ?? true, focus, deep: Boolean(params.deep), async_job: effectiveAsyncJob },
+      { signal, timeoutMs },
+    );
+    const saved = policy.recordWorkerResult(resp);
+    const isSub = resp.status === "submitted" && typeof resp.job_id === "string" && Boolean(resp.job_id);
+    const verdict = String(resp.verdict || resp.status || "ok"), tier = String(resp.tier || "0-GPU");
+    const text = isSub && autoEnqueuedBurst
+      ? JSON.stringify({ ...resp, auto_delivery: true, auto_enqueued_burst: true, note: BURST_SUBMIT_NOTE })
+      : JSON.stringify(resp);
+    const badge = isSub ? submittedBadge(String(resp.job_id), autoEnqueuedBurst) : `apprentice:review · ${tier} · ${verdict}`;
+    return {
+      text, badge, status: String(resp.status || "ok"), tier,
+      ...(isSub ? { submittedJobId: String(resp.job_id), submittedKind: String(resp.kind || "review"), autoEnqueuedBurst } : {}),
+      telemetry: extractWorkerTelemetry("apprentice_review", resp, saved, performance.now() - t0, {
+        route: isSub ? (autoEnqueuedBurst ? "worker_async_burst" : "worker_async") : undefined,
+        mode: focus || "diff", tier, verdict, out_bytes: Buffer.byteLength(text, "utf8"),
+      }),
+    };
   });
 }
 

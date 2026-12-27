@@ -811,6 +811,159 @@ console.log(JSON.stringify({{
             self.assertLess(res["abortMs"], 1000)
             self.assertIn("[Apprentice sieved large bash stdout (", res["sievedText"])
 
+    def test_high_context_local_slice_bash_passthrough_and_format_labels_anchors(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="pi_local_hi_") as td:
+            root = Path(td)
+            ws = root / "ws"
+            ws.mkdir()
+            cache_dir = root / "cache"
+            # ~35 KB Python file (450 lines x ~80 bytes)
+            (ws / "big.py").write_text(
+                "\n".join(f"LINE_{i:04d} = {i}  # " + ("x" * 58) for i in range(1, 451)) + "\n",
+                encoding="utf-8",
+            )
+            script = f"""
+import {{ pathToFileURL }} from "node:url";
+const {{ SessionPolicy }} = await import(pathToFileURL({json.dumps(str(PI_DIR / 'policy.ts'))}).href);
+const {{ executeSmartRead, formatWorkerSections }} = await import(pathToFileURL({json.dumps(str(PI_DIR / 'read-core.ts'))}).href);
+const {{ BashHookManager }} = await import(pathToFileURL({json.dumps(str(PI_DIR / 'bash-hook.ts'))}).href);
+
+const pLocalHi = new SessionPolicy({json.dumps(str(cache_dir))});
+pLocalHi.setModel({{ provider: "local-8081", id: "primary", baseUrl: "http://127.0.0.1:8081/v1", contextWindow: 131072 }});
+const pLocalLo = new SessionPolicy({json.dumps(str(cache_dir))});
+pLocalLo.setModel({{ provider: "local-8081", id: "small", baseUrl: "http://127.0.0.1:8081/v1", contextWindow: 32768 }});
+const pCloudHi = new SessionPolicy({json.dumps(str(cache_dir))});
+pCloudHi.setModel({{ provider: "google", id: "gemini-pro", baseUrl: "https://api.example.com/v1", contextWindow: 1000000 }});
+
+let workerCallsLocal = 0;
+let workerCallsCloud = 0;
+const fakeLocalWorker = {{ callTool: async () => {{ workerCallsLocal++; return {{ status: "ok", mode: "slice", slices: [{{ text: "1: fallback" }}] }}; }} }};
+const fakeCloudWorker = {{ callTool: async () => {{ workerCallsCloud++; return {{ status: "ok", mode: "slice", slices: [{{ text: "1: fallback" }}] }}; }} }};
+
+// 250 lines (~20 KB): local high-ctx returns fast_slice (0 worker calls); cloud bounces to worker (>4 KB)
+const rLocal = await executeSmartRead({{ path: "big.py", offset: 1, limit: 250 }}, {{ cwd: {json.dumps(str(ws))}, policy: pLocalHi, worker: fakeLocalWorker }});
+const rCloud = await executeSmartRead({{ path: "big.py", offset: 1, limit: 250 }}, {{ cwd: {json.dumps(str(ws))}, policy: pCloudHi, worker: fakeCloudWorker }});
+
+// BashHookManager: 16 KB passes through on local high-ctx, sieves on cloud; 30 KB sieves on local high-ctx too
+const bh = new BashHookManager("hi-ctx-sid");
+const out16k = Array.from({{ length: 200 }}, (_, i) => `row_${{i}}: ` + "a".repeat(72)).join("\\n") + "\\n";
+const out30k = Array.from({{ length: 380 }}, (_, i) => `row_${{i}}: ` + "b".repeat(72)).join("\\n") + "\\n";
+const sieveWorker = {{ callTool: async () => ({{ status: "ok", mode: "sieve", tier: "0-GPU", summary: "sieved", metrics: {{ net_tokens_saved: 900 }} }}) }};
+const bLocal16 = await bh.handleToolResult({{ input: {{ command: "rg foo" }}, content: [{{ type: "text", text: out16k }}], isError: false }}, {{ policy: pLocalHi, worker: sieveWorker }});
+const bCloud16 = await bh.handleToolResult({{ input: {{ command: "rg foo" }}, content: [{{ type: "text", text: out16k }}], isError: false }}, {{ policy: pCloudHi, worker: sieveWorker }});
+const bLocal30 = await bh.handleToolResult({{ input: {{ command: "pytest" }}, content: [{{ type: "text", text: out30k }}], isError: false }}, {{ policy: pLocalHi, worker: sieveWorker }});
+bh.cleanup();
+
+// formatWorkerSections renders blk.labels and outline_anchors
+const formatted = formatWorkerSections({{
+  summary: "Cross-file synthesis",
+  blocks: [{{ file: "a.py", lines: "L10-L20", labels: ["rate limit guard", "retry ceiling"], text: "10: LIMIT = 5" }}],
+  outline_anchors: ["L1: import os", "L10: LIMIT = 5"],
+}}).join("\\n\\n");
+
+console.log(JSON.stringify({{
+  hiLocal: pLocalHi.isHighContextLocal(),
+  loLocal: pLocalLo.isHighContextLocal(),
+  hiCloud: pCloudHi.isHighContextLocal(),
+  rLocalRoute: rLocal.route,
+  rLocalLen: rLocal.kind === "text" ? rLocal.text.length : 0,
+  workerCallsLocal,
+  rCloudRoute: rCloud.route,
+  workerCallsCloud,
+  bLocal16Sieved: Boolean(bLocal16),
+  bCloud16Sieved: Boolean(bCloud16),
+  bLocal30Sieved: Boolean(bLocal30),
+  formatted,
+}}));
+"""
+            res = _run_node_script(script)
+            self.assertTrue(res["hiLocal"])
+            self.assertFalse(res["loLocal"])
+            self.assertFalse(res["hiCloud"])
+            self.assertEqual(res["rLocalRoute"], "fast_slice")
+            self.assertEqual(res["workerCallsLocal"], 0)
+            self.assertGreater(res["rLocalLen"], 15_000)
+            self.assertEqual(res["rCloudRoute"], "worker")
+            self.assertEqual(res["workerCallsCloud"], 1)
+            self.assertFalse(res["bLocal16Sieved"])
+            self.assertTrue(res["bCloud16Sieved"])
+            self.assertTrue(res["bLocal30Sieved"])
+            self.assertIn("[rate limit guard; retry ceiling]", res["formatted"])
+            self.assertIn("Outline anchors:\nL1: import os\nL10: LIMIT = 5", res["formatted"])
+
+    def test_fast_slice_eof_non_duplication_and_utf8_chunk_boundary(self) -> None:
+        """Low-level pread cursor + StringDecoder regression: no EOF duplication and lossless UTF-8 across 64KB chunks."""
+        with tempfile.TemporaryDirectory(prefix="pi_fastslice_io_") as td:
+            root = Path(td)
+            ws = root / "ws"
+            ws.mkdir()
+            cache_dir = root / "cache"
+            # 1) 402-line (~18 KB) file matching clients/pi/async.ts live repro
+            lines_402 = [f"L{i:04d} = {i}  # " + ("a" * 30) for i in range(1, 403)]
+            (ws / "f402.ts").write_text("\n".join(lines_402) + "\n", encoding="utf-8")
+
+            # 2) ~96 KB file with 3-byte & 4-byte UTF-8 glyphs spanning the 65,536-byte chunk boundary
+            pad_line = "X" * 63  # 64 bytes per line with '\n' -> line 1024 ends at byte 65536
+            utf8_lines = [pad_line for _ in range(1022)]
+            # Place multi-byte UTF-8 right across byte 65535..65540
+            utf8_lines.append("A" * 62 + "—✓⏳🚀_BOUNDARY_OK")
+            utf8_lines.extend([f"TAIL_{i:04d}_✓_—_🚀" for i in range(1, 501)])
+            (ws / "utf8_big.txt").write_text("\n".join(utf8_lines) + "\n", encoding="utf-8")
+
+            script = f"""
+import {{ pathToFileURL }} from "node:url";
+const {{ SessionPolicy }} = await import(pathToFileURL({json.dumps(str(PI_DIR / 'policy.ts'))}).href);
+const {{ executeSmartRead }} = await import(pathToFileURL({json.dumps(str(PI_DIR / 'read-core.ts'))}).href);
+
+const p = new SessionPolicy({json.dumps(str(cache_dir))});
+p.setModel({{ provider: "local-8081", id: "primary", baseUrl: "http://127.0.0.1:8081/v1", contextWindow: 262144 }});
+let workerCalls = 0;
+const worker = {{ callTool: async () => {{ workerCalls++; return {{ status: "ok" }}; }} }};
+
+// Repro Bug #1: offset=301, limit=300 on 402-line file MUST return exactly 102 lines (L0301..L0402), NO duplication, NO [More lines remain]
+const rEof = await executeSmartRead({{ path: "f402.ts", offset: 301, limit: 300 }}, {{ cwd: {json.dumps(str(ws))}, policy: p, worker }});
+const eofLines = rEof.kind === "text" ? rEof.text.split("\\n") : [];
+
+// Multi-chunk read crossing 65,536-byte boundary with multi-byte UTF-8 glyphs
+const rUtf8 = await executeSmartRead({{ path: "utf8_big.txt", offset: 1020, limit: 60 }}, {{ cwd: {json.dumps(str(ws))}, policy: p, worker }});
+
+// Offset past EOF must throw cleanly
+let pastEofErr = "";
+try {{
+  await executeSmartRead({{ path: "f402.ts", offset: 999, limit: 50 }}, {{ cwd: {json.dumps(str(ws))}, policy: p, worker }});
+}} catch (e) {{
+  pastEofErr = String(e);
+}}
+
+console.log(JSON.stringify({{
+  workerCalls,
+  eofRoute: rEof.route,
+  eofLineCount: eofLines.length,
+  eofFirst: eofLines[0],
+  eofLast: eofLines[eofLines.length - 1],
+  eofHasMoreBanner: rEof.kind === "text" && rEof.text.includes("[More lines remain"),
+  eofHasDupLine1: rEof.kind === "text" && rEof.text.includes("L0001 = 1"),
+  utf8Route: rUtf8.route,
+  utf8HasReplacementChar: rUtf8.kind === "text" && rUtf8.text.includes("\\uFFFD"),
+  utf8HasBoundaryGlyphs: rUtf8.kind === "text" && rUtf8.text.includes("—✓⏳🚀_BOUNDARY_OK"),
+  utf8HasTailGlyphs: rUtf8.kind === "text" && rUtf8.text.includes("TAIL_0050_✓_—_🚀"),
+  pastEofErr,
+}}));
+"""
+            res = _run_node_script(script)
+            self.assertEqual(res["workerCalls"], 0)
+            self.assertEqual(res["eofRoute"], "fast_slice")
+            self.assertEqual(res["eofLineCount"], 102)
+            self.assertTrue(res["eofFirst"].startswith("L0301 = 301"))
+            self.assertTrue(res["eofLast"].startswith("L0402 = 402"))
+            self.assertFalse(res["eofHasMoreBanner"])
+            self.assertFalse(res["eofHasDupLine1"])
+            self.assertEqual(res["utf8Route"], "fast_slice")
+            self.assertFalse(res["utf8HasReplacementChar"])
+            self.assertTrue(res["utf8HasBoundaryGlyphs"])
+            self.assertTrue(res["utf8HasTailGlyphs"])
+            self.assertIn("beyond end of file", res["pastEofErr"])
+
 
 if __name__ == "__main__":
     unittest.main()

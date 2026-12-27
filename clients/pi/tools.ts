@@ -12,8 +12,7 @@ import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { type AsyncCoordinator } from "./async.ts";
 import { type SessionPolicy } from "./policy.ts";
-import { assertSpecsSafe, executeApprenticeRead, executeSmartRead, extractWorkerTelemetry } from "./read-core.ts";
-import { resolveInputPath } from "./security.ts";
+import { executeApprenticeRead, executeApprenticeReview, executeSmartRead, extractWorkerTelemetry } from "./read-core.ts";
 import { type ApprenticeWorker } from "./worker.ts";
 
 const readModeUnion = Type.Union(
@@ -30,6 +29,7 @@ const smartReadSchema = Type.Object({
   limit: Type.Optional(Type.Number({ description: "Max lines to read" })),
   task: Type.Optional(Type.String({ description: "Optional targeted question on >=4KB files (auto-uses local GPU when online)" })),
   mode: Type.Optional(readModeUnion),
+  async_job: Type.Optional(Type.Boolean({ description: "Overlap >=4KB read in background while doing other work; auto-delivered on completion" })),
 });
 
 const readOutputSchema = Type.Union([
@@ -51,7 +51,7 @@ const reviewSchema = Type.Object({
   include_git_diff: Type.Optional(Type.Boolean({ description: "Include dirty git diff (default true)" })),
   focus: Type.Optional(Type.String({ description: "Compound checks via '+', e.g. 'gpu+tests:tests/test_x.py+validators'" })),
   deep: Type.Optional(Type.Boolean({ description: "Exclusive Tier-L deep review (requires async_job=true)" })),
-  async_job: Type.Optional(Type.Boolean({ description: "Run asynchronously and collect via apprentice_runtime" })),
+  async_job: Type.Optional(Type.Boolean({ description: "Overlap in background while doing other work; auto-delivered on completion" })),
 });
 
 const runtimeSchema = Type.Object({
@@ -124,7 +124,7 @@ export function registerCoreTools(
     async execute(toolCallId, params, signal, onUpdate, ctx) {
       const cwd = ctx?.cwd || initialCwd;
       if (ctx?.model) policy.setModel(ctx.model);
-      const outcome = await executeSmartRead(params, { cwd, worker, policy, signal });
+      const outcome = await executeSmartRead(params, { cwd, worker, policy, signal, allowBurstAutoEnqueue: Boolean(asyncCoord) });
       if (outcome.kind === "delegate_native_image") {
         return baseRead.execute(
           toolCallId,
@@ -133,6 +133,10 @@ export function registerCoreTools(
           onUpdate,
           ctx,
         );
+      }
+      if (outcome.submittedJobId) {
+        const baseName = params.path.split(/[\\/]/).pop() || params.path;
+        asyncCoord?.trackExplicitJob(outcome.submittedJobId, outcome.submittedKind || "read", `read ${baseName}`);
       }
       onStatusUpdate(ctx);
       const details: Record<string, unknown> = {};
@@ -156,6 +160,7 @@ export function registerCoreTools(
     promptSnippet: "Batch-read multiple files/dirs/globs in one call (prefer over repeated read calls)",
     promptGuidelines: [
       "For multi-file audits/questions, call apprentice_read(files=[...], task) once instead of full-file reads.",
+      "Pass async_job=true on independent background reads/reviews while doing foreground work; never sleep or poll—results auto-deliver at the next turn boundary.",
     ],
     parameters: apprenticeReadSchema,
     renderCall(args, theme, context) {
@@ -172,7 +177,7 @@ export function registerCoreTools(
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       const cwd = ctx?.cwd || initialCwd;
       if (ctx?.model) policy.setModel(ctx.model);
-      const outcome = await executeApprenticeRead(params, { cwd, worker, policy, signal });
+      const outcome = await executeApprenticeRead(params, { cwd, worker, policy, signal, allowBurstAutoEnqueue: Boolean(asyncCoord) });
       if (outcome.submittedJobId) {
         asyncCoord?.trackExplicitJob(outcome.submittedJobId, outcome.submittedKind || "read", `read ${params.files.slice(0, 2).join(", ")}`);
       }
@@ -203,45 +208,10 @@ export function registerCoreTools(
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       const cwd = ctx?.cwd || initialCwd;
       if (ctx?.model) policy.setModel(ctx.model);
-      const repo = resolveInputPath(params.repo || cwd, cwd);
-      assertSpecsSafe(params.files, repo);
-      policy.syncHostGate();
-      if (policy.effectiveGpuAllowed() && (params.focus || "").toLowerCase().includes("gpu")) {
-        await policy.awaitCalibration(12_000, signal);
-      }
-      const isSyncGpu = !params.async_job && policy.effectiveGpuAllowed() && (params.focus || "").toLowerCase().includes("gpu");
-      const reviewTimeoutMs = params.async_job ? 15_000 : isSyncGpu ? policy.syncGpuCallTimeoutMs() : 60_000;
-      const t0 = performance.now();
-      const resp = await worker.callTool(
-        "apprentice_review",
-        {
-          repo,
-          files: params.files,
-          include_git_diff: params.include_git_diff ?? true,
-          focus: params.focus || "",
-          deep: Boolean(params.deep),
-          async_job: Boolean(params.async_job),
-        },
-        { signal, timeoutMs: reviewTimeoutMs },
-      );
-      const saved = policy.recordWorkerResult(resp);
-      if (resp.status === "submitted" && typeof resp.job_id === "string" && resp.job_id) {
-        asyncCoord?.trackExplicitJob(resp.job_id, String(resp.kind || "review"), `review ${params.focus || "diff"}`);
-      }
+      const out = await executeApprenticeReview(params, { cwd, worker, policy, signal, allowBurstAutoEnqueue: Boolean(asyncCoord) });
+      if (out.submittedJobId) asyncCoord?.trackExplicitJob(out.submittedJobId, out.submittedKind || "review", `review ${params.focus || "diff"}`);
       onStatusUpdate(ctx);
-      const verdict = String(resp.verdict || resp.status || "ok");
-      const tier = String(resp.tier || "0-GPU");
-      const outText = JSON.stringify(resp);
-      const telemetry = extractWorkerTelemetry("apprentice_review", resp, saved, performance.now() - t0, {
-        mode: params.focus || "diff",
-        tier,
-        verdict,
-        out_bytes: Buffer.byteLength(outText, "utf8"),
-      });
-      return {
-        content: [{ type: "text", text: outText }],
-        details: { status: resp.status, tier, apprenticeBadge: `apprentice:review · ${tier} · ${verdict}`, telemetry },
-      };
+      return { content: [{ type: "text", text: out.text }], details: { status: out.status, tier: out.tier, apprenticeBadge: out.badge, telemetry: out.telemetry } };
     },
   };
   pi.registerTool(reviewTool);

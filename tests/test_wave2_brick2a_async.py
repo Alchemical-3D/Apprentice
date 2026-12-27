@@ -132,11 +132,11 @@ class TestWave2Brick2AAsync(unittest.TestCase):
         mgr = SprintManager()
         with mock.patch.dict(os.environ, {"APPRENTICE_GPU_GATE": "ask"}), \
              mock.patch("apprentice.core.get_sprint_manager", return_value=mgr):
-            # 1) 0-GPU modes (extract, <=4KB auto, .log auto) return instant cpu_instant jobs with 0 backend probes
+            # 1) 0-GPU modes (extract, <=4KB auto, empty-task .log auto) return instant cpu_instant jobs with 0 backend probes
             with mock.patch("apprentice.core.discover_backend") as m_disc:
                 s_ex = run_read(task="validate_loopback_url", mode="extract", files=["engine.py"], repo=str(self.repo), async_job=True)
                 s_sm = run_read(task="check VAL", mode="auto", files=["tiny.py"], repo=str(self.repo), async_job=True)
-                s_lg = run_read(task="errors", mode="auto", files=["run.log"], repo=str(self.repo), async_job=True)
+                s_lg = run_read(task="", mode="auto", files=["run.log"], repo=str(self.repo), async_job=True)
                 m_disc.assert_not_called()
             for s in (s_ex, s_sm, s_lg):
                 self.assertEqual((s["status"], s["cpu_instant"], s["max_slots"]), ("submitted", True, 0))
@@ -157,6 +157,10 @@ class TestWave2Brick2AAsync(unittest.TestCase):
                     self.assertEqual((s_auto["status"], s_auto["cpu_instant"], s_auto["fallback_from"]), ("submitted", True, "answer"))
                     c_auto = run_runtime(action="collect", job_ids=[s_auto["job_id"]], wait_seconds=2.0)["results"][s_auto["job_id"]]
                     self.assertEqual((c_auto["status"], c_auto["mode"], c_auto["route_reason"]), ("ok", "extract", exp_reason))
+                    s_lg_fb = run_read(task="errors", mode="auto", files=["run.log"], repo=str(self.repo), async_job=True)
+                    self.assertEqual((s_lg_fb["status"], s_lg_fb["cpu_instant"], s_lg_fb["mode"]), ("submitted", True, "sieve"))
+                    c_lg_fb = run_runtime(action="collect", job_ids=[s_lg_fb["job_id"]], wait_seconds=2.0)["results"][s_lg_fb["job_id"]]
+                    self.assertEqual((c_lg_fb["status"], c_lg_fb["mode"]), ("ok", "sieve"))
 
                     r_exp = run_read(task="validate_loopback_url", mode="answer", files=["engine.py"], repo=str(self.repo), async_job=True)
                     self.assertEqual(r_exp["status"], "handoff_to_cloud")

@@ -20,7 +20,7 @@ from .backends import (
     tier_effective_slots,
     validate_lifecycle_request,
 )
-from .tiers import MIN_READ_FLOOR_BYTES, TIER_PROFILES, check_allowed, get_tier_profile, get_tier_strategy
+from .tiers import MEDIUM_PLUS_TIERS, MIN_READ_FLOOR_BYTES, TIER_PROFILES, check_allowed, get_tier_profile, get_tier_strategy
 from .draft_engine import execute_bounded_draft, prepare_draft_request, validate_draft_inputs
 from .extractors import (
     AST_OUTLINE_SUFFIXES,
@@ -82,6 +82,7 @@ from .safety import (
     inspect_path_security,
     redact_extended_secrets,
     redact_secrets,
+    sanitize_untrusted_label,
 )
 from .sprint import execute_runtime as _execute_runtime, get_sprint_manager, is_session_gpu_allowed, record_telemetry_event, resolve_gpu_gate
 from .validators import run_test_distiller
@@ -387,7 +388,13 @@ def _execute_0gpu_read(
     )
 
 
+def _is_unsliced_log_batch(context_items: list[tuple[Path, tuple[int, int] | None]]) -> bool:
+    return bool(context_items) and all(p.suffix.lower() in LOG_EXTENSIONS for p, _ in context_items) and not any(sl is not None for _, sl in context_items)
+
+
 def _pick_0gpu_fallback_mode(task: str, context_items: list[tuple[Path, tuple[int, int] | None]]) -> str:
+    if _is_unsliced_log_batch(context_items):
+        return "sieve"
     excl = {p.name for p, _ in context_items}
     tok = (task or "").strip().strip("`'\"()")
     is_bare_sym = bool(tok) and (" " not in tok) and tok.replace("_", "").replace(".", "").isalnum() and not tok[0].isdigit()
@@ -484,8 +491,10 @@ def _resolve_auto_route(
             return "slice", "in:slice_small"
     if raw_tot <= MIN_READ_FLOOR_BYTES:
         return "slice", "in:<=4kb_pass"
-    if all(p.suffix.lower() in LOG_EXTENSIONS for p, _ in context_items) and not any(sl is not None for _, sl in context_items):
-        return "sieve", "in:log_ext"
+    if _is_unsliced_log_batch(context_items):
+        if not (task or "").strip():
+            return "sieve", "in:log_ext"
+        return "answer", "in:arch_c_gpu"
     if not (task or "").strip():
         return "outline", "in:empty_task"
     return "answer", "in:arch_c_gpu"
@@ -518,7 +527,11 @@ def _exec_arch_c_chunk_batch(
     deep: bool = False,
 ) -> dict[str, Any]:
     """Execute planned Arch-C chunks (parallel or serial) with per-chunk GPU slot permits."""
-    sys_prompt = strat.build_arch_c_system()
+    want_mf_summary = strat.allow_multifile_summary(
+        context_length=int(getattr(prof, "context_length", 0) or 0),
+        file_count=len(context_items),
+    )
+    sys_prompt = strat.build_arch_c_system(include_summary=(True if want_mf_summary else None))
     max_out_tok = _read_max_out(strat.spec, deep)
     turn_deadline = time.monotonic() + turn_budget_s
     cancel_token = get_cancel_token()
@@ -534,11 +547,16 @@ def _exec_arch_c_chunk_batch(
                 return {"status": "budget_skip", "err": f"{'Async' if is_async else 'Sync'} budget ({turn_budget_s:.0f}s) reached before chunk {idx + 1}/{len(active_chunks)}."}
             ch_files = sorted({s.split("#", 1)[0] for s in ch.slices}) or [context_items[0][0].name]
             t_line = _build_chunk_target_hint(task, ch.text, ch_files)
+            mf_sum_clause = (
+                " Put a crisp 1-2 sentence cross-file summary in `summary` grounded ONLY in the returned spans."
+                if want_mf_summary
+                else ""
+            )
             mf_line = (
                 f"\nMulti-file chunk ({len(ch_files)} files: {', '.join(ch_files)}): "
-                "emit verified spans from EVERY relevant file (do not spend all items on the first file)."
+                f"emit verified spans from EVERY relevant file (do not spend all items on the first file).{mf_sum_clause}"
                 if len(ch_files) > 1
-                else ""
+                else (f"\n{mf_sum_clause.strip()}" if mf_sum_clause else "")
             )
             ch_max_items = (
                 min(16, (strat.spec.arch_c_max_items or 8) + 2 * (len(ch_files) - 1))
@@ -571,7 +589,9 @@ def _exec_arch_c_chunk_batch(
                     res = chat_completion(
                         prof, system_prompt=sys_prompt, user_prompt=user_p, max_tokens=max_out_tok,
                         deep=bool(deep), temperature=0.1, timeout_s=req_to, workers=(1 if deep else req_workers),
-                        response_format=strat.build_arch_c_schema(ch_files, max_items=ch_max_items),
+                        response_format=strat.build_arch_c_schema(
+                            ch_files, include_summary=(True if want_mf_summary else None), max_items=ch_max_items,
+                        ),
                     )
                 except RequestCancelledError:
                     ch_dt = round(time.perf_counter() - ch_t0, 3)
@@ -590,7 +610,8 @@ def _exec_arch_c_chunk_batch(
                 if isinstance(it, dict)
             ]
             return {
-                "status": "ok", "items": ch_items, "parsed_json": bool(parsed.get("parsed_json")),
+                "status": "ok", "items": ch_items, "summary": str(parsed.get("summary") or "").strip(),
+                "parsed_json": bool(parsed.get("parsed_json")),
                 "truncated": bool(res.get("context_truncated_by_server")),
                 "gpu_s": float(res.get("elapsed_s") or 0.0),
                 "prompt_tokens": int(res.get("prompt_tokens") or 0),
@@ -601,6 +622,7 @@ def _exec_arch_c_chunk_batch(
                 reset_cancel_token(ctx_tok)
 
     raw_items: list[dict[str, Any]] = []
+    chunk_summaries: list[str] = []
     gpu_elapsed_s = 0.0
     prompt_tok = comp_tok = chunks_done = chunks_failed = 0
     all_parsed_json, last_err, had_timeout, busy_owner = True, "", False, None
@@ -616,6 +638,8 @@ def _exec_arch_c_chunk_batch(
         if not cr["parsed_json"]:
             all_parsed_json = False
         raw_items.extend(cr["items"])
+        if want_mf_summary and (ch_sum := str(cr.get("summary") or "").strip()) and ch_sum not in chunk_summaries:
+            chunk_summaries.append(ch_sum)
 
     if use_parallel:
         gpu_wall_t0 = time.perf_counter()
@@ -674,7 +698,8 @@ def _exec_arch_c_chunk_batch(
             _accumulate_ok(cr, add_gpu_s=True)
 
     return {
-        "raw_items": raw_items, "gpu_elapsed_s": gpu_elapsed_s, "prompt_tok": prompt_tok, "comp_tok": comp_tok,
+        "raw_items": raw_items, "chunk_summaries": chunk_summaries, "gpu_elapsed_s": gpu_elapsed_s,
+        "prompt_tok": prompt_tok, "comp_tok": comp_tok,
         "chunks_done": chunks_done, "chunks_failed": chunks_failed, "all_parsed_json": all_parsed_json,
         "last_err": last_err, "had_timeout": had_timeout, "busy_owner": busy_owner,
     }
@@ -806,10 +831,18 @@ def _assemble_arch_c_response(
     single_file = all_file_labels[0] if (len(context_items) == 1 and len(all_file_labels) == 1) else None
     scope_lbl = single_file or f"{len(context_items)} file(s)"
     blk_cnt = len(hunks["blocks"]) + len(diff_blocks)
-    summary_txt = (
-        f"Located {ver_c} verified span(s) across {blk_cnt} verbatim block(s) in {scope_lbl} ({hunks['coverage']})."
-        if ver_c > 0 else f"No matching spans located in {scope_lbl} across {len(active_chunks)} chunk(s) ({hunks['coverage']})."
-    )
+    clean_mf_sums = [
+        cl for s in (batch.get("chunk_summaries") or [])
+        if (cl := sanitize_untrusted_label(str(s), max_chars=240)) and cl != "[untrusted directive stripped]"
+    ]
+    if ver_c > 0 and len(context_items) > 1 and clean_mf_sums:
+        joined_sum = " ".join(dict.fromkeys(clean_mf_sums)).strip()
+        summary_txt = (joined_sum[:360].rstrip() + "...") if len(joined_sum) > 360 else joined_sum
+    else:
+        summary_txt = (
+            f"Located {ver_c} verified span(s) across {blk_cnt} verbatim block(s) in {scope_lbl} ({hunks['coverage']})."
+            if ver_c > 0 else f"No matching spans located in {scope_lbl} across {len(active_chunks)} chunk(s) ({hunks['coverage']})."
+        )
     outline_anchors = build_bounded_outline_anchors(
         context_items=context_items, repo_root=repo_root, hunks=hunks,
         raw_input_bytes=plan.raw_input_bytes, has_targets=has_targets, max_hunk_budget=max_hunk_budget,
@@ -969,7 +1002,7 @@ def _run_arch_c_chunks(
     def _busy_zero_loss(owner: Any) -> dict[str, Any] | None:
         if deep or routed_from != "auto" or diff_lines_all:
             return None
-        fb_m = "extract" if has_targets else "outline"
+        fb_m = "sieve" if _is_unsliced_log_batch(context_items) else ("extract" if has_targets else "outline")
         fb_w = max_hunk_budget if (in_tasks_batch or max_hunk_budget < 4800) else None
         fb_r = _execute_0gpu_read(eff_mode=fb_m, task=("" if fb_m == "outline" else task), context_items=context_items, repo_root=repo_root, emit_telemetry=emit_telemetry, max_wire_chars=fb_w)
         if fb_r.get("status") != "ok":
@@ -1101,12 +1134,19 @@ def _execute_arch_c_read(
         if not ok_gd:
             return rej_gd  # type: ignore[return-value]
     spec = get_tier_profile(prof.tier)
+    if routed_from == "auto" and not include_git_diff and not deep and _is_unsliced_log_batch(context_items) and prof.tier not in MEDIUM_PLUS_TIERS:
+        return _fallback_to_0gpu_read(
+            mgr=mgr, fb_mode="sieve", task=task, context_items=context_items, repo_root=repo_root,
+            route_reason=f"fallback_tier_{spec.tier.lower()}_log_sieve", emit_telemetry=emit_telemetry,
+            async_job=async_job, extra={"tier_attempted": spec.tier},
+        )
     if len(context_items) > 1:
         ok_mf, rej_mf = check_allowed("read.multi_file_gpu", tier=prof.tier, vram_regime=prof.vram_regime)
         if not ok_mf:
             if routed_from == "auto" and not include_git_diff and spec.multi_file_auto_fallback:
                 return _fallback_to_0gpu_read(
-                    mgr=mgr, fb_mode="extract", task=task, context_items=context_items, repo_root=repo_root,
+                    mgr=mgr, fb_mode=("sieve" if _is_unsliced_log_batch(context_items) else "extract"),
+                    task=task, context_items=context_items, repo_root=repo_root,
                     route_reason=f"fallback_tier_{spec.tier.lower()}_multi_file", emit_telemetry=emit_telemetry,
                     async_job=async_job, extra={"tier_attempted": spec.tier},
                 )
@@ -1199,7 +1239,7 @@ def _execute_arch_c_read(
         # Zero-Turn-Loss mode='auto' fallback -> 0-GPU extract (targeted) or outline (untargeted) in ~2.5 ms!
         if routed_from == "auto" and not include_git_diff:
             return _fallback_to_0gpu_read(
-                mgr=mgr, fb_mode=("extract" if has_targets else "outline"), task=task,
+                mgr=mgr, fb_mode=("sieve" if _is_unsliced_log_batch(context_items) else ("extract" if has_targets else "outline")), task=task,
                 context_items=context_items, repo_root=repo_root, route_reason=fb_reason,
                 emit_telemetry=emit_telemetry, async_job=async_job,
                 extra={"tier_attempted": spec.tier, "chunks_needed": len(active_chunks), "max_chunks": max_ch_post},

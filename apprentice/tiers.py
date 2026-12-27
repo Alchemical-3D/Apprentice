@@ -211,9 +211,14 @@ class BaseTierStrategy:
         """Sealed composer: Draft Header + Tier Task Rules + Non-Overridable Grounding/Security Firewall."""
         return self._compose_system_prompt(_DRAFT_HEADER, self.draft_task_rules(), DRAFT_MANDATORY_RULES, "")
 
-    def build_arch_c_system(self) -> str:
+    def allow_multifile_summary(self, *, context_length: int, file_count: int) -> bool:
+        """Allow concise multi-file Arch-C summaries on Tier M/L when context >= 32K."""
+        return self.spec.tier in MEDIUM_PLUS_TIERS and int(context_length or 0) >= 32_768 and file_count > 1
+
+    def build_arch_c_system(self, *, include_summary: bool | None = None) -> str:
         """Sealed composer: Schema Header + Tier Task Rules + Non-Overridable Grounding/Security Firewall + Optional Delta."""
-        header = _ARCH_C_HEADER_WITH_SUMMARY if self.spec.schema_include_summary else _ARCH_C_HEADER_NO_SUMMARY
+        inc_sum = self.spec.schema_include_summary if include_summary is None else bool(include_summary)
+        header = _ARCH_C_HEADER_WITH_SUMMARY if inc_sum else _ARCH_C_HEADER_NO_SUMMARY
         return self._compose_system_prompt(header, self.arch_c_task_rules(), ARCH_C_MANDATORY_RULES, self.spec.arch_c_prompt_delta)
 
     def build_arch_c_schema(self, files_in_chunk: list[str], *, include_summary: bool | None = None, max_items: int | None = None) -> dict[str, Any]:

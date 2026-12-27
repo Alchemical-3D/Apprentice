@@ -23,6 +23,7 @@ export interface ModelPolicy {
   gpuAllowed: boolean;
   isLoopback: boolean;
   baseUrl: string;
+  contextWindow: number;
 }
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
@@ -55,21 +56,25 @@ export function isSplitCompute(modelBaseUrl?: string | null, apprenticeApiUrl?: 
 
 export function classifyPiModel(model?: PiModelLike | null): ModelPolicy {
   if (!model || (!model.id && !model.provider)) {
-    return { modelKey: "none", hostTier: "unknown", gpuAllowed: false, isLoopback: false, baseUrl: "" };
+    return { modelKey: "none", hostTier: "unknown", gpuAllowed: false, isLoopback: false, baseUrl: "", contextWindow: 0 };
   }
   const provider = String(model.provider || "").trim();
   const id = String(model.id || "").trim();
   const baseUrl = String(model.baseUrl || "").trim();
+  const contextWindow =
+    typeof model.contextWindow === "number" && Number.isFinite(model.contextWindow) && model.contextWindow > 0
+      ? Math.floor(model.contextWindow)
+      : 0;
   const modelKey = `${provider}/${id}@${baseUrl}`;
   if (isLoopbackBaseUrl(baseUrl) || provider.toLowerCase().startsWith("local")) {
-    return { modelKey, hostTier: "local", gpuAllowed: true, isLoopback: true, baseUrl };
+    return { modelKey, hostTier: "local", gpuAllowed: true, isLoopback: true, baseUrl, contextWindow };
   }
   const probe = `${provider} ${id} ${model.name || ""}`;
-  if (LIGHT_MODEL_RE.test(probe)) return { modelKey, hostTier: "light", gpuAllowed: false, isLoopback: false, baseUrl };
+  if (LIGHT_MODEL_RE.test(probe)) return { modelKey, hostTier: "light", gpuAllowed: false, isLoopback: false, baseUrl, contextWindow };
   if (MID_DEEP_MODEL_RE.test(probe) || model.reasoning === true) {
-    return { modelKey, hostTier: "mid_deep", gpuAllowed: true, isLoopback: false, baseUrl };
+    return { modelKey, hostTier: "mid_deep", gpuAllowed: true, isLoopback: false, baseUrl, contextWindow };
   }
-  return { modelKey, hostTier: "unknown", gpuAllowed: false, isLoopback: false, baseUrl };
+  return { modelKey, hostTier: "unknown", gpuAllowed: false, isLoopback: false, baseUrl, contextWindow };
 }
 
 export function formatTokenCount(n: number): string {
@@ -80,11 +85,12 @@ export function formatTokenCount(n: number): string {
 
 export class SessionPolicy {
   private readonly cacheDir: string;
-  private modelPolicy: ModelPolicy = { modelKey: "none", hostTier: "unknown", gpuAllowed: false, isLoopback: false, baseUrl: "" };
+  private modelPolicy: ModelPolicy = { modelKey: "none", hostTier: "unknown", gpuAllowed: false, isLoopback: false, baseUrl: "", contextWindow: 0 };
   private apprenticeApiUrl: string = (process.env.APPRENTICE_API_URL || "").trim();
   private userOverride: UserOverride = null;
   private backendTier = "IDLE";
   private backendState = "IDLE";
+  private sidecarEffectiveSlots = 1;
   private tokensSaved = 0;
   private fastReads = 0;
   private workerCalls = 0;
@@ -161,7 +167,7 @@ export class SessionPolicy {
 
   setModel(model?: PiModelLike | null): boolean {
     const next = classifyPiModel(model);
-    if (next.modelKey === this.modelPolicy.modelKey) return false;
+    if (next.modelKey === this.modelPolicy.modelKey && next.contextWindow === this.modelPolicy.contextWindow) return false;
     this.modelPolicy = next;
     this.syncHostGate(true);
     return true;
@@ -211,6 +217,8 @@ export class SessionPolicy {
       if (typeof profile.api_url === "string" && profile.api_url.trim()) {
         this.apprenticeApiUrl = profile.api_url.trim();
       }
+      const effSlots = Number(profile.effective_slots ?? profile.max_slots ?? 0);
+      if (Number.isFinite(effSlots) && effSlots >= 1) this.sidecarEffectiveSlots = Math.floor(effSlots);
     } else if (resp.status === "ok" && this.backendState === "IDLE" && tier && tier !== "0-GPU") {
       this.backendState = "ONLINE_READY";
     } else if (resp.status === "offline") {
@@ -243,13 +251,28 @@ export class SessionPolicy {
     return isSplitCompute(this.modelPolicy.baseUrl, this.apprenticeApiUrl);
   }
 
+  sidecarSlots(): number {
+    return this.sidecarEffectiveSlots;
+  }
+
+  isSingleSlotSplitCompute(): boolean {
+    return this.isSplitCompute() && this.sidecarEffectiveSlots <= 1;
+  }
+
+  isHighContextLocal(): boolean {
+    return this.modelPolicy.hostTier === "local" && (this.modelPolicy.contextWindow ?? 0) >= 128_000;
+  }
+
   getStats() {
     return {
       hostTier: this.modelPolicy.hostTier,
       modelKey: this.modelPolicy.modelKey,
       modelBaseUrl: this.modelPolicy.baseUrl,
+      contextWindow: this.modelPolicy.contextWindow,
+      highContextLocal: this.isHighContextLocal(),
       apprenticeApiUrl: this.apprenticeApiUrl,
       splitCompute: this.isSplitCompute(),
+      sidecarSlots: this.sidecarEffectiveSlots,
       gpuAllowed: this.effectiveGpuAllowed(),
       gateLabel: this.effectiveGateLabel(),
       userOverride: this.userOverride,

@@ -45,6 +45,8 @@ export default function apprenticePiExtension(pi: ExtensionAPI): void {
     policy,
     sendMessage: (msg, options) => pi.sendMessage(msg, options),
     onStatusChange: () => updateStatus(undefined),
+    getSpillDir: () => bashHook.getSpillDir(),
+    turnBoundaryCoalescing: true,
   });
 
   pi.registerMessageRenderer("apprentice_async", (message, options, theme) => {
@@ -99,7 +101,9 @@ export default function apprenticePiExtension(pi: ExtensionAPI): void {
   });
 
   pi.on("agent_start", () => { asyncCoord.onAgentStart(); });
+  pi.on("turn_end", async (event) => asyncCoord.onTurnEnd(event as any));
   pi.on("agent_end", () => { asyncCoord.onAgentEnd(); });
+  pi.on("agent_settled", () => { asyncCoord.onAgentSettled(); });
 
   pi.on("model_select", (event, ctx) => {
     policy.setModel(event.model);
