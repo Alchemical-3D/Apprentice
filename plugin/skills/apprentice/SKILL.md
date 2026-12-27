@@ -6,7 +6,7 @@ description: >-
   diff critic (`gpu+tests+validators`), bounded drafts, Tier L async `deep=True` & CLI.
 ---
 
-# Apprentice r1.4.1
+# Apprentice r1.4.2
 
 **Priority:** `Portability > Efficiency > Speed` (pure Python 3.10+ stdlib; OS- and host-agnostic; never fabricate lines or leak secrets).
 

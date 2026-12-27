@@ -25,7 +25,7 @@
     <text x="48" y="54" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="23" font-weight="bold" fill="#FFFFFF">HOW APPRENTICE WORKS — YOUR MODULAR LOCAL AI SIDECAR</text>
     <text x="48" y="82" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14" fill="#FF79AE">Instant Zero-GPU Filtering on Any Rig • Pi-First Native Extension &amp; MCP • Optional Local GPU Split-Compute</text>
     <rect x="1418" y="38" width="214" height="36" rx="18" fill="#141417" stroke="#FF3985" stroke-width="1.5"/>
-    <text x="1525.0" y="61" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13" font-weight="bold" fill="#FFFFFF">r1.4.1 ARCHITECTURE</text>
+    <text x="1525.0" y="61" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13" font-weight="bold" fill="#FFFFFF">r1.4.2 ARCHITECTURE</text>
 
     <rect x="32" y="124" width="1616" height="177" rx="10" fill="#24242C" stroke="#FF3985" stroke-width="1.6"/>
     <rect x="32" y="124" width="1616" height="30" rx="10" fill="#FF3985"/>
@@ -42,7 +42,7 @@
     <rect x="32" y="628" width="1616" height="10" fill="#2ECC71"/>
     <text x="50.0" y="628" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14" font-weight="bold" fill="#141417">LAYER 3 — AUTOMATIC HARDWARE SCALING (SELF-CALIBRATING ACROSS 0-GPU TO MULTI-GPU)</text>
 
-    <text x="32" y="849" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" fill="#B4B4C0">Alchemical-3D • Apprentice r1.4.1 — Modular Local AI Sidecar (488/488 Tests • SHA-256 Sealed BASE-V1)</text>
+    <text x="32" y="849" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" fill="#B4B4C0">Alchemical-3D • Apprentice r1.4.2 — Modular Local AI Sidecar (496/496 Tests • SHA-256 Sealed BASE-V1)</text>
     <text x="1648" y="849" text-anchor="end" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" fill="#B4B4C0">github.com/Alchemical-3D/Apprentice</text>
   </g>
 

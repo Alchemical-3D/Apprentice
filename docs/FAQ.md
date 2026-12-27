@@ -69,7 +69,7 @@ Running **`llama.cpp`** (`llama-server`), **LM Studio**, or **Ollama** on a desk
 - **Fuzzy / Meaning-Based Reads**: Finds answers across `70,022 B`–`157,753 B` codebases even when your prompt uses different words (**`100.0%`** recall vs. `50.0%`–`66.7%` on CPU).
 - **Second-Opinion Bug Reviews**: Reviews real git diffs locally (**`100.0%`** bug recall, **`0.0%`** false alarms) while returning only `1,184 B`–`2,181 B` to the cloud.
 - **Routine Local Drafting**: Writes, syntax-checks, and smoke-tests brand-new `30`–`80` line (`Tier M`) or up to `130`-line (`Tier L`) unit tests and utilities locally (`100.0%` first-pass on `BASE-V1`), keeping routine boilerplate generation off paid cloud output tokens.
-- **Async Deep Reasoning (`Tier L`)**: Exclusive high-reasoning `deep=True` reads (`<= 28,000` input tokens) and deep reviews (`<= 4` files), plus wide `<= 12`-file (`<= 320 KB`) PR diff reviews.
+- **Async Deep Reasoning (`Tier L`)**: Exclusive high-reasoning `deep=True` reads (`<= 28,000` input tokens, scaling to `48,000` on large-context backends) and deep reviews (`<= 4` files), plus wide `<= 12`-file (`<= 320 KB`) PR diff reviews.
 
 ### Q2.3: How much GPU memory (VRAM) do I need?
 Apprentice auto-detects your hardware across four clean tiers with zero manual lookup tables:
@@ -145,7 +145,7 @@ Apprentice auto-discovers **`llama.cpp`** (`127.0.0.1:8080`, recommended pinned 
 ## 6. Supported Editors, OS & Pairing With Homunculus
 
 ### Q6.1: Which operating systems and AI editors are supported?
-**Linux, macOS, and Windows.** Official `r1.4.1` native harness support is **Pi-First** (`clients/pi/`), with additional official harness packages planned for `r1.5.0`+. The core Python engine (`apprentice/`) and `stdio` MCP server are harness-agnostic and also support `claude`, `cursor`, `generic`, and `uvx apprentice-mcp`. See the [Quick-Start & Setup Guide](Quick_Start_and_Setup_Guide.md).
+**Linux, macOS, and Windows.** Official `r1.4.2` native harness support is **Pi-First** (`clients/pi/`), with additional official harness packages planned for `r1.5.0`+. The core Python engine (`apprentice/`) and `stdio` MCP server are harness-agnostic and also support `claude`, `cursor`, `generic`, and `uvx apprentice-mcp`. See the [Quick-Start & Setup Guide](Quick_Start_and_Setup_Guide.md).
 
 ### Q6.2: Do I need Homunculus to use Apprentice?
 **No—Apprentice is 100% standalone.** If you *do* use **[Homunculus](https://github.com/Alchemical-3D/Homunculus)**, though, they pair cleanly: Homunculus owns long-term project memory, session handoffs, and doc verification while Apprentice shrinks reads, reviews diffs locally, and protects your cloud quota.
@@ -163,7 +163,7 @@ Apprentice auto-discovers **`llama.cpp`** (`127.0.0.1:8080`, recommended pinned 
 | **`0-GPU` / `OFFLINE`** | No local GPU model loaded (or on a Fast cloud tier / `0gpu` pause). | Nothing needed—CPU tools keep saving quota. Load a local model anytime to re-enable GPU. |
 | **`degraded_offload`** | Your local model spilled onto slower system RAM (`< 85%` in VRAM, `< 25.0 tok/s` decode, or `< 400.0 tok/s` prefill). | GPU calls paused so chat won't stall. Pick a smaller quantization/context so it fits `100%` in VRAM and run `calibrate` (or adjust optional `APPRENTICE_DEGRADED_TG_FLOOR` / `_PP_FLOOR` overrides if an older 100%-VRAM card sits below default floors). |
 | **`handoff_to_cloud`** | A task was larger than your local GPU tier can handle accurately (e.g., giant diff on an `8 GB` `Tier S` card). | Normal—Apprentice stepped aside on purpose so your cloud AI handles it cleanly instead of returning a truncated guess. |
-| **`[APPRENTICE READY]`** | A background `async_job` just finished on your local GPU. | Your assistant picks up the finished result automatically on the next turn. |
+| **`[APPRENTICE READY]`** | A background `async_job` just finished on your local GPU. | Your assistant receives coalesced results cleanly at the turn boundary without interrupting active edits. |
 | **`async_required`** | `Tier L` `deep=True` was invoked synchronously without `async_job=True`. | Re-run with `async_job=True` and retrieve the finished result via `apprentice_runtime(action="collect")` (`0` probes wasted). |
 | **`unsupported`** | Deferred `mode="map"` was requested. | Use deterministic `outline` + `extract` / `auto` instead of `map`. |
 | **`python3: command not found` (Windows)** | Windows often names Python `python` or `py -3` instead of `python3`. | Use `python` or `py -3` on Windows—see the [Quick-Start & Setup Guide](Quick_Start_and_Setup_Guide.md) for Windows setup details. |

@@ -1,4 +1,4 @@
-# Apprentice Upgrade Guide (`r1.4.1` — Pi-First)
+# Apprentice Upgrade Guide (`r1.4.2` — Pi-First)
 
 [Main Landing Page](README.md) · [Quick-Start & Setup](docs/Quick_Start_and_Setup_Guide.md) · [Changelog](CHANGELOG.md) · [FAQ](docs/FAQ.md)
 
@@ -30,12 +30,12 @@ Confirm:
 
 ## Step 2 — Acquire the Target Release & Record Rollback Anchor
 
-Record the current commit SHA (`git rev-parse --short HEAD`) as your rollback anchor, then fetch and check out the target release tag (for example `r1.4.1`):
+Record the current commit SHA (`git rev-parse --short HEAD`) as your rollback anchor, then fetch and check out the target release tag (for example `r1.4.2`):
 
 ```bash
 git rev-parse --short HEAD
 git fetch --tags origin
-git checkout r1.4.1
+git checkout r1.4.2
 ```
 
 Read `CHANGELOG.md` in the checked-out release to check whether GPU recalibration or client re-sync is required.
@@ -71,8 +71,8 @@ python3 -B -m unittest discover -s tests
 ```
 
 Confirm:
-- Every synced client shows `in_sync: true` and the target version (`1.4.1`)
-- Offline unit tests pass (`479` tests)
+- Every synced client shows `in_sync: true` and the target version (`1.4.2`)
+- Offline unit tests pass (`496/496` tests)
 - Restart `pi` cleanly to load the updated extension.
 
 ---

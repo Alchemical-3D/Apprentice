@@ -45,6 +45,8 @@ python3 -B -m apprentice calibrate
 python3 -B -m apprentice status --check
 ```
 
+Fast single-slot Tier-L servers (`--parallel 1`) automatically run small 2-task sync batches (`tasks_sync_min_batch=2`), while Pi's shared burst gate serializes overlapping read and review calls cleanly so a single-slot GPU never stalls under mixed load. If you cancel a turn mid-generation, Apprentice aborts the in-flight loopback socket immediately so the GPU slot frees up without waiting for timeout.
+
 ---
 
 ## 3. Track 2: Deep Tuning & Stability Traps
@@ -52,7 +54,7 @@ python3 -B -m apprentice status --check
 > [!WARNING]
 > **Avoid the Single-Prompt `--flash-attn off` Trap**
 >
-> On heterogeneous-head-dim models (such as Gemma 4), `--flash-attn off` can look faster in single-slot synthetic `llama-bench` probes while inflating KV/compute buffers under sustained `--parallel >= 2` mixed-shape workloads—triggering PCIe VRAM-to-RAM swap stalls or device resets. **Keep `--flash-attn on` as the default** unless a candidate passes a multi-slot mixed-shape stability check with flat VRAM (`< 0.5 GiB` growth) and `>= 3.5 GiB` free headroom.
+> On heterogeneous-head-dim models (such as Gemma 4), `--flash-attn off` can look faster in single-slot synthetic `llama-bench` probes while inflating KV/compute buffers under sustained `--parallel >= 2` mixed-shape workloads, triggering PCIe VRAM-to-RAM swap stalls or device resets. **Keep `--flash-attn on` as the default** unless a candidate passes a multi-slot mixed-shape stability check with flat VRAM (`< 0.5 GiB` growth) and `>= 3.5 GiB` free headroom.
 
 To compare two server configurations or quantizations empirically using Apprentice's built-in probe:
 
@@ -74,5 +76,5 @@ For full sealed `BASE-V1` / `STRESS-V1` benchmarking across models, run the stan
 | **`vram_warning`** (`Model weights exceed 96% of active GPU VRAM`) | Quant too large or server landed on display GPU. | Check GPU pinning (`--list-devices` / `APPRENTICE_GPU`), or step down one quant (`Q4_K_XL -> IQ4_XS -> IQ3_S`). |
 | **Host RAM grows past `6–8 GiB`** | Uncapped `--cache-ram` or VRAM spillover to system RAM. | Set explicit `--cache-ram` (`512`–`2048`) and confirm VRAM stays `<= 85%`. |
 | **`observed_thinking == true`** or slow reasoning output | Missing `--jinja` flag or chat template ignoring `reasoning_effort: "none"`. | Add `--jinja`, restart `llama-server`, and re-run `python3 -B -m apprentice calibrate`. |
-| **Startup calibration race on first call** | Backend still loading weights when first prompt fires. | Apprentice `r1.4.1` waits gracefully during startup calibration and falls back to `0-GPU` if the backend stays offline. |
+| **Startup calibration race on first call** | Backend still loading weights when first prompt fires. | Apprentice `r1.4.2` waits gracefully during startup calibration and falls back to `0-GPU` if the backend stays offline. |
 | **LM Studio / Ollama instead of `llama-server`** | Alternate local backend on `:1234` or `:11434`. | Apprentice auto-discovers both; enable Flash Attention and `>= 16K–32K` context in the backend settings, then run `calibrate`. |

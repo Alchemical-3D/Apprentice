@@ -28,7 +28,7 @@
   <rect x="32" y="24" width="6" height="64" rx="3" fill="url(#pinkBorder)"/>
   <text x="52" y="58" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="34" font-weight="800" fill="#FFFFFF" letter-spacing="0.5">APPRENTICE</text>
   <rect x="288" y="31" width="76" height="28" rx="14" fill="#2A1824" stroke="#FF3985" stroke-width="1.5"/>
-  <text x="326" y="50" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13.5" font-weight="700" fill="#FF3985">r1.4.1</text>
+  <text x="326" y="50" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13.5" font-weight="700" fill="#FF3985">r1.4.2</text>
   <text x="52" y="84" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="15" font-weight="500" fill="#C4C4D0">Stretch Cloud AI Quota &amp; Cut Context Bloat — Whole-Suite Cumulative Savings (Zero Micro-Slices).</text>
 
   <!-- Right Header Pill -->
@@ -72,13 +72,13 @@
   <rect x="464" y="242" width="352" height="34" rx="8" fill="#101824" stroke="#29486E" stroke-width="1"/>
   <text x="640" y="264" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" font-weight="700" fill="#D4E4F7">Full: -27.6% Quota  •  Peak Ctx: -64.1%</text>
 
-  <!-- KPI 3: $0 LOCAL SPLIT-COMPUTE (NEMOCHONK) -->
+  <!-- KPI 3: $0 LOCAL SPLIT-COMPUTE -->
   <g filter="url(#cardShadow)">
     <rect x="856" y="122" width="392" height="172" rx="16" fill="#262219" stroke="#F2C258" stroke-width="2"/>
     <rect x="856" y="122" width="392" height="38" rx="16" fill="#332B19"/>
     <rect x="856" y="146" width="392" height="14" fill="#332B19"/>
     <circle cx="876" cy="141" r="5" fill="#F2C258"/>
-    <text x="890" y="146" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" font-weight="800" fill="#F7D788" letter-spacing="0.8">LOCAL MODEL · NEMOCHONK</text>
+    <text x="890" y="146" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" font-weight="800" fill="#F7D788" letter-spacing="0.8">LOCAL MODEL · SPLIT-COMPUTE</text>
     <rect x="1138" y="129" width="96" height="24" rx="12" fill="#211C10" stroke="#F2C258" stroke-width="1.2"/>
     <text x="1186" y="145" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11" font-weight="700" fill="#F2C258">$0 LOCAL</text>
   </g>
@@ -147,11 +147,11 @@
   <text x="972" y="448" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#E8D4DF">• 127.0.0.1 loopback only</text>
   <text x="972" y="470" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#CCA8BA">• 0 secret leaks · 0 escapes</text>
   <rect x="972" y="492" width="260" height="34" rx="8" fill="#1C131A" stroke="#6E2849" stroke-width="1"/>
-  <text x="1102" y="514" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11.5" font-weight="700" fill="#FF85B6">488/488 unit tests PASS</text>
+  <text x="1102" y="514" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11.5" font-weight="700" fill="#FF85B6">496/496 unit tests PASS</text>
 
   <!-- Bottom Ecosystem Footer Strip -->
   <rect x="32" y="564" width="1216" height="52" rx="12" fill="#1A1A22" stroke="#30303E" stroke-width="1.2"/>
-  <text x="56" y="595" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13.5" font-weight="700" fill="#FFFFFF">Pi-First (r1.4.1)  •  MCP  •  CLI</text>
+  <text x="56" y="595" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13.5" font-weight="700" fill="#FFFFFF">Pi-First (r1.4.2)  •  MCP  •  CLI</text>
   <text x="665" y="595" text-anchor="middle" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13" font-weight="600" fill="#B4B4C0">Whole-Suite Totals via Alchemical-Benchmarks (170 Trials)  •  Linux / macOS / Windows</text>
   <text x="1224" y="595" text-anchor="end" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13.5" font-weight="700" fill="#FF3985">Apache 2.0  •  Alchemical-3D</text>
 </svg>

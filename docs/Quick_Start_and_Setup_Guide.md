@@ -1,18 +1,18 @@
-# Quick-Start & Setup Guide (`r1.4.1` — Pi-First)
+# Quick-Start & Setup Guide (`r1.4.2` — Pi-First)
 
 [Main Landing Page](../README.md) · [Local GPU Tuning](Local_GPU_Tuning_Guide.md) · [Benchmarks & Savings](Benchmarks_and_Savings_Explained.md) · [CLI & Headless](CLI_and_Headless_Automation_Guide.md) · [FAQ](FAQ.md)
 
-Apprentice runs on **Python `3.10+` standard library only** (`0` pip dependencies, `0` virtualenvs, `0` external telemetry). Official `r1.4.1` native harness support is **Pi-First** (`clients/pi/`), while the core Python engine (`apprentice/`), `stdio` MCP server, and cross-platform installer remain harness-agnostic for other MCP clients.
+Apprentice runs on **Python `3.10+` standard library only** (`0` pip dependencies, `0` virtualenvs, `0` external telemetry). Official `r1.4.2` native harness support is **Pi-First** (`clients/pi/`), while the core Python engine (`apprentice/`), `stdio` MCP server, and cross-platform installer remain harness-agnostic for other MCP clients.
 
 ---
 
-## 1. Quick Install (`r1.4.1` — Pi-First)
+## 1. Quick Install (`r1.4.2` — Pi-First)
 
 ### Linux / macOS
 
 ```bash
-# 1. Clone the official r1.4.1 release
-git clone --branch r1.4.1 --depth 1 https://github.com/Alchemical-3D/Apprentice.git ~/Apprentice
+# 1. Clone the official r1.4.2 release
+git clone --branch r1.4.2 --depth 1 https://github.com/Alchemical-3D/Apprentice.git ~/Apprentice
 
 # 2. Preview (optional) and install the native Pi extension
 bash ~/Apprentice/install.sh --client pi --dry-run
@@ -25,8 +25,8 @@ python3 -B -m apprentice status --check
 ### Windows PowerShell
 
 ```powershell
-# 1. Clone the official r1.4.1 release
-git clone --branch r1.4.1 --depth 1 https://github.com/Alchemical-3D/Apprentice.git $HOME\Apprentice
+# 1. Clone the official r1.4.2 release
+git clone --branch r1.4.2 --depth 1 https://github.com/Alchemical-3D/Apprentice.git $HOME\Apprentice
 
 # 2. Preview (optional) and install the native Pi extension
 .\install.ps1 -Client pi -DryRun
@@ -36,13 +36,13 @@ git clone --branch r1.4.1 --depth 1 https://github.com/Alchemical-3D/Apprentice.
 python -B -m apprentice status --check
 ```
 
-Restart `pi` cleanly after installing. Pi state is isolated under `~/.cache/apprentice-pi` (`%LOCALAPPDATA%\apprentice-pi` on Windows) so it never collides with other clients.
+Restart `pi` cleanly after installing. Pi state stays isolated under `~/.cache/apprentice-pi` (`%LOCALAPPDATA%\apprentice-pi` on Windows) so it never collides with other clients. Background results and split-compute review alerts are delivered at turn boundaries without interrupting active edits, and high-context (`>= 128K`) local primary models automatically unlock wider local slice, bash, and small-batch fast paths while keeping cloud `4 KB` floors unchanged.
 
 ---
 
 ## 2. AI-Guided Setup Checklist (Optional)
 
-If you want your coding assistant to install and verify Apprentice for you, clone `r1.4.1` locally first and ask your agent to follow this sequence:
+If you want your coding assistant to install and verify Apprentice for you, clone `r1.4.2` locally first and ask your agent to follow this sequence:
 
 1. **Inspect First (Read-Only):** Confirm Python `>= 3.10`, check existing client installs via `python3 -B scripts/install.py --inspect`, and probe local GPUs via `python3 -B -m apprentice status`.
 2. **Choose Hardware Mode:**
@@ -85,11 +85,11 @@ python3 -B -m apprentice status --check
 
 ## 4. Other MCP Clients & Standalone CLI
 
-Official `r1.4.1` harness support is **Pi-First** (`clients/pi/`), with additional official harness packages planned for `r1.5.0`+. Until then, the core Python engine and `stdio` MCP server work with any MCP client:
+Official `r1.4.2` harness support is **Pi-First** (`clients/pi/`), with additional official harness packages planned for `r1.5.0`+. Until then, the core Python engine and `stdio` MCP server work with any MCP client:
 
 | Client Flag / Method | Target / Transport | Command |
 | :--- | :--- | :--- |
-| **`pi`** *(Official `r1.4.1`)* | `~/.pi/agent/extensions/apprentice` | `bash install.sh --client pi` |
+| **`pi`** *(Official `r1.4.2`)* | `~/.pi/agent/extensions/apprentice` | `bash install.sh --client pi` |
 | **`claude` / `cursor` / `generic`** | Standard `stdio` MCP config | `python3 -B scripts/install.py --client <claude\|cursor\|generic>` |
 | **Standalone PyPI (`uvx`)** | Zero-clone MCP stdio server | `uvx apprentice-mcp` |
 | **Headless CLI** | Direct shell / CI automation | `python3 -B -m apprentice status` |

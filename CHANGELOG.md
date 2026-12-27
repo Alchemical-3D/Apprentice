@@ -4,6 +4,28 @@ All notable releases of **Apprentice** are documented here with a structured **U
 
 ---
 
+## `r1.4.2` — `2026-12-27` *(Turn-Boundary Async Coalescing, High-Context Local Fast Paths, Request Cancellation & Tier-L Scaling)*
+
+| Upgrade Impact | Value |
+| :--- | :--- |
+| **Plugin Re-Sync Required** | **Yes** (`python3 -B scripts/install.py --sync-installed` updates all already-installed clients to `r1.4.2`, then restart `pi` cleanly) |
+| **GPU Recalibration Required** | **No** |
+| **Breaking Changes** | **None** (cloud `4 KB` floors, `4`-tool / `26`-param MCP surface, `S`/`M`/`L` tier cutoffs, and `8`-layer acyclic core DAG remain intact) |
+| **Migration Notes** | None (existing `~/.config/apprentice/validators.json`, `.apprentice.json`, and local LLM server settings remain untouched). |
+
+### What's New
+- **Hero SVG KPI Elevation (`docs/images/apprentice_hero_card.svg`, `55d5719`)**: Promoted whole-suite cumulative USD, cloud quota, and `$0` local split-compute savings into top-row KPI cards while keeping paid-cloud and `$0` local metrics strictly separated.
+- **Tier-L Deep/Async Scaling, Cooperative Cancellation & 1-Slot Batching (`apprentice/cancel.py`, `apprentice/tiers.py`, `apprentice/planner.py`, `apprentice/core.py`, `apprentice/mcp_stdio.py`, `clients/pi/worker.ts`, `656dcfd`, `d1c4196`)**: Added cooperative and socket-abortable request cancellation (`apprentice/cancel.py`), Tier-L deep/async scaling laws (`deep_max_input_tokens_large_ctx=48,000`, `deep_async_budget_s=360.0`, `tasks_sync_eta_fraction=0.80`), and parameterized `tasks_sync_min_batch=2` so fast 1-slot Tier-L engines handle small sync task batches without unnecessary serialization.
+- **Pi Turn-Boundary Async Coalescing & Mixed Burst Gate (`clients/pi/async.ts`, `clients/pi/read-core.ts`, `clients/pi/tools.ts`, `clients/pi/index.ts`, `dc3fa47`)**:
+  - Coalesced explicit async results and live Track-2 verified defects through Pi `turn_end` boundary entries (`C1+C2`, `0` `steer`) with stale-edit pruning, `O(N log N)` water-fill `24 KB` (`24,576 B`) payload budgeting, and `0600` (`O_CREAT|O_EXCL`) spill fallback.
+  - Shared `withSyncGpuSlot()` across `read`, `apprentice_read`, and bare-Node-testable `executeApprenticeReview()` so mixed read/review bursts do not stall 1-slot local GPUs.
+- **High-Context Local Pi Fast Paths & Arch-C Core Fixes (`clients/pi/policy.ts`, `clients/pi/read-core.ts`, `clients/pi/bash-hook.ts`, `apprentice/core.py`, `apprentice/extractors.py`, `apprentice/tiers.py`, `apprentice/wire_budget.py`, `dc3fa47`)**:
+  - Added `isHighContextLocal()` (`>= 128K` loopback local models only) fast paths: `48 KB` bounded `fast_slice`, `24 KB` local bash passthrough, and `<= 16 KB` explicit-file `fast_batch` verbatim reads, leaving unsliced `read()` and cloud `4 KB` floors untouched.
+  - Fixed `slice_files()` to compute `raw_b` strictly over the requested range, routed tasked `.log` reads to GPU `answer` with `0-GPU` sieve fallback, preserved sanitized multi-file summaries on Tier `M`/`L` (`>= 32K` ctx), and rendered `blk.labels` anchors cleanly.
+- **Verified**: `496/496` offline unit tests PASS (`python3 -B -m unittest discover -s tests`), `0` portability/boundary findings, and `r1.4.2` pre-release local `N=1` (`$0` local) verification receipts PASS (`BASE-V1` `15/15`, `100.0%` VRF, `0` leaks, `43.21%` wire shrink, `STRESS-V1` `89.6`, and `$0` local `pi_e2e` `15/15` and `10/10` with `0` `PRIN-09` drift).
+
+---
+
 ## `r1.4.1` — `2026-12-23` *(Pi-First Front-Page & Documentation Rebuild, Cumulative Benchmark Alignment & Version Sync)*
 
 | Upgrade Impact | Value |

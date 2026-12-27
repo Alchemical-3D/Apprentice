@@ -97,8 +97,9 @@ Trigger anytime via `apprentice_review(focus="validators:doc_links")`.
 
 ## 6. Dial 5 — Wire Budgets & Server Lifecycle Hooks
 
-- **Dynamic Wire Budget Override (`APPRENTICE_WIRE_CAP_BYTES`)**: Apprentice automatically scales wire caps between `12 KB` and `24 KB` (`4,096–65,536 B` override range) so single-file and multi-file replies stay compact without truncating grounded findings.
-- **Opt-In Lifecycle Commands (`APPRENTICE_CMD_START` / `_LOAD` / `_UNLOAD` / `_STOP`)**: Wire allowlisted commands so Apprentice can help load or unload your local model server on request—strictly guarded behind `user_confirmed=True` and running-job locks so active work is never killed mid-flight.
+- **Dynamic Wire Budget Override (`APPRENTICE_WIRE_CAP_BYTES`)**: Apprentice automatically scales wire caps between `12 KB` and `24 KB` (`4,096–65,536 B` override range) so single-file and multi-file replies stay compact without truncating grounded findings. In Pi, background results coalesce under a `24 KB` (`24,576 B`) water-fill budget with owner-only `0600` spill files when payloads overflow.
+- **Automatic High-Context Local Fast Paths (Pi, Zero Config)**: When Pi runs against a local loopback primary model with `>= 128K` context, Apprentice automatically widens bounded slices (`48 KB`), bash passthrough (`24 KB`), and explicit small-file batches (`<= 16 KB`) while leaving unsliced reads and cloud `4 KB` floors strictly untouched.
+- **Opt-In Lifecycle Commands (`APPRENTICE_CMD_START` / `_LOAD` / `_UNLOAD` / `_STOP`)**: Wire allowlisted commands so Apprentice can help load or unload your local model server on request, strictly guarded behind `user_confirmed=True` and running-job locks so active work is never killed mid-flight.
 
 ---
 
