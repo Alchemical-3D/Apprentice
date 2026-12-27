@@ -36,7 +36,7 @@ Your cloud assistant still plans architecture, weighs trade-offs, and applies fi
 **No.** Complete the one-time setup in the [Quick-Start & Setup Guide](Quick_Start_and_Setup_Guide.md), then work with your AI naturally while Apprentice runs automatically in the background. Optional terminal commands live in the [Quick-Start & Setup Guide](Quick_Start_and_Setup_Guide.md) if you prefer direct CLI control.
 
 ### Q1.4: Why is it called a "sidecar"?
-Because it rides alongside your existing AI editor without taking over the handlebars. It adds a tiny always-on instruction footprint (`<= 800 B`) and four clean tools, and if you ever pause or remove it, your projects keep working normally with zero lock-in.
+Because it rides alongside your existing AI editor without taking over the handlebars. It adds a compact always-on instruction footprint (`<= 3.5 KB`, `3,497 B` in `AGENTS.md`) and four focused tools, and if you ever pause or remove it, your projects keep working normally with zero lock-in.
 
 ### Q1.5: How does Apprentice trim context without consuming cloud context first?
 Because **two completely separate context windows** are involved: your **cloud model's** (which uses your quota) and your **local machine's** (which uses `0` cloud quota). Your cloud assistant never ingests the raw files to figure out what to trim—your local machine does:
@@ -50,17 +50,16 @@ Because **two completely separate context windows** are involved: your **cloud m
 > [!NOTE]
 > **What about overhead and tiny files?**
 >
-> You only pay a tiny fixed footprint (`<= 800 B` instruction rule + small tool calls), and local GPU processing costs **`0` cloud quota** (just local compute/power). For small files (`< 4 KB`) or files your assistant needs to edit in full, Apprentice is bypassed automatically so it never adds an extra step where it cannot save tokens.
+> You only pay a compact fixed footprint (`<= 3.5 KB` instruction rule plus small tool calls), and local GPU processing costs **`0` cloud quota** (just local compute and power). For small files (`< 4 KB`) or files your assistant needs to edit in full, Apprentice steps aside automatically so it never adds an extra round trip where it cannot save tokens.
 
 ---
 
 ## 2. Do I Need a Powerful GPU? (Workstations & Laptops)
 
 ### Q2.1: Can I use Apprentice on a CPU-only workstation—or a laptop on battery?
-**Yes—right out of the box.** Apprentice is built for any workstation (from CPU-only desktops and servers to GPU rigs and laptops). **`0-GPU` Mode** (*Zero GPU*—not `GPU-0`) uses pure Python `3.10+` on your CPU with zero AI model downloads, zero VRAM, and negligible battery draw:
-- Exact lookups run in `7.92`–`23.42 ms`, shrinking raw code and diff payloads (`50,079 B`–`83,331 B`) by **`96.0%`–`99.2%`** before they hit the cloud.
-- Automatic code outlines, crash-log cleanup, syntax/secret checks (`< 250 ms`), and short unit-test pass receipts (`<= 250 B`).
-- In paired `r1.1.0` live cloud tests on Fast Everyday cloud models, `0-GPU` alone cut messy-diff prompt volume by **`-31.0%`** (**`-12.6%`** billed `WTok5x`) and finished **`12.5%` faster** than stock cloud AI with `0` GPU calls.
+**Yes, right out of the box.** Apprentice is built for any workstation (from CPU-only desktops and servers to GPU rigs and laptops). **`0-GPU` Mode** (*Zero GPU*, not `GPU-0`) uses pure Python `3.10+` on your CPU with zero AI model downloads, zero VRAM, and negligible battery draw:
+- Deterministic AST outlines, targeted symbol extraction, `bash_sieve` log cleanup, syntax/secret checks (`< 250 ms`), and compact unit-test pass receipts (`<= 250 B`).
+- Across matched whole-suite `pi_e2e` benchmarks (`170/170` valid trials PASS, `0` drift), `0-GPU` alone cut cumulative paid cloud spend by **`-36.0%`** USD on GPT-6 Astra, cut cloud quota by **`-32.2%`** on Gemini Neon, and cut `$0` local split-compute quota by **`-43.8%`**.
 
 If you're working on a laptop with a local GPU or unified memory, you can stay in **`0-GPU` Mode while on battery power**, then switch local GPU offloading back on whenever you plug into wall power.
 
