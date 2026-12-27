@@ -93,3 +93,5 @@ Verified locally (`496/496` offline unit tests PASS via `python3 -B -m unittest 
 ## License
 
 Licensed under the [Apache License 2.0](LICENSE), built by **[Alchemical-3D](https://github.com/Alchemical-3D)**.
+
+<!-- mcp-name: io.github.Alchemical-3D/apprentice -->
