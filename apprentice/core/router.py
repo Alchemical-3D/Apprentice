@@ -324,7 +324,7 @@ def _handle_read_bundle(req: dict[str, Any], runtime: RuntimeState) -> dict[str,
     if runtime.gpu_allowed() and question and not all_dense_prose:
         win, reason = evaluate_gpu_breakeven(
             raw_tokens=raw_tok,
-            target_out_tokens=600,
+            target_out_tokens=280,
             file_count=len(files),
             has_question=True,
             has_diff=bool(diff_text),
@@ -335,7 +335,17 @@ def _handle_read_bundle(req: dict[str, Any], runtime: RuntimeState) -> dict[str,
                 files=files, question=question, diff_text=diff_text, host=runtime.host
             )
             if gpu_res is not None:
-                gtxt = str(gpu_res["text"])
+                if raw_bytes <= 10_000 and gpu_res.get("summary"):
+                    full_bundle, _ = extract_bundle(
+                        files, question=question, diff_text=diff_text, diff_touched=diff_touched
+                    )
+                    gtxt = (
+                        f"[apprentice:gpu_verified spans={gpu_res['verified_spans']}]\n"
+                        f"{gpu_res['summary']}\n\n"
+                        f"--- Complete #L Files (No Re-Read Needed) ---\n{full_bundle}"
+                    )
+                else:
+                    gtxt = str(gpu_res["text"])
                 if warnings:
                     gtxt += "\n\n[warnings] " + "; ".join(warnings)
                 return {

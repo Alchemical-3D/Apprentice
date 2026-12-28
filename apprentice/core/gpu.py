@@ -114,14 +114,14 @@ class SidecarClient:
                 {
                     "model": status.model,
                     "temperature": 0.0,
-                    "max_tokens": 700,
+                    "max_tokens": 280,
                     "messages": [
                         {
                             "role": "system",
                             "content": (
-                                "You are a precise code/document extraction assistant. Answer the user question "
-                                "using ONLY the provided files. Cite every fact with exact `path#Lstart-Lend` spans "
-                                "matching the line numbers shown. Do not invent symbols, values, or line numbers."
+                                "Be ultra-concise (<=110 words, short bullets, NO code blocks). "
+                                "Answer using ONLY the provided files and cite every fact as `path#Lstart-Lend`. "
+                                "Never invent symbols, values, or line numbers."
                             ),
                         },
                         {"role": "user", "content": prompt_text},
@@ -222,19 +222,41 @@ def verify_and_hydrate_citations(gpu_answer: str, files: list[LoadedFile], *, ma
     if not verified_spans or invalid_cites > len(verified_spans):
         return None
 
+    # Merge overlapping/adjacent spans per file and expand ±1 context line for edit readiness
+    by_file_ranges: dict[str, tuple[LoadedFile, list[tuple[int, int]]]] = {}
+    for lf, start, end in verified_spans:
+        total = max(1, len(lf.lines))
+        lo = max(1, start - 1)
+        hi = min(total, end + 1)
+        entry = by_file_ranges.setdefault(lf.rel_path, (lf, []))
+        entry[1].append((lo, hi))
+
+    merged_spans: list[tuple[LoadedFile, int, int]] = []
+    for lf, ranges in by_file_ranges.values():
+        ranges.sort()
+        cur_s, cur_e = ranges[0]
+        for s, e in ranges[1:]:
+            if s <= cur_e + 2:
+                cur_e = max(cur_e, e)
+            else:
+                merged_spans.append((lf, cur_s, cur_e))
+                cur_s, cur_e = s, e
+        merged_spans.append((lf, cur_s, cur_e))
+
     excerpts: list[str] = []
-    for lf, start, end in verified_spans[:max_excerpts]:
-        snippet = "\n".join(lf.lines[start - 1 : end])
+    for lf, start, end in merged_spans[:max_excerpts]:
+        snippet = "\n".join(f"{ln_no}: {ln}" for ln_no, ln in enumerate(lf.lines[start - 1 : end], start=start))
         excerpts.append(f"=== {lf.rel_path}#L{start}-L{end} ===\n{snippet}")
 
     hydrated = (
-        f"[apprentice:gpu_verified spans={len(verified_spans)}]\n"
+        f"[apprentice:gpu_verified spans={len(merged_spans)}]\n"
         f"{gpu_answer}\n\n"
         f"--- Verbatim Grounded Spans ---\n" + "\n\n".join(excerpts)
     )
     return {
         "text": hydrated,
-        "verified_spans": len(verified_spans),
+        "summary": gpu_answer,
+        "verified_spans": len(merged_spans),
         "invalid_cites": invalid_cites,
         "anchored_pct": 100.0,
     }

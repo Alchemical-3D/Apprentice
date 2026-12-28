@@ -247,7 +247,7 @@ export default function apprenticeV2Extension(pi: ExtensionAPI): void {
         action: "read",
         repo: ctx.cwd,
         paths: params.paths,
-        question: params.question || "",
+        question: params.question || lastUserPrompt,
         diff: Boolean(params.diff),
         host_turn: lastTurnMeta,
       });
