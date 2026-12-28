@@ -9,11 +9,11 @@ import re
 import sys
 from pathlib import Path
 
-# Locked Slice 2 Ratchet A-Revised ceilings
-MAX_PRODUCTION_LOC = 2800
-MAX_AST_BRANCHES = 1150
+# Locked Slice 5 tightened Ratchet A-Revised ceilings
+MAX_PRODUCTION_LOC = 2200
+MAX_AST_BRANCHES = 900
 MAX_PI_CUSTOM_TOOLS = 1
-MAX_PI_TURN1_EST_TOKENS = 140
+MAX_PI_TURN1_EST_TOKENS = 120
 
 _TS_BRANCH_RE = re.compile(r"\b(if|else\s+if|for|while|case|catch)\b|&&|\|\||\?")
 _PY_BRANCH_NODES = (

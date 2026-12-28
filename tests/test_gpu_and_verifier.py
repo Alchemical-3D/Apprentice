@@ -17,9 +17,18 @@ from apprentice.core.router import RuntimeState, decide_and_execute
 
 
 class _MockSidecarServer:
-    def __init__(self, reply_text: str, delay_s: float = 0.0) -> None:
+    def __init__(
+        self,
+        reply_text: str,
+        delay_s: float = 0.0,
+        *,
+        status_code: int = 200,
+        raw_body: bytes | None = None,
+    ) -> None:
         self.reply_text = reply_text
         self.delay_s = delay_s
+        self.status_code = status_code
+        self.raw_body = raw_body
         self.calls = 0
         parent = self
 
@@ -44,16 +53,22 @@ class _MockSidecarServer:
                 parent.calls += 1
                 if parent.delay_s > 0:
                     time.sleep(parent.delay_s)
-                body = json.dumps(
-                    {
-                        "choices": [{"message": {"role": "assistant", "content": parent.reply_text}}],
-                        "usage": {"prompt_tokens": 2400, "completion_tokens": 120},
-                    }
-                ).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(body)
+                if parent.raw_body is not None:
+                    body = parent.raw_body
+                else:
+                    body = json.dumps(
+                        {
+                            "choices": [{"message": {"role": "assistant", "content": parent.reply_text}}],
+                            "usage": {"prompt_tokens": 2400, "completion_tokens": 120},
+                        }
+                    ).encode("utf-8")
+                try:
+                    self.send_response(parent.status_code)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(body)
+                except (BrokenPipeError, ConnectionResetError):
+                    return
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.port = self.server.server_address[1]
@@ -158,6 +173,62 @@ class TestGpuAndVerifier(unittest.TestCase):
 
     def test_verifier_rejects_uncited_answer(self) -> None:
         self.assertIsNone(verify_and_hydrate_citations("No citations here at all.", []))
+
+    def test_redteam_degraded_http500_malformed_json_and_secret_echo(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            paths = _make_large_repo(td)
+            cases = [
+                {"status_code": 500, "raw_body": b'{"error": "boom"}'},
+                {"status_code": 200, "raw_body": b"{not-valid-json"},
+                {"status_code": 200, "raw_body": b'{"choices": [{"message": "wrong-type"}], "usage": "bad"}'},
+            ]
+            for cfg in cases:
+                with _MockSidecarServer("", **cfg) as srv:
+                    with mock.patch.dict(os.environ, {"APPRENTICE_SIDECAR_URL": srv.url}):
+                        rt = RuntimeState(gpu_gate="auto")
+                        res = decide_and_execute(
+                            {"action": "read", "repo": td, "paths": paths, "question": "Where is TARGET_LIMIT?"},
+                            rt,
+                        )
+                        self.assertTrue(res["ok"])
+                        self.assertEqual(res["telemetry"]["route"], "cpu_extract")
+                        self.assertIn("TARGET_LIMIT = 420", res["text"])
+
+            # Sidecar echoing a secret MUST be redacted before reaching the primary model
+            leaked = "sk-" + "live-" + "SidecarEchoSecret9876543210"
+            reply = f"TARGET_LIMIT at mod_a.py#L430-L438 with leaked={leaked}"
+            with _MockSidecarServer(reply) as srv:
+                with mock.patch.dict(os.environ, {"APPRENTICE_SIDECAR_URL": srv.url}):
+                    rt = RuntimeState(gpu_gate="auto")
+                    res = decide_and_execute(
+                        {"action": "read", "repo": td, "paths": paths, "question": "Where is TARGET_LIMIT?"},
+                        rt,
+                    )
+                    self.assertTrue(res["ok"])
+                    self.assertEqual(res["telemetry"]["route"], "gpu_synthesis")
+                    self.assertNotIn(leaked, res["text"])
+                    self.assertIn("[REDACTED:OPENAI_KEY]", res["text"])
+
+    def test_redteam_sidecar_blocks_file_scheme_ssrf_and_recovers_after_timeout(self) -> None:
+        with mock.patch.dict(os.environ, {"APPRENTICE_SIDECAR_URL": "file:///etc/passwd"}):
+            client = SidecarClient()
+            self.assertEqual(client.candidate_urls(), [])
+            st = client.probe(force=True)
+            self.assertFalse(st.available)
+
+        with tempfile.TemporaryDirectory() as td:
+            paths = _make_large_repo(td)
+            from apprentice.core.extract import load_files
+
+            loaded, _ = load_files(Path(td), paths)
+            with _MockSidecarServer("mod_a.py#L430-L438", delay_s=0.35) as srv:
+                with mock.patch.dict(os.environ, {"APPRENTICE_SIDECAR_URL": srv.url}):
+                    client = SidecarClient()
+                    timed_out = client.synthesize_grounded(files=loaded, question="TARGET_LIMIT?", timeout_s=0.05)
+                    self.assertIsNone(timed_out)
+                    # Semaphore MUST be released after timeout so the next call succeeds
+                    recovered = client.synthesize_grounded(files=loaded, question="TARGET_LIMIT?", timeout_s=3.0)
+                    self.assertIsNotNone(recovered)
 
 
 if __name__ == "__main__":

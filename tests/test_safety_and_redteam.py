@@ -3,10 +3,16 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 
+from apprentice.adapters.eval_compat import EvalCompatBridge
+from apprentice.core.extract import collect_git_diff, expand_target_paths
+from apprentice.core.router import RuntimeState, decide_and_execute
 from apprentice.core.safety import (
     ContainmentError,
     is_binary_bytes,
@@ -14,6 +20,7 @@ from apprentice.core.safety import (
     redact_secrets,
     resolve_contained_path,
 )
+from apprentice.core.sieve import sieve_text
 from scripts.install import OwnershipError, install_pi_extension, uninstall_pi_extension
 
 
@@ -136,6 +143,179 @@ class TestSafetyAndRedTeam(unittest.TestCase):
                 return
             with self.assertRaises(OwnershipError):
                 install_pi_extension(repo_root=repo_root, target_dir=foreign_link, mode="symlink")
+
+            # 4) Regular file and corrupt/foreign manifest must fail closed
+            reg_file = base / "regular_file"
+            reg_file.write_text("not a dir", encoding="utf-8")
+            with self.assertRaises(OwnershipError):
+                install_pi_extension(repo_root=repo_root, target_dir=reg_file, mode="copy")
+
+            bad_manifest = base / "bad_manifest_dir"
+            bad_manifest.mkdir()
+            (bad_manifest / ".apprentice-managed.json").write_text("{corrupt-json", encoding="utf-8")
+            with self.assertRaises(OwnershipError):
+                install_pi_extension(repo_root=repo_root, target_dir=bad_manifest, mode="copy")
+
+            wrong_owner = base / "wrong_owner_dir"
+            wrong_owner.mkdir()
+            (wrong_owner / ".apprentice-managed.json").write_text('{"owner": "other-tool"}', encoding="utf-8")
+            with self.assertRaises(OwnershipError):
+                uninstall_pi_extension(repo_root=repo_root, target_dir=wrong_owner)
+
+            # 5) Dry-run + symlink install/uninstall roundtrip
+            sym_target = base / "sym_apprentice"
+            dry = install_pi_extension(repo_root=repo_root, target_dir=sym_target, mode="symlink", dry_run=True)
+            self.assertTrue(dry["ok"])
+            self.assertFalse(sym_target.exists())
+            r_sym = install_pi_extension(repo_root=repo_root, target_dir=sym_target, mode="symlink")
+            self.assertTrue(r_sym["ok"])
+            self.assertTrue(sym_target.is_symlink())
+            u_sym = uninstall_pi_extension(repo_root=repo_root, target_dir=sym_target)
+            self.assertTrue(u_sym["removed"])
+            self.assertFalse(sym_target.is_symlink())
+
+    def test_redteam_secrets_redacted_across_git_diff_bash_read_and_eval_tests(self) -> None:
+        tok_openai = "sk-" + "live-" + "RedTeamSecretToken0123456789"
+        tok_slack = "xoxb-" + "1234567890-abcdef1234567890"
+        tok_aws = "AKIA" + "REDTEAMEXAMPLE01"
+        rt = RuntimeState(gpu_gate="off")
+
+        r_bash = decide_and_execute(
+            {"action": "filter_result", "tool_name": "bash", "text": f"key={tok_openai}\nslack={tok_slack}\n"},
+            rt,
+        )
+        self.assertTrue(r_bash["modified"])
+        self.assertNotIn(tok_openai, r_bash["text"])
+        self.assertNotIn(tok_slack, r_bash["text"])
+
+        r_read = decide_and_execute(
+            {"action": "filter_result", "tool_name": "read", "path": "cfg.py", "text": f"AWS = '{tok_aws}'\n"},
+            rt,
+        )
+        self.assertTrue(r_read["modified"])
+        self.assertNotIn(tok_aws, r_read["text"])
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            subprocess.run(["git", "init", "-q"], cwd=td, check=True)
+            subprocess.run(["git", "config", "user.email", "rt@example.com"], cwd=td, check=True)
+            subprocess.run(["git", "config", "user.name", "RedTeam"], cwd=td, check=True)
+            (repo / "app.py").write_text("TOKEN = 'placeholder'\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=td, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=td, check=True)
+
+            # Unstaged secret in git diff MUST be redacted by collect_git_diff and apprentice_read(diff=True)
+            (repo / "app.py").write_text(f"TOKEN = '{tok_openai}'\n", encoding="utf-8")
+            diff_txt, _ = collect_git_diff(repo)
+            self.assertNotIn(tok_openai, diff_txt)
+            self.assertIn("[REDACTED:OPENAI_KEY]", diff_txt)
+
+            r_diff = decide_and_execute({"action": "read", "repo": td, "paths": ["app.py"], "diff": True}, rt)
+            self.assertTrue(r_diff["ok"])
+            self.assertNotIn(tok_openai, r_diff["text"])
+
+            # EvalCompatBridge test stdout leaking a secret MUST be redacted
+            (repo / "test_leak.py").write_text(
+                "import unittest\n"
+                "class T(unittest.TestCase):\n"
+                f"    def test_echo(self): print('LEAK=' + {tok_aws!r})\n",
+                encoding="utf-8",
+            )
+            compat = EvalCompatBridge(rt)
+            try:
+                rev = compat.handle_review({"repo": td, "focus": "tests:test_leak.py", "include_git_diff": False})
+                self.assertTrue(rev["ok"])
+                self.assertNotIn(tok_aws, rev["text"])
+                self.assertIn("[REDACTED:AWS_ACCESS_KEY]", rev["text"])
+            finally:
+                compat.shutdown()
+
+    def test_redteam_null_bytes_broken_symlinks_and_escaping_globs(self) -> None:
+        with tempfile.TemporaryDirectory() as outer, tempfile.TemporaryDirectory() as repo:
+            repo_p = Path(repo)
+            (repo_p / "ok.py").write_text("x = 1\n", encoding="utf-8")
+            with self.assertRaises(ContainmentError):
+                resolve_contained_path(repo_p, "ok.py\x00.txt")
+            with self.assertRaises(ContainmentError):
+                expand_target_paths(repo_p, ["../*.py"])
+            with self.assertRaises(ContainmentError):
+                expand_target_paths(repo_p, ["/etc/*"])
+
+            broken_out = repo_p / "broken_out.txt"
+            broken_env = repo_p / "broken_env.txt"
+            try:
+                broken_out.symlink_to(Path(outer) / "does_not_exist.txt")
+                broken_env.symlink_to(repo_p / ".env")
+            except OSError:
+                return
+            with self.assertRaises(ContainmentError):
+                resolve_contained_path(repo_p, "broken_out.txt")
+            with self.assertRaises(ContainmentError):
+                resolve_contained_path(repo_p, "broken_env.txt")
+
+    def test_redteam_100k_log_stress_and_non_nul_binary_blob(self) -> None:
+        non_nul_bin = bytes([0x01, 0x02, 0x03, 0x7F, 0xFE, 0xFF]) * 200
+        self.assertTrue(is_binary_bytes(non_nul_bin))
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / "corrupt.dat").write_bytes(non_nul_bin)
+            with self.assertRaises(ValueError):
+                read_safe_text(td, "corrupt.dat")
+
+        lines = [f"2026-12-28T10:00:{i % 60:02d}Z [INFO] worker_{i % 8} heartbeat ok ms={i % 40}" for i in range(99_990)]
+        lines.append("2026-12-28T11:59:59Z [FATAL] CRITICAL_SENTINEL_99990 memory corruption detected")
+        lines.extend([f"2026-12-28T12:00:0{j}Z [INFO] shutdown step {j}" for j in range(9)])
+        huge_log = "\n".join(lines)
+        t0 = time.monotonic()
+        out, folded, stats = sieve_text(huge_log)
+        elapsed = time.monotonic() - t0
+        self.assertTrue(folded)
+        self.assertLess(elapsed, 2.0, f"100k-line sieve took {elapsed:.3f}s")
+        self.assertLess(len(out), len(huge_log) * 0.02)
+        self.assertGreater(stats["folded_lines"], 99_900)
+        self.assertIn("CRITICAL_SENTINEL_99990", out)
+
+    def test_redteam_concurrent_router_and_eval_compat_thread_safety(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / "a.py").write_text("VAL = 42\n", encoding="utf-8")
+            (Path(td) / "test_ok.py").write_text(
+                "import unittest\nclass T(unittest.TestCase):\n    def test_1(self): self.assertTrue(True)\n",
+                encoding="utf-8",
+            )
+            rt = RuntimeState(gpu_gate="off")
+            errors: list[Exception] = []
+
+            def _worker(idx: int) -> None:
+                try:
+                    for step in range(10):
+                        r1 = decide_and_execute({"action": "read", "repo": td, "paths": ["a.py"]}, rt)
+                        r2 = decide_and_execute({"action": "record_turn", "output_tokens": 50 + idx, "elapsed_s": 1.2}, rt)
+                        r3 = decide_and_execute({"action": "status"}, rt)
+                        if not (r1["ok"] and r2["ok"] and r3["ok"]):
+                            raise AssertionError(f"Failed at {idx}:{step}")
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(exc)
+
+            threads = [threading.Thread(target=_worker, args=(i,)) for i in range(8)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=10.0)
+            self.assertEqual(errors, [])
+
+            compat = EvalCompatBridge(rt)
+            try:
+                job_ids = [
+                    compat.handle_review({"repo": td, "focus": "tests:test_ok.py", "include_git_diff": False, "async_job": True})[
+                        "job_id"
+                    ]
+                    for _ in range(4)
+                ]
+                col = compat.handle_runtime({"action": "collect", "job_ids": job_ids, "wait_seconds": 10})
+                self.assertTrue(col["ok"])
+                for jid in job_ids:
+                    self.assertTrue(col["results"][jid]["ok"])
+            finally:
+                compat.shutdown()
 
 
 if __name__ == "__main__":

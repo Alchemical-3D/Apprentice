@@ -12,8 +12,8 @@ from pathlib import Path
 
 from apprentice.adapters.cli import main as cli_main
 from apprentice.adapters.eval_compat import EvalCompatBridge
-from apprentice.adapters.mcp import CORE_TOOLS, handle_rpc_message
-from apprentice.core.router import RuntimeState
+from apprentice.adapters.mcp import CORE_TOOLS, handle_rpc_message, run_stdio_server
+from apprentice.core.router import RuntimeState, decide_and_execute
 from apprentice.core.worker import run_worker_loop
 from scripts.check_metrics_drift import run_all_checks
 
@@ -123,10 +123,65 @@ class TestAdaptersAndRatchets(unittest.TestCase):
         repo_root = Path(__file__).resolve().parent.parent
         report = run_all_checks(repo_root)
         self.assertTrue(report["ok"], f"Ratchet/drift failures: {report['errors']}")
-        self.assertLessEqual(int(report["complexity"]["production_loc"]), 2800)
-        self.assertLessEqual(int(report["complexity"]["branch_count"]), 1150)
+        self.assertLessEqual(int(report["complexity"]["production_loc"]), 2200)
+        self.assertLessEqual(int(report["complexity"]["branch_count"]), 900)
         self.assertLessEqual(int(report["pi_custom_tools"]), 1)
-        self.assertLessEqual(int(report["pi_turn1_est_tokens"]), 140)
+        self.assertLessEqual(int(report["pi_turn1_est_tokens"]), 120)
+
+    def test_redteam_malformed_inputs_across_router_mcp_and_eval_compat(self) -> None:
+        rt = RuntimeState(gpu_gate="off")
+        res = decide_and_execute(
+            {
+                "action": "filter_result",
+                "tool_name": "read",
+                "path": "a.py",
+                "offset": "not-an-int",
+                "limit": "bad",
+                "host_turn": {"output_tokens": "bad", "elapsed_s": "nope"},
+                "text": "x = 1\n",
+            },
+            rt,
+        )
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["text"], "x = 1\n")
+
+        bad_act = decide_and_execute({"action": "nonexistent_action"}, rt)
+        self.assertFalse(bad_act["ok"])
+
+        # MCP stdio server survives malformed JSON, array frame, notification without id, unknown tool & bad collect args
+        frames = "\n".join(
+            [
+                "{not-json",
+                "[]",
+                json.dumps({"jsonrpc": "2.0", "method": "notifications/cancelled"}),
+                json.dumps({"jsonrpc": "2.0", "id": 10, "method": "unknown/method"}),
+                json.dumps({"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "bogus_tool"}}),
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 12,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "apprentice_runtime",
+                            "arguments": {"action": "collect", "wait_seconds": "bad", "job_ids": "unknown_id"},
+                        },
+                    }
+                ),
+                json.dumps({"jsonrpc": "2.0", "id": 13, "method": "ping"}),
+            ]
+        ) + "\n"
+        out = io.StringIO()
+        self.assertEqual(run_stdio_server(io.StringIO(frames), out), 0)
+        resps = [json.loads(ln) for ln in out.getvalue().splitlines() if ln.strip()]
+        # 7 input frames minus 1 silent notification = 6 responses
+        self.assertEqual(len(resps), 6)
+        self.assertEqual(resps[0]["error"]["code"], -32700)
+        self.assertEqual(resps[1]["error"]["code"], -32700)
+        self.assertEqual(resps[2]["error"]["code"], -32601)
+        self.assertEqual(resps[3]["error"]["code"], -32601)
+        self.assertTrue(resps[4]["result"]["structuredContent"]["ok"])
+        self.assertEqual(resps[5]["id"], 13)
+        self.assertEqual(resps[5]["result"], {})
 
 
 if __name__ == "__main__":
