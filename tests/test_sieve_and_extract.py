@@ -117,15 +117,32 @@ class TestSieveAndExtract(unittest.TestCase):
             self.assertFalse(r_native["modified"])
             self.assertEqual(r_native["text"], prose)
 
-            # Via explicit apprentice_read: lossless passthrough with 100% clauses intact!
+            # Via explicit apprentice_read: lossless passthrough with 100% clauses & #L line numbers intact!
             r_tool = decide_and_execute(
                 {"action": "read", "repo": td, "paths": ["SPEC_DENSE.md"], "question": "Check all clause limits"},
                 rt,
             )
             self.assertTrue(r_tool["ok"])
             self.assertEqual(r_tool["telemetry"]["route"], "passthrough")
+            self.assertIn("1: # Strict Operational Specification", r_tool["text"])
             for i in (1, 17, 35, 60):
                 self.assertIn(f"POL-{1000 + i}", r_tool["text"])
+
+            # Multi-file dense prose bundle (<= 26 KB) ALSO stays lossless passthrough (never sliced or sent to GPU)
+            (Path(td) / "SUMMARY.md").write_text("# Summary\nAll clauses must match SPEC_DENSE.md.\n", encoding="utf-8")
+            r_multi_prose = decide_and_execute(
+                {
+                    "action": "read",
+                    "repo": td,
+                    "paths": ["SUMMARY.md", "SPEC_DENSE.md"],
+                    "question": "Compare every clause",
+                },
+                RuntimeState(gpu_gate="auto"),
+            )
+            self.assertTrue(r_multi_prose["ok"])
+            self.assertEqual(r_multi_prose["telemetry"]["route"], "passthrough")
+            self.assertEqual(r_multi_prose["telemetry"]["tier"], "0-GPU")
+            self.assertIn("POL-1060", r_multi_prose["text"])
 
     def test_large_multifile_ast_and_diff_extraction(self) -> None:
         with tempfile.TemporaryDirectory() as td:

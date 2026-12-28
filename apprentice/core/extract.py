@@ -234,6 +234,10 @@ def _score_block(
     return CodeBlock(lf.rel_path, name, start, end, body, score)
 
 
+def _number_lines(lines: list[str], start: int = 1) -> str:
+    return "\n".join(f"{i}: {ln}" for i, ln in enumerate(lines, start=start))
+
+
 def extract_bundle(
     files: list[LoadedFile],
     *,
@@ -249,23 +253,24 @@ def extract_bundle(
         diff_text.encode("utf-8", errors="replace")
     )
 
-    # Lossless passthrough for small batches or single dense prose documents
-    single_dense = (
-        len(files) == 1
+    # Lossless passthrough for small batches or dense prose document bundles (<= 26 KB)
+    all_dense = (
+        bool(files)
         and not diff_text
         and total_raw_bytes <= 26_000
-        and analyze_payload(files[0].text, ext=files[0].abs_path.suffix).is_prose_dense
+        and all(analyze_payload(f.text, ext=f.abs_path.suffix).is_prose_dense for f in files)
     )
-    if total_raw_bytes <= passthrough_bytes or single_dense:
+    if total_raw_bytes <= passthrough_bytes or all_dense:
         parts: list[str] = []
         if diff_text:
             parts.append(f"=== git_diff ===\n{diff_text.rstrip()}")
         for lf in files:
             end_ln = max(1, len(lf.lines))
-            parts.append(f"=== {lf.rel_path}#L1-L{end_ln} ===\n{lf.text.rstrip()}")
+            numbered = _number_lines(lf.lines, start=1) if lf.lines else ""
+            parts.append(f"=== {lf.rel_path}#L1-L{end_ln} ===\n{numbered}")
         out = "\n\n".join(parts)
         return out, {
-            "strategy": "passthrough_dense" if single_dense else "passthrough_small",
+            "strategy": "passthrough_dense" if all_dense else "passthrough_small",
             "blocks_kept": len(files),
             "blocks_total": len(files),
             "anchored_pct": 100.0,
@@ -303,7 +308,8 @@ def extract_bundle(
     if diff_slice:
         parts.append(f"=== git_diff ===\n{diff_slice.rstrip()}")
     for blk in kept:
-        parts.append(f"=== {blk.rel_path}#L{blk.start_line}-L{blk.end_line} ({blk.name}) ===\n{blk.text.rstrip()}")
+        numbered_blk = _number_lines(blk.text.splitlines(), start=blk.start_line)
+        parts.append(f"=== {blk.rel_path}#L{blk.start_line}-L{blk.end_line} ({blk.name}) ===\n{numbered_blk}")
     if omitted:
         om_summary = ", ".join(f"{b.rel_path}#L{b.start_line}-L{b.end_line}({b.name})" for b in omitted[:24])
         extra = f" (+{len(omitted) - 24} more)" if len(omitted) > 24 else ""

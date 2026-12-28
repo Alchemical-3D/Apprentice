@@ -315,8 +315,13 @@ def _handle_read_bundle(req: dict[str, Any], runtime: RuntimeState) -> dict[str,
             }
 
     # 2) Dynamic host-aware GPU breakeven synthesis (with CPU #L grounding verification & silent fallback)
-    single_dense_prose = len(files) == 1 and not diff_text and sig.is_prose_dense and raw_bytes <= 26_000
-    if runtime.gpu_allowed() and question and not single_dense_prose:
+    all_dense_prose = (
+        bool(files)
+        and not diff_text
+        and raw_bytes <= 26_000
+        and all(analyze_payload(f.text, ext=f.abs_path.suffix).is_prose_dense for f in files)
+    )
+    if runtime.gpu_allowed() and question and not all_dense_prose:
         win, reason = evaluate_gpu_breakeven(
             raw_tokens=raw_tok,
             target_out_tokens=600,
