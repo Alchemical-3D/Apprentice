@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -24,9 +25,9 @@ class PythonWorker {
   private proc: ChildProcessWithoutNullStreams | null = null;
   private nextId = 1;
   private pending = new Map<number, PendingReq>();
-  private readonly repoRoot: string;
+  private readonly repoRoot: string | null;
 
-  constructor(repoRoot: string) {
+  constructor(repoRoot: string | null) {
     this.repoRoot = repoRoot;
   }
 
@@ -34,12 +35,21 @@ class PythonWorker {
     if (this.isRunning()) {
       return this.proc!;
     }
-    const env = { ...process.env, PYTHONPATH: this.repoRoot };
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    if (this.repoRoot) {
+      env.PYTHONPATH = env.PYTHONPATH
+        ? `${this.repoRoot}${path.delimiter}${env.PYTHONPATH}`
+        : this.repoRoot;
+    }
     const pyBin = process.env.APPRENTICE_PYTHON || (process.platform === "win32" ? "python" : "python3");
     const child = spawn(pyBin, ["-B", "-m", "apprentice", "worker"], {
-      cwd: this.repoRoot,
+      cwd: this.repoRoot || process.cwd(),
       env,
       stdio: ["pipe", "pipe", "pipe"],
+    });
+    let stderrTail = "";
+    child.stderr.on("data", (chunk: Buffer | string) => {
+      stderrTail = (stderrTail + String(chunk)).slice(-320);
     });
     child.stdin.on("error", () => {});
     const rl = readline.createInterface({ input: child.stdout });
@@ -56,7 +66,9 @@ class PythonWorker {
       }
     });
     child.on("exit", () => {
-      for (const [, p] of this.pending) p.reject(new Error("worker_exited"));
+      const detail = stderrTail.trim();
+      const reason = detail ? `worker_exited: ${detail}` : "worker_exited";
+      for (const [, p] of this.pending) p.reject(new Error(reason));
       this.pending.clear();
       this.proc = null;
     });
@@ -98,15 +110,55 @@ class PythonWorker {
   }
 }
 
-function resolveApprenticeRoot(): string {
+function hasApprenticePackage(dir: string): boolean {
+  return existsSync(path.join(dir, "apprentice", "__init__.py"));
+}
+
+export function resolveApprenticeRoot(entryFile?: string): string | null {
   if (process.env.APPRENTICE_REPO_ROOT) {
     return path.resolve(process.env.APPRENTICE_REPO_ROOT);
   }
-  const here = path.dirname(fileURLToPath(import.meta.url));
-  return path.resolve(here, "..", "..");
+  const entryPath = entryFile ? path.resolve(entryFile) : fileURLToPath(import.meta.url);
+  const here = path.dirname(entryPath);
+  const sentinelPath = path.join(here, ".apprentice-managed.json");
+  try {
+    if (existsSync(sentinelPath)) {
+      const meta = JSON.parse(readFileSync(sentinelPath, "utf8")) as { source_repo?: unknown };
+      if (typeof meta.source_repo === "string" && meta.source_repo.trim()) {
+        const candidate = path.resolve(meta.source_repo);
+        if (hasApprenticePackage(candidate)) return candidate;
+      }
+    }
+  } catch {
+    // Fall through to realpath / package lookup
+  }
+  try {
+    const repoFromReal = path.resolve(path.dirname(realpathSync(entryPath)), "..", "..");
+    if (hasApprenticePackage(repoFromReal)) return repoFromReal;
+  } catch {
+    // Ignore realpath failures
+  }
+  const repoFromHere = path.resolve(here, "..", "..");
+  if (hasApprenticePackage(repoFromHere)) return repoFromHere;
+  return null;
 }
 
-function fastCheckPathEscape(cwd: string, targetPath: string): string | null {
+const PI_SKILL_REL_RE = /^(?:[^/\\]+[/\\])?skills[/\\]/;
+
+function isAllowedPiSkillPath(targetReal: string): boolean {
+  const agentDir = process.env.PI_CODING_AGENT_DIR
+    ? path.resolve(process.env.PI_CODING_AGENT_DIR)
+    : path.join(os.homedir(), ".pi", "agent");
+  try {
+    const agentReal = realpathSync(agentDir);
+    const rel = path.relative(agentReal, targetReal);
+    return !rel.startsWith("..") && !path.isAbsolute(rel) && PI_SKILL_REL_RE.test(rel);
+  } catch {
+    return false;
+  }
+}
+
+export function fastCheckPathEscape(cwd: string, targetPath: string): string | null {
   if (targetPath.includes("\0")) {
     return "Blocked invalid null-byte path";
   }
@@ -117,12 +169,13 @@ function fastCheckPathEscape(cwd: string, targetPath: string): string | null {
     const rootReal = realpathSync(cwd);
     const absTarget = path.isAbsolute(targetPath) ? targetPath : path.resolve(cwd, targetPath);
     const targetReal = realpathSync(absTarget);
-    const rel = path.relative(rootReal, targetReal);
-    if (rel.startsWith("..") || path.isAbsolute(rel)) {
-      return `Path escapes workspace root: ${targetPath}`;
-    }
     if (SENSITIVE_NAME_RE.test(targetReal) || SENSITIVE_DIR_RE.test(targetReal)) {
       return `Blocked sensitive symlink target: ${path.basename(targetReal)}`;
+    }
+    const rel = path.relative(rootReal, targetReal);
+    if (rel.startsWith("..") || path.isAbsolute(rel)) {
+      if (isAllowedPiSkillPath(targetReal)) return null;
+      return `Path escapes workspace root: ${targetPath}`;
     }
   } catch {
     // Non-existent files let built-in read report standard ENOENT unless path itself traverses outside root
@@ -157,9 +210,23 @@ export default function apprenticeV2Extension(pi: ExtensionAPI): void {
   pi.on("session_start", (_event, ctx) => {
     const gate = (process.env.APPRENTICE_GPU_GATE || "auto").toLowerCase();
     const baseUrl = (ctx.model as { baseUrl?: string } | undefined)?.baseUrl || "";
-    if (gate !== "off" && gate !== "0" && gate !== "0gpu") {
-      worker.call({ action: "warmup", base_url: baseUrl }, 2000).catch(() => {});
+    const setStatus = (label: string) => {
+      if (ctx?.hasUI) ctx.ui.setStatus("apprentice", label);
+    };
+    if (gate === "off" || gate === "0" || gate === "0gpu" || gate === "false" || gate === "disabled") {
+      setStatus("Apprentice v2 · 0-GPU");
+      return;
     }
+    worker
+      .call({ action: "warmup", base_url: baseUrl }, 2000)
+      .then((res) => {
+        setStatus(res.gpu_allowed ? "Apprentice v2 · GPU auto" : "Apprentice v2 · 0-GPU");
+      })
+      .catch((err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        setStatus("Apprentice v2 · worker error");
+        if (ctx?.hasUI) ctx.ui.notify(`Apprentice worker failed to start: ${msg}`, "error");
+      });
   });
 
   pi.on("before_agent_start", (event) => {

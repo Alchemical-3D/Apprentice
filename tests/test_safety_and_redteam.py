@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import os
+import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -316,6 +319,109 @@ class TestSafetyAndRedTeam(unittest.TestCase):
                     self.assertTrue(col["results"][jid]["ok"])
             finally:
                 compat.shutdown()
+
+    def test_copy_install_root_resolution_and_pi_skill_allowlist(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            copy_dir = base / "pi_ext" / "apprentice"
+            res = install_pi_extension(repo_root=repo_root, target_dir=copy_dir, mode="copy")
+            self.assertTrue(res["ok"])
+            manifest = json.loads((copy_dir / ".apprentice-managed.json").read_text(encoding="utf-8"))
+            self.assertEqual(Path(manifest["source_repo"]).resolve(), repo_root.resolve())
+
+            # Pure-Python check: spawning worker from manifest source_repo with APPRENTICE_REPO_ROOT unset
+            clean_env = {k: v for k, v in os.environ.items() if k not in ("APPRENTICE_REPO_ROOT", "PYTHONPATH")}
+            clean_env["PYTHONPATH"] = manifest["source_repo"]
+            proc = subprocess.run(
+                [sys.executable, "-B", "-m", "apprentice", "worker"],
+                input='{"id": 1, "req": {"action": "status"}}\n',
+                text=True,
+                capture_output=True,
+                env=clean_env,
+                timeout=10,
+                check=True,
+            )
+            reply = json.loads(proc.stdout.strip().splitlines()[0])
+            self.assertTrue(reply["res"]["ok"])
+
+            # Node TS verification (when Node >= 22.6 is available) exercising actual copied index.ts helpers
+            node_bin = shutil.which("node")
+            if node_bin:
+                ver_out = subprocess.run([node_bin, "-v"], text=True, capture_output=True, check=False).stdout.strip()
+                major = int(ver_out.lstrip("v").split(".")[0]) if ver_out.startswith("v") else 0
+                if major >= 22:
+                    ws = base / "workspace"
+                    ws.mkdir()
+                    (ws / "in_ws.txt").write_text("ok\n", encoding="utf-8")
+                    outside = base / "outside.txt"
+                    outside.write_text("nope\n", encoding="utf-8")
+
+                    pi_agent = base / "pi_agent"
+                    pack_skill = pi_agent / "homunculus" / "skills" / "cad" / "SKILL.md"
+                    pack_skill.parent.mkdir(parents=True)
+                    pack_skill.write_text("# skill\n", encoding="utf-8")
+                    top_skill = pi_agent / "skills" / "voice" / "SKILL.md"
+                    top_skill.parent.mkdir(parents=True)
+                    top_skill.write_text("# voice\n", encoding="utf-8")
+                    auth_file = pi_agent / "auth.json"
+                    auth_file.write_text("{}\n", encoding="utf-8")
+                    sess_file = pi_agent / "sessions" / "s1.jsonl"
+                    sess_file.parent.mkdir(parents=True)
+                    sess_file.write_text("{}\n", encoding="utf-8")
+                    evil_env = pi_agent / "skills" / "voice" / ".env"
+                    evil_env.write_text("SECRET=1\n", encoding="utf-8")
+                    sym_escape = pi_agent / "skills" / "voice" / "escape.md"
+                    sym_escape.symlink_to(outside)
+
+                    # Strip external Pi/TypeBox imports into a sibling helper harness to test exact TS logic offline
+                    raw_ts = (copy_dir / "index.ts").read_text(encoding="utf-8")
+                    cut_idx = raw_ts.index("function extractTextContent")
+                    header_lines = [
+                        ln
+                        for ln in raw_ts[:cut_idx].splitlines()
+                        if not ln.startswith("import { Type }")
+                        and "@earendil-works/pi-coding-agent" not in ln
+                        and not ln.strip().startswith(("isBashToolResult", "isReadToolResult", "isToolCallEventType", "type ExtensionAPI", "} from"))
+                        and not ln.strip() == "import {"
+                    ]
+                    helper_ts = copy_dir / "_test_helpers.ts"
+                    helper_ts.write_text("\n".join(header_lines) + "\n", encoding="utf-8")
+                    node_script = (
+                        f"import {{ resolveApprenticeRoot, fastCheckPathEscape }} from {json.dumps(helper_ts.as_uri())};\n"
+                        f"const out = {{\n"
+                        f"  root: resolveApprenticeRoot({json.dumps(str(copy_dir / 'index.ts'))}),\n"
+                        f"  inWs: fastCheckPathEscape({json.dumps(str(ws))}, 'in_ws.txt'),\n"
+                        f"  packSkill: fastCheckPathEscape({json.dumps(str(ws))}, {json.dumps(str(pack_skill))}),\n"
+                        f"  topSkill: fastCheckPathEscape({json.dumps(str(ws))}, {json.dumps(str(top_skill))}),\n"
+                        f"  authFile: fastCheckPathEscape({json.dumps(str(ws))}, {json.dumps(str(auth_file))}),\n"
+                        f"  sessFile: fastCheckPathEscape({json.dumps(str(ws))}, {json.dumps(str(sess_file))}),\n"
+                        f"  evilEnv: fastCheckPathEscape({json.dumps(str(ws))}, {json.dumps(str(evil_env))}),\n"
+                        f"  symEscape: fastCheckPathEscape({json.dumps(str(ws))}, {json.dumps(str(sym_escape))}),\n"
+                        f"  outside: fastCheckPathEscape({json.dumps(str(ws))}, {json.dumps(str(outside))}),\n"
+                        f"}};\n"
+                        f"console.log(JSON.stringify(out));\n"
+                    )
+                    n_env = {k: v for k, v in os.environ.items() if k != "APPRENTICE_REPO_ROOT"}
+                    n_env["PI_CODING_AGENT_DIR"] = str(pi_agent)
+                    n_res = subprocess.run(
+                        [node_bin, "--input-type=module", "-e", node_script],
+                        text=True,
+                        capture_output=True,
+                        env=n_env,
+                        timeout=10,
+                        check=True,
+                    )
+                    parsed = json.loads(n_res.stdout.strip())
+                    self.assertEqual(Path(parsed["root"]).resolve(), repo_root.resolve())
+                    self.assertIsNone(parsed["inWs"])
+                    self.assertIsNone(parsed["packSkill"])
+                    self.assertIsNone(parsed["topSkill"])
+                    self.assertIsNotNone(parsed["authFile"])
+                    self.assertIsNotNone(parsed["sessFile"])
+                    self.assertIsNotNone(parsed["evilEnv"])
+                    self.assertIsNotNone(parsed["symEscape"])
+                    self.assertIsNotNone(parsed["outside"])
 
 
 if __name__ == "__main__":
