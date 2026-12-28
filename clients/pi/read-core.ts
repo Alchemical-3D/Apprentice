@@ -627,6 +627,65 @@ export async function executeApprenticeRead(
   });
 }
 
+const GPU_FOCUS_ALIASES: ReadonlySet<string> = new Set(["gpu", "critic", "second-eyes", "second_eyes"]);
+
+function splitUnquotedPlus(text: string): string[] {
+  const parts: string[] = [];
+  let buf = "";
+  let quote: string | null = null;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quote !== null) {
+      if (quote === '"' && ch === "\\" && i + 1 < text.length && (text[i + 1] === '"' || text[i + 1] === "\\")) {
+        buf += ch + text[i + 1];
+        i++;
+        continue;
+      }
+      buf += ch;
+      if (ch === quote) quote = null;
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+      buf += ch;
+    } else if (ch === "+") {
+      parts.push(buf);
+      buf = "";
+    } else {
+      buf += ch;
+    }
+  }
+  parts.push(buf);
+  return parts;
+}
+
+function classifyReviewFocusSegment(seg: string): "gpu" | "diff" | "tests" | "validators" | null {
+  const s = seg.trim();
+  if (!s) return null;
+  const low = s.toLowerCase();
+  if (GPU_FOCUS_ALIASES.has(low)) return "gpu";
+  for (const alias of GPU_FOCUS_ALIASES) {
+    if (low.startsWith(`${alias}:`)) return "gpu";
+  }
+  if (low === "diff") return "diff";
+  if (low === "tests" || low.startsWith("tests:")) return "tests";
+  if (low === "validators" || low.startsWith("validators:")) return "validators";
+  return null;
+}
+
+/** Exact client-side mirror of Python `parse_review_focus` GPU intent detection. */
+export function focusRequestsGpu(focus: string, deep?: boolean): boolean {
+  const clean = (focus || "").trim();
+  if (!clean) return Boolean(deep);
+  const rawParts = splitUnquotedPlus(clean);
+  if (rawParts.length > 1) {
+    const nonEmpty = rawParts.map((p) => p.trim()).filter(Boolean);
+    if (nonEmpty.length > 0) {
+      const kinds = nonEmpty.map(classifyReviewFocusSegment);
+      if (kinds.every((k) => k !== null)) return kinds.includes("gpu");
+    }
+  }
+  return classifyReviewFocusSegment(clean) === "gpu";
+}
+
 export async function executeApprenticeReview(
   params: { repo?: string; files?: string[]; include_git_diff?: boolean; focus?: string; deep?: boolean; async_job?: boolean },
   opts: { cwd: string; worker: ApprenticeWorker; policy: SessionPolicy; signal?: AbortSignal; allowBurstAutoEnqueue?: boolean },
@@ -636,7 +695,7 @@ export async function executeApprenticeReview(
   assertSpecsSafe(params.files, repo);
   policy.syncHostGate();
   const focus = params.focus || "";
-  const gpuRequested = policy.effectiveGpuAllowed() && focus.toLowerCase().includes("gpu");
+  const gpuRequested = policy.effectiveGpuAllowed() && focusRequestsGpu(focus, Boolean(params.deep));
   const t0 = performance.now();
   return withSyncGpuSlot(policy, !params.async_job && gpuRequested && Boolean(allowBurstAutoEnqueue), gpuRequested, signal, async (autoEnqueuedBurst) => {
     const effectiveAsyncJob = Boolean(params.async_job) || autoEnqueuedBurst;
@@ -648,7 +707,9 @@ export async function executeApprenticeReview(
     );
     const saved = policy.recordWorkerResult(resp);
     const isSub = resp.status === "submitted" && typeof resp.job_id === "string" && Boolean(resp.job_id);
-    const verdict = String(resp.verdict || resp.status || "ok"), tier = String(resp.tier || "0-GPU");
+    const unrecognizedFocus = resp.unrecognized_focus === true;
+    const verdict = unrecognizedFocus ? "focus-warn" : String(resp.verdict || resp.status || "ok");
+    const tier = String(resp.tier || "0-GPU");
     const text = isSub && autoEnqueuedBurst
       ? JSON.stringify({ ...resp, auto_delivery: true, auto_enqueued_burst: true, note: BURST_SUBMIT_NOTE })
       : JSON.stringify(resp);
@@ -658,7 +719,7 @@ export async function executeApprenticeReview(
       ...(isSub ? { submittedJobId: String(resp.job_id), submittedKind: String(resp.kind || "review"), autoEnqueuedBurst } : {}),
       telemetry: extractWorkerTelemetry("apprentice_review", resp, saved, performance.now() - t0, {
         route: isSub ? (autoEnqueuedBurst ? "worker_async_burst" : "worker_async") : undefined,
-        mode: focus || "diff", tier, verdict, out_bytes: Buffer.byteLength(text, "utf8"),
+        mode: unrecognizedFocus ? "cpu" : (focus || "diff"), tier, verdict, out_bytes: Buffer.byteLength(text, "utf8"),
       }),
     };
   });

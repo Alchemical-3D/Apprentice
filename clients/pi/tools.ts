@@ -49,7 +49,12 @@ const reviewSchema = Type.Object({
   repo: Type.Optional(Type.String({ description: "Absolute repo path (defaults to cwd)" })),
   files: Type.Optional(Type.Array(Type.String(), { description: "Optional file paths" })),
   include_git_diff: Type.Optional(Type.Boolean({ description: "Include dirty git diff (default true)" })),
-  focus: Type.Optional(Type.String({ description: "Compound checks via '+', e.g. 'gpu+tests:tests/test_x.py+validators'" })),
+  focus: Type.Optional(
+    Type.String({
+      description:
+        "'' (0-GPU syntax+secrets+diff), 'diff', 'gpu[:constraint]' (GPU diff critic), 'tests[:path]', 'validators[:name]', or '+'-joined compound (e.g. 'gpu+tests:tests/test_x.py+validators')",
+    }),
+  ),
   deep: Type.Optional(Type.Boolean({ description: "Exclusive Tier-L deep review (requires async_job=true)" })),
   async_job: Type.Optional(Type.Boolean({ description: "Overlap in background while doing other work; auto-delivered on completion" })),
 });

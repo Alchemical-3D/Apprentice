@@ -44,6 +44,7 @@ class ParsedReviewFocus:
     validators_focus: str | None
     normalized_focus: str
     gpu_focus: str | None = None
+    unrecognized_focus: bool = False
 
 
 def _strip_matching_quotes(text: str) -> str:
@@ -207,6 +208,28 @@ def parse_review_focus(focus: str, *, deep: bool = False) -> ParsedReviewFocus:
         raw=f_clean, is_compound=False, sub_focuses=(),
         wants_gpu=False, wants_tests=False, wants_validators=False, wants_diff=False,
         tests_focus=None, validators_focus=None, normalized_focus=f_clean,
+        unrecognized_focus=True,
+    )
+
+
+def _sanitize_focus_echo(raw_focus: str) -> str:
+    """Sanitize and bound a focus string before echoing it in warnings or errors."""
+    from .safety import clean_wire_text
+
+    cleaned = " ".join(clean_wire_text(raw_focus, keep_newlines=False).split())
+    if len(cleaned) > 80:
+        cleaned = cleaned[:77].rstrip() + "..."
+    return cleaned
+
+
+def _format_unrecognized_focus_warning(raw_focus: str) -> str:
+    """Format a sanitized, wire-safe warning when a non-empty focus string is unrecognized."""
+    cleaned = _sanitize_focus_echo(raw_focus)
+    return (
+        f"Unrecognized review focus '{cleaned}': ran 0-GPU CPU checks only "
+        "(NO GPU diff critic, tests, or validators). Valid focus values: "
+        "'', 'diff', 'gpu[:constraint]', 'tests[:path]', 'validators[:name]', "
+        "or '+'-joined compounds (e.g. 'gpu+tests:tests/test_x.py+validators')."
     )
 
 
@@ -1152,9 +1175,11 @@ def execute_review(
     f_clean = parsed.raw
     f_low = parsed.normalized_focus.lower()
     if deep and not parsed.wants_gpu:
+        safe_f = _sanitize_focus_echo(f_clean)
         return {
-            "status": "invalid_request", "capability": "deep", "focus": f_clean,
-            "reason": f"deep=True is only supported for GPU diff review (focus='gpu' or ''), not focus='{f_clean}'.",
+            "status": "invalid_request", "capability": "deep", "focus": safe_f,
+            "reason": f"deep=True is only supported for GPU diff review (focus='gpu' or ''), not focus='{safe_f}'.",
+            **({"unrecognized_focus": True, "focus_warning": _format_unrecognized_focus_warning(f_clean)} if parsed.unrecognized_focus else {}),
         }
 
     from .backends import chat_completion, discover_backend, tier_effective_slots
@@ -1304,6 +1329,8 @@ def execute_review(
 
     # --- 0-GPU single-focus path ---
     if not parsed.wants_gpu:
+        focus_warn = _format_unrecognized_focus_warning(f_clean) if parsed.unrecognized_focus else None
+
         def _run_cpu_only() -> dict[str, Any]:
             t0 = time.perf_counter()
             alerts = repo_validator_alerts(repo_root)
@@ -1326,17 +1353,23 @@ def execute_review(
                 raw_b = diff_b if diff_b > 0 else (sum((p.stat().st_size for p in target_paths if p.is_file()), 0) if explicit_files else 0)
             resp: dict[str, Any] = {
                 "status": "ok", "tier": "0-GPU", "all_passed": all_passed, "cpu_checks": cpu_checks,
+                **({"unrecognized_focus": True, "gpu_reviewed": False, "focus_warning": focus_warn} if focus_warn else {}),
                 **({"tests": tests_res} if tests_res is not None else {}),
                 **({"validators": val_res} if val_res is not None else {}),
                 **({"security_alerts": alerts} if alerts else {}),
             }
+            eff_mode = "cpu" if parsed.unrecognized_focus else (f_low.split(":", 1)[0] or "cpu")
             return finalize_0gpu_fn(
-                resp, tool="review", mode=(f_low.split(":", 1)[0] or "cpu"), status="ok", tier="0-GPU",
+                resp, tool="review", mode=eff_mode, status="ok", tier="0-GPU",
                 raw_bytes=raw_b, elapsed_s=elapsed_s, verified_count=1 if all_passed else 0,
             )
 
         if async_job:
-            return {**mgr.submit_cpu("review", _run_cpu_only), "tier": "0-GPU", "focus": f_low or "cpu"}
+            safe_focus = "cpu" if parsed.unrecognized_focus else (f_low or "cpu")
+            return {
+                **mgr.submit_cpu("review", _run_cpu_only), "tier": "0-GPU", "focus": safe_focus,
+                **({"unrecognized_focus": True, "gpu_reviewed": False, "focus_warning": focus_warn} if focus_warn else {}),
+            }
         return _run_cpu_only()
 
     # --- Single-focus GPU critic path ---
