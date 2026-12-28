@@ -1,161 +1,265 @@
-/**
- * Native Pi Extension entrypoint for Apprentice (`~/.pi/agent/extensions/apprentice/index.ts`).
- * Direct ExtensionAPI integration: zero MCP adapter, single warm Python worker,
- * collapsed UI badges, line-aware bash sieve, silent post-edit syntax guard, zero-token status bar.
- */
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { realpathSync } from "node:fs";
 import path from "node:path";
+import readline from "node:readline";
 import { fileURLToPath } from "node:url";
+import { Type } from "typebox";
 import {
   isBashToolResult,
-  isEditToolResult,
+  isReadToolResult,
   isToolCallEventType,
-  isWriteToolResult,
   type ExtensionAPI,
-  type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import { Text } from "@earendil-works/pi-tui";
-import { AsyncCoordinator } from "./async.ts";
-import { BashHookManager } from "./bash-hook.ts";
-import { SessionPolicy } from "./policy.ts";
-import { checkEditedFileSyntax } from "./read-core.ts";
-import { registerCoreTools } from "./tools.ts";
-import { ApprenticeWorker } from "./worker.ts";
 
-export { ApprenticeWorker, resolveRuntimeConfig } from "./worker.ts";
-export { AsyncCoordinator, capPushPayload, extractSpeculativeDefects, isSpeculativeCodeFile } from "./async.ts";
-export { BashHookManager } from "./bash-hook.ts";
-export { SessionPolicy, classifyPiModel, isSplitCompute, normalizeEndpoint } from "./policy.ts";
-export { checkBashCommand, checkPathSecurity, inspectPathSecurity, READ_FLOOR_BYTES } from "./security.ts";
-export { checkEditedFileSyntax, executeApprenticeRead, executeSmartRead } from "./read-core.ts";
+const SECRET_HINT_RE = /(?:PRIVATE KEY|sk-|gh[pousr]_|AKIA|AIza|xox[baprs]-|Bearer\s|api[_-]?key|secret|password|passwd|token)/i;
+const SENSITIVE_NAME_RE = /(?:^|[\\/])(?:\.env(?:\..+)?|.*\.pem|.*\.key|id_(?:rsa|ed25519|ecdsa).*|client_secret.*\.json|credentials\.json|\.netrc|\.npmrc|\.pypirc)$/i;
+const SENSITIVE_DIR_RE = /(?:^|[\\/])\.(?:ssh|gnupg|aws)(?:[\\/]|$)/i;
 
-export default function apprenticePiExtension(pi: ExtensionAPI): void {
-  const worker = new ApprenticeWorker(undefined, path.dirname(fileURLToPath(import.meta.url)));
-  const policy = new SessionPolicy(worker.config.cacheDir);
-  let bashHook = new BashHookManager();
-  let lastCtx: ExtensionContext | undefined;
+interface PendingReq {
+  resolve: (value: Record<string, unknown>) => void;
+  reject: (err: Error) => void;
+}
 
-  const updateStatus = (ctx: ExtensionContext | undefined) => {
-    if (ctx) lastCtx = ctx;
-    const target = ctx ?? lastCtx;
-    if (target?.hasUI) target.ui.setStatus("apprentice", policy.formatStatus(asyncCoord.statusBadge()));
-  };
+class PythonWorker {
+  private proc: ChildProcessWithoutNullStreams | null = null;
+  private nextId = 1;
+  private pending = new Map<number, PendingReq>();
+  private readonly repoRoot: string;
 
-  const asyncCoord = new AsyncCoordinator({
-    worker,
-    policy,
-    sendMessage: (msg, options) => pi.sendMessage(msg, options),
-    onStatusChange: () => updateStatus(undefined),
-    getSpillDir: () => bashHook.getSpillDir(),
-    turnBoundaryCoalescing: true,
-  });
+  constructor(repoRoot: string) {
+    this.repoRoot = repoRoot;
+  }
 
-  pi.registerMessageRenderer("apprentice_async", (message, options, theme) => {
-    const details = message.details as { badge?: string } | undefined;
-    if (!options.expanded && details?.badge) return new Text(theme.fg("dim", `↳ ${details.badge}`), 0, 0);
-    const body = typeof message.content === "string" ? message.content : "";
-    return new Text(theme.fg("toolOutput", body), 0, 0);
-  });
+  private ensureStarted(): ChildProcessWithoutNullStreams {
+    if (this.proc && !this.proc.killed && this.proc.exitCode === null) {
+      return this.proc;
+    }
+    const env = { ...process.env, PYTHONPATH: this.repoRoot };
+    const pyBin = process.env.APPRENTICE_PYTHON || (process.platform === "win32" ? "python" : "python3");
+    const child = spawn(pyBin, ["-B", "-m", "apprentice", "worker"], {
+      cwd: this.repoRoot,
+      env,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    const rl = readline.createInterface({ input: child.stdout });
+    rl.on("line", (line) => {
+      try {
+        const msg = JSON.parse(line) as { id?: number; res?: Record<string, unknown> };
+        const entry = typeof msg.id === "number" ? this.pending.get(msg.id) : undefined;
+        if (entry) {
+          this.pending.delete(msg.id as number);
+          entry.resolve(msg.res ?? { ok: false, error: "empty_response" });
+        }
+      } catch {
+        // Ignore non-JSON noise on stdout
+      }
+    });
+    child.on("exit", () => {
+      for (const [, p] of this.pending) p.reject(new Error("worker_exited"));
+      this.pending.clear();
+      this.proc = null;
+    });
+    this.proc = child;
+    return child;
+  }
 
-  const onProcessExit = () => {
-    asyncCoord.dispose();
-    worker.stopSync();
-    bashHook.cleanup();
-  };
-  process.once("exit", onProcessExit);
+  call(req: Record<string, unknown>, timeoutMs = 25000): Promise<Record<string, unknown>> {
+    const child = this.ensureStarted();
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error("worker_timeout"));
+      }, timeoutMs);
+      this.pending.set(id, {
+        resolve: (val) => {
+          clearTimeout(timer);
+          resolve(val);
+        },
+        reject: (err) => {
+          clearTimeout(timer);
+          reject(err);
+        },
+      });
+      child.stdin.write(JSON.stringify({ id, req }) + "\n");
+    });
+  }
 
-  registerCoreTools(pi, { worker, policy, initialCwd: process.cwd(), onStatusUpdate: updateStatus, asyncCoord });
+  isRunning(): boolean {
+    return Boolean(this.proc && !this.proc.killed && this.proc.exitCode === null);
+  }
+
+  stop(): void {
+    if (this.proc && !this.proc.killed) {
+      this.proc.kill();
+    }
+    this.proc = null;
+  }
+}
+
+function resolveApprenticeRoot(): string {
+  if (process.env.APPRENTICE_REPO_ROOT) {
+    return path.resolve(process.env.APPRENTICE_REPO_ROOT);
+  }
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  return path.resolve(here, "..", "..");
+}
+
+function fastCheckPathEscape(cwd: string, targetPath: string): string | null {
+  if (SENSITIVE_NAME_RE.test(targetPath) || SENSITIVE_DIR_RE.test(targetPath)) {
+    return `Blocked sensitive path: ${path.basename(targetPath)}`;
+  }
+  try {
+    const rootReal = realpathSync(cwd);
+    const absTarget = path.isAbsolute(targetPath) ? targetPath : path.resolve(cwd, targetPath);
+    const targetReal = realpathSync(absTarget);
+    const rel = path.relative(rootReal, targetReal);
+    if (rel.startsWith("..") || path.isAbsolute(rel)) {
+      return `Path escapes workspace root: ${targetPath}`;
+    }
+    if (SENSITIVE_NAME_RE.test(targetReal) || SENSITIVE_DIR_RE.test(targetReal)) {
+      return `Blocked sensitive symlink target: ${path.basename(targetReal)}`;
+    }
+  } catch {
+    // Non-existent files let built-in read report standard ENOENT unless path itself traverses outside root
+    const absNorm = path.resolve(cwd, targetPath);
+    const relNorm = path.relative(path.resolve(cwd), absNorm);
+    if (relNorm.startsWith("..") || path.isAbsolute(relNorm)) {
+      return `Path escapes workspace root: ${targetPath}`;
+    }
+  }
+  return null;
+}
+
+function extractTextContent(content: Array<{ type: string; text?: string }>): string {
+  return content
+    .filter((c) => c.type === "text" && typeof c.text === "string")
+    .map((c) => c.text as string)
+    .join("\n");
+}
+
+const apprenticeReadSchema = Type.Object({
+  paths: Type.Array(Type.String()),
+  question: Type.Optional(Type.String()),
+  diff: Type.Optional(Type.Boolean()),
+});
+
+export default function apprenticeV2Extension(pi: ExtensionAPI): void {
+  const worker = new PythonWorker(resolveApprenticeRoot());
+  let lastUserPrompt = "";
+  let turnStartMs = 0;
+  let lastTurnMeta: Record<string, unknown> | undefined;
 
   pi.on("session_start", (_event, ctx) => {
-    lastCtx = ctx;
-    bashHook.cleanup();
-    bashHook = new BashHookManager(ctx.sessionManager?.getSessionId?.());
-    policy.setModel(ctx.model);
-    policy.syncHostGate(true);
-    updateStatus(ctx);
-    worker.warmup();
-    if (!policy.isDisabled()) {
-      const startupProbe = worker
-        .callTool("apprentice_runtime", { action: "status" }, { timeoutMs: 5_000, retryOnCrash: false })
-        .then(async (resp) => {
-          policy.recordWorkerResult(resp);
-          updateStatus(ctx);
-          const prof = (resp.profile && typeof resp.profile === "object")
-            ? (resp.profile as Record<string, unknown>)
-            : null;
-          // Auto-verify unmeasured Day-1 heuristic degraded_offload (e.g., dual-GPU split-compute
-          // where another GPU runs the main LLM) via one bounded empirical calibration probe.
-          if (
-            policy.effectiveGpuAllowed() &&
-            prof?.state === "ONLINE_READY" &&
-            prof?.vram_regime === "degraded_offload" &&
-            Number(prof?.samples ?? 0) === 0
-          ) {
-            const cal = await worker.callTool("apprentice_runtime", { action: "calibrate" }, { timeoutMs: 25_000, retryOnCrash: false });
-            policy.recordWorkerResult(cal);
-            updateStatus(ctx);
-          }
-        })
-        .catch(() => { /* fail-closed: split-compute stays off or keeps conservative heuristic */ });
-      policy.setCalibrationWaiter(startupProbe);
+    const gate = (process.env.APPRENTICE_GPU_GATE || "auto").toLowerCase();
+    const baseUrl = (ctx.model as { baseUrl?: string } | undefined)?.baseUrl || "";
+    if (gate !== "off" && gate !== "0" && gate !== "0gpu") {
+      worker.call({ action: "warmup", base_url: baseUrl }, 2000).catch(() => {});
     }
   });
 
-  pi.on("agent_start", () => { asyncCoord.onAgentStart(); });
-  pi.on("turn_end", async (event) => asyncCoord.onTurnEnd(event as any));
-  pi.on("agent_end", () => { asyncCoord.onAgentEnd(); });
-  pi.on("agent_settled", () => { asyncCoord.onAgentSettled(); });
-
-  pi.on("model_select", (event, ctx) => {
-    policy.setModel(event.model);
-    updateStatus(ctx);
+  pi.on("before_agent_start", (event) => {
+    if (event.messageType === "user" && typeof event.prompt === "string") {
+      lastUserPrompt = event.prompt.slice(0, 600);
+    }
+    turnStartMs = Date.now();
   });
 
-  pi.on("tool_call", (event) => {
-    return isToolCallEventType("bash", event) ? bashHook.handleToolCall(event.input.command) : undefined;
+  pi.on("turn_start", () => {
+    turnStartMs = Date.now();
   });
 
-  pi.on("tool_result", async (event, ctx) => {
-    if (isBashToolResult(event)) {
-      if (ctx?.model) policy.setModel(ctx.model);
-      const sieved = await bashHook.handleToolResult(event, { worker, policy, signal: ctx.signal });
-      if (!sieved) return undefined;
-      updateStatus(ctx);
-      const prevDetails = (event.details && typeof event.details === "object")
-        ? (event.details as Record<string, unknown>)
-        : {};
-      return {
-        content: sieved.content,
-        structuredContent: sieved.structuredContent as any,
-        details: { ...prevDetails, telemetry: sieved.telemetry },
+  pi.on("message_end", (event, ctx) => {
+    const msg = event.message as { role?: string; usage?: { input?: number; output?: number } };
+    if (msg.role !== "assistant" || !msg.usage || turnStartMs <= 0) return;
+    const elapsedS = (Date.now() - turnStartMs) / 1000;
+    const baseUrl = (ctx.model as { baseUrl?: string } | undefined)?.baseUrl || "";
+    if (elapsedS > 0.05 && (msg.usage.output || 0) > 0) {
+      lastTurnMeta = {
+        base_url: baseUrl,
+        input_tokens: msg.usage.input || 0,
+        output_tokens: msg.usage.output || 0,
+        elapsed_s: elapsedS,
       };
-    }
-
-    // Silent-when-clean 0-GPU post-edit syntax guard for .py and .json files
-    if ((isEditToolResult(event) || isWriteToolResult(event)) && !event.isError && !policy.isDisabled()) {
-      const inp = event.input as Record<string, unknown> | undefined;
-      const rawPath = typeof inp?.path === "string" ? inp.path : typeof inp?.file_path === "string" ? inp.file_path : "";
-      if (!rawPath) return undefined;
-      const diag = await checkEditedFileSyntax(rawPath, { cwd: ctx.cwd, worker });
-      if (!diag) {
-        asyncCoord.onCodeFileEdited(rawPath, ctx.cwd);
-        return undefined;
+      if (worker.isRunning()) {
+        worker.call({ action: "record_turn", ...lastTurnMeta }, 1000).catch(() => {});
       }
-      const nextContent = [...event.content, { type: "text" as const, text: `\n${diag}` }];
-      return {
-        content: nextContent,
-        ...(event.structuredContent !== undefined ? { structuredContent: event.structuredContent } : {}),
-      };
     }
+  });
 
+  pi.on("tool_call", (event, ctx) => {
+    if (isToolCallEventType("read", event)) {
+      const err = fastCheckPathEscape(ctx.cwd, String(event.input.path || ""));
+      if (err) return { block: true, reason: err };
+    }
     return undefined;
   });
 
-  pi.on("session_shutdown", async (_event, ctx) => {
-    process.removeListener("exit", onProcessExit);
-    policy.setCalibrationWaiter(null);
-    asyncCoord.dispose();
-    if (ctx?.hasUI) ctx.ui.setStatus("apprentice", undefined);
-    bashHook.cleanup();
-    await worker.stop();
+  pi.on("tool_result", async (event, ctx) => {
+    const isBash = isBashToolResult(event);
+    const isRead = isReadToolResult(event);
+    if (!isBash && !isRead) return undefined;
+
+    const rawText = extractTextContent(event.content as Array<{ type: string; text?: string }>);
+    const byteLen = Buffer.byteLength(rawText, "utf8");
+    const hasSecretHint = SECRET_HINT_RE.test(rawText);
+
+    // Zero-spawn fast passthrough for small clean payloads (0ms overhead on Do-No-Harm controls)
+    if (!hasSecretHint && ((isBash && byteLen < 2500) || (isRead && byteLen <= 18000))) {
+      return undefined;
+    }
+
+    try {
+      const res = await worker.call({
+        action: "filter_result",
+        repo: ctx.cwd,
+        tool_name: isBash ? "bash" : "read",
+        path: isRead ? String(event.input.path || "") : "",
+        offset: isRead ? event.input.offset : undefined,
+        limit: isRead ? event.input.limit : undefined,
+        question: lastUserPrompt,
+        host_turn: lastTurnMeta,
+        text: rawText,
+      });
+      const existingDetails =
+        event.details && typeof event.details === "object" ? (event.details as Record<string, unknown>) : {};
+      const nextDetails = { ...existingDetails, telemetry: res.telemetry };
+      if (res.modified && typeof res.text === "string") {
+        return { content: [{ type: "text", text: res.text }], details: nextDetails };
+      }
+      return { details: nextDetails };
+    } catch {
+      return undefined;
+    }
+  });
+
+  pi.registerTool({
+    name: "apprentice_read",
+    label: "Apprentice Read",
+    description: "Batch-read files or git diff with optional question-focused extraction.",
+    promptSnippet: "Batch-read multiple files or git diff",
+    promptGuidelines: [
+      "Use apprentice_read for 2+ files or git diff.",
+    ],
+    parameters: apprenticeReadSchema,
+    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+      const res = await worker.call({
+        action: "read",
+        repo: ctx.cwd,
+        paths: params.paths,
+        question: params.question || "",
+        diff: Boolean(params.diff),
+        host_turn: lastTurnMeta,
+      });
+      return {
+        content: [{ type: "text", text: String(res.text || res.error || "") }],
+        details: { telemetry: res.telemetry },
+        isError: !res.ok,
+      };
+    },
+  });
+
+  pi.on("session_shutdown", () => {
+    worker.stop();
   });
 }

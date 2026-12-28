@@ -1,0 +1,165 @@
+"""Universal payload signal classifier and live host-speed GPU breakeven model."""
+
+from __future__ import annotations
+
+import re
+import zlib
+from dataclasses import dataclass
+from urllib.parse import urlparse
+
+_TEMPLATE_NUM_RE = re.compile(r"\b(?:0x[0-9a-fA-F]+|\d+(?:\.\d+)?)\b")
+_TEMPLATE_UUID_RE = re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")
+_TEMPLATE_TS_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b")
+_SIGNAL_LINE_RE = re.compile(
+    r"(?i)\b(error|fail(?:ed|ure)?|fatal|critical|exception|traceback|assert(?:ion)?|panic|denied|timeout|warn(?:ing)?|exit\s+code|returncode)\b|^\s*(?:@@|\+\+\+|---|\s*File\s+\")"
+)
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "0.0.0.0"})
+
+
+@dataclass(frozen=True)
+class PayloadSignals:
+    raw_bytes: int
+    line_count: int
+    est_tokens: int
+    template_redundancy: float
+    zlib_ratio: float
+    redundancy_score: float
+    signal_line_ratio: float
+    is_prose_dense: bool
+    is_log_like: bool
+
+
+@dataclass
+class HostProfile:
+    primary_is_local: bool = True
+    primary_prefill_tps: float = 1800.0
+    primary_gen_tps: float = 42.0
+    primary_turn_overhead_s: float = 1.6
+    sidecar_prefill_tps: float = 4500.0
+    sidecar_gen_tps: float = 95.0
+    sidecar_overhead_s: float = 0.25
+    observations: int = 0
+
+    def configure_transport(self, base_url: str | None) -> None:
+        if not base_url:
+            return
+        host = (urlparse(base_url).hostname or "").lower()
+        is_local = host in _LOOPBACK_HOSTS
+        if self.observations == 0 and is_local != self.primary_is_local:
+            self.primary_is_local = is_local
+            if not is_local:
+                self.primary_prefill_tps = 18000.0
+                self.primary_gen_tps = 140.0
+                self.primary_turn_overhead_s = 0.7
+
+    def record_primary_turn(self, *, output_tokens: int, elapsed_s: float, input_tokens: int = 0) -> None:
+        if elapsed_s <= 0.05 or output_tokens <= 0:
+            return
+        gen_tps = max(5.0, min(600.0, output_tokens / elapsed_s))
+        alpha = 0.35 if self.observations > 0 else 1.0
+        self.primary_gen_tps = (1.0 - alpha) * self.primary_gen_tps + alpha * gen_tps
+        if input_tokens > 400 and elapsed_s > 0.1:
+            est_prefill = max(400.0, min(80000.0, (input_tokens / elapsed_s) * 2.5))
+            self.primary_prefill_tps = (1.0 - alpha) * self.primary_prefill_tps + alpha * est_prefill
+        self.observations += 1
+
+    def record_sidecar_call(self, *, input_tokens: int, output_tokens: int, elapsed_s: float) -> None:
+        if elapsed_s <= 0.02 or output_tokens <= 0:
+            return
+        eff_gen = max(10.0, min(600.0, output_tokens / elapsed_s))
+        self.sidecar_gen_tps = 0.65 * self.sidecar_gen_tps + 0.35 * eff_gen
+        if input_tokens > 300:
+            est_pre = max(500.0, min(60000.0, (input_tokens / elapsed_s) * 2.0))
+            self.sidecar_prefill_tps = 0.65 * self.sidecar_prefill_tps + 0.35 * est_pre
+
+
+def estimate_tokens(text: str) -> int:
+    if not text:
+        return 0
+    return max(1, (len(text) + 3) // 4)
+
+
+def normalize_template(line: str) -> str:
+    s = _TEMPLATE_TS_RE.sub("<TS>", line.strip())
+    s = _TEMPLATE_UUID_RE.sub("<UUID>", s)
+    s = _TEMPLATE_NUM_RE.sub("<N>", s)
+    return re.sub(r"\s+", " ", s)
+
+
+def analyze_payload(text: str, *, ext: str = "") -> PayloadSignals:
+    raw = text.encode("utf-8", errors="replace")
+    raw_bytes = len(raw)
+    lines = text.splitlines()
+    line_count = len(lines)
+    est_tok = estimate_tokens(text)
+    if line_count == 0 or raw_bytes == 0:
+        return PayloadSignals(0, 0, 0, 0.0, 0.0, 0.0, 0.0, False, False)
+
+    sample_lines = lines if line_count <= 400 else (lines[:200] + lines[-200:])
+    non_empty = [ln for ln in sample_lines if ln.strip()]
+    if non_empty:
+        templates = {normalize_template(ln) for ln in non_empty}
+        tpl_red = max(0.0, 1.0 - (len(templates) / len(non_empty)))
+        sig_hits = sum(1 for ln in non_empty if _SIGNAL_LINE_RE.search(ln))
+        sig_ratio = sig_hits / len(non_empty)
+        avg_len = sum(len(ln) for ln in non_empty) / len(non_empty)
+    else:
+        tpl_red, sig_ratio, avg_len = 1.0, 0.0, 0.0
+
+    probe = raw if raw_bytes <= 65536 else (raw[:32768] + raw[-32768:])
+    z_ratio = max(0.0, 1.0 - (len(zlib.compress(probe, level=1)) / max(1, len(probe))))
+    red_score = round(0.62 * tpl_red + 0.38 * z_ratio, 4)
+
+    low_ext = ext.lower()
+    prose_ext = low_ext in (".md", ".txt", ".rst", ".adoc")
+    is_prose_dense = (prose_ext or (avg_len >= 68 and tpl_red < 0.18)) and tpl_red < 0.25 and sig_ratio < 0.15
+    is_log_like = line_count >= 35 and (tpl_red >= 0.38 or (red_score >= 0.56 and sig_ratio >= 0.02))
+    return PayloadSignals(
+        raw_bytes=raw_bytes,
+        line_count=line_count,
+        est_tokens=est_tok,
+        template_redundancy=round(tpl_red, 4),
+        zlib_ratio=round(z_ratio, 4),
+        redundancy_score=red_score,
+        signal_line_ratio=round(sig_ratio, 4),
+        is_prose_dense=is_prose_dense,
+        is_log_like=is_log_like,
+    )
+
+
+def evaluate_gpu_breakeven(
+    *,
+    raw_tokens: int,
+    target_out_tokens: int,
+    file_count: int,
+    has_question: bool,
+    has_diff: bool,
+    host: HostProfile,
+) -> tuple[bool, str]:
+    """Decide from live host-speed economics whether local GPU earns its latency."""
+    if not has_question:
+        return False, "no_question"
+    min_tokens = 2600 if (file_count >= 2 or has_diff) else 3600
+    if not host.primary_is_local:
+        min_tokens = max(min_tokens, 7500)
+    if raw_tokens < min_tokens:
+        return False, f"below_gpu_floor({raw_tokens}<{min_tokens})"
+
+    out_tok = max(180, min(900, target_out_tokens))
+    est_gpu_s = (
+        host.sidecar_overhead_s
+        + (raw_tokens / max(200.0, host.sidecar_prefill_tps))
+        + (out_tok / max(10.0, host.sidecar_gen_tps))
+    )
+    saved_in_tok = max(0, raw_tokens - out_tok)
+    avoided_turns = max(1, min(3, file_count - 1)) if (file_count >= 2 or has_diff) else 0
+    saved_out_tok = 140 + (120 * avoided_turns)
+    est_primary_saved_s = (
+        (saved_in_tok / max(200.0, host.primary_prefill_tps))
+        + (saved_out_tok / max(10.0, host.primary_gen_tps))
+        + (avoided_turns * host.primary_turn_overhead_s)
+    )
+    margin = 0.90 if host.primary_is_local else 0.70
+    win = est_gpu_s < (margin * est_primary_saved_s)
+    reason = f"gpu={est_gpu_s:.2f}s_vs_saved={est_primary_saved_s:.2f}s(local={host.primary_is_local},files={file_count})"
+    return win, reason

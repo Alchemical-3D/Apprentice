@@ -1,54 +1,18 @@
 [build-system]
-requires = ["setuptools>=68.0"]
+requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "apprentice-mcp"
-version = "1.4.2"
-description = "Stretch Your Cloud AI Quota — Local File Filtering, Verified Code Reviews & Boilerplate Drafting (Instant on CPU, Scales With a Local GPU)"
+name = "apprentice-sidecar"
+version = "2.0.0-dev"
+description = "Clean-sheet pure-stdlib efficiency and speed sidecar for coding agents (Pi-first, MCP, CLI)."
 readme = "README.md"
-license = "Apache-2.0"
+license = { file = "LICENSE" }
 requires-python = ">=3.10"
 dependencies = []
-authors = [
-  { name = "Alchemical-3D", email = "we@alchemical3d.net" },
-]
-keywords = [
-  "mcp",
-  "mcp-server",
-  "ai-agents",
-  "local-llm",
-  "llama-cpp",
-  "claude-code",
-  "cursor",
-  "antigravity",
-  "token-optimization",
-  "context-compression",
-]
-classifiers = [
-  "Development Status :: 4 - Beta",
-  "Intended Audience :: Developers",
-  "Operating System :: OS Independent",
-  "Programming Language :: Python :: 3",
-  "Programming Language :: Python :: 3.10",
-  "Programming Language :: Python :: 3.11",
-  "Programming Language :: Python :: 3.12",
-  "Programming Language :: Python :: 3.13",
-  "Topic :: Software Development :: Quality Assurance",
-  "Topic :: Scientific/Engineering :: Artificial Intelligence",
-]
-
-[project.urls]
-Homepage = "https://github.com/Alchemical-3D/Apprentice"
-Repository = "https://github.com/Alchemical-3D/Apprentice"
-Issues = "https://github.com/Alchemical-3D/Apprentice/issues"
-Changelog = "https://github.com/Alchemical-3D/Apprentice/blob/main/CHANGELOG.md"
-Documentation = "https://github.com/Alchemical-3D/Apprentice/blob/main/docs/Quick_Start_and_Setup_Guide.md"
 
 [project.scripts]
 apprentice = "apprentice.__main__:main"
-apprentice-mcp = "apprentice.mcp_stdio:serve_stdio"
 
 [tool.setuptools.packages.find]
-where = ["."]
 include = ["apprentice*"]

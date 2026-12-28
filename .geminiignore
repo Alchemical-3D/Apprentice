@@ -1,9 +1,0 @@
-# Exclude rebuild harness and local caches from AI host context indexing
-.rebuild_state/
-__pycache__/
-*.py[cod]
-.pytest_cache/
-.cache/
-build/
-dist/
-*.egg-info/

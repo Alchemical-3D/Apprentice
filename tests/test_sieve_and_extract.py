@@ -1,0 +1,129 @@
+"""Outcome-invariant tests for log sieve, AST/diff extraction, and edit-safe passthrough."""
+
+from __future__ import annotations
+
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from apprentice.core.extract import collect_git_diff, extract_bundle, load_files
+from apprentice.core.router import RuntimeState, decide_and_execute
+from apprentice.core.sieve import sieve_text
+
+
+class TestSieveAndExtract(unittest.TestCase):
+    def test_sieve_compresses_noisy_logs_preserving_100pct_errors(self) -> None:
+        lines = ["2026-12-28T10:00:00Z INFO build starting target=core"]
+        for i in range(1, 251):
+            lines.append(f"2026-12-28T10:00:{i % 60:02d}Z INFO worker={i} heartbeat ok latency={i * 0.1:.1f}ms")
+        lines.append("Traceback (most recent call last):")
+        lines.append('  File "src/engine.py", line 142, in compute_rate')
+        lines.append("    raise ValueError('INVARIANT_BROKEN_CODE_991')")
+        lines.append("ValueError: INVARIANT_BROKEN_CODE_991")
+        for i in range(251, 451):
+            lines.append(f"2026-12-28T10:01:{i % 60:02d}Z DEBUG cache probe slot={i} hit=true")
+        lines.append("EXIT CODE 1: 1 failed, 450 passed")
+        raw = "\n".join(lines)
+
+        out, folded, stats = sieve_text(raw)
+        self.assertTrue(folded)
+        self.assertLess(len(out), len(raw) * 0.35)
+        self.assertGreater(stats["folded_lines"], 350)
+        for must_keep in ("INVARIANT_BROKEN_CODE_991", 'File "src/engine.py", line 142', "EXIT CODE 1", "#L"):
+            self.assertIn(must_keep, out)
+
+    def test_dense_exhaustive_prose_passes_verbatim(self) -> None:
+        # 60 unique policy clauses with distinct numeric limits -> MUST preserve 100% verbatim
+        clauses = [
+            f"Clause {i:02d}: Subsystems operating in tier {i} shall enforce timeout={100 + i * 7}ms, "
+            f"retry_cap={i % 5 + 1}, and audit_code=POL-{1000 + i} without exception across failover boundaries."
+            for i in range(1, 61)
+        ]
+        prose = "# Strict Operational Specification\n\n" + "\n".join(clauses) + "\n"
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "SPEC_DENSE.md"
+            p.write_text(prose, encoding="utf-8")
+            rt = RuntimeState(gpu_gate="off")
+
+            # Via native tool_result(read): exact raw verbatim, NO line-number mutation!
+            r_native = decide_and_execute(
+                {"action": "filter_result", "tool_name": "read", "path": "SPEC_DENSE.md", "text": prose},
+                rt,
+            )
+            self.assertFalse(r_native["modified"])
+            self.assertEqual(r_native["text"], prose)
+
+            # Via explicit apprentice_read: lossless passthrough with 100% clauses intact!
+            r_tool = decide_and_execute(
+                {"action": "read", "repo": td, "paths": ["SPEC_DENSE.md"], "question": "Check all clause limits"},
+                rt,
+            )
+            self.assertTrue(r_tool["ok"])
+            self.assertEqual(r_tool["telemetry"]["route"], "passthrough")
+            for i in (1, 17, 35, 60):
+                self.assertIn(f"POL-{1000 + i}", r_tool["text"])
+
+    def test_large_multifile_ast_and_diff_extraction(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            subprocess.run(["git", "init", "-q"], cwd=td, check=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=td, check=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=td, check=True)
+
+            # Create 2 large Python modules > 12 KB combined
+            funcs_a = [
+                f"def helper_{i}(x: int) -> int:\n    '''Boilerplate helper {i}'''\n    val = x + {i}\n    return val * 2\n"
+                for i in range(1, 95)
+            ]
+            funcs_a.append(
+                "def calculate_tax_quota(amount: float, region: str) -> float:\n"
+                "    '''Critical quota tax formula.'''\n"
+                "    rate = 0.15 if region == 'eu' else 0.08\n"
+                "    return round(amount * rate, 2)\n"
+            )
+            (repo / "billing.py").write_text("\n".join(funcs_a), encoding="utf-8")
+            (repo / "config.py").write_text("DEFAULT_REGION = 'us'\nTAX_FLOOR = 10\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=td, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=td, check=True)
+
+            # Modify calculate_tax_quota so git diff highlights it
+            updated = (repo / "billing.py").read_text(encoding="utf-8").replace("0.15", "0.19")
+            (repo / "billing.py").write_text(updated, encoding="utf-8")
+
+            diff_txt, touched = collect_git_diff(repo)
+            self.assertIn("0.19", diff_txt)
+            self.assertIn("billing.py", touched)
+
+            files, warns = load_files(repo, ["billing.py", "config.py"])
+            self.assertEqual(warns, [])
+            out, meta = extract_bundle(
+                files,
+                question="What changed in calculate_tax_quota?",
+                diff_text=diff_txt,
+                diff_touched=touched,
+                token_budget=900,
+                passthrough_bytes=1000,
+            )
+            self.assertEqual(meta["strategy"], "structural_extract")
+            self.assertEqual(meta["anchored_pct"], 100.0)
+            self.assertIn("calculate_tax_quota", out)
+            self.assertIn("0.19", out)
+            self.assertIn("billing.py#L", out)
+            self.assertIn("omitted_index", out)
+
+    def test_native_read_edit_safe_passthrough_never_adds_line_prefixes(self) -> None:
+        rt = RuntimeState(gpu_gate="off")
+        code = "def greet(name: str) -> str:\n    return f'hi {name}'\n"
+        res = decide_and_execute(
+            {"action": "filter_result", "tool_name": "read", "path": "app.py", "text": code},
+            rt,
+        )
+        self.assertTrue(res["ok"])
+        self.assertFalse(res["modified"])
+        self.assertEqual(res["text"], code)
+        self.assertNotIn("1: def greet", res["text"])
+
+
+if __name__ == "__main__":
+    unittest.main()

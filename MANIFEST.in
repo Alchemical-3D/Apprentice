@@ -1,4 +1,0 @@
-include plugin/plugin.json
-include clients/pi/*.ts
-include LICENSE
-include README.md

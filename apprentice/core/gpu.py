@@ -1,0 +1,240 @@
+"""Stdlib OpenAI-compatible local GPU sidecar client with single-flight lock & CPU #L verifier."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import threading
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+from typing import Any
+
+from apprentice.core.extract import LoadedFile
+from apprentice.core.safety import redact_secrets
+from apprentice.core.signals import HostProfile, estimate_tokens
+
+_DEFAULT_LOOPBACK_URLS = (
+    "http://127.0.0.1:8080/v1",
+    "http://127.0.0.1:1234/v1",
+    "http://127.0.0.1:11434/v1",
+)
+_CITE_RE = re.compile(r"([A-Za-z0-9_./-]+\.[A-Za-z0-9_+-]+)#L(\d+)(?:-L?(\d+))?")
+
+
+@dataclass
+class SidecarStatus:
+    available: bool = False
+    base_url: str = ""
+    model: str = ""
+    probe_ms: float = 0.0
+    checked_at: float = 0.0
+    reason: str = "unprobed"
+
+
+class SidecarClient:
+    """Single-flight local OpenAI-compatible HTTP client with non-blocking health probe."""
+
+    def __init__(self, *, probe_ttl_s: float = 30.0) -> None:
+        self._probe_ttl_s = probe_ttl_s
+        self._status = SidecarStatus()
+        self._status_lock = threading.Lock()
+        self._gpu_slot = threading.Semaphore(1)
+
+    def candidate_urls(self) -> list[str]:
+        env_url = (os.environ.get("APPRENTICE_SIDECAR_URL") or "").strip().rstrip("/")
+        if env_url:
+            return [env_url if env_url.endswith("/v1") else f"{env_url}/v1"]
+        return list(_DEFAULT_LOOPBACK_URLS)
+
+    def probe(self, *, force: bool = False, timeout_s: float = 0.15) -> SidecarStatus:
+        now = time.monotonic()
+        with self._status_lock:
+            if not force and self._status.checked_at > 0 and (now - self._status.checked_at) < self._probe_ttl_s:
+                return self._status
+
+        t0 = time.monotonic()
+        found = SidecarStatus(available=False, checked_at=now, reason="offline")
+        forced_model = (os.environ.get("APPRENTICE_SIDECAR_MODEL") or "").strip()
+        for base in self.candidate_urls():
+            req = urllib.request.Request(f"{base}/models", headers={"Accept": "application/json"})
+            try:
+                with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                    if getattr(resp, "status", 200) != 200:
+                        continue
+                    payload = json.loads(resp.read(65536).decode("utf-8", errors="replace"))
+            except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError):
+                continue
+            models = payload.get("data") if isinstance(payload, dict) else None
+            model_id = forced_model
+            if not model_id and isinstance(models, list) and models:
+                first = models[0]
+                if isinstance(first, dict) and first.get("id"):
+                    model_id = str(first["id"])
+            if model_id:
+                found = SidecarStatus(
+                    available=True,
+                    base_url=base,
+                    model=model_id,
+                    probe_ms=round((time.monotonic() - t0) * 1000.0, 2),
+                    checked_at=time.monotonic(),
+                    reason="ready",
+                )
+                break
+        if not found.available:
+            found.probe_ms = round((time.monotonic() - t0) * 1000.0, 2)
+        with self._status_lock:
+            self._status = found
+        return found
+
+    def warmup_async(self) -> None:
+        threading.Thread(target=self.probe, kwargs={"force": True, "timeout_s": 0.15}, daemon=True).start()
+
+    def synthesize_grounded(
+        self,
+        *,
+        files: list[LoadedFile],
+        question: str,
+        diff_text: str = "",
+        host: HostProfile | None = None,
+        timeout_s: float = 18.0,
+        max_input_chars: int = 96_000,
+    ) -> dict[str, Any] | None:
+        """Run single-flight grounded synthesis on local GPU, verified on CPU against disk."""
+        status = self.probe(timeout_s=0.15)
+        if not status.available:
+            return None
+        if not self._gpu_slot.acquire(blocking=False):
+            return None
+        try:
+            prompt_text = _build_grounded_prompt(files, question, diff_text, max_chars=max_input_chars)
+            body = json.dumps(
+                {
+                    "model": status.model,
+                    "temperature": 0.0,
+                    "max_tokens": 700,
+                    "messages": [
+                        {
+                            "role": "system",
+                            "content": (
+                                "You are a precise code/document extraction assistant. Answer the user question "
+                                "using ONLY the provided files. Cite every fact with exact `path#Lstart-Lend` spans "
+                                "matching the line numbers shown. Do not invent symbols, values, or line numbers."
+                            ),
+                        },
+                        {"role": "user", "content": prompt_text},
+                    ],
+                }
+            ).encode("utf-8")
+            req = urllib.request.Request(
+                f"{status.base_url}/chat/completions",
+                data=body,
+                headers={"Content-Type": "application/json", "Accept": "application/json"},
+                method="POST",
+            )
+            t0 = time.monotonic()
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                raw_resp = json.loads(resp.read(262_144).decode("utf-8", errors="replace"))
+            elapsed_s = round(time.monotonic() - t0, 3)
+
+            choices = raw_resp.get("choices") if isinstance(raw_resp, dict) else None
+            if not isinstance(choices, list) or not choices:
+                return None
+            msg = choices[0].get("message") if isinstance(choices[0], dict) else None
+            content = str((msg or {}).get("content") or "").strip()
+            if not content:
+                return None
+            content, _ = redact_secrets(content)
+
+            if host is not None:
+                usage = raw_resp.get("usage") if isinstance(raw_resp, dict) else {}
+                in_tok = int((usage or {}).get("prompt_tokens") or estimate_tokens(prompt_text))
+                out_tok = int((usage or {}).get("completion_tokens") or estimate_tokens(content))
+                host.record_sidecar_call(input_tokens=in_tok, output_tokens=out_tok, elapsed_s=elapsed_s)
+
+            verified = verify_and_hydrate_citations(content, files)
+            if verified is None:
+                return None
+            verified["gpu_elapsed_s"] = elapsed_s
+            verified["model"] = status.model
+            return verified
+        except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, KeyError, ValueError):
+            return None
+        finally:
+            self._gpu_slot.release()
+
+
+def _build_grounded_prompt(files: list[LoadedFile], question: str, diff_text: str, *, max_chars: int) -> str:
+    parts = [f"Question: {question.strip()}"]
+    used = len(parts[0])
+    if diff_text:
+        d = diff_text[: min(12_000, max_chars // 4)]
+        parts.append(f"=== git_diff ===\n{d}")
+        used += len(d)
+    for lf in files:
+        numbered = "\n".join(f"L{i}: {ln}" for i, ln in enumerate(lf.lines, start=1))
+        chunk = f"=== {lf.rel_path} ===\n{numbered}"
+        if used + len(chunk) > max_chars:
+            rem = max(0, max_chars - used)
+            if rem > 400:
+                parts.append(chunk[:rem] + "\n[... truncated for sidecar cap ...]")
+            break
+        parts.append(chunk)
+        used += len(chunk)
+    return "\n\n".join(parts)
+
+
+def verify_and_hydrate_citations(gpu_answer: str, files: list[LoadedFile], *, max_excerpts: int = 8) -> dict[str, Any] | None:
+    """Deterministically verify every cited path#Lstart-Lend against disk and attach verbatim spans."""
+    by_rel = {lf.rel_path: lf for lf in files}
+    by_name = {lf.abs_path.name: lf for lf in files}
+
+    matches = list(_CITE_RE.finditer(gpu_answer))
+    if not matches:
+        return None
+
+    verified_spans: list[tuple[LoadedFile, int, int]] = []
+    seen_spans: set[tuple[str, int, int]] = set()
+    invalid_cites = 0
+
+    for m in matches:
+        raw_ref = m.group(1).lstrip("./")
+        start = int(m.group(2))
+        end = int(m.group(3) or start)
+        lf = by_rel.get(raw_ref) or by_name.get(raw_ref.split("/")[-1])
+        if lf is None:
+            invalid_cites += 1
+            continue
+        total = max(1, len(lf.lines))
+        if start < 1 or start > total or end < start or end > total + 2:
+            invalid_cites += 1
+            continue
+        end = min(total, max(start, end))
+        if (end - start) > 60:
+            end = start + 60
+        key = (lf.rel_path, start, end)
+        if key not in seen_spans:
+            seen_spans.add(key)
+            verified_spans.append((lf, start, end))
+
+    if not verified_spans or invalid_cites > len(verified_spans):
+        return None
+
+    excerpts: list[str] = []
+    for lf, start, end in verified_spans[:max_excerpts]:
+        snippet = "\n".join(lf.lines[start - 1 : end])
+        excerpts.append(f"=== {lf.rel_path}#L{start}-L{end} ===\n{snippet}")
+
+    hydrated = (
+        f"[apprentice:gpu_verified spans={len(verified_spans)}]\n"
+        f"{gpu_answer}\n\n"
+        f"--- Verbatim Grounded Spans ---\n" + "\n\n".join(excerpts)
+    )
+    return {
+        "text": hydrated,
+        "verified_spans": len(verified_spans),
+        "invalid_cites": invalid_cites,
+        "anchored_pct": 100.0,
+    }

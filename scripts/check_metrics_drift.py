@@ -1,126 +1,204 @@
 #!/usr/bin/env python3
-"""Verify README, docs, and SVG charts stay synced with docs/PUBLISHED_METRICS.json."""
+"""Tier-1 deterministic ratchet, pure-stdlib purity, portability, and drift checker."""
+
 from __future__ import annotations
 
+import ast
 import json
 import re
 import sys
-import unittest
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[1]
-MANIFEST = REPO / "docs" / "PUBLISHED_METRICS.json"
-TARGETS = [
-    REPO / "README.md",
-    REPO / "APPRENTICE_UPDATE.md",
-    REPO / "ARCHITECTURE.md",
-    REPO / "TIER_CAPABILITY_MATRIX.md",
-    REPO / "docs" / "FAQ.md",
-    REPO / "docs" / "Quick_Start_and_Setup_Guide.md",
-    REPO / "docs" / "Local_GPU_Tuning_Guide.md",
-    REPO / "docs" / "Modularity_and_Customization_Guide.md",
-    REPO / "docs" / "Benchmarks_and_Savings_Explained.md",
-    REPO / "docs" / "CLI_and_Headless_Automation_Guide.md",
-    REPO / "plugin" / "rules" / "AGENTS.md",
-    REPO / "plugin" / "skills" / "apprentice" / "SKILL.md",
-    REPO / "docs" / "images" / "apprentice_hero_card.svg",
-    REPO / "docs" / "images" / "diagram_how_apprentice_works.svg",
-]
-_INTERNAL_TAG_RE = re.compile(r"(\[CALC:|\[TBD:|VRF-[0-9a-f]{6,})")
+# Locked Slice 2 Ratchet A-Revised ceilings
+MAX_PRODUCTION_LOC = 2800
+MAX_AST_BRANCHES = 1150
+MAX_PI_CUSTOM_TOOLS = 1
+MAX_PI_TURN1_EST_TOKENS = 140
+
+_TS_BRANCH_RE = re.compile(r"\b(if|else\s+if|for|while|case|catch)\b|&&|\|\||\?")
+_PY_BRANCH_NODES = (
+    ast.If,
+    ast.For,
+    ast.AsyncFor,
+    ast.While,
+    ast.Try,
+    ast.ExceptHandler,
+    ast.With,
+    ast.AsyncWith,
+    ast.IfExp,
+)
+_PORTABILITY_FORBIDDEN_RE = re.compile(
+    r"(?:/home/[A-Za-z0-9_.-]+/|/Users/[A-Za-z0-9_.-]+/|C:\\\\Users\\\\|nemochonk|qwen4-35b|192\.168\.\d+\.\d+)"
+)
+
+
+def measure_complexity(repo_root: Path) -> dict[str, object]:
+    py_loc = 0
+    ts_loc = 0
+    branches = 0
+    files: list[str] = []
+
+    for sub in ("apprentice", "clients/pi", "src"):
+        d = repo_root / sub
+        if not d.is_dir():
+            continue
+        for f in sorted(d.rglob("*")):
+            if not f.is_file():
+                continue
+            if any(part in ("__pycache__", "node_modules", ".git", "tests") for part in f.parts):
+                continue
+            if f.suffix not in (".py", ".ts", ".js") or f.name.startswith("test_"):
+                continue
+            files.append(f.relative_to(repo_root).as_posix())
+            text = f.read_text(encoding="utf-8", errors="replace")
+            if f.suffix == ".py":
+                py_loc += sum(1 for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith("#"))
+                tree = ast.parse(text, filename=str(f))
+                for node in ast.walk(tree):
+                    if isinstance(node, _PY_BRANCH_NODES):
+                        branches += 1
+                    elif isinstance(node, ast.BoolOp):
+                        branches += max(1, len(node.values) - 1)
+                    elif hasattr(ast, "match_case") and isinstance(node, ast.match_case):
+                        branches += 1
+            else:
+                ts_loc += sum(
+                    1
+                    for ln in text.splitlines()
+                    if ln.strip()
+                    and not ln.lstrip().startswith("//")
+                    and not ln.lstrip().startswith("/*")
+                    and not ln.lstrip().startswith("*")
+                )
+                branches += len(_TS_BRANCH_RE.findall(text))
+
+    return {
+        "production_loc": py_loc + ts_loc,
+        "python_loc": py_loc,
+        "ts_loc": ts_loc,
+        "branch_count": branches,
+        "files_measured": files,
+    }
+
+
+def check_stdlib_purity(repo_root: Path) -> list[str]:
+    allowed = set(sys.stdlib_module_names) | {"apprentice", "__future__"}
+    violations: list[str] = []
+    for sub in ("apprentice", "scripts"):
+        d = repo_root / sub
+        if not d.is_dir():
+            continue
+        for f in sorted(d.rglob("*.py")):
+            if "__pycache__" in f.parts:
+                continue
+            tree = ast.parse(f.read_text(encoding="utf-8"), filename=str(f))
+            rel = f.relative_to(repo_root).as_posix()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        top = alias.name.split(".")[0]
+                        if top not in allowed:
+                            violations.append(f"{rel}: third-party import '{top}'")
+                elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                    top = node.module.split(".")[0]
+                    if top not in allowed:
+                        violations.append(f"{rel}: third-party import '{top}'")
+    return violations
+
+
+def check_pi_footprint(repo_root: Path) -> tuple[int, int, list[str]]:
+    pi_file = repo_root / "clients" / "pi" / "index.ts"
+    if not pi_file.is_file():
+        return 0, 0, ["Missing clients/pi/index.ts"]
+    text = pi_file.read_text(encoding="utf-8")
+    tool_count = len(re.findall(r"\bpi\.registerTool\s*\(", text))
+    errors: list[str] = []
+    if tool_count > MAX_PI_CUSTOM_TOOLS:
+        errors.append(f"Pi custom tool count {tool_count} exceeds ratchet {MAX_PI_CUSTOM_TOOLS}")
+
+    # Estimate actual model-visible Turn-1 payload: serialized JSON schema + snippet + guidelines
+    if tool_count == 0:
+        est_tokens = 0
+    else:
+        desc_m = re.search(r'description:\s*"([^"]*)"', text)
+        snip_m = re.search(r'promptSnippet:\s*"([^"]*)"', text)
+        guide_m = re.search(r"promptGuidelines:\s*\[([\s\S]*?)\]", text)
+        schema_m = re.search(r"const\s+apprenticeReadSchema\s*=\s*Type\.Object\(\{([\s\S]*?)\}\);", text)
+        props = re.findall(r"(\w+):\s*Type\.", schema_m.group(1)) if schema_m else []
+        wire_payload = json.dumps(
+            {
+                "name": "apprentice_read",
+                "description": desc_m.group(1) if desc_m else "",
+                "parameters": {
+                    "type": "object",
+                    "properties": {p: {"type": "string"} for p in props},
+                    "required": props[:1],
+                },
+            }
+        )
+        prompt_text = (snip_m.group(1) if snip_m else "") + " " + (guide_m.group(1) if guide_m else "")
+        est_tokens = max(1, int((len(wire_payload) + len(prompt_text)) / 3.2))
+    if est_tokens > MAX_PI_TURN1_EST_TOKENS:
+        errors.append(f"Estimated Pi Turn-1 tool footprint {est_tokens} tok > ratchet {MAX_PI_TURN1_EST_TOKENS}")
+    return tool_count, est_tokens, errors
+
+
+def check_portability_and_version(repo_root: Path) -> list[str]:
+    errors: list[str] = []
+    for sub in ("apprentice", "clients", "scripts"):
+        d = repo_root / sub
+        if not d.is_dir():
+            continue
+        for f in sorted(d.rglob("*")):
+            if not f.is_file() or f.suffix not in (".py", ".ts", ".js") or "__pycache__" in f.parts:
+                continue
+            if f.name == "check_metrics_drift.py":
+                continue
+            txt = f.read_text(encoding="utf-8", errors="replace")
+            m = _PORTABILITY_FORBIDDEN_RE.search(txt)
+            if m:
+                errors.append(f"{f.relative_to(repo_root).as_posix()}: forbidden non-portable literal '{m.group(0)}'")
+
+    pyproj = (repo_root / "pyproject.toml").read_text(encoding="utf-8")
+    init_py = (repo_root / "apprentice" / "__init__.py").read_text(encoding="utf-8")
+    m_p = re.search(r'^version\s*=\s*"([^"]+)"', pyproj, re.M)
+    m_i = re.search(r'^__version__\s*=\s*"([^"]+)"', init_py, re.M)
+    if not m_p or not m_i or m_p.group(1) != m_i.group(1):
+        errors.append(f"Version mismatch: pyproject.toml={m_p.group(1) if m_p else None} vs __init__.py={m_i.group(1) if m_i else None}")
+    return errors
+
+
+def run_all_checks(repo_root: Path) -> dict[str, object]:
+    comp = measure_complexity(repo_root)
+    errors: list[str] = []
+    if int(comp["production_loc"]) > MAX_PRODUCTION_LOC:
+        errors.append(f"production_loc {comp['production_loc']} > ratchet {MAX_PRODUCTION_LOC}")
+    if int(comp["branch_count"]) > MAX_AST_BRANCHES:
+        errors.append(f"branch_count {comp['branch_count']} > ratchet {MAX_AST_BRANCHES}")
+    errors.extend(check_stdlib_purity(repo_root))
+    tool_count, est_t1, pi_errs = check_pi_footprint(repo_root)
+    errors.extend(pi_errs)
+    errors.extend(check_portability_and_version(repo_root))
+    return {
+        "ok": len(errors) == 0,
+        "complexity": comp,
+        "pi_custom_tools": tool_count,
+        "pi_turn1_est_tokens": est_t1,
+        "ratchets": {
+            "max_production_loc": MAX_PRODUCTION_LOC,
+            "max_ast_branches": MAX_AST_BRANCHES,
+            "max_pi_custom_tools": MAX_PI_CUSTOM_TOOLS,
+            "max_pi_turn1_est_tokens": MAX_PI_TURN1_EST_TOKENS,
+        },
+        "errors": errors,
+    }
 
 
 def main() -> int:
-    data = json.loads(MANIFEST.read_text(encoding="utf-8"))
-    stale = list(data.get("superseded_stale_tokens") or [])
-    hits: list[str] = []
-    for path in TARGETS:
-        if not path.exists():
-            hits.append(f"MISSING: {path.relative_to(REPO)}")
-            continue
-        text = path.read_text(encoding="utf-8")
-        for tok in stale:
-            if tok in text:
-                hits.append(f"STALE {tok!r} in {path.relative_to(REPO)}")
-        if path.suffix == ".md":
-            m_leak = _INTERNAL_TAG_RE.search(text)
-            if m_leak:
-                hits.append(f"INTERNAL TAG LEAK {m_leak.group(1)!r} in {path.relative_to(REPO)}")
-    # Verify version parity across plugin.json, server.json, pyproject.toml, __init__.py & SKILL.md
-    plugin_json = REPO / "plugin" / "plugin.json"
-    server_json = REPO / "server.json"
-    if plugin_json.exists() and server_json.exists():
-        p_ver = str(json.loads(plugin_json.read_text(encoding="utf-8")).get("version") or "").strip()
-        s_data = json.loads(server_json.read_text(encoding="utf-8"))
-        def _ver_ok(v: str) -> bool:
-            return v == p_ver or v.startswith(f"{p_ver}.post")
-        s_ver = str(s_data.get("version") or "").strip()
-        if not _ver_ok(s_ver):
-            hits.append(f"VERSION DRIFT: server.json version={s_ver!r} != plugin.json {p_ver!r}")
-        s_desc = str(s_data.get("description") or "")
-        if len(s_desc) > 100:
-            hits.append(f"SCHEMA LIMIT: server.json description length={len(s_desc)} > 100")
-        for idx, pkg in enumerate(s_data.get("packages") or []):
-            pv = str(pkg.get("version") or "").strip()
-            if not _ver_ok(pv):
-                hits.append(f"VERSION DRIFT: server.json packages[{idx}].version={pv!r} != plugin.json {p_ver!r}")
-        s_name = str(s_data.get("name") or "").strip()
-        if s_name and f"mcp-name: {s_name}" not in (REPO / "README.md").read_text(encoding="utf-8"):
-            hits.append(f"MISSING MCP REGISTRY OWNERSHIP MARKER 'mcp-name: {s_name}' in README.md")
-        pyproject = REPO / "pyproject.toml"
-        if pyproject.exists():
-            m_py = re.search(r'^version\s*=\s*"([^"]+)"', pyproject.read_text(encoding="utf-8"), re.M)
-            if m_py and not _ver_ok(m_py.group(1)):
-                hits.append(f"VERSION DRIFT: pyproject.toml version={m_py.group(1)!r} != plugin.json {p_ver!r}")
-        init_py = REPO / "apprentice" / "__init__.py"
-        if init_py.exists():
-            m_init = re.search(r'^_FALLBACK_VERSION\s*=\s*"([^"]+)"', init_py.read_text(encoding="utf-8"), re.M)
-            if m_init and m_init.group(1) != p_ver:
-                hits.append(f"VERSION DRIFT: apprentice/__init__.py _FALLBACK_VERSION={m_init.group(1)!r} != plugin.json {p_ver!r}")
-        install_py = REPO / "scripts" / "install.py"
-        if install_py.exists():
-            m_inst = re.search(r'^_FALLBACK_VERSION\s*=\s*"([^"]+)"', install_py.read_text(encoding="utf-8"), re.M)
-            if not m_inst:
-                hits.append("VERSION DRIFT: scripts/install.py missing _FALLBACK_VERSION constant")
-            elif m_inst.group(1) != p_ver:
-                hits.append(f"VERSION DRIFT: scripts/install.py _FALLBACK_VERSION={m_inst.group(1)!r} != plugin.json {p_ver!r}")
-        changelog_md = REPO / "CHANGELOG.md"
-        if changelog_md.exists():
-            ch_txt = changelog_md.read_text(encoding="utf-8")
-            m_ch_leak = _INTERNAL_TAG_RE.search(ch_txt)
-            if m_ch_leak:
-                hits.append(f"INTERNAL TAG LEAK {m_ch_leak.group(1)!r} in CHANGELOG.md")
-            if f"r{p_ver}" not in ch_txt:
-                hits.append(f"VERSION DRIFT: CHANGELOG.md missing release heading for r{p_ver}")
-        skill_md = REPO / "plugin" / "skills" / "apprentice" / "SKILL.md"
-        if skill_md.exists() and f"# Apprentice r{p_ver}" not in skill_md.read_text(encoding="utf-8"):
-            hits.append(f"VERSION DRIFT: SKILL.md header missing '# Apprentice r{p_ver}'")
-        release_tag = f"r{p_ver}"
-        pinned_clone_flag = f"--branch {release_tag}"
-        for clone_doc in (REPO / "README.md", REPO / "docs" / "Quick_Start_and_Setup_Guide.md"):
-            if clone_doc.exists() and pinned_clone_flag not in clone_doc.read_text(encoding="utf-8"):
-                hits.append(f"MISSING pinned release clone {pinned_clone_flag!r} in {clone_doc.relative_to(REPO)}")
-
-    # Verify PUBLISHED_METRICS.json unit_tests.offline_count matches live unittest discovery
-    pub_tests = int((data.get("unit_tests") or {}).get("offline_count") or 0)
-    if str(REPO) not in sys.path:
-        sys.path.insert(0, str(REPO))
-    loader = unittest.TestLoader()
-    live_tests = loader.discover(str(REPO / "tests")).countTestCases()
-    if loader.errors:
-        hits.append(f"UNIT TEST DISCOVERY ERRORS: {len(loader.errors)} module(s) failed to import")
-    elif pub_tests != live_tests:
-        hits.append(f"UNIT TEST COUNT DRIFT: PUBLISHED_METRICS.json offline_count={pub_tests} != live discovered {live_tests}")
-
-    if not (REPO / "LICENSE").exists():
-        hits.append("MISSING: canonical plain LICENSE file (required for GitHub Apache-2.0 detection)")
-
-    if hits:
-        print("METRICS DRIFT DETECTED:")
-        for h in hits:
-            print(f"  - {h}")
-        return 1
-    print(f"OK: {len(TARGETS)} published files free of {len(stale)} superseded metric tokens ({data['release']}).")
-    return 0
+    repo = Path(__file__).resolve().parent.parent
+    report = run_all_checks(repo)
+    print(json.dumps(report, indent=2))
+    return 0 if report["ok"] else 1
 
 
 if __name__ == "__main__":
