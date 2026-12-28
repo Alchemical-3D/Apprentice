@@ -163,7 +163,7 @@ def evaluate_gpu_breakeven(
     if not host.primary_is_local:
         min_tokens = 7500
     elif file_count >= 3 or has_diff:
-        min_tokens = 950
+        min_tokens = 1450
     elif file_count == 2:
         min_tokens = 2600
     else:

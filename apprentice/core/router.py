@@ -112,12 +112,16 @@ def _handle_filter_result(req: dict[str, Any], runtime: RuntimeState) -> dict[st
         }
 
     # Native `read` / `grep`: strictly edit-safe raw passthrough unless payload is extreme & unbounded
-    has_slice = req.get("offset") is not None or req.get("limit") is not None
+    raw_offset = req.get("offset")
+    raw_limit = req.get("limit")
+    has_slice = raw_offset is not None or raw_limit is not None
+    small_slice = has_slice and raw_limit is not None and int(raw_limit) <= 120
     raw_path = str(req.get("path") or "")
     ext = Path(raw_path).suffix if raw_path else ""
     sig = analyze_payload(clean_text, ext=ext)
 
-    if has_slice or sig.raw_bytes <= 18_000 or sig.is_prose_dense:
+    large_log_slice = has_slice and not small_slice and sig.is_log_like and sig.raw_bytes > 18_000
+    if (has_slice and not large_log_slice) or sig.raw_bytes <= 18_000 or sig.is_prose_dense:
         out_bytes = len(clean_text.encode("utf-8", errors="replace"))
         return {
             "ok": True,
@@ -135,7 +139,7 @@ def _handle_filter_result(req: dict[str, Any], runtime: RuntimeState) -> dict[st
             ),
         }
 
-    # Extreme unbounded read: high-redundancy log-like file -> CPU sieve (prefer full contained disk file when truncated)
+    # Extreme read: high-redundancy log-like file -> CPU sieve (full disk when unbounded, slice-only when sliced)
     if sig.is_log_like:
         sieve_source = clean_text
         sieve_raw_bytes = raw_bytes
@@ -143,7 +147,7 @@ def _handle_filter_result(req: dict[str, Any], runtime: RuntimeState) -> dict[st
         sieve_label = Path(raw_path).name if raw_path else ""
         full_disk = False
         repo_str = str(req.get("repo") or "").strip()
-        if repo_str and raw_path:
+        if not has_slice and repo_str and raw_path:
             try:
                 resolved = resolve_contained_path(repo_str, raw_path)
                 if resolved.is_file() and resolved.stat().st_size > raw_bytes:
@@ -158,6 +162,7 @@ def _handle_filter_result(req: dict[str, Any], runtime: RuntimeState) -> dict[st
         sieved, did_fold, stats = sieve_text(sieve_source, label=label)
         if did_fold:
             out_bytes = len(sieved.encode("utf-8", errors="replace"))
+            reason_tag = "read_full_log_sieve" if full_disk else ("read_slice_log_sieve" if has_slice else "read_extreme_sieve")
             return {
                 "ok": True,
                 "modified": True,
@@ -165,11 +170,7 @@ def _handle_filter_result(req: dict[str, Any], runtime: RuntimeState) -> dict[st
                 "telemetry": _build_telemetry(
                     tool="read",
                     route="worker",
-                    route_reason=(
-                        f"read_full_log_sieve(bytes={sieve_raw_bytes},folded={stats['folded_lines']}L)"
-                        if full_disk
-                        else f"read_extreme_sieve(bytes={sig.raw_bytes},folded={stats['folded_lines']}L)"
-                    ),
+                    route_reason=f"{reason_tag}(bytes={sieve_raw_bytes},folded={stats['folded_lines']}L)",
                     mode="sieve",
                     raw_bytes=sieve_raw_bytes,
                     out_bytes=out_bytes,

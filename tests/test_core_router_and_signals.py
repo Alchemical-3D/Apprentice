@@ -26,24 +26,24 @@ class TestRouterAndSignals(unittest.TestCase):
         self.assertTrue(win_local, "Local slower primary should earn GPU synthesis on multi-file diff")
 
         win_local_3f, _ = evaluate_gpu_breakeven(
-            raw_tokens=1200,
+            raw_tokens=1550,
             target_out_tokens=280,
             file_count=4,
             has_question=True,
             has_diff=False,
             host=local,
         )
-        self.assertTrue(win_local_3f, "Local primary should earn concise GPU diagnosis on 3+ file bundle >= 950 tok")
+        self.assertTrue(win_local_3f, "Local primary should earn concise GPU diagnosis on 3+ file bundle >= 1450 tok")
 
-        win_local_tiny, _ = evaluate_gpu_breakeven(
-            raw_tokens=300,
+        win_local_small, _ = evaluate_gpu_breakeven(
+            raw_tokens=1150,
             target_out_tokens=280,
-            file_count=3,
+            file_count=4,
             has_question=True,
             has_diff=False,
             host=local,
         )
-        self.assertFalse(win_local_tiny, "Micro Do-No-Harm bundle must stay 0-GPU even on local host")
+        self.assertFalse(win_local_small, "Small <=1450 tok multi-file bundle should stay instant 0-GPU passthrough")
 
         cloud = HostProfile()
         cloud.configure_transport("https://api.openai.com/v1")

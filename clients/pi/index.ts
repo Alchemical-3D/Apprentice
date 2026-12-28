@@ -236,10 +236,10 @@ export default function apprenticeV2Extension(pi: ExtensionAPI): void {
   pi.registerTool({
     name: "apprentice_read",
     label: "Apprentice Read",
-    description: "Read files or git diff (#L).",
-    promptSnippet: "Read files/diff (#L)",
+    description: "Read files/diff (#L).",
+    promptSnippet: "Batch-read (#L)",
     promptGuidelines: [
-      "Prefer apprentice_read for 2+ files or git diff.",
+      "Prefer apprentice_read for 2+ files or diff.",
     ],
     parameters: apprenticeReadSchema,
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {

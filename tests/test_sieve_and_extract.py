@@ -80,7 +80,7 @@ class TestSieveAndExtract(unittest.TestCase):
             self.assertIn("ERR-7712", res["text"])
             self.assertIn("exited with code 1", res["text"])
 
-            # Bounded read with offset MUST preserve slice verbatim without whole-file rewrite
+            # Bounded read with small limit (<=120) MUST preserve slice verbatim without whole-file rewrite
             sliced = decide_and_execute(
                 {
                     "action": "filter_result",
@@ -95,6 +95,24 @@ class TestSieveAndExtract(unittest.TestCase):
             )
             self.assertFalse(sliced["modified"])
             self.assertEqual(sliced["text"], preview)
+
+            # Large noisy log slice (>18 KB, limit > 120) sieves the returned slice without reading full disk
+            big_slice = decide_and_execute(
+                {
+                    "action": "filter_result",
+                    "repo": td,
+                    "tool_name": "read",
+                    "path": "build.log",
+                    "offset": 1,
+                    "limit": 400,
+                    "text": preview,
+                },
+                rt,
+            )
+            self.assertTrue(big_slice["modified"])
+            self.assertEqual(big_slice["telemetry"]["mode"], "sieve")
+            self.assertIn("read_slice_log_sieve", big_slice["telemetry"]["route_reason"])
+            self.assertNotIn("ERR-7712", big_slice["text"])
 
     def test_dense_exhaustive_prose_passes_verbatim(self) -> None:
         # 60 unique policy clauses with distinct numeric limits -> MUST preserve 100% verbatim
