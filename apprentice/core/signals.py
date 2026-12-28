@@ -7,13 +7,23 @@ import zlib
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
-_TEMPLATE_NUM_RE = re.compile(r"\b(?:0x[0-9a-fA-F]+|\d+(?:\.\d+)?)\b")
+_TEMPLATE_HEX_RE = re.compile(r"\b(?:0x[0-9a-fA-F]+|[0-9a-fA-F]{8,})\b")
+_TEMPLATE_NUM_RE = re.compile(r"(?<![A-Za-z])\d+(?:\.\d+)?")
 _TEMPLATE_UUID_RE = re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")
 _TEMPLATE_TS_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b")
 _SIGNAL_LINE_RE = re.compile(
     r"(?i)\b(error|fail(?:ed|ure)?|fatal|critical|exception|traceback|assert(?:ion)?|panic|denied|timeout|warn(?:ing)?|exit\s+code|returncode)\b|^\s*(?:@@|\+\+\+|---|\s*File\s+\")"
 )
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "0.0.0.0"})
+_DOC_EXTS = frozenset({".md", ".rst", ".adoc"})
+_CODE_EXTS = frozenset(
+    {
+        ".py", ".pyi", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
+        ".go", ".rs", ".java", ".kt", ".c", ".cc", ".cpp", ".h", ".hpp",
+        ".cs", ".rb", ".php", ".swift", ".scala", ".sh", ".bash", ".zsh",
+        ".sql", ".json", ".toml", ".yaml", ".yml", ".xml", ".html", ".css", ".scss",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -82,6 +92,7 @@ def estimate_tokens(text: str) -> int:
 def normalize_template(line: str) -> str:
     s = _TEMPLATE_TS_RE.sub("<TS>", line.strip())
     s = _TEMPLATE_UUID_RE.sub("<UUID>", s)
+    s = _TEMPLATE_HEX_RE.sub("<HEX>", s)
     s = _TEMPLATE_NUM_RE.sub("<N>", s)
     return re.sub(r"\s+", " ", s)
 
@@ -111,9 +122,19 @@ def analyze_payload(text: str, *, ext: str = "") -> PayloadSignals:
     red_score = round(0.62 * tpl_red + 0.38 * z_ratio, 4)
 
     low_ext = ext.lower()
-    prose_ext = low_ext in (".md", ".txt", ".rst", ".adoc")
-    is_prose_dense = (prose_ext or (avg_len >= 68 and tpl_red < 0.18)) and tpl_red < 0.25 and sig_ratio < 0.15
-    is_log_like = line_count >= 35 and (tpl_red >= 0.38 or (red_score >= 0.56 and sig_ratio >= 0.02))
+    is_doc = low_ext in _DOC_EXTS
+    is_code = low_ext in _CODE_EXTS
+    if is_doc:
+        is_prose_dense = sig_ratio < 0.20
+    else:
+        prose_txt = low_ext == ".txt" and tpl_red < 0.25
+        is_prose_dense = (prose_txt or (not is_code and avg_len >= 68 and tpl_red < 0.18)) and tpl_red < 0.25 and sig_ratio < 0.15
+    is_log_like = (
+        not is_code
+        and not is_doc
+        and line_count >= 35
+        and (tpl_red >= 0.38 or (red_score >= 0.56 and sig_ratio >= 0.02))
+    )
     return PayloadSignals(
         raw_bytes=raw_bytes,
         line_count=line_count,

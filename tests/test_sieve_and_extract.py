@@ -33,6 +33,69 @@ class TestSieveAndExtract(unittest.TestCase):
         for must_keep in ("INVARIANT_BROKEN_CODE_991", 'File "src/engine.py", line 142', "EXIT CODE 1", "#L"):
             self.assertIn(must_keep, out)
 
+    def test_sieve_folds_identifier_numbers_and_full_disk_truncated_log(self) -> None:
+        lines = ["2026-12-28T08:00:00Z [INFO] runner: starting job #9001"]
+        for i in range(1, 501):
+            lines.append(
+                f"2026-12-28T08:00:{i % 60:02d}Z [INFO] unit: PASS tests/test_mod_{i % 5}.py::test_case_{i:04d} ms={i % 90}"
+            )
+        lines.append("2026-12-28T08:02:10Z [ERROR] FAIL tests/test_core.py::test_boundary")
+        lines.append('2026-12-28T08:02:10Z [ERROR]   File "src/core.py", line 88, in decode')
+        lines.append("2026-12-28T08:02:10Z [ERROR]   ValueError: ERR-7712 length mismatch")
+        for i in range(501, 801):
+            lines.append(
+                f"2026-12-28T08:03:{i % 60:02d}Z [INFO] probe: worker_node_{i:03d} latency_p99_ms=12.4 status=OK"
+            )
+        lines.append("2026-12-28T08:04:00Z [ERROR] runner: exited with code 1")
+        full_log = "\n".join(lines) + "\n"
+
+        out, folded, stats = sieve_text(full_log)
+        self.assertTrue(folded)
+        self.assertLess(len(out), len(full_log) * 0.10)
+        self.assertGreater(stats["folded_lines"], 750)
+        self.assertIn("ERR-7712", out)
+        self.assertIn("exited with code 1", out)
+
+        with tempfile.TemporaryDirectory() as td:
+            log_path = Path(td) / "build.log"
+            log_path.write_text(full_log, encoding="utf-8")
+            # Simulate Pi truncating the native `read` output to the first 30 KB (before the error!)
+            preview = full_log[:30_000]
+            self.assertNotIn("ERR-7712", preview)
+            rt = RuntimeState(gpu_gate="off")
+            res = decide_and_execute(
+                {
+                    "action": "filter_result",
+                    "repo": td,
+                    "tool_name": "read",
+                    "path": "build.log",
+                    "text": preview,
+                },
+                rt,
+            )
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["modified"])
+            self.assertEqual(res["telemetry"]["mode"], "sieve")
+            self.assertIn("read_full_log_sieve", res["telemetry"]["route_reason"])
+            self.assertIn("ERR-7712", res["text"])
+            self.assertIn("exited with code 1", res["text"])
+
+            # Bounded read with offset MUST preserve slice verbatim without whole-file rewrite
+            sliced = decide_and_execute(
+                {
+                    "action": "filter_result",
+                    "repo": td,
+                    "tool_name": "read",
+                    "path": "build.log",
+                    "offset": 1,
+                    "limit": 50,
+                    "text": preview,
+                },
+                rt,
+            )
+            self.assertFalse(sliced["modified"])
+            self.assertEqual(sliced["text"], preview)
+
     def test_dense_exhaustive_prose_passes_verbatim(self) -> None:
         # 60 unique policy clauses with distinct numeric limits -> MUST preserve 100% verbatim
         clauses = [

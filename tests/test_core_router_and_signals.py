@@ -81,6 +81,13 @@ class TestRouterAndSignals(unittest.TestCase):
         self.assertTrue(sig_prose.is_prose_dense)
         self.assertFalse(sig_prose.is_log_like)
 
+        rep_code = "\n".join(
+            [f"def rule_{i:03d}(x: int) -> int:\n    return x + {i}\n" for i in range(120)]
+        )
+        sig_code = analyze_payload(rep_code, ext=".py")
+        self.assertFalse(sig_code.is_log_like)
+        self.assertFalse(sig_code.is_prose_dense)
+
     def test_router_0gpu_never_probes_and_emits_auditable_telemetry(self) -> None:
         rt = RuntimeState(gpu_gate="off")
         st = decide_and_execute({"action": "status"}, rt)

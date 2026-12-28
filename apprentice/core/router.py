@@ -9,7 +9,7 @@ from typing import Any
 
 from apprentice.core.extract import LoadedFile, collect_git_diff, extract_bundle, load_files
 from apprentice.core.gpu import SidecarClient
-from apprentice.core.safety import ContainmentError, redact_secrets, resolve_contained_path
+from apprentice.core.safety import ContainmentError, read_safe_text, redact_secrets, resolve_contained_path
 from apprentice.core.sieve import sieve_text
 from apprentice.core.signals import HostProfile, analyze_payload, estimate_tokens, evaluate_gpu_breakeven
 
@@ -135,9 +135,27 @@ def _handle_filter_result(req: dict[str, Any], runtime: RuntimeState) -> dict[st
             ),
         }
 
-    # Extreme unbounded read: high-redundancy log-like file -> CPU sieve
-    if sig.is_log_like or sig.redundancy_score >= 0.55:
-        sieved, did_fold, stats = sieve_text(clean_text)
+    # Extreme unbounded read: high-redundancy log-like file -> CPU sieve (prefer full contained disk file when truncated)
+    if sig.is_log_like:
+        sieve_source = clean_text
+        sieve_raw_bytes = raw_bytes
+        sieve_raw_tok = raw_tok
+        sieve_label = Path(raw_path).name if raw_path else ""
+        full_disk = False
+        repo_str = str(req.get("repo") or "").strip()
+        if repo_str and raw_path:
+            try:
+                resolved = resolve_contained_path(repo_str, raw_path)
+                if resolved.is_file() and resolved.stat().st_size > raw_bytes:
+                    _, disk_clean, _ = read_safe_text(repo_str, raw_path)
+                    sieve_source = disk_clean
+                    sieve_raw_bytes = len(disk_clean.encode("utf-8", errors="replace"))
+                    sieve_raw_tok = estimate_tokens(disk_clean)
+                    full_disk = True
+            except (ContainmentError, ValueError, OSError):
+                pass
+        label = f"{sieve_label} full_file" if (sieve_label and full_disk) else sieve_label
+        sieved, did_fold, stats = sieve_text(sieve_source, label=label)
         if did_fold:
             out_bytes = len(sieved.encode("utf-8", errors="replace"))
             return {
@@ -147,11 +165,15 @@ def _handle_filter_result(req: dict[str, Any], runtime: RuntimeState) -> dict[st
                 "telemetry": _build_telemetry(
                     tool="read",
                     route="worker",
-                    route_reason=f"read_extreme_sieve(bytes={sig.raw_bytes},folded={stats['folded_lines']}L)",
+                    route_reason=(
+                        f"read_full_log_sieve(bytes={sieve_raw_bytes},folded={stats['folded_lines']}L)"
+                        if full_disk
+                        else f"read_extreme_sieve(bytes={sig.raw_bytes},folded={stats['folded_lines']}L)"
+                    ),
                     mode="sieve",
-                    raw_bytes=raw_bytes,
+                    raw_bytes=sieve_raw_bytes,
                     out_bytes=out_bytes,
-                    raw_tokens=raw_tok,
+                    raw_tokens=sieve_raw_tok,
                     out_tokens=estimate_tokens(sieved),
                 ),
             }
@@ -263,14 +285,17 @@ def _handle_read_bundle(req: dict[str, Any], runtime: RuntimeState) -> dict[str,
     raw_tok = estimate_tokens(combined_raw)
     sig = analyze_payload(combined_raw, ext=files[0].abs_path.suffix if len(files) == 1 else "")
 
-    # 1) High-redundancy single/multi log bundle -> deterministic <10ms CPU sieve
-    if not want_diff and (sig.is_log_like or (sig.raw_bytes >= 6_000 and sig.redundancy_score >= 0.58)):
+    # 1) High-redundancy single/multi log bundle -> deterministic <10ms CPU sieve (per-file log check)
+    if not want_diff and files and any(analyze_payload(f.text, ext=f.abs_path.suffix).is_log_like for f in files):
         sieved_parts = []
         any_folded = False
         for lf in files:
-            st, folded, _ = sieve_text(lf.text)
-            any_folded = any_folded or folded
-            sieved_parts.append(f"=== {lf.rel_path}#L1-L{max(1, len(lf.lines))} ===\n{st}")
+            if analyze_payload(lf.text, ext=lf.abs_path.suffix).is_log_like:
+                st, folded, _ = sieve_text(lf.text, label=lf.rel_path)
+                any_folded = any_folded or folded
+                sieved_parts.append(f"=== {lf.rel_path}#L1-L{max(1, len(lf.lines))} ===\n{st}")
+            else:
+                sieved_parts.append(f"=== {lf.rel_path}#L1-L{max(1, len(lf.lines))} ===\n{lf.text}")
         if any_folded:
             out = "\n\n".join(sieved_parts)
             return {

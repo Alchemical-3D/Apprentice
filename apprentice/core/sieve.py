@@ -10,16 +10,19 @@ from apprentice.core.signals import normalize_template
 _CRITICAL_LINE_RE = re.compile(
     r"(?i)(?:\b(?:error|err|fail(?:ed|ure|ing)?|fatal|critical|exception|traceback|assertionerror|assert|panic|segfault|denied|forbidden|timeout|timed\s+out|unhandled|abort(?:ed)?|exit\s+code\s+[1-9]|returncode=[1-9]|status=[45]\d\d|http/\d\.\d\s+[45]\d\d|warn(?:ing)?)\b|^\s*(?:File\s+\"|Caused by:|E\s+|FAILED\s+|ERROR\s+|@@\s|---\s|\+\+\+\s|>\s+\S))"
 )
-_PASS_NOISE_RE = re.compile(r"(?i)^\s*(?:ok\b|pass(?:ed)?\b|\.+\s*$|\[\s*(?:ok|pass|info|debug)\s*\]|info\b|debug\b)")
+_PASS_NOISE_RE = re.compile(
+    r"(?i)(?:^\s*(?:ok\b|pass(?:ed)?\b|\.+\s*$|\[\s*(?:ok|pass|info|debug|trace)\s*\]|info\b|debug\b)|\[\s*(?:info|debug|trace|ok|pass)\s*\]|\b(?:info|debug|trace)\b.*\b(?:pass|ok|hit|chunk|probe|heartbeat|upload)\b)"
+)
 
 
 def sieve_text(
     text: str,
     *,
-    head_keep: int = 12,
-    tail_keep: int = 20,
+    head_keep: int = 5,
+    tail_keep: int = 8,
     max_template_examples: int = 2,
     min_shrink_ratio: float = 0.75,
+    label: str = "",
 ) -> tuple[str, bool, dict[str, int]]:
     """Fold repetitive stream noise while preserving every error, warning, and #L range.
 
@@ -52,9 +55,10 @@ def sieve_text(
         if keep[idx] or not tpl:
             continue
         freq = tpl_counts[tpl]
-        if freq <= max_template_examples and not _PASS_NOISE_RE.match(lines[idx]):
+        is_routine = bool(_PASS_NOISE_RE.search(lines[idx]))
+        if freq <= max_template_examples and not is_routine:
             keep[idx] = True
-        elif seen_examples[tpl] < 1:
+        elif not is_routine and seen_examples[tpl] < 1:
             keep[idx] = True
             seen_examples[tpl] += 1
 
@@ -80,8 +84,9 @@ def sieve_text(
             f"[... {span_len} lines folded (#L{start + 1}-L{idx}); dominant x{top_n}: {preview}]"
         )
 
+    tag = f" {label}" if label else ""
     header = (
-        f"[apprentice:sieve {total}L -> {len(out_lines)}L "
+        f"[apprentice:sieve{tag} {total}L -> {len(out_lines)}L "
         f"(folded {folded_total}L, critical_signals={critical_count})]"
     )
     candidate = header + "\n" + "\n".join(out_lines)
