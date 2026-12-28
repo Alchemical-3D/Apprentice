@@ -12,7 +12,11 @@ from pathlib import Path
 from apprentice import __version__
 from apprentice.adapters.eval_compat import EvalCompatBridge
 from apprentice.core.router import RuntimeState, decide_and_execute
-from apprentice.core.safety import ContainmentError, redact_secrets, resolve_contained_path
+from apprentice.core.safety import ContainmentError, read_safe_text, resolve_contained_path
+
+
+def _emit(payload: dict[str, object], text: str, as_json: bool) -> None:
+    print(json.dumps(payload, indent=2, ensure_ascii=False) if as_json else text)
 
 
 def _cmd_read(args: argparse.Namespace, runtime: RuntimeState) -> int:
@@ -26,36 +30,25 @@ def _cmd_read(args: argparse.Namespace, runtime: RuntimeState) -> int:
         },
         runtime,
     )
-    if args.json:
-        print(json.dumps(res, indent=2, ensure_ascii=False))
-    else:
-        print(res.get("text") or res.get("error") or "")
+    _emit(res, str(res.get("text") or res.get("error") or ""), args.json)
     return 0 if res.get("ok") else 1
 
 
 def _cmd_sieve(args: argparse.Namespace, runtime: RuntimeState) -> int:
-    if not args.file or args.file == "-":
-        raw = sys.stdin.read()
-    else:
-        raw = Path(args.file).read_text(encoding="utf-8", errors="replace")
+    raw = sys.stdin.read() if (not args.file or args.file == "-") else Path(args.file).read_text(encoding="utf-8", errors="replace")
     res = decide_and_execute({"action": "sieve", "text": raw}, runtime)
-    if args.json:
-        print(json.dumps(res, indent=2, ensure_ascii=False))
-    else:
-        print(res.get("text") or "")
+    _emit(res, str(res.get("text") or ""), args.json)
     return 0 if res.get("ok") else 1
 
 
 def _cmd_status(args: argparse.Namespace, runtime: RuntimeState) -> int:
     res = decide_and_execute({"action": "status"}, runtime)
-    if args.json:
-        print(json.dumps(res, indent=2, ensure_ascii=False))
-    else:
-        sc = res.get("sidecar") or {}
-        print(
-            f"apprentice {__version__} | gpu_gate={res.get('gpu_gate')} | "
-            f"sidecar={'ready:' + str(sc.get('model')) if sc.get('available') else sc.get('reason')}"
-        )
+    sc = res.get("sidecar") or {}
+    summary = (
+        f"apprentice {__version__} | gpu_gate={res.get('gpu_gate')} | "
+        f"sidecar={'ready:' + str(sc.get('model')) if sc.get('available') else sc.get('reason')}"
+    )
+    _emit(res, summary, args.json)
     return 0
 
 
@@ -75,13 +68,11 @@ def _cmd_doctor(args: argparse.Namespace, runtime: RuntimeState) -> int:
         "containment_guard": containment_ok,
         "status": status,
     }
-    if args.json:
-        print(json.dumps(report, indent=2, ensure_ascii=False))
-    else:
-        print(
-            f"doctor ok={report['ok']} py={report['python']} "
-            f"containment={report['containment_guard']} gpu_gate={status.get('gpu_gate')}"
-        )
+    summary = (
+        f"doctor ok={report['ok']} py={report['python']} "
+        f"containment={report['containment_guard']} gpu_gate={status.get('gpu_gate')}"
+    )
+    _emit(report, summary, args.json)
     return 0 if report["ok"] else 1
 
 
@@ -92,14 +83,12 @@ def _cmd_review(args: argparse.Namespace, runtime: RuntimeState) -> int:
     issues: list[str] = []
     for raw_f in (args.file or []):
         try:
-            resolved = resolve_contained_path(repo, raw_f)
+            resolved, text, secrets_n = read_safe_text(repo, raw_f)
         except ContainmentError as exc:
             issues.append(f"{raw_f}: {exc}")
             continue
-        if not resolved.is_file():
+        except (FileNotFoundError, ValueError, OSError):
             continue
-        text = resolved.read_text(encoding="utf-8", errors="replace")
-        _, secrets_n = redact_secrets(text)
         if secrets_n > 0:
             issues.append(f"{raw_f}: detected {secrets_n} raw secret pattern(s)")
         if resolved.suffix == ".py":
@@ -126,7 +115,8 @@ def _cmd_review(args: argparse.Namespace, runtime: RuntimeState) -> int:
 
     ok = len(issues) == 0
     payload = {"ok": ok, "files_checked": len(args.file or []), "issues": issues}
-    if args.json:
+    as_json = bool(args.json or args.format == "json")
+    if as_json:
         print(json.dumps(payload, indent=2, ensure_ascii=False))
     else:
         print(f"review ok={ok} files={payload['files_checked']} issues={len(issues)}")
@@ -162,7 +152,7 @@ def main(argv: list[str] | None = None) -> int:
     p_rev.add_argument("--focus", default="")
     p_rev.add_argument("--no-git-diff", action="store_true")
     p_rev.add_argument("--gpu-policy", default="auto")
-    p_rev.add_argument("--format", default="summary")
+    p_rev.add_argument("--format", choices=("summary", "json"), default="summary")
     p_rev.add_argument("--strict-exit", action="store_true")
     p_rev.add_argument("--json", action="store_true")
 

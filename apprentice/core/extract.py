@@ -8,7 +8,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from apprentice.core.safety import ContainmentError, read_safe_text, resolve_contained_path
+from apprentice.core.safety import ContainmentError, read_safe_text, redact_secrets, resolve_contained_path
 from apprentice.core.signals import analyze_payload, estimate_tokens
 
 _STOP_WORDS = frozenset(
@@ -71,41 +71,39 @@ def expand_target_paths(repo_root: Path, raw_paths: list[str], *, max_files: int
     root = repo_root.resolve()
     out: list[Path] = []
     seen: set[Path] = set()
+
+    def _add(cand: str | Path, *, ignore_blocked: bool) -> bool:
+        try:
+            resolved = resolve_contained_path(root, cand)
+        except ContainmentError:
+            if ignore_blocked:
+                return False
+            raise
+        if resolved not in seen:
+            seen.add(resolved)
+            out.append(resolved)
+        return len(out) >= max_files
+
     for item in raw_paths:
         if not item:
             continue
         if any(ch in item for ch in "*?["):
+            p_item = Path(item)
+            if p_item.is_absolute() or ".." in p_item.parts or "\x00" in item:
+                raise ContainmentError(f"Blocked non-contained glob pattern: {item}")
             for cand in sorted(root.glob(item)):
-                if cand.is_file():
-                    try:
-                        resolved = resolve_contained_path(root, cand)
-                    except ContainmentError:
-                        continue
-                    if resolved not in seen:
-                        seen.add(resolved)
-                        out.append(resolved)
-                        if len(out) >= max_files:
-                            return out
+                if cand.is_file() and _add(cand, ignore_blocked=True):
+                    return out
             continue
         resolved = resolve_contained_path(root, item)
         if resolved.is_dir():
             for child in sorted(resolved.rglob("*")):
                 if not child.is_file() or any(p in (".git", "__pycache__", "node_modules") for p in child.parts):
                     continue
-                try:
-                    c_res = resolve_contained_path(root, child)
-                except ContainmentError:
-                    continue
-                if c_res not in seen:
-                    seen.add(c_res)
-                    out.append(c_res)
-                    if len(out) >= max_files:
-                        return out
-        elif resolved not in seen:
-            seen.add(resolved)
-            out.append(resolved)
-            if len(out) >= max_files:
-                return out
+                if _add(child, ignore_blocked=True):
+                    return out
+        elif _add(resolved, ignore_blocked=False):
+            return out
     return out
 
 
@@ -123,7 +121,7 @@ def collect_git_diff(repo_root: Path, *, max_bytes: int = 60_000) -> tuple[str, 
                 check=False,
             )
             if proc.returncode == 0 and proc.stdout.strip():
-                diff_text = proc.stdout[:max_bytes]
+                diff_text, _ = redact_secrets(proc.stdout[:max_bytes])
                 break
         except (OSError, subprocess.SubprocessError):
             break
@@ -246,6 +244,7 @@ def extract_bundle(
     diff_touched: dict[str, set[int]] | None = None,
     token_budget: int = 4500,
     passthrough_bytes: int = 10_000,
+    all_dense: bool | None = None,
 ) -> tuple[str, dict[str, int | float | str]]:
     """Produce a #L-grounded bundle: verbatim passthrough when lean/dense, ranked AST/structural extract when large."""
     touched_map = diff_touched or {}
@@ -254,12 +253,13 @@ def extract_bundle(
     )
 
     # Lossless passthrough for small batches or dense prose document bundles (<= 26 KB)
-    all_dense = (
-        bool(files)
-        and not diff_text
-        and total_raw_bytes <= 26_000
-        and all(analyze_payload(f.text, ext=f.abs_path.suffix).is_prose_dense for f in files)
-    )
+    if all_dense is None:
+        all_dense = (
+            bool(files)
+            and not diff_text
+            and total_raw_bytes <= 26_000
+            and all(analyze_payload(f.text, ext=f.abs_path.suffix).is_prose_dense for f in files)
+        )
     if total_raw_bytes <= passthrough_bytes or all_dense:
         parts: list[str] = []
         if diff_text:

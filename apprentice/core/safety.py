@@ -64,8 +64,11 @@ def is_sensitive_path(path: Path) -> bool:
 
 def resolve_contained_path(repo_root: str | Path, raw_path: str | Path) -> Path:
     """Resolve `raw_path` strictly inside `repo_root` with symlink and secret guards."""
+    raw_str = str(raw_path)
+    if "\x00" in raw_str:
+        raise ContainmentError("Blocked invalid null-byte path")
     root = Path(os.path.realpath(str(repo_root)))
-    candidate = Path(raw_path)
+    candidate = Path(raw_str)
     if not candidate.is_absolute():
         candidate = root / candidate
     if is_sensitive_path(candidate):

@@ -53,7 +53,7 @@ def handle_rpc_message(
     method = str(msg.get("method") or "")
     params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
 
-    if method == "notifications/initialized":
+    if method == "notifications/initialized" or ("id" not in msg and method.startswith("notifications/")):
         return None
     if method == "initialize":
         return {

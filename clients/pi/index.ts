@@ -12,7 +12,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 
 const SECRET_HINT_RE = /(?:PRIVATE KEY|sk-|gh[pousr]_|AKIA|AIza|xox[baprs]-|Bearer\s|api[_-]?key|secret|password|passwd|token)/i;
-const SENSITIVE_NAME_RE = /(?:^|[\\/])(?:\.env(?:\..+)?|.*\.pem|.*\.key|id_(?:rsa|ed25519|ecdsa).*|client_secret.*\.json|credentials\.json|\.netrc|\.npmrc|\.pypirc)$/i;
+const SENSITIVE_NAME_RE = /(?:^|[\\/])(?:\.env(?:\..+)?|.*\.(?:pem|key|p12|pfx|jks|keystore)|id_(?:rsa|dsa|ed25519|ecdsa).*|client_secret.*\.json|.*(?:oauth|service.?account|credential).*\.json|(?:secrets|token)\.json|\.netrc|\.npmrc|\.pypirc)$/i;
 const SENSITIVE_DIR_RE = /(?:^|[\\/])\.(?:ssh|gnupg|aws)(?:[\\/]|$)/i;
 
 interface PendingReq {
@@ -31,8 +31,8 @@ class PythonWorker {
   }
 
   private ensureStarted(): ChildProcessWithoutNullStreams {
-    if (this.proc && !this.proc.killed && this.proc.exitCode === null) {
-      return this.proc;
+    if (this.isRunning()) {
+      return this.proc!;
     }
     const env = { ...process.env, PYTHONPATH: this.repoRoot };
     const pyBin = process.env.APPRENTICE_PYTHON || (process.platform === "win32" ? "python" : "python3");
@@ -41,6 +41,7 @@ class PythonWorker {
       env,
       stdio: ["pipe", "pipe", "pipe"],
     });
+    child.stdin.on("error", () => {});
     const rl = readline.createInterface({ input: child.stdout });
     rl.on("line", (line) => {
       try {
@@ -106,6 +107,9 @@ function resolveApprenticeRoot(): string {
 }
 
 function fastCheckPathEscape(cwd: string, targetPath: string): string | null {
+  if (targetPath.includes("\0")) {
+    return "Blocked invalid null-byte path";
+  }
   if (SENSITIVE_NAME_RE.test(targetPath) || SENSITIVE_DIR_RE.test(targetPath)) {
     return `Blocked sensitive path: ${path.basename(targetPath)}`;
   }
@@ -217,7 +221,6 @@ export default function apprenticeV2Extension(pi: ExtensionAPI): void {
         path: isRead ? String(event.input.path || "") : "",
         offset: isRead ? event.input.offset : undefined,
         limit: isRead ? event.input.limit : undefined,
-        question: lastUserPrompt,
         host_turn: lastTurnMeta,
         text: rawText,
       });
@@ -243,19 +246,27 @@ export default function apprenticeV2Extension(pi: ExtensionAPI): void {
     ],
     parameters: apprenticeReadSchema,
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-      const res = await worker.call({
-        action: "read",
-        repo: ctx.cwd,
-        paths: params.paths,
-        question: params.question || lastUserPrompt,
-        diff: Boolean(params.diff),
-        host_turn: lastTurnMeta,
-      });
-      return {
-        content: [{ type: "text", text: String(res.text || res.error || "") }],
-        details: { telemetry: res.telemetry },
-        isError: !res.ok,
-      };
+      try {
+        const res = await worker.call({
+          action: "read",
+          repo: ctx.cwd,
+          paths: params.paths,
+          question: params.question || lastUserPrompt,
+          diff: Boolean(params.diff),
+          host_turn: lastTurnMeta,
+        });
+        return {
+          content: [{ type: "text", text: String(res.text || res.error || "") }],
+          details: { telemetry: res.telemetry },
+          isError: !res.ok,
+        };
+      } catch (err) {
+        return {
+          content: [{ type: "text", text: `[apprentice:error] ${err instanceof Error ? err.message : String(err)}` }],
+          details: {},
+          isError: true,
+        };
+      }
     },
   });
 

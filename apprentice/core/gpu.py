@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
@@ -11,6 +12,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlparse
 
 from apprentice.core.extract import LoadedFile
 from apprentice.core.safety import redact_secrets
@@ -46,6 +48,8 @@ class SidecarClient:
     def candidate_urls(self) -> list[str]:
         env_url = (os.environ.get("APPRENTICE_SIDECAR_URL") or "").strip().rstrip("/")
         if env_url:
+            if urlparse(env_url).scheme not in ("http", "https"):
+                return []
             return [env_url if env_url.endswith("/v1") else f"{env_url}/v1"]
         return list(_DEFAULT_LOOPBACK_URLS)
 
@@ -65,7 +69,10 @@ class SidecarClient:
                     if getattr(resp, "status", 200) != 200:
                         continue
                     payload = json.loads(resp.read(65536).decode("utf-8", errors="replace"))
-            except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError):
+            except urllib.error.HTTPError as exc:
+                exc.close()
+                continue
+            except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError, json.JSONDecodeError, ValueError):
                 continue
             models = payload.get("data") if isinstance(payload, dict) else None
             model_id = forced_model
@@ -143,15 +150,16 @@ class SidecarClient:
             if not isinstance(choices, list) or not choices:
                 return None
             msg = choices[0].get("message") if isinstance(choices[0], dict) else None
-            content = str((msg or {}).get("content") or "").strip()
+            content = str(msg.get("content") or "").strip() if isinstance(msg, dict) else ""
             if not content:
                 return None
             content, _ = redact_secrets(content)
 
             if host is not None:
-                usage = raw_resp.get("usage") if isinstance(raw_resp, dict) else {}
-                in_tok = int((usage or {}).get("prompt_tokens") or estimate_tokens(prompt_text))
-                out_tok = int((usage or {}).get("completion_tokens") or estimate_tokens(content))
+                raw_usage = raw_resp.get("usage") if isinstance(raw_resp, dict) else None
+                usage = raw_usage if isinstance(raw_usage, dict) else {}
+                in_tok = int(usage.get("prompt_tokens") or estimate_tokens(prompt_text))
+                out_tok = int(usage.get("completion_tokens") or estimate_tokens(content))
                 host.record_sidecar_call(input_tokens=in_tok, output_tokens=out_tok, elapsed_s=elapsed_s)
 
             verified = verify_and_hydrate_citations(content, files)
@@ -160,7 +168,19 @@ class SidecarClient:
             verified["gpu_elapsed_s"] = elapsed_s
             verified["model"] = status.model
             return verified
-        except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, KeyError, ValueError):
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            return None
+        except (
+            urllib.error.URLError,
+            http.client.HTTPException,
+            TimeoutError,
+            OSError,
+            json.JSONDecodeError,
+            KeyError,
+            TypeError,
+            ValueError,
+        ):
             return None
         finally:
             self._gpu_slot.release()
@@ -195,8 +215,8 @@ def verify_and_hydrate_citations(gpu_answer: str, files: list[LoadedFile], *, ma
     if not matches:
         return None
 
-    verified_spans: list[tuple[LoadedFile, int, int]] = []
-    seen_spans: set[tuple[str, int, int]] = set()
+    by_file_ranges: dict[str, tuple[LoadedFile, list[tuple[int, int]]]] = {}
+    valid_cites = 0
     invalid_cites = 0
 
     for m in matches:
@@ -211,25 +231,12 @@ def verify_and_hydrate_citations(gpu_answer: str, files: list[LoadedFile], *, ma
         if start < 1 or start > total or end < start or end > total + 2:
             invalid_cites += 1
             continue
-        end = min(total, max(start, end))
-        if (end - start) > 60:
-            end = start + 60
-        key = (lf.rel_path, start, end)
-        if key not in seen_spans:
-            seen_spans.add(key)
-            verified_spans.append((lf, start, end))
+        end = min(total, start + 60, max(start, end))
+        valid_cites += 1
+        by_file_ranges.setdefault(lf.rel_path, (lf, []))[1].append((max(1, start - 1), min(total, end + 1)))
 
-    if not verified_spans or invalid_cites > len(verified_spans):
+    if valid_cites == 0 or invalid_cites > valid_cites:
         return None
-
-    # Merge overlapping/adjacent spans per file and expand ±1 context line for edit readiness
-    by_file_ranges: dict[str, tuple[LoadedFile, list[tuple[int, int]]]] = {}
-    for lf, start, end in verified_spans:
-        total = max(1, len(lf.lines))
-        lo = max(1, start - 1)
-        hi = min(total, end + 1)
-        entry = by_file_ranges.setdefault(lf.rel_path, (lf, []))
-        entry[1].append((lo, hi))
 
     merged_spans: list[tuple[LoadedFile, int, int]] = []
     for lf, ranges in by_file_ranges.values():

@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from apprentice.core.router import RuntimeState, decide_and_execute
-from apprentice.core.safety import ContainmentError, resolve_contained_path
+from apprentice.core.safety import ContainmentError, redact_secrets, resolve_contained_path
 from apprentice.core.sieve import sieve_text
 
 
@@ -63,7 +63,7 @@ class EvalCompatBridge:
                 )
                 try:
                     proc = subprocess.run(cmd, cwd=str(repo), capture_output=True, text=True, timeout=30.0, check=False)
-                    raw_out = (proc.stdout + "\n" + proc.stderr).strip()
+                    raw_out, _ = redact_secrets((proc.stdout + "\n" + proc.stderr).strip())
                     sieved, _, _ = sieve_text(raw_out)
                     tests_ok = tests_ok and (proc.returncode == 0)
                     sections.append(f"=== tests:{target} (rc={proc.returncode}) ===\n{sieved}")
@@ -106,8 +106,12 @@ class EvalCompatBridge:
                 items = {jid: ("done" if f.done() else "running") for jid, f in self._jobs.items()}
             return {"ok": True, "jobs": items}
         if action == "collect":
-            wait_s = max(0.0, min(30.0, float(args.get("wait_seconds") or 5.0)))
-            job_ids = args.get("job_ids") or []
+            try:
+                wait_s = max(0.0, min(30.0, float(args.get("wait_seconds") or 5.0)))
+            except (TypeError, ValueError):
+                wait_s = 5.0
+            raw_ids = args.get("job_ids")
+            job_ids = [raw_ids] if isinstance(raw_ids, str) else (raw_ids if isinstance(raw_ids, list) else [])
             results: dict[str, Any] = {}
             for jid in job_ids:
                 with self._lock:
