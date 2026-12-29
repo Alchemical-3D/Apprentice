@@ -203,7 +203,6 @@ const apprenticeReadSchema = Type.Object({
 
 export default function apprenticeV2Extension(pi: ExtensionAPI): void {
   const worker = new PythonWorker(resolveApprenticeRoot());
-  let lastUserPrompt = "";
   let turnStartMs = 0;
   let lastTurnMeta: Record<string, unknown> | undefined;
 
@@ -229,10 +228,7 @@ export default function apprenticeV2Extension(pi: ExtensionAPI): void {
       });
   });
 
-  pi.on("before_agent_start", (event) => {
-    if (event.messageType === "user" && typeof event.prompt === "string") {
-      lastUserPrompt = event.prompt.slice(0, 600);
-    }
+  pi.on("before_agent_start", () => {
     turnStartMs = Date.now();
   });
 
@@ -319,7 +315,7 @@ export default function apprenticeV2Extension(pi: ExtensionAPI): void {
             action: "read",
             repo: ctx.cwd,
             paths: params.paths,
-            question: params.question || lastUserPrompt,
+            question: params.question || "",
             diff: Boolean(params.diff),
             host_turn: lastTurnMeta,
           },

@@ -127,13 +127,13 @@ class SidecarClient:
             eff_timeout = float(timeout_s) if timeout_s is not None else round(18.0 + (max_tokens / 110.0), 1)
             broad = len(files) >= 4 or raw_tokens > 4500
             sys_prompt = (
-                "Return concise bullets (no headers, no essay filler, no code blocks). "
-                "Cover ALL relevant provided files using ONLY facts from the files, and cite every finding as `path#Lstart-Lend`. "
+                "Extract objective facts, concrete values, and explicit defects as concise bullets (no headers, no speculation, no editorial filler, no code blocks). "
+                "Cover ALL relevant provided files using ONLY facts in the files, citing every item as `path#Lstart-Lend`. "
                 "Never invent symbols, values, or line numbers."
                 if broad
                 else (
-                    "Be concise and direct (short bullets, NO code blocks). "
-                    "Answer using ONLY the provided files and cite every fact as `path#Lstart-Lend`. "
+                    "Extract objective facts concisely (short bullets, no speculation, NO code blocks). "
+                    "Answer using ONLY the provided files and cite every item as `path#Lstart-Lend`. "
                     "Never invent symbols, values, or line numbers."
                 )
             )
@@ -168,7 +168,7 @@ class SidecarClient:
             content = str(msg.get("content") or "").strip() if isinstance(msg, dict) else ""
             if is_partial:
                 kept_lines = content.splitlines()
-                while kept_lines and (not kept_lines[-1].strip() or not kept_lines[-1].rstrip().endswith((".", ")", "`", "!", "?"))):
+                while kept_lines and (not kept_lines[-1].strip() or not kept_lines[-1].rstrip().endswith((".", ")", "!", "?"))):
                     kept_lines.pop()
                 content = "\n".join(kept_lines).strip()
             if not content:
@@ -267,23 +267,41 @@ def verify_and_hydrate_citations(
     if valid_cites == 0 or invalid_cites > valid_cites:
         return None
 
+    per_file_spans: list[list[tuple[LoadedFile, int, int]]] = []
     merged_spans: list[tuple[LoadedFile, int, int]] = []
     for lf, ranges in by_file_ranges.values():
         ranges.sort()
+        f_spans: list[tuple[LoadedFile, int, int]] = []
         cur_s, cur_e = ranges[0]
         for s, e in ranges[1:]:
-            if s <= cur_e + 2:
+            if s <= cur_e + 2 and (max(cur_e, e) - cur_s) <= 24:
                 cur_e = max(cur_e, e)
             else:
-                merged_spans.append((lf, cur_s, cur_e))
+                f_spans.append((lf, cur_s, cur_e))
                 cur_s, cur_e = s, e
-        merged_spans.append((lf, cur_s, cur_e))
+        f_spans.append((lf, cur_s, cur_e))
+        per_file_spans.append(f_spans)
+        merged_spans.extend(f_spans)
 
     if partial and (len(merged_spans) < 4 or invalid_cites > 0):
         return None
 
+    selected_spans: list[tuple[LoadedFile, int, int]] = []
+    idx = 0
+    while len(selected_spans) < max_excerpts:
+        progressed = False
+        for f_spans in per_file_spans:
+            if idx < len(f_spans):
+                selected_spans.append(f_spans[idx])
+                progressed = True
+                if len(selected_spans) >= max_excerpts:
+                    break
+        if not progressed:
+            break
+        idx += 1
+
     excerpts: list[str] = []
-    for lf, start, end in merged_spans[:max_excerpts]:
+    for lf, start, end in selected_spans:
         show_end = min(end, start + 17)
         snippet = "\n".join(f"{ln_no}: {ln}" for ln_no, ln in enumerate(lf.lines[start - 1 : show_end], start=start))
         if end > show_end:
@@ -293,9 +311,15 @@ def verify_and_hydrate_citations(
     if partial:
         uncovered = [lf.rel_path for lf in files if lf.rel_path not in by_file_ranges]
         unc_tag = f" uncovered={','.join(uncovered)}" if uncovered else ""
-        header = f"[apprentice:gpu_partial spans={len(merged_spans)} covered={len(by_file_ranges)}/{len(files)}{unc_tag}]"
+        header = (
+            f"[apprentice:gpu_partial spans={len(merged_spans)} covered={len(by_file_ranges)}/{len(files)}{unc_tag}]"
+            " — grounded sidecar summary; verbatim excerpts below"
+        )
     else:
-        header = f"[apprentice:gpu_verified spans={len(merged_spans)}]"
+        header = (
+            f"[apprentice:gpu_verified spans={len(merged_spans)}]"
+            " — grounded sidecar summary; verbatim excerpts below"
+        )
     hydrated = f"{header}\n{gpu_answer}\n\n--- Verbatim Grounded Spans ---\n" + "\n\n".join(excerpts)
     return {
         "text": hydrated,

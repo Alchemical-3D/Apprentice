@@ -290,13 +290,13 @@ class TestGpuAndVerifier(unittest.TestCase):
                     self.assertIn("spans=12", res["text"])
 
 
-            # 3) Deep multi-file length cap with >=4 clean spans trims trailing stub & emits uncovered manifest
+            # 3) Deep multi-file length cap with >=4 clean spans trims trailing stub (including dangling backtick)
             partial_reply = (
                 "- Issue 1 in pkg_0.py#L1-L2.\n"
                 "- Issue 2 in pkg_1.py#L1-L2.\n"
                 "- Issue 3 in pkg_2.py#L1-L2.\n"
                 "- Issue 4 in pkg_3.py#L1-L2.\n"
-                "- Incomplete dangling item **"
+                "- `pkg_4.py#L1` says `Pneuma_201 - Vacuum_Pump.stl`"
             )
             with _MockSidecarServer(partial_reply, finish_reason="length") as srv:
                 with mock.patch.dict(os.environ, {"APPRENTICE_SIDECAR_URL": srv.url}):
@@ -308,7 +308,31 @@ class TestGpuAndVerifier(unittest.TestCase):
                     self.assertTrue(res["ok"])
                     self.assertEqual(res["telemetry"]["route"], "gpu_synthesis")
                     self.assertIn("[apprentice:gpu_partial spans=4 covered=4/6 uncovered=pkg_4.py,pkg_5.py]", res["text"])
-                    self.assertNotIn("Incomplete dangling item", res["text"])
+                    self.assertNotIn("Vacuum_Pump.stl", res["text"])
+
+            # 4) Round-robin hydration guarantees all cited files receive excerpts even when file 0 has many spans
+            from apprentice.core.extract import load_files
+
+            loaded_six, _ = load_files(Path(td), six_paths)
+            skewed_answer = "\n".join(
+                [
+                    "- f0 a pkg_0.py#L1-L2.",
+                    "- f0 b pkg_0.py#L10-L11.",
+                    "- f0 c pkg_0.py#L20-L21.",
+                    "- f0 d pkg_0.py#L30-L31.",
+                    "- f0 e pkg_0.py#L40-L41.",
+                    "- f0 f pkg_0.py#L50-L51.",
+                    "- f1 pkg_1.py#L1-L2.",
+                    "- f2 pkg_2.py#L1-L2.",
+                    "- f3 pkg_3.py#L1-L2.",
+                    "- f4 pkg_4.py#L1-L2.",
+                ]
+            )
+            rr = verify_and_hydrate_citations(skewed_answer, loaded_six, max_excerpts=6)
+            self.assertIsNotNone(rr)
+            assert rr is not None
+            for idx in range(5):
+                self.assertIn(f"=== pkg_{idx}.py#", rr["text"])
 
 
 if __name__ == "__main__":

@@ -182,6 +182,24 @@ class TestRouterAndSignals(unittest.TestCase):
             self.assertEqual(res_lean["telemetry"]["tier"], "L")
             self.assertGreater(res_lean["telemetry"]["net_tokens_saved"], 0)
 
+    def test_router_no_question_moderate_bundle_returns_lossless_passthrough(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            paths = []
+            for idx in range(5):
+                p = Path(td) / f"doc_{idx}.md"
+                p.write_text(
+                    "\n".join(f"Line {i}: distinct specification clause {idx}-{i} with pin PF{i % 9}." for i in range(60)) + "\n",
+                    encoding="utf-8",
+                )
+                paths.append(p.name)
+            rt = RuntimeState(gpu_gate="auto")
+            res = decide_and_execute({"action": "read", "repo": td, "paths": paths}, rt)
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["telemetry"]["tier"], "0-GPU")
+            self.assertEqual(res["telemetry"]["route"], "passthrough")
+            self.assertNotIn("omitted_index", res["text"])
+            self.assertIn("doc_4.md#L1-L60", res["text"])
+
 
 if __name__ == "__main__":
     unittest.main()

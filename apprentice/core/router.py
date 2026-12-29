@@ -298,11 +298,13 @@ def _handle_read_bundle(req: dict[str, Any], runtime: RuntimeState) -> dict[str,
                     )
 
     # 3) Deterministic AST/structural extract or lossless passthrough
+    pass_bytes = 32_000 if (not question and not diff_text) else 10_000
     out, meta = extract_bundle(
         files,
         question=question or None,
         diff_text=diff_text,
         diff_touched=diff_touched,
+        passthrough_bytes=pass_bytes,
         all_dense=all_dense_prose,
     )
     if warnings:
