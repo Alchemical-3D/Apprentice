@@ -14,6 +14,20 @@ _TEMPLATE_TS_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d
 _SIGNAL_LINE_RE = re.compile(
     r"(?i)\b(error|fail(?:ed|ure)?|fatal|critical|exception|traceback|assert(?:ion)?|panic|denied|timeout|warn(?:ing)?|exit\s+code|returncode)\b|^\s*(?:@@|\+\+\+|---|\s*File\s+\")"
 )
+_LINE_NUM_PREFIX_RE = re.compile(r"^\s*\d+\s*[:|\t-]\s*")
+_CODE_LINE_RE = re.compile(
+    r"^\s*(?:(?:async\s+)?def\s+\w+\s*\(|class\s+\w+[\s(:]|(?:from\s+\S+\s+)?import\s+\S+|"
+    r"return(?:\s|$)|(?:elif|if|for|while|with|try|except|finally)\b.*:|"
+    r"(?:export\s+(?:default\s+)?)?(?:async\s+)?function\s+\w+|"
+    r"(?:export\s+)?(?:const|let|var|interface|type|enum)\s+\w+|"
+    r"(?:pub\s+)?(?:fn|struct|impl|trait|mod)\s+\w+|func\s+(?:\([^)]*\)\s*)?\w+\s*\(|"
+    r"(?:static\s+|inline\s+|const\s+|public\s+|private\s+)?(?:void|int|char|bool|float|double|size_t|uint\d+_t|int\d+_t)\s+\*?\w+\s*\(|"
+    r"#include\s+[<\"])|^\s*(?:diff --git |@@ -\d+|self\.\w+\s*=)"
+)
+_LOG_PREFIX_RE = re.compile(
+    r"(?i)^\s*(?:\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}|\[?(?:INFO|DEBUG|TRACE|WARN|WARNING|ERROR|PASS|OK|FAIL)\b)"
+)
+_DIFF_HEADER_RE = re.compile(r"(?m)^(?:diff --git |@@ -\d+,\d+ \+\d+,\d+ @@)")
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "0.0.0.0"})
 _DOC_EXTS = frozenset({".md", ".rst", ".adoc"})
 _CODE_EXTS = frozenset(
@@ -37,6 +51,7 @@ class PayloadSignals:
     signal_line_ratio: float
     is_prose_dense: bool
     is_log_like: bool
+    is_code_like: bool = False
 
 
 @dataclass
@@ -124,6 +139,15 @@ def analyze_payload(text: str, *, ext: str = "") -> PayloadSignals:
     low_ext = ext.lower()
     is_doc = low_ext in _DOC_EXTS
     is_code = low_ext in _CODE_EXTS
+    if not is_code and not is_doc and non_empty:
+        log_hits = sum(1 for ln in non_empty if _LOG_PREFIX_RE.search(ln))
+        log_ratio = log_hits / len(non_empty)
+        if _DIFF_HEADER_RE.search(text[:4096]) and log_ratio < 0.15:
+            is_code = True
+        elif len(non_empty) >= 12 and log_ratio < 0.15:
+            code_hits = sum(1 for ln in non_empty if _CODE_LINE_RE.search(_LINE_NUM_PREFIX_RE.sub("", ln)))
+            if (code_hits / len(non_empty)) >= 0.14:
+                is_code = True
     if is_doc:
         is_prose_dense = sig_ratio < 0.20
     else:
@@ -145,6 +169,7 @@ def analyze_payload(text: str, *, ext: str = "") -> PayloadSignals:
         signal_line_ratio=round(sig_ratio, 4),
         is_prose_dense=is_prose_dense,
         is_log_like=is_log_like,
+        is_code_like=is_code,
     )
 
 

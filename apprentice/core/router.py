@@ -114,8 +114,10 @@ def _handle_filter_result(req: dict[str, Any], runtime: RuntimeState) -> dict[st
     raw_tok = estimate_tokens(raw_text)
 
     if tool_name == "bash":
-        sig = analyze_payload(clean_text, ext=".log")
-        if sig.raw_bytes >= 2_500 and (sig.line_count >= 45 or sig.is_log_like or sig.redundancy_score >= 0.42):
+        sig = analyze_payload(clean_text, ext="")
+        if not sig.is_code_like and sig.raw_bytes >= 2_500 and (
+            sig.is_log_like or sig.redundancy_score >= 0.45 or (sig.line_count >= 45 and sig.template_redundancy >= 0.30)
+        ):
             sieved, did_fold, stats = sieve_text(clean_text)
             if did_fold:
                 return _ok_response(
@@ -132,7 +134,7 @@ def _handle_filter_result(req: dict[str, Any], runtime: RuntimeState) -> dict[st
             clean_text,
             tool="bash_sieve" if redacted_n > 0 else "bash",
             route="passthrough",
-            route_reason=f"bash_passthrough(bytes={sig.raw_bytes},red={sig.redundancy_score},redacted={redacted_n})",
+            route_reason=f"bash_passthrough(bytes={sig.raw_bytes},red={sig.redundancy_score},code={sig.is_code_like},redacted={redacted_n})",
             mode="passthrough",
             raw_bytes=raw_bytes,
             raw_tokens=raw_tok,
@@ -297,7 +299,7 @@ def _handle_read_bundle(req: dict[str, Any], runtime: RuntimeState) -> dict[str,
                     gtxt,
                     tool="apprentice_read",
                     route="gpu_synthesis",
-                    route_reason=f"gpu_win({reason},spans={gpu_res['verified_spans']})",
+                    route_reason=f"gpu_win({reason},spans={gpu_res['verified_spans']},max_tok={gpu_res.get('max_tokens', 0)})",
                     mode="gpu_multifile" if len(files) > 1 else "gpu_1file",
                     tier="L",
                     gpu_elapsed_s=float(gpu_res["gpu_elapsed_s"]),

@@ -36,6 +36,11 @@ class SidecarStatus:
     reason: str = "unprobed"
 
 
+def compute_gpu_max_tokens(raw_tokens: int, file_count: int) -> int:
+    """Scale sidecar safety ceiling dynamically with bundle size so EOS stops natural answers without clipping."""
+    return max(600, min(2400, int(max(0, raw_tokens) * 0.25) + (max(1, file_count) * 60)))
+
+
 class SidecarClient:
     """Single-flight local OpenAI-compatible HTTP client with non-blocking health probe."""
 
@@ -106,7 +111,7 @@ class SidecarClient:
         question: str,
         diff_text: str = "",
         host: HostProfile | None = None,
-        timeout_s: float = 18.0,
+        timeout_s: float | None = None,
         max_input_chars: int = 96_000,
     ) -> dict[str, Any] | None:
         """Run single-flight grounded synthesis on local GPU, verified on CPU against disk."""
@@ -117,20 +122,28 @@ class SidecarClient:
             return None
         try:
             prompt_text = _build_grounded_prompt(files, question, diff_text, max_chars=max_input_chars)
+            raw_tokens = estimate_tokens(prompt_text)
+            max_tokens = compute_gpu_max_tokens(raw_tokens, len(files))
+            eff_timeout = float(timeout_s) if timeout_s is not None else round(18.0 + (max_tokens / 110.0), 1)
+            broad = len(files) >= 4 or raw_tokens > 4500
+            sys_prompt = (
+                "Return dense 1-line bullets only (`- <finding> (`path#Lstart-Lend`)`), NO markdown headers, "
+                "NO multi-sentence paragraphs, NO code blocks. Cover ALL relevant provided files using ONLY "
+                "facts from the files. Never invent symbols, values, or line numbers."
+                if broad
+                else (
+                    "Be concise and direct (short bullets, NO code blocks). "
+                    "Answer using ONLY the provided files and cite every fact as `path#Lstart-Lend`. "
+                    "Never invent symbols, values, or line numbers."
+                )
+            )
             body = json.dumps(
                 {
                     "model": status.model,
                     "temperature": 0.0,
-                    "max_tokens": 280,
+                    "max_tokens": max_tokens,
                     "messages": [
-                        {
-                            "role": "system",
-                            "content": (
-                                "Be ultra-concise (<=110 words, short bullets, NO code blocks). "
-                                "Answer using ONLY the provided files and cite every fact as `path#Lstart-Lend`. "
-                                "Never invent symbols, values, or line numbers."
-                            ),
-                        },
+                        {"role": "system", "content": sys_prompt},
                         {"role": "user", "content": prompt_text},
                     ],
                 }
@@ -142,14 +155,17 @@ class SidecarClient:
                 method="POST",
             )
             t0 = time.monotonic()
-            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            with urllib.request.urlopen(req, timeout=eff_timeout) as resp:
                 raw_resp = json.loads(resp.read(262_144).decode("utf-8", errors="replace"))
             elapsed_s = round(time.monotonic() - t0, 3)
 
             choices = raw_resp.get("choices") if isinstance(raw_resp, dict) else None
-            if not isinstance(choices, list) or not choices:
+            if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
                 return None
-            msg = choices[0].get("message") if isinstance(choices[0], dict) else None
+            finish_reason = str(choices[0].get("finish_reason") or "").strip().lower()
+            if finish_reason == "length":
+                return None
+            msg = choices[0].get("message")
             content = str(msg.get("content") or "").strip() if isinstance(msg, dict) else ""
             if not content:
                 return None
@@ -158,15 +174,17 @@ class SidecarClient:
             if host is not None:
                 raw_usage = raw_resp.get("usage") if isinstance(raw_resp, dict) else None
                 usage = raw_usage if isinstance(raw_usage, dict) else {}
-                in_tok = int(usage.get("prompt_tokens") or estimate_tokens(prompt_text))
+                in_tok = int(usage.get("prompt_tokens") or raw_tokens)
                 out_tok = int(usage.get("completion_tokens") or estimate_tokens(content))
                 host.record_sidecar_call(input_tokens=in_tok, output_tokens=out_tok, elapsed_s=elapsed_s)
 
-            verified = verify_and_hydrate_citations(content, files)
+            max_excerpts = min(14, max(8, len(files) * 2))
+            verified = verify_and_hydrate_citations(content, files, max_excerpts=max_excerpts)
             if verified is None:
                 return None
             verified["gpu_elapsed_s"] = elapsed_s
             verified["model"] = status.model
+            verified["max_tokens"] = max_tokens
             return verified
         except urllib.error.HTTPError as exc:
             exc.close()

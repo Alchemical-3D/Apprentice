@@ -24,12 +24,15 @@ class _MockSidecarServer:
         *,
         status_code: int = 200,
         raw_body: bytes | None = None,
+        finish_reason: str = "stop",
     ) -> None:
         self.reply_text = reply_text
         self.delay_s = delay_s
         self.status_code = status_code
         self.raw_body = raw_body
+        self.finish_reason = finish_reason
         self.calls = 0
+        self.last_request_body: dict[str, object] = {}
         parent = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -49,7 +52,11 @@ class _MockSidecarServer:
 
             def do_POST(self) -> None:
                 length = int(self.headers.get("Content-Length", "0"))
-                _ = self.rfile.read(length)
+                raw_req = self.rfile.read(length)
+                try:
+                    parent.last_request_body = json.loads(raw_req.decode("utf-8", errors="replace"))
+                except json.JSONDecodeError:
+                    parent.last_request_body = {}
                 parent.calls += 1
                 if parent.delay_s > 0:
                     time.sleep(parent.delay_s)
@@ -58,7 +65,12 @@ class _MockSidecarServer:
                 else:
                     body = json.dumps(
                         {
-                            "choices": [{"message": {"role": "assistant", "content": parent.reply_text}}],
+                            "choices": [
+                                {
+                                    "message": {"role": "assistant", "content": parent.reply_text},
+                                    "finish_reason": parent.finish_reason,
+                                }
+                            ],
                             "usage": {"prompt_tokens": 2400, "completion_tokens": 120},
                         }
                     ).encode("utf-8")
@@ -229,6 +241,53 @@ class TestGpuAndVerifier(unittest.TestCase):
                     # Semaphore MUST be released after timeout so the next call succeeds
                     recovered = client.synthesize_grounded(files=loaded, question="TARGET_LIMIT?", timeout_s=3.0)
                     self.assertIsNotNone(recovered)
+
+    def test_gpu_dynamic_ceiling_scales_and_rejects_length_truncation(self) -> None:
+        from apprentice.core.gpu import compute_gpu_max_tokens
+
+        self.assertEqual(compute_gpu_max_tokens(1500, 2), 600)
+        self.assertGreater(compute_gpu_max_tokens(6000, 5), 1500)
+        self.assertEqual(compute_gpu_max_tokens(20000, 6), 2400)
+
+        with tempfile.TemporaryDirectory() as td:
+            paths = _make_large_repo(td)
+            # 1) Truncated sidecar reply (finish_reason == "length") MUST be rejected and fall back cleanly to 0-GPU
+            chopped = "Found partial issue at mod_a.py#L430-L438\n\n**"
+            with _MockSidecarServer(chopped, finish_reason="length") as srv:
+                with mock.patch.dict(os.environ, {"APPRENTICE_SIDECAR_URL": srv.url}):
+                    rt = RuntimeState(gpu_gate="auto")
+                    res = decide_and_execute(
+                        {"action": "read", "repo": td, "paths": paths, "question": "Audit all limits"},
+                        rt,
+                    )
+                    self.assertTrue(res["ok"])
+                    self.assertEqual(srv.calls, 1)
+                    self.assertGreaterEqual(int(srv.last_request_body.get("max_tokens", 0)), 600)
+                    self.assertNotEqual(res["telemetry"]["route"], "gpu_synthesis")
+                    self.assertNotIn("\n\n**", res["text"])
+                    self.assertIn("TARGET_LIMIT = 420", res["text"])
+
+            # 2) Broad 6-file bundle scales max_tokens and max_excerpts > 8
+            six_paths = []
+            cites = []
+            for idx in range(6):
+                fp = Path(td) / f"pkg_{idx}.py"
+                body = "\n".join(f"def fn_{idx}_{j}(x: int) -> int:\n    return x + {j}" for j in range(60))
+                fp.write_text(body + "\n", encoding="utf-8")
+                six_paths.append(fp.name)
+                cites.append(f"{fp.name}#L1-L2 and {fp.name}#L61-L62")
+            full_reply = "Findings across all 6 files: " + "; ".join(cites)
+            with _MockSidecarServer(full_reply, finish_reason="stop") as srv:
+                with mock.patch.dict(os.environ, {"APPRENTICE_SIDECAR_URL": srv.url}):
+                    rt = RuntimeState(gpu_gate="auto")
+                    res = decide_and_execute(
+                        {"action": "read", "repo": td, "paths": six_paths, "question": "Audit all 6 files"},
+                        rt,
+                    )
+                    self.assertTrue(res["ok"])
+                    self.assertEqual(res["telemetry"]["route"], "gpu_synthesis")
+                    self.assertGreater(int(srv.last_request_body.get("max_tokens", 0)), 900)
+                    self.assertIn("spans=12", res["text"])
 
 
 if __name__ == "__main__":

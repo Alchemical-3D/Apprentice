@@ -77,12 +77,18 @@ def sieve_text(
                 block_tpls[templates[idx]] += 1
             idx += 1
         span_len = idx - start
+        if span_len < 3:
+            out_lines.extend(lines[start:idx])
+            continue
         folded_total += span_len
         top_tpl, top_n = block_tpls.most_common(1)[0] if block_tpls else ("<blank>", span_len)
         preview = top_tpl[:110] + ("..." if len(top_tpl) > 110 else "")
         out_lines.append(
             f"[... {span_len} lines folded (#L{start + 1}-L{idx}); dominant x{top_n}: {preview}]"
         )
+
+    if folded_total == 0:
+        return text, False, {"total_lines": total, "kept_lines": total, "folded_lines": 0}
 
     tag = f" {label}" if label else ""
     header = (

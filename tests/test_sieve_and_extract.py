@@ -222,6 +222,49 @@ class TestSieveAndExtract(unittest.TestCase):
         self.assertEqual(res["text"], code)
         self.assertNotIn("1: def greet", res["text"])
 
+    def test_bash_preserves_numbered_source_code_and_diffs_and_never_folds_short_spans(self) -> None:
+        rt = RuntimeState(gpu_gate="off")
+        # 1) Line-numbered Python source code printed via bash MUST NOT be log-sieved
+        code_lines = []
+        for i in range(1, 120):
+            code_lines.append(f"{i * 4 - 3:4d}: def get_option_{i}(self, section, option):")
+            code_lines.append(f"{i * 4 - 2:4d}:     if not self.fileconfig.has_option(section, option):")
+            code_lines.append(f"{i * 4 - 1:4d}:         return None")
+            code_lines.append(f"{i * 4:4d}:     self.access_tracking[(section, option)] = True")
+        numbered_py = "\n".join(code_lines) + "\n"
+        r_code = decide_and_execute({"action": "filter_result", "tool_name": "bash", "text": numbered_py}, rt)
+        self.assertTrue(r_code["ok"])
+        self.assertFalse(r_code["modified"])
+        self.assertEqual(r_code["telemetry"]["route"], "passthrough")
+        self.assertEqual(r_code["text"], numbered_py)
+
+        # 2) Unified git diff printed via bash MUST NOT be log-sieved
+        diff_lines = ["diff --git a/cfg.ini b/cfg.ini", "--- a/cfg.ini", "+++ b/cfg.ini", "@@ -1,60 +1,60 @@"]
+        for i in range(1, 120):
+            diff_lines.append(f"-setting_{i} = old_val_{i}")
+            diff_lines.append(f"+setting_{i} = new_val_{i}")
+        diff_text = "\n".join(diff_lines) + "\n"
+        r_diff = decide_and_execute({"action": "filter_result", "tool_name": "bash", "text": diff_text}, rt)
+        self.assertTrue(r_diff["ok"])
+        self.assertFalse(r_diff["modified"])
+        self.assertEqual(r_diff["telemetry"]["route"], "passthrough")
+
+        # 3) sieve_text MUST NEVER emit 1-line or 2-line folded markers
+        mixed = ["2026-12-28T10:00:00Z INFO start"]
+        for i in range(40):
+            mixed.append(f"2026-12-28T10:00:{i % 60:02d}Z INFO heartbeat worker={i} status=ok")
+        mixed.append("2026-12-28T10:01:00Z ERROR first failure")
+        mixed.append("2026-12-28T10:01:01Z INFO single line between errors")
+        mixed.append("2026-12-28T10:01:02Z ERROR second failure")
+        for i in range(40):
+            mixed.append(f"2026-12-28T10:02:{i % 60:02d}Z DEBUG probe slot={i} hit=true")
+        sieved, folded, _ = sieve_text("\n".join(mixed))
+        self.assertTrue(folded)
+        self.assertNotIn("[... 1 lines folded", sieved)
+        self.assertNotIn("[... 2 lines folded", sieved)
+        self.assertIn("ERROR first failure", sieved)
+        self.assertIn("ERROR second failure", sieved)
+
 
 if __name__ == "__main__":
     unittest.main()
