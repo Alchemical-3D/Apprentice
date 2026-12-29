@@ -1,0 +1,251 @@
+{
+  "schema_version": 3,
+  "release": "r2.0.0",
+  "version": "2.0.0",
+  "updated_utc": "2026-12-29T21:00:00Z",
+  "git_release_tag": "r2.0.0",
+  "git_release_sha": "2fcf392",
+  "unit_tests": {
+    "offline_count": 40,
+    "status": "PASS"
+  },
+  "complexity_live": {
+    "production_loc": 2198,
+    "python_loc": 1888,
+    "ts_loc": 310,
+    "branch_count": 677,
+    "production_file_count": 15,
+    "pi_custom_tools": 1,
+    "pi_turn1_est_tokens": 105,
+    "v1_baseline_loc": 19702,
+    "v1_baseline_branches": 8514,
+    "loc_reduction_vs_v1_pct": -88.8,
+    "branch_reduction_vs_v1_pct": -92.0,
+    "ratchets": {
+      "max_production_loc": 2200,
+      "max_ast_branches": 900,
+      "max_pi_custom_tools": 1,
+      "max_pi_turn1_est_tokens": 120
+    },
+    "per_file_loc": {
+      "apprentice/__init__.py": 5,
+      "apprentice/__main__.py": 18,
+      "apprentice/adapters/__init__.py": 2,
+      "apprentice/adapters/cli.py": 148,
+      "apprentice/adapters/eval_compat.py": 118,
+      "apprentice/adapters/mcp.py": 134,
+      "apprentice/core/__init__.py": 4,
+      "apprentice/core/extract.py": 289,
+      "apprentice/core/gpu.py": 320,
+      "apprentice/core/router.py": 377,
+      "apprentice/core/safety.py": 132,
+      "apprentice/core/sieve.py": 105,
+      "apprentice/core/signals.py": 203,
+      "apprentice/core/worker.py": 33,
+      "clients/pi/index.ts": 310
+    }
+  },
+  "runtime_contract": {
+    "min_python": "3.10",
+    "third_party_deps": 0,
+    "sieve_latency_target_ms": 10,
+    "exhaustive_doc_passthrough_bytes": 52000,
+    "do_no_harm_small_file_kb": 4,
+    "gpu_probe_timeout_s": 0.15,
+    "gpu_probe_ttl_s": 30.0,
+    "gpu_floor_local_tokens": 3200,
+    "gpu_floor_cloud_tokens": 4500,
+    "gpu_max_tokens_min": 800,
+    "gpu_max_tokens_max": 3600,
+    "anchored_pct": 100.0,
+    "roadmap_r210_heavy_payload_kb": 50,
+    "gpu_min_savings_pct": 35,
+    "gpu_cap_local_s": 22.0,
+    "gpu_cap_remote_s": 24.0
+  },
+  "golden_v2_paid_cloud": {
+    "claim_scope": "paid_cloud_e2e",
+    "source_artifact": "Alchemical-Benchmarks/results/golden_v2/v2_0_0_8d3311c_overnight_summary.json",
+    "source_sha256": "443b31ea2443f369b42344858e8b474e9fcdfe1c0b845e3330ee65c723b05e0a",
+    "gpt_6_astra": {
+      "suite": "GOLDEN-V2-DEV",
+      "commit": "8d3311c",
+      "trials_per_workload": 1,
+      "trials_count": 24,
+      "arms": {
+        "challenger_v2_0gpu": {
+          "pass_rate_pct": 100.0,
+          "drops": 0,
+          "total_wtok5x": 54637,
+          "delta_vs_vanilla_pct": -41.5,
+          "p50_wall_s": 32.6,
+          "p50_delta_vs_vanilla_pct": -7.9,
+          "turn1_overhead_tokens": 56,
+          "cost_usd": 0.5464
+        },
+        "challenger_v2_gpu": {
+          "pass_rate_pct": 100.0,
+          "drops": 0,
+          "total_wtok5x": 56387,
+          "delta_vs_vanilla_pct": -39.6,
+          "p50_wall_s": 31.2,
+          "p50_delta_vs_vanilla_pct": -11.9,
+          "turn1_overhead_tokens": 52,
+          "cost_usd": 0.5639
+        },
+        "vanilla": {
+          "pass_rate_pct": 100.0,
+          "drops": 0,
+          "total_wtok5x": 93413,
+          "delta_vs_vanilla_pct": 0.0,
+          "p50_wall_s": 35.4,
+          "p50_delta_vs_vanilla_pct": 0.0,
+          "turn1_overhead_tokens": 0,
+          "cost_usd": 0.9341
+        }
+      }
+    },
+    "gpt_5_6_luna": {
+      "suite": "GOLDEN-V2-DEV",
+      "commit": "8d3311c",
+      "trials_per_workload": 3,
+      "trials_count": 72,
+      "arms": {
+        "challenger_v2_0gpu": {
+          "pass_rate_pct": 100.0,
+          "drops": 0,
+          "total_wtok5x": 71811,
+          "delta_vs_vanilla_pct": -26.4,
+          "p50_wall_s": 22.2,
+          "p50_delta_vs_vanilla_pct": -11.2,
+          "turn1_overhead_tokens": 54,
+          "cost_usd": 0.0446
+        },
+        "challenger_v2_gpu": {
+          "pass_rate_pct": 100.0,
+          "drops": 0,
+          "total_wtok5x": 62320,
+          "delta_vs_vanilla_pct": -36.1,
+          "p50_wall_s": 22.2,
+          "p50_delta_vs_vanilla_pct": -11.2,
+          "turn1_overhead_tokens": 52,
+          "cost_usd": 0.0427
+        },
+        "vanilla": {
+          "pass_rate_pct": 100.0,
+          "drops": 0,
+          "total_wtok5x": 97519,
+          "delta_vs_vanilla_pct": 0.0,
+          "p50_wall_s": 25.0,
+          "p50_delta_vs_vanilla_pct": 0.0,
+          "turn1_overhead_tokens": 0,
+          "cost_usd": 0.0618
+        }
+      }
+    },
+    "gemini_4_neon": {
+      "suite": "GOLDEN-V2-DEV",
+      "commit": "8d3311c",
+      "trials_per_workload": 1,
+      "trials_count": 24,
+      "arms": {
+        "challenger_v2_0gpu": {
+          "pass_rate_pct": 100.0,
+          "drops": 0,
+          "total_wtok5x": 141905,
+          "delta_vs_vanilla_pct": -15.6,
+          "p50_wall_s": 33.0,
+          "p50_delta_vs_vanilla_pct": -12.5,
+          "turn1_overhead_tokens": 106,
+          "cost_usd": 0.0
+        },
+        "challenger_v2_gpu": {
+          "pass_rate_pct": 100.0,
+          "drops": 0,
+          "total_wtok5x": 143308,
+          "delta_vs_vanilla_pct": -14.8,
+          "p50_wall_s": 25.4,
+          "p50_delta_vs_vanilla_pct": -32.6,
+          "turn1_overhead_tokens": 106,
+          "cost_usd": 0.0
+        },
+        "vanilla": {
+          "pass_rate_pct": 100.0,
+          "drops": 0,
+          "total_wtok5x": 168168,
+          "delta_vs_vanilla_pct": 0.0,
+          "p50_wall_s": 37.7,
+          "p50_delta_vs_vanilla_pct": 0.0,
+          "turn1_overhead_tokens": 0,
+          "cost_usd": 0.0
+        }
+      }
+    },
+    "archetypes_count": 6,
+    "lightweight_local_a1_bulk_log_delta_pct": -57.3,
+    "lightweight_cloud_a1_bulk_log_delta_pct": -73.6
+  },
+  "pi_e2e_local_zero_usd": {
+    "claim_scope": "local_split_compute_zero_usd",
+    "commit": "39df20b",
+    "source_artifact": "Alchemical-Benchmarks/results/golden_v2/v2_0_0_39df20b_pi_e2e_local_n3.json",
+    "source_sha256": "ddce6fdc04e49920c4d167d4a596ead8a21233105623eb09df322bce53345aff",
+    "valid_trials_passed": "60/60",
+    "pass_rate_pct": 100.0,
+    "prin09_drift": 0,
+    "arms": {
+      "vanilla": {
+        "passed": "15/15",
+        "pass_rate_pct": 100.0,
+        "prin09_drift": 0,
+        "wtok5x_sum": 721754,
+        "wtok5x_sum_delta_pct": 0.0,
+        "wtok5x_median_delta_pct": 0.0,
+        "wall_sum_s": 750.7,
+        "wall_sum_delta_pct": 0.0,
+        "peak_context_median_delta_pct": 0.0
+      },
+      "apprentice_0gpu": {
+        "passed": "15/15",
+        "pass_rate_pct": 100.0,
+        "prin09_drift": 0,
+        "wtok5x_sum": 349486,
+        "wtok5x_sum_delta_pct": -51.6,
+        "wtok5x_median_delta_pct": -56.9,
+        "wall_sum_s": 535.6,
+        "wall_sum_delta_pct": -28.7,
+        "peak_context_median_delta_pct": -71.3
+      },
+      "apprentice_gpu": {
+        "passed": "15/15",
+        "pass_rate_pct": 100.0,
+        "prin09_drift": 0,
+        "wtok5x_sum": 342051,
+        "wtok5x_sum_delta_pct": -52.6,
+        "wtok5x_median_delta_pct": -53.0,
+        "wall_sum_s": 512.5,
+        "wall_sum_delta_pct": -31.7,
+        "peak_context_median_delta_pct": -74.1
+      },
+      "full_stack": {
+        "passed": "15/15",
+        "pass_rate_pct": 100.0,
+        "prin09_drift": 0,
+        "wtok5x_sum": 386132,
+        "wtok5x_sum_delta_pct": -46.5,
+        "wtok5x_median_delta_pct": -52.3,
+        "wall_sum_s": 600.1,
+        "wall_sum_delta_pct": -20.1,
+        "peak_context_median_delta_pct": -73.1
+      }
+    }
+  },
+  "co_residency_n3": {
+    "source_artifact": "Alchemical-Benchmarks/results/golden_v2/v2_0_0_8d3311c_coresidency_n3.json",
+    "source_sha256": "c84ff881e76080e2f2a3ec97b0388e9b54745720afdecd842917322d5b33c432",
+    "status": "ok",
+    "elapsed_s": 2.45,
+    "timeouts_or_oom_failures": 0,
+    "embed_p95_spike_pct": -67.14
+  }
+}

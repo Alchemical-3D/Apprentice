@@ -165,6 +165,11 @@ def check_portability_and_version(repo_root: Path) -> list[str]:
     m_i = re.search(r'^__version__\s*=\s*"([^"]+)"', init_py, re.M)
     if not m_p or not m_i or m_p.group(1) != m_i.group(1):
         errors.append(f"Version mismatch: pyproject.toml={m_p.group(1) if m_p else None} vs __init__.py={m_i.group(1) if m_i else None}")
+
+    readme_path = repo_root / "README.md"
+    mcp_marker = "<!-- mcp-name: io.github.Alchemical-3D/apprentice -->"
+    if not readme_path.is_file() or mcp_marker not in readme_path.read_text(encoding="utf-8"):
+        errors.append(f"README.md missing required MCP Registry marker: {mcp_marker}")
     return errors
 
 

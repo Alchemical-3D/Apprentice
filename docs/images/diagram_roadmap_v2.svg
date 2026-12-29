@@ -1,0 +1,109 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1680 720" width="1680" height="720">
+  <defs>
+    <linearGradient id="bannerGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#141417"/>
+      <stop offset="55%" stop-color="#252530"/>
+      <stop offset="100%" stop-color="#C90448"/>
+    </linearGradient>
+    <filter id="cardShadow" x="-4%" y="-5%" width="108%" height="114%">
+      <feDropShadow dx="0" dy="6" stdDeviation="8" flood-color="#000000" flood-opacity="0.38"/>
+    </filter>
+    <filter id="featuredGlow" x="-6%" y="-6%" width="112%" height="116%">
+      <feDropShadow dx="0" dy="0" stdDeviation="8" flood-color="#FF3985" flood-opacity="0.30"/>
+    </filter>
+  </defs>
+
+  <rect x="0" y="0" width="1680" height="720" fill="#18181F"/>
+
+  <!-- Banner -->
+  <rect x="24" y="18" width="1632" height="84" rx="12" fill="url(#bannerGrad)" stroke="#FF3985" stroke-width="1.6" filter="url(#cardShadow)"/>
+  <text x="48" y="54" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="22.5" font-weight="800" fill="#FFFFFF" letter-spacing="0.4">APPRENTICE v2 — STAGED DEVELOPMENT ROADMAP</text>
+  <text x="48" y="81" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14" fill="#FF85B6">Working Order of Development • Portability &gt; Efficiency &gt; Speed • Every Milestone Gated on Whole-Suite Quota &amp; Time</text>
+  <rect x="1406" y="38" width="226" height="36" rx="18" fill="#141417" stroke="#FF3985" stroke-width="1.5"/>
+  <text x="1519" y="61" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12.5" font-weight="700" fill="#FFFFFF">r2.0.0 -&gt; r2.3.0+</text>
+  <polygon points="422,336 438,352 422,368 427,352" fill="#FF3985"/>  <polygon points="832,336 848,352 832,368 837,352" fill="#4DA3FF"/>  <polygon points="1242,336 1258,352 1242,368 1247,352" fill="#F2C258"/>
+  <g filter="url(#cardShadow)">
+    <rect x="32" y="124" width="386" height="462" rx="15" fill="#182620" stroke="#2ECC71" stroke-width="1.6"/>
+    <rect x="32" y="124" width="386" height="52" rx="15" fill="#143023"/>
+    <rect x="32" y="160" width="386" height="16" fill="#143023"/>
+    <circle cx="54" cy="150" r="6" fill="#2ECC71"/>
+    <text x="70" y="157" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="20" font-weight="800" fill="#FFFFFF">r2.0.0</text>
+    <rect x="292" y="137" width="110" height="26" rx="13" fill="#0E1F17" stroke="#2ECC71" stroke-width="1.2"/>
+    <text x="347" y="154" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11" font-weight="800" fill="#86E3B0">SHIPPED</text>
+  </g>
+  <text x="52" y="208" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="18" font-weight="800" fill="#FFFFFF">Clean-Sheet 0-GPU Core</text>
+  <text x="52" y="230" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#86E3B0">Deterministic foundation live today</text>
+
+  <!-- Target Scope Box -->
+  <rect x="50" y="246" width="350" height="54" rx="9" fill="#14151D" stroke="#323548" stroke-width="1"/>
+  <text x="62" y="265" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10.2" font-weight="800" fill="#9DA5B8">TARGET WORKLOADS</text>
+  <text x="62" y="282" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="11.8" fill="#E6E9F2">Small &amp; medium payloads, noisy logs, verbose</text>  <text x="62" y="295" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="11.8" fill="#E6E9F2">tests, doc audits</text>  <circle cx="58" cy="324" r="3" fill="#2ECC71"/>  <text x="70" y="328" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.4" fill="#DCE2EE">2,198 LOC pure Python stdlib · 0 pip deps</text>  <circle cx="58" cy="360" r="3" fill="#2ECC71"/>  <text x="70" y="364" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.4" fill="#DCE2EE">1 Pi custom tool (~105 Turn-1 tokens)</text>  <circle cx="58" cy="396" r="3" fill="#2ECC71"/>  <text x="70" y="400" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.4" fill="#DCE2EE">&lt;10 ms CPU sieve + edit-safe native reads</text>  <circle cx="58" cy="432" r="3" fill="#2ECC71"/>  <text x="70" y="436" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.4" fill="#DCE2EE">Fail-closed containment &amp; #L verification</text>  <circle cx="58" cy="468" r="3" fill="#2ECC71"/>  <text x="70" y="472" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.4" fill="#DCE2EE">Early conservative single-flight GPU hook</text>
+  <rect x="50" y="528" width="350" height="40" rx="9" fill="#0E1F17" stroke="#2ECC71" stroke-width="1.1"/>
+  <text x="225.0" y="552" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10.8" font-weight="700" fill="#86E3B0">PROVEN: -41.5% cloud USD • -28.7% local time</text>
+
+  <g filter="url(#featuredGlow)">
+    <rect x="442" y="124" width="386" height="462" rx="15" fill="#261925" stroke="#FF3985" stroke-width="2.4"/>
+    <rect x="442" y="124" width="386" height="52" rx="15" fill="#38182C"/>
+    <rect x="442" y="160" width="386" height="16" fill="#38182C"/>
+    <circle cx="464" cy="150" r="6" fill="#FF3985"/>
+    <text x="480" y="157" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="20" font-weight="800" fill="#FFFFFF">r2.1.0</text>
+    <rect x="702" y="137" width="110" height="26" rx="13" fill="#22101B" stroke="#FF3985" stroke-width="1.2"/>
+    <text x="757" y="154" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11" font-weight="800" fill="#FF85B6">NEXT UP</text>
+  </g>
+  <text x="462" y="208" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="18" font-weight="800" fill="#FFFFFF">GPU-S / M / L Expansion</text>
+  <text x="462" y="230" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#FF85B6">Heavy-lift local GPU split-compute</text>
+
+  <!-- Target Scope Box -->
+  <rect x="460" y="246" width="350" height="54" rx="9" fill="#14151D" stroke="#323548" stroke-width="1"/>
+  <text x="472" y="265" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10.2" font-weight="800" fill="#9DA5B8">TARGET WORKLOADS</text>
+  <text x="472" y="282" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="11.8" fill="#E6E9F2">50 KB+ codebases, wide multi-file diffs &amp;</text>  <text x="472" y="295" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="11.8" fill="#E6E9F2">unstructured build/log outputs</text>  <circle cx="468" cy="324" r="3" fill="#FF3985"/>  <text x="480" y="328" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.4" fill="#DCE2EE">Portable GPU-S (8G), GPU-M (12–24G) &amp; L (24G+)</text>  <circle cx="468" cy="360" r="3" fill="#FF3985"/>  <text x="480" y="364" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.4" fill="#DCE2EE">VRAM-spill degraded_offload protection -&gt; 0-GPU</text>  <circle cx="468" cy="396" r="3" fill="#FF3985"/>  <text x="480" y="400" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.4" fill="#DCE2EE">Tier-scaled chunking, output ratio caps &amp; slots</text>  <circle cx="468" cy="432" r="3" fill="#FF3985"/>  <text x="480" y="436" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.4" fill="#DCE2EE">Zero follow-up re-reads via disk-verified #L</text>  <circle cx="468" cy="468" r="3" fill="#FF3985"/>  <text x="480" y="472" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.4" fill="#DCE2EE">Preserve fast 0-GPU floor on small/medium work</text>
+  <rect x="460" y="528" width="350" height="40" rx="9" fill="#22101B" stroke="#FF3985" stroke-width="1.1"/>
+  <text x="635.0" y="552" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10.8" font-weight="700" fill="#FF85B6">GATE: 50 KB+ heavy-lift quota + time win</text>
+
+  <g filter="url(#cardShadow)">
+    <rect x="852" y="124" width="386" height="462" rx="15" fill="#18212E" stroke="#4DA3FF" stroke-width="1.6"/>
+    <rect x="852" y="124" width="386" height="52" rx="15" fill="#13253D"/>
+    <rect x="852" y="160" width="386" height="16" fill="#13253D"/>
+    <circle cx="874" cy="150" r="6" fill="#4DA3FF"/>
+    <text x="890" y="157" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="20" font-weight="800" fill="#FFFFFF">r2.2.0</text>
+    <rect x="1112" y="137" width="110" height="26" rx="13" fill="#0E1A2A" stroke="#4DA3FF" stroke-width="1.2"/>
+    <text x="1167" y="154" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11" font-weight="800" fill="#8CC4FF">PLANNED</text>
+  </g>
+  <text x="872" y="208" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="18" font-weight="800" fill="#FFFFFF">Multi-Harness &amp; Packaging</text>
+  <text x="872" y="230" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#8CC4FF">Parity across clients, OSes &amp; registries</text>
+
+  <!-- Target Scope Box -->
+  <rect x="870" y="246" width="350" height="54" rx="9" fill="#14151D" stroke="#323548" stroke-width="1"/>
+  <text x="882" y="265" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10.2" font-weight="800" fill="#9DA5B8">TARGET WORKLOADS</text>
+  <text x="882" y="282" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="11.8" fill="#E6E9F2">Antigravity, Cursor &amp; Generic MCP clients</text>  <text x="882" y="295" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="11.8" fill="#E6E9F2">across Linux, macOS &amp; Windows</text>  <circle cx="878" cy="324" r="3" fill="#4DA3FF"/>  <text x="890" y="328" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.4" fill="#DCE2EE">Installer --inspect, --upgrade &amp; --sync-installed</text>  <circle cx="878" cy="360" r="3" fill="#4DA3FF"/>  <text x="890" y="364" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.4" fill="#DCE2EE">Cross-platform install.sh &amp; install.ps1 wrappers</text>  <circle cx="878" cy="396" r="3" fill="#4DA3FF"/>  <text x="890" y="400" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.4" fill="#DCE2EE">Zero-Turn-1 tool discovery hints for light models</text>  <circle cx="878" cy="432" r="3" fill="#4DA3FF"/>  <text x="890" y="436" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.4" fill="#DCE2EE">Cross-OS CI matrix (Linux / macOS / Windows)</text>  <circle cx="878" cy="468" r="3" fill="#4DA3FF"/>  <text x="890" y="472" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.4" fill="#DCE2EE">PyPI &amp; Official MCP Registry (server.json) sync</text>
+  <rect x="870" y="528" width="350" height="40" rx="9" fill="#0E1A2A" stroke="#4DA3FF" stroke-width="1.1"/>
+  <text x="1045.0" y="552" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10.8" font-weight="700" fill="#8CC4FF">GATE: Cross-OS CI + &lt;=120 Turn-1 tok ratchet</text>
+
+  <g filter="url(#cardShadow)">
+    <rect x="1262" y="124" width="386" height="462" rx="15" fill="#252119" stroke="#F2C258" stroke-width="1.6"/>
+    <rect x="1262" y="124" width="386" height="52" rx="15" fill="#332B19"/>
+    <rect x="1262" y="160" width="386" height="16" fill="#332B19"/>
+    <circle cx="1284" cy="150" r="6" fill="#F2C258"/>
+    <text x="1300" y="157" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="20" font-weight="800" fill="#FFFFFF">r2.3.0+</text>
+    <rect x="1522" y="137" width="110" height="26" rx="13" fill="#201B0F" stroke="#F2C258" stroke-width="1.2"/>
+    <text x="1577" y="154" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11" font-weight="800" fill="#F7D788">EXPLORATION</text>
+  </g>
+  <text x="1282" y="208" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="18" font-weight="800" fill="#FFFFFF">Payback-Gated Extensions</text>
+  <text x="1282" y="230" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#F7D788">Shipped only if whole-suite ROI clears</text>
+
+  <!-- Target Scope Box -->
+  <rect x="1280" y="246" width="350" height="54" rx="9" fill="#14151D" stroke="#323548" stroke-width="1"/>
+  <text x="1292" y="265" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10.2" font-weight="800" fill="#9DA5B8">TARGET WORKLOADS</text>
+  <text x="1292" y="282" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="11.8" fill="#E6E9F2">Deep multi-file engineering workflows on</text>  <text x="1292" y="295" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="11.8" fill="#E6E9F2">GPU-M / GPU-L hardware</text>  <circle cx="1288" cy="324" r="3" fill="#F2C258"/>  <text x="1300" y="328" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.4" fill="#DCE2EE">Local GPU-assisted diff critique in apprentice review</text>  <circle cx="1288" cy="360" r="3" fill="#F2C258"/>  <text x="1300" y="364" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.4" fill="#DCE2EE">Non-blocking turn-boundary async fan-out (M / L)</text>  <circle cx="1288" cy="396" r="3" fill="#F2C258"/>  <text x="1300" y="400" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.4" fill="#DCE2EE">Deeper Homunculus co-residency &amp; KV scheduling</text>  <circle cx="1288" cy="432" r="3" fill="#F2C258"/>  <text x="1300" y="436" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.4" fill="#DCE2EE">Adaptive host telemetry calibration across rigs</text>  <circle cx="1288" cy="468" r="3" fill="#F2C258"/>  <text x="1300" y="472" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.4" fill="#DCE2EE">Strict rollback if complexity outpaces net savings</text>
+  <rect x="1280" y="528" width="350" height="40" rx="9" fill="#201B0F" stroke="#F2C258" stroke-width="1.1"/>
+  <text x="1455.0" y="552" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10.8" font-weight="700" fill="#F7D788">GATE: Whole-suite WTok5x + wall win w/ 0 bloat</text>
+
+  <rect x="32" y="608" width="1616" height="58" rx="12" fill="#20202A" stroke="#3A3C50" stroke-width="1.3"/>
+  <rect x="48" y="623" width="152" height="28" rx="14" fill="#2A1824" stroke="#FF3985" stroke-width="1.2"/>
+  <text x="124" y="641" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="11.2" font-weight="800" fill="#FF85B6">RELEASE LAW</text>
+  <text x="218" y="642" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="13.5" font-weight="600" fill="#F2F4F8">Pure Python 3.10+ Stdlib (0 pip deps)  •  127.0.0.1 Loopback Only  •  100% Disk-Verified #L Grounding  •  Whole-Suite Quota &amp; Time Proof</text>
+
+  <text x="32" y="698" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" fill="#A0A6B8">Alchemical-3D • Apprentice v2 Development Roadmap (r2.0.0 Foundation -&gt; r2.1.0 GPU-S/M/L -&gt; r2.2.0 Multi-Harness -&gt; r2.3.0+)</text>
+  <text x="1648" y="698" text-anchor="end" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="12" fill="#A0A6B8">github.com/Alchemical-3D/Apprentice</text>
+</svg>

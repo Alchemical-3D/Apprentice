@@ -1,0 +1,148 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1680 900" width="1680" height="900">
+  <defs>
+    <linearGradient id="banner-grad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#141417"/>
+      <stop offset="55%" stop-color="#282830"/>
+      <stop offset="100%" stop-color="#C90448"/>
+    </linearGradient>
+    <filter id="card-shadow" x="-4%" y="-4%" width="108%" height="112%">
+      <feDropShadow dx="0" dy="3" stdDeviation="4" flood-color="#000000" flood-opacity="0.22"/>
+    </filter>
+    <filter id="pill-shadow" x="-8%" y="-8%" width="116%" height="120%">
+      <feDropShadow dx="0" dy="1" stdDeviation="2" flood-color="#000000" flood-opacity="0.28"/>
+    </filter>
+    <marker id="arrow-primary" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 1 2 L 10 6 L 1 10 z" fill="#FF3985"/>
+    </marker>
+    <marker id="arrow-secondary" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 1 2 L 10 6 L 1 10 z" fill="#C90448"/>
+    </marker>
+    <marker id="arrow-tertiary" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 1 2 L 10 6 L 1 10 z" fill="#808080"/>
+    </marker>
+    <marker id="arrow-pass" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 1 2 L 10 6 L 1 10 z" fill="#2ECC71"/>
+    </marker>
+    <marker id="arrow-warn" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 1 2 L 10 6 L 1 10 z" fill="#FFB800"/>
+    </marker>
+    <marker id="arrow-alert" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 1 2 L 10 6 L 1 10 z" fill="#FF3985"/>
+    </marker>
+    <marker id="arrow-neutral" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 1 2 L 10 6 L 1 10 z" fill="#595959"/>
+    </marker>
+  </defs>
+  <g id="layer-backgrounds">
+    <rect x="0" y="0" width="1680" height="900" fill="#1E1E24"/>
+    <rect x="24" y="18" width="1632" height="84" rx="10" fill="url(#banner-grad)" stroke="#FF3985" stroke-width="1.5" filter="url(#card-shadow)"/>
+    <text x="48" y="54" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="23" font-weight="bold" fill="#FFFFFF">HOW APPRENTICE r2.0.0 WORKS — LENS + SCALPEL ARCHITECTURE</text>
+    <text x="48" y="82" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14" fill="#FF3985">Pure Python 3.10+ Stdlib (2,198 LOC) • Single Authoritative Router • Deterministic 0-GPU First + Optional Local GPU</text>
+    <rect x="1427" y="38" width="205" height="36" rx="18" fill="#141417" stroke="#FF3985" stroke-width="1.5"/>
+    <text x="1529.5" y="61" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="13" font-weight="bold" fill="#FFFFFF">r2.0.0 ARCHITECTURE</text>
+    <rect x="32" y="124" width="1616" height="198" rx="10" fill="#24242C" stroke="#FF3985" stroke-width="1.6"/>
+    <rect x="32" y="124" width="1616" height="30" rx="10" fill="#FF3985"/>
+    <rect x="32" y="144" width="1616" height="10" fill="#FF3985"/>
+    <text x="50.0" y="144" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14" font-weight="bold" fill="#FFFFFF">LAYER 1 — HOST SURFACES (PI-FIRST EXTENSION, MCP STDIO &amp; HEADLESS CLI)</text>
+    <rect x="32" y="378" width="1616" height="204" rx="10" fill="#18181D" stroke="#C90448" stroke-width="1.6"/>
+    <rect x="32" y="378" width="1616" height="30" rx="10" fill="#C90448"/>
+    <rect x="32" y="398" width="1616" height="10" fill="#C90448"/>
+    <text x="50.0" y="398" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14" font-weight="bold" fill="#FFFFFF">LAYER 2 — SINGLE AUTHORITATIVE ROUTER (decide_and_execute in apprentice/core/)</text>
+    <rect x="32" y="638" width="1616" height="182" rx="10" fill="#24242C" stroke="#2ECC71" stroke-width="1.6"/>
+    <rect x="32" y="638" width="1616" height="30" rx="10" fill="#2ECC71"/>
+    <rect x="32" y="658" width="1616" height="10" fill="#2ECC71"/>
+    <text x="50.0" y="658" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14" font-weight="bold" fill="#141417">LAYER 3 — EXECUTION OUTCOMES &amp; LOCAL GPU SCALING PATH</text>
+    <text x="32" y="884" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" fill="#B4B4C0">Alchemical-3D • Apprentice r2.0.0 — Pure Python 3.10+ Stdlib (2,198 LOC • 677 Branches)</text>
+    <text x="1648" y="884" text-anchor="end" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" fill="#B4B4C0">github.com/Alchemical-3D/Apprentice</text>
+  </g>
+  <g id="layer-cards">
+    <rect x="48.0" y="166.0" width="838.7" height="144.0" rx="8" fill="#282830" stroke="#FF3985" stroke-width="1.8" filter="url(#card-shadow)"/>
+    <rect x="48.0" y="166.0" width="838.7" height="34" rx="8" fill="#FF3985"/>
+    <rect x="48.0" y="192.0" width="838.7" height="8" fill="#FF3985"/>
+    <text x="62.0" y="188.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14" font-weight="bold" fill="#FFFFFF">Pi-First Extension (clients/pi/index.ts)</text>
+    <rect x="750.7" y="173.0" width="126.0" height="20" rx="10" fill="#141417" stroke="#FF3985" stroke-width="1"/>
+    <text x="813.7" y="187.0" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10.5" font-weight="bold" fill="#FFFFFF">1 TOOL • 105 T1</text>
+    <text x="62.0" y="222.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Zero-tax tool_call guard blocks sensitive files before disk reads</text>
+    <text x="62.0" y="243.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Passive tool_result lens sieves noisy logs &amp; tests (&lt;10 ms CPU)</text>
+    <text x="62.0" y="264.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Leaves clean native read calls untouched for safe, exact edits</text>
+    <text x="62.0" y="285.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Exposes 1 compact apprentice_read tool for multi-file bundles</text>
+    <rect x="902.7" y="166.0" width="729.3" height="144.0" rx="8" fill="#282830" stroke="#C90448" stroke-width="1.8" filter="url(#card-shadow)"/>
+    <rect x="902.7" y="166.0" width="729.3" height="34" rx="8" fill="#C90448"/>
+    <rect x="902.7" y="192.0" width="729.3" height="8" fill="#C90448"/>
+    <text x="916.7" y="188.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14" font-weight="bold" fill="#FFFFFF">Portable MCP Stdio &amp; Headless CLI</text>
+    <rect x="1510.4" y="173.0" width="111.6" height="20" rx="10" fill="#141417" stroke="#C90448" stroke-width="1"/>
+    <text x="1566.2" y="187.0" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10.5" font-weight="bold" fill="#FFFFFF">ZERO PIP DEPS</text>
+    <text x="916.7" y="222.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• MCP JSON-RPC 2.0: apprentice_read, apprentice_sieve, status</text>
+    <text x="916.7" y="243.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Headless CLI: read, sieve, review, status, doctor, worker</text>
+    <text x="916.7" y="264.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Persistent JSONL worker + fail-closed ownership installer</text>
+    <text x="916.7" y="285.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Works on Linux, macOS, and Windows with Python &gt;=3.10</text>
+    <rect x="48.0" y="420.0" width="500.6" height="150.0" rx="8" fill="#363642" stroke="#808080" stroke-width="1.8" filter="url(#card-shadow)"/>
+    <rect x="48.0" y="420.0" width="500.6" height="34" rx="8" fill="#808080"/>
+    <rect x="48.0" y="446.0" width="500.6" height="8" fill="#808080"/>
+    <text x="62.0" y="442.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14" font-weight="bold" fill="#FFFFFF">Payload Signal &amp; Economics Engine</text>
+    <rect x="448.6" y="427.0" width="90.0" height="20" rx="10" fill="#141417" stroke="#808080" stroke-width="1"/>
+    <text x="493.6" y="441.0" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10.5" font-weight="bold" fill="#FFFFFF">signals.py</text>
+    <text x="62.0" y="476.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Measures template redundancy, zlib ratio &amp; line signals</text>
+    <text x="62.0" y="497.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Separates dense prose/code from noisy log/test streams</text>
+    <text x="62.0" y="518.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Evaluates host-speed GPU breakeven (3,200 / 4,500 tok)</text>
+    <text x="62.0" y="539.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• One auditable telemetry record explains every route</text>
+    <rect x="564.6" y="420.0" width="550.7" height="150.0" rx="8" fill="#192B22" stroke="#2ECC71" stroke-width="1.8" filter="url(#card-shadow)"/>
+    <rect x="564.6" y="420.0" width="550.7" height="34" rx="8" fill="#2ECC71"/>
+    <rect x="564.6" y="446.0" width="550.7" height="8" fill="#2ECC71"/>
+    <text x="578.6" y="442.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14" font-weight="bold" fill="#141417">0-GPU Sieve &amp; AST Extractor</text>
+    <rect x="979.4" y="427.0" width="126.0" height="20" rx="10" fill="#141417" stroke="#2ECC71" stroke-width="1"/>
+    <text x="1042.4" y="441.0" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10.5" font-weight="bold" fill="#FFFFFF">sieve + extract</text>
+    <text x="578.6" y="476.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Folds repetitive logs, passing tests &amp; dependency trees</text>
+    <text x="578.6" y="497.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Preserves 100% of errors, tracebacks &amp; failing lines</text>
+    <text x="578.6" y="518.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• AST &amp; section extraction with verbatim path#L spans</text>
+    <text x="578.6" y="539.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Lossless numbered passthrough for doc audits (&lt;=52 KB)</text>
+    <rect x="1131.4" y="420.0" width="500.6" height="150.0" rx="8" fill="#2B2414" stroke="#FFB800" stroke-width="1.8" filter="url(#card-shadow)"/>
+    <rect x="1131.4" y="420.0" width="500.6" height="34" rx="8" fill="#FFB800"/>
+    <rect x="1131.4" y="446.0" width="500.6" height="8" fill="#FFB800"/>
+    <text x="1145.4" y="442.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14" font-weight="bold" fill="#141417">Immutable Safety &amp; Containment Floor</text>
+    <rect x="1539.2" y="427.0" width="82.8" height="20" rx="10" fill="#141417" stroke="#FFB800" stroke-width="1"/>
+    <text x="1580.6" y="441.0" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10.5" font-weight="bold" fill="#FFFFFF">safety.py</text>
+    <text x="1145.4" y="476.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Blocks path traversal escapes, symlinks &amp; null bytes</text>
+    <text x="1145.4" y="497.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Refuses .env*, SSH keys, *.pem, *.key &amp; OAuth secrets</text>
+    <text x="1145.4" y="518.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Redacts inline API tokens across reads, diffs &amp; logs</text>
+    <text x="1145.4" y="539.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Enforces 127.0.0.1 loopback only with zero telemetry</text>
+    <rect x="48.0" y="680.0" width="500.6" height="128.0" rx="8" fill="#192B22" stroke="#2ECC71" stroke-width="1.8" filter="url(#card-shadow)"/>
+    <rect x="48.0" y="680.0" width="500.6" height="34" rx="8" fill="#2ECC71"/>
+    <rect x="48.0" y="706.0" width="500.6" height="8" fill="#2ECC71"/>
+    <text x="62.0" y="702.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14" font-weight="bold" fill="#141417">Edit-Safe Passthrough (Do-No-Harm)</text>
+    <rect x="470.2" y="687.0" width="68.4" height="20" rx="10" fill="#141417" stroke="#2ECC71" stroke-width="1"/>
+    <text x="504.4" y="701.0" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10.5" font-weight="bold" fill="#FFFFFF">0 CHURN</text>
+    <text x="62.0" y="736.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Small/clean files &amp; exhaustive docs stay intact</text>
+    <text x="62.0" y="757.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Eliminates wasted follow-up re-reads on edits</text>
+    <text x="62.0" y="778.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Keeps Turn-1 overhead &lt;=120 tok (CI ratcheted)</text>
+    <rect x="564.6" y="680.0" width="525.7" height="128.0" rx="8" fill="#282830" stroke="#C90448" stroke-width="1.8" filter="url(#card-shadow)"/>
+    <rect x="564.6" y="680.0" width="525.7" height="34" rx="8" fill="#C90448"/>
+    <rect x="564.6" y="706.0" width="525.7" height="8" fill="#C90448"/>
+    <text x="578.6" y="702.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14" font-weight="bold" fill="#FFFFFF">Optional Local GPU Sidecar (r2.0.0)</text>
+    <rect x="961.5" y="687.0" width="118.8" height="20" rx="10" fill="#141417" stroke="#C90448" stroke-width="1"/>
+    <text x="1020.9" y="701.0" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10.5" font-weight="bold" fill="#FFFFFF">EARLY • 1 SLOT</text>
+    <text x="578.6" y="736.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Single-flight semaphore + 0.15s health probe (30s TTL)</text>
+    <text x="578.6" y="757.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• CPU verifies &amp; hydrates every path#L citation on disk</text>
+    <text x="578.6" y="778.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Automatic 0-GPU fallback if offline or no byte shrink</text>
+    <rect x="1106.3" y="680.0" width="525.7" height="128.0" rx="8" fill="#282830" stroke="#FF3985" stroke-width="1.8" filter="url(#card-shadow)"/>
+    <rect x="1106.3" y="680.0" width="525.7" height="34" rx="8" fill="#FF3985"/>
+    <rect x="1106.3" y="706.0" width="525.7" height="8" fill="#FF3985"/>
+    <text x="1120.3" y="702.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="14" font-weight="bold" fill="#FFFFFF">Planned GPU-S / M / L Tiers (r2.1.0)</text>
+    <rect x="1553.6" y="687.0" width="68.4" height="20" rx="10" fill="#141417" stroke="#FF3985" stroke-width="1"/>
+    <text x="1587.8" y="701.0" text-anchor="middle" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10.5" font-weight="bold" fill="#FFFFFF">NEXT UP</text>
+    <text x="1120.3" y="736.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Portable 8 GB (S), 12-24 GB (M) &amp; 24+ GB (L) scaling</text>
+    <text x="1120.3" y="757.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Targets 50 KB+ codebases, wide diffs &amp; raw outputs</text>
+    <text x="1120.3" y="778.0" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12.5" fill="#F5F5F7">• Gated by GOLDEN-V2.1 whole-suite quota + time proof</text>
+  </g>
+  <g id="layer-connectors">
+    <polyline points="840.0,322.0 840.0,375.0" fill="none" stroke="#FF3985" stroke-width="2.4" marker-end="url(#arrow-primary)"/>
+    <polyline points="840.0,582.0 840.0,635.0" fill="none" stroke="#2ECC71" stroke-width="2.4" marker-end="url(#arrow-pass)"/>
+  </g>
+  <g id="layer-pills">
+    <rect x="611.4" y="336.5" width="457.2" height="24" rx="12" fill="#141417" stroke="#FF3985" stroke-width="1.5" filter="url(#pill-shadow)"/>
+    <text x="840.0" y="353.0" text-anchor="middle" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" font-weight="bold" fill="#F5F5F7">Unified Request Contract (Pi Worker • MCP JSON-RPC • CLI)</text>
+    <rect x="600.0" y="596.5" width="480.0" height="24" rx="12" fill="#141417" stroke="#2ECC71" stroke-width="1.5" filter="url(#pill-shadow)"/>
+    <text x="840.0" y="613.0" text-anchor="middle" font-family="'Inter', 'Segoe UI', Ubuntu, Arial, sans-serif" font-size="12" font-weight="bold" fill="#F5F5F7">Verified, Line-Anchored &amp; Redacted Output (100% #L Grounded)</text>
+  </g>
+</svg>
