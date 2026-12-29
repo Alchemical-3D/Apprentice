@@ -126,7 +126,11 @@ def _cmd_review(args: argparse.Namespace, runtime: RuntimeState) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="apprentice", description="Apprentice v2 clean-sheet CLI")
+    parser = argparse.ArgumentParser(
+        prog="apprentice",
+        description="Apprentice v2 clean-sheet CLI (also supports `mcp` and `worker` modes)",
+    )
+    parser.add_argument("--version", "-V", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command")
 
     p_read = sub.add_parser("read", help="Batch-read files or git diff through single router")

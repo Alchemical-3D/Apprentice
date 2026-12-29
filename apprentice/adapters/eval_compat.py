@@ -99,6 +99,8 @@ class EvalCompatBridge:
             self.runtime.gpu_gate = "off"
             return decide_and_execute({"action": "status"}, self.runtime)
         if action == "on":
+            if not args.get("user_confirmed"):
+                return {"ok": False, "error": "user_confirmed=True required for lifecycle action 'on'"}
             self.runtime.gpu_gate = "auto"
             return decide_and_execute({"action": "status"}, self.runtime)
         if action == "jobs":

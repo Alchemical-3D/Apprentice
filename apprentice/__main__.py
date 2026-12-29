@@ -16,6 +16,8 @@ def main(argv: list[str] | None = None) -> int:
         from apprentice.core.worker import run_worker_loop
 
         return run_worker_loop()
+    if cmd == "hook":
+        return 0  # Graceful no-op for legacy v1 Antigravity/Claude hook configs
     from apprentice.adapters.cli import main as cli_main
 
     return cli_main(args)

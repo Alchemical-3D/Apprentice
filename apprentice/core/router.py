@@ -214,7 +214,10 @@ def _handle_read_bundle(req: dict[str, Any], runtime: RuntimeState) -> dict[str,
     if not paths and diff_touched:
         paths = sorted(diff_touched.keys())[:12]
 
-    files, warnings = load_files(repo, paths)
+    try:
+        files, warnings = load_files(repo, paths)
+    except ContainmentError as exc:
+        files, warnings = [], [str(exc)]
     if not files and not diff_text:
         err = "; ".join(warnings) if warnings else "No readable workspace files or git diff found."
         return {

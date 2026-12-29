@@ -90,6 +90,38 @@ class TestAdaptersAndRatchets(unittest.TestCase):
                 jres = col["result"]["structuredContent"]["results"][job_id]
                 self.assertTrue(jres["ok"])
                 self.assertIn("rc=0", jres["text"])
+
+                # ContainmentError on .env must return valid JSON-RPC result (isError=True) with matching id
+                (Path(td) / ".env").write_text("SECRET=abc123\n", encoding="utf-8")
+                blk = handle_rpc_message(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 5,
+                        "method": "tools/call",
+                        "params": {"name": "apprentice_read", "arguments": {"repo": td, "paths": [".env"]}},
+                    },
+                    rt,
+                    compat,
+                )
+                assert blk is not None
+                self.assertEqual(blk["id"], 5)
+                self.assertTrue(blk["result"]["isError"])
+                self.assertNotIn("abc123", blk["result"]["content"][0]["text"])
+
+                # Lifecycle action='on' requires explicit user_confirmed=True
+                unconf = handle_rpc_message(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 6,
+                        "method": "tools/call",
+                        "params": {"name": "apprentice_runtime", "arguments": {"action": "on"}},
+                    },
+                    rt,
+                    compat,
+                )
+                assert unconf is not None
+                self.assertTrue(unconf["result"]["isError"])
+                self.assertFalse(unconf["result"]["structuredContent"]["ok"])
         finally:
             compat.shutdown()
 
