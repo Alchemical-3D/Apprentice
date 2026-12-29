@@ -12,7 +12,7 @@ Most context-saving tools fail in one of two ways. Either they bloat Turn 1 with
 
 ## Architecture ("Lens + Scalpel")
 
-The entire production footprint stays under strict automated CI ratchets (`scripts/check_metrics_drift.py#L13-L16`): at most `2,200` production LOC, `900` AST branches, `1` custom Pi tool, and `120` estimated Turn-1 tokens. Benchmarked Golden Standard v2 measurements recorded `1,967` LOC and `561` AST branches (`REGRESSION_RADAR.md#L81-L81`), compared against `19,702` LOC and `8,514` AST branches in the archived v1 baseline (`REGRESSION_RADAR.md#L121-L121`).
+The entire production footprint stays under strict automated CI ratchets (`scripts/check_metrics_drift.py#L13-L16`): at most `2,200` production LOC, `900` AST branches, `1` custom Pi tool, and `120` estimated Turn-1 tokens. Benchmarked Golden Standard v2 measurements recorded `2,081` LOC and `614` AST branches (`REGRESSION_RADAR.md#L55-L55`), compared against `19,702` LOC and `8,514` AST branches in the archived v1 baseline (`REGRESSION_RADAR.md#L94-L94`).
 
 - **Single Authoritative Router (`apprentice/core/router.py#L324-L388`):** Every Pi, MCP, and CLI call passes through `decide_and_execute`. Client wrappers do not run competing routing heuristics, so one auditable telemetry record explains every decision.
 - **Pi-First Client (`clients/pi/index.ts#L261-L315`):** A lightweight `tool_call` containment guard blocks sensitive files before they hit disk reads, while a `tool_result` lens applies deterministic CPU log sieving on repetitive command output and leaves clean native `read` results untouched for safe edits. For multi-file bundles and diffs, Pi exposes one compact `apprentice_read` tool (`clients/pi/index.ts#L306-L315`).
@@ -73,19 +73,20 @@ All runtime switches work through standard environment variables, so you don't n
 
 ## Measured Benchmark Performance
 
-All comparisons come from the sealed `GOLDEN STANDARD v2` evaluation harness (`REGRESSION_RADAR.md#L1-L1`, `REGRESSION_RADAR.md#L81-L84`, `REGRESSION_RADAR.md#L119-L122`, `REGRESSION_RADAR.md#L153-L156`), spanning six workload archetypes where a win on bulk logs never masks a slide on dense exhaustive prose or Do-No-Harm controls. Weighted quota tokens (`WTok5x`) charge output and reasoning tokens at `5x` uncached input weight so hidden reasoning bloat cannot masquerade as savings.
+All comparisons come from the sealed `GOLDEN STANDARD v2` evaluation harness (`REGRESSION_RADAR.md#L1-L1`, `REGRESSION_RADAR.md#L55-L58`, `REGRESSION_RADAR.md#L92-L95`, `REGRESSION_RADAR.md#L128-L131`), spanning six workload archetypes where a win on bulk logs never masks a slide on dense exhaustive prose or Do-No-Harm controls. Weighted quota tokens (`WTok5x`) charge output and reasoning tokens at `5x` uncached input weight so hidden reasoning bloat cannot masquerade as savings.
 
 | Evaluation Suite | Arm | Pass / Grounding Drops | Total `WTok5x` (vs Vanilla) | Wall `p50` / `p95` | Turn-1 Overhead |
 | :--- | :--- | :---: | :--- | :---: | :---: |
-| Blind Holdout (`N=3`, local) | `vanilla` (`REGRESSION_RADAR.md#L156-L156`) | `100.0%` / `0` | `111,362` (`0.0%`) | `24.0s` / `47.9s` | `0` tok |
-| Blind Holdout (`N=3`, local) | `challenger_v2_0gpu` (`REGRESSION_RADAR.md#L153-L153`) | `100.0%` / `0` | `72,581` (`-34.8%`) | `21.1s` / `31.6s` | `+114` tok |
-| Blind Holdout (`N=3`, local) | `challenger_v2_gpu` (`REGRESSION_RADAR.md#L155-L155`) | `100.0%` / `0` | `78,024` (`-29.9%`) | `22.3s` / `34.7s` | `+113` tok |
-| Blind Holdout (`N=3`, local) | `challenger_v2_full_stack` (`REGRESSION_RADAR.md#L154-L154`) | `100.0%` / `0` | `85,968` (`-22.8%`) | `23.9s` / `38.0s` | `+580` tok |
-| Visible Dev (`N=3`, local) | `challenger_v2_0gpu` (`REGRESSION_RADAR.md#L81-L81`) | `100.0%` / `0` | `80,503` (`-23.2%`) | `22.0s` / `37.0s` | `+114` tok |
-| Cloud Cross-Model (`N=1`) | `vanilla` (`REGRESSION_RADAR.md#L122-L122`) | `100.0%` / `0` | `60,890` (`0.0%`) | `38.7s` / `39.9s` | `0` tok |
-| Cloud Cross-Model (`N=1`) | `champion_v1_0gpu` (`REGRESSION_RADAR.md#L121-L121`) | `100.0%` / `0` | `75,072` (`+23.3%`) | `33.0s` / `45.3s` | `+437` tok |
-| Cloud Cross-Model (`N=1`) | `challenger_v2_0gpu` (`REGRESSION_RADAR.md#L119-L119`) | `100.0%` / `0` | `59,227` (`-2.7%`) | `28.3s` / `36.3s` | `+54` tok |
-| Cloud Cross-Model (`N=1`) | `challenger_v2_gpu` (`REGRESSION_RADAR.md#L120-L120`) | `100.0%` / `0` | `57,103` (`-6.2%`) | `28.7s` / `31.8s` | `+52` tok |
+| Blind Holdout (`N=3`, local) | `vanilla` (`REGRESSION_RADAR.md#L131-L131`) | `100.0%` / `0` | `113,291` (`0.0%`) | `19.9s` / `37.1s` | `0` tok |
+| Blind Holdout (`N=3`, local) | `challenger_v2_0gpu` (`REGRESSION_RADAR.md#L128-L128`) | `100.0%` / `0` | `73,335` (`-35.3%`) | `16.7s` / `32.6s` | `+114` tok |
+| Blind Holdout (`N=3`, local) | `challenger_v2_gpu` (`REGRESSION_RADAR.md#L130-L130`) | `100.0%` / `0` | `81,853` (`-27.8%`) | `19.9s` / `33.6s` | `+112` tok |
+| Blind Holdout (`N=3`, local) | `challenger_v2_full_stack` (`REGRESSION_RADAR.md#L129-L129`) | `100.0%` / `0` | `86,476` (`-23.7%`) | `21.3s` / `36.5s` | `+580` tok |
+| Visible Dev (`N=3`, local) | `challenger_v2_0gpu` (`REGRESSION_RADAR.md#L55-L55`) | `100.0%` / `0` | `77,363` (`-30.8%`) | `21.5s` / `28.0s` | `+114` tok |
+| Visible Dev (`N=3`, local) | `challenger_v2_gpu` (`REGRESSION_RADAR.md#L57-L57`) | `100.0%` / `0` | `79,303` (`-29.1%`) | `19.8s` / `32.0s` | `+112` tok |
+| Cloud Cross-Model (`N=1`) | `vanilla` (`REGRESSION_RADAR.md#L95-L95`) | `100.0%` / `0` | `93,413` (`0.0%`) | `35.4s` / `41.8s` | `0` tok |
+| Cloud Cross-Model (`N=1`) | `champion_v1_0gpu` (`REGRESSION_RADAR.md#L94-L94`) | `100.0%` / `0` | `70,166` (`-24.9%`) | `40.1s` / `49.0s` | `+436` tok |
+| Cloud Cross-Model (`N=1`) | `challenger_v2_0gpu` (`REGRESSION_RADAR.md#L92-L92`) | `100.0%` / `0` | `54,637` (`-41.5%`) | `32.6s` / `57.6s` | `+56` tok |
+| Cloud Cross-Model (`N=1`) | `challenger_v2_gpu` (`REGRESSION_RADAR.md#L93-L93`) | `100.0%` / `0` | `56,387` (`-39.6%`) | `31.2s` / `36.7s` | `+52` tok |
 
 > [!IMPORTANT]
 >
