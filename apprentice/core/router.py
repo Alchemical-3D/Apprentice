@@ -278,7 +278,7 @@ def _handle_read_bundle(req: dict[str, Any], runtime: RuntimeState) -> dict[str,
                 files=files, question=question, diff_text=diff_text, host=runtime.host
             )
             if gpu_res is not None:
-                if raw_bytes <= 10_000 and gpu_res.get("summary"):
+                if raw_bytes <= 10_000 and gpu_res.get("summary") and not gpu_res.get("partial"):
                     full_bundle, _ = extract_bundle(
                         files,
                         question=question,

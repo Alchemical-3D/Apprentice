@@ -20,9 +20,10 @@ _STOP_WORDS = frozenset(
     }
 )
 
+_MD_HEAD_RE = re.compile(r"^#{1,6}\s+\S")
+_DOC_EXTS = frozenset({".md", ".rst", ".adoc"})
 _STRUCT_HEAD_RE = re.compile(
-    r"^(?:#{1,6}\s+\S|"
-    r"(?:export\s+)?(?:async\s+)?(?:function|class|interface|type|const|enum)\s+[A-Za-z_]\w*|"
+    r"^(?:(?:export\s+)?(?:async\s+)?(?:function|class|interface|type|const|enum)\s+[A-Za-z_]\w*|"
     r"(?:pub\s+)?(?:async\s+)?(?:fn|struct|enum|trait|impl|mod)\s+[A-Za-z_]\w*|"
     r"func\s+(?:\([^)]+\)\s+)?[A-Za-z_]\w*|"
     r"\[[^\]]+\]\s*$)"
@@ -199,7 +200,8 @@ def _slice_generic_blocks(lf: LoadedFile, *, chunk_lines: int = 60) -> list[tupl
     total = len(lf.lines)
     if total == 0:
         return []
-    anchors = [i + 1 for i, ln in enumerate(lf.lines) if _STRUCT_HEAD_RE.match(ln)]
+    pat = _MD_HEAD_RE if lf.abs_path.suffix.lower() in _DOC_EXTS else _STRUCT_HEAD_RE
+    anchors = [i + 1 for i, ln in enumerate(lf.lines) if pat.match(ln)]
     if not anchors:
         return [(f"chunk_{s}", s, min(total, s + chunk_lines - 1)) for s in range(1, total + 1, chunk_lines)]
     if anchors[0] > 1:

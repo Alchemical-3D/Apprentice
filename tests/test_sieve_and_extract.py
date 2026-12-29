@@ -265,6 +265,36 @@ class TestSieveAndExtract(unittest.TestCase):
         self.assertIn("ERROR first failure", sieved)
         self.assertIn("ERROR second failure", sieved)
 
+    def test_extract_slices_cfg_on_sections_not_hash_comments(self) -> None:
+        from apprentice.core.extract import _slice_generic_blocks, load_files
+
+        with tempfile.TemporaryDirectory() as td:
+            cfg = Path(td) / "control.cfg"
+            cfg.write_text(
+                "# ==============================================\n"
+                "# 1. HARDWARE DEFINITIONS\n"
+                "# ==============================================\n"
+                "# Comment line about pins\n"
+                "[fan_generic pump_cool]\n"
+                "pin: PF7\n"
+                "shutdown_speed: 0\n"
+                "# Another comment\n"
+                "[fan_generic pump_warm]\n"
+                "pin: PF9\n"
+                "shutdown_speed: 0\n"
+                "[gcode_macro M106]\n"
+                "gcode:\n"
+                "  SET_FAN_SPEED FAN=pump_cool SPEED=1.0\n",
+                encoding="utf-8",
+            )
+            loaded, _ = load_files(Path(td), ["control.cfg"])
+            spans = _slice_generic_blocks(loaded[0])
+            names = [name for name, _, _ in spans]
+            self.assertEqual(len(spans), 4)
+            self.assertIn("[fan_generic pump_cool]", names)
+            self.assertIn("[fan_generic pump_warm]", names)
+            self.assertIn("[gcode_macro M106]", names)
+
 
 if __name__ == "__main__":
     unittest.main()

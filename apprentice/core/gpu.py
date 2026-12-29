@@ -163,10 +163,14 @@ class SidecarClient:
             if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
                 return None
             finish_reason = str(choices[0].get("finish_reason") or "").strip().lower()
-            if finish_reason == "length":
-                return None
+            is_partial = finish_reason == "length"
             msg = choices[0].get("message")
             content = str(msg.get("content") or "").strip() if isinstance(msg, dict) else ""
+            if is_partial:
+                kept_lines = content.splitlines()
+                while kept_lines and (not kept_lines[-1].strip() or not kept_lines[-1].rstrip().endswith((".", ")", "`", "!", "?"))):
+                    kept_lines.pop()
+                content = "\n".join(kept_lines).strip()
             if not content:
                 return None
             content, _ = redact_secrets(content)
@@ -179,12 +183,13 @@ class SidecarClient:
                 host.record_sidecar_call(input_tokens=in_tok, output_tokens=out_tok, elapsed_s=elapsed_s)
 
             max_excerpts = min(14, max(8, len(files) * 2))
-            verified = verify_and_hydrate_citations(content, files, max_excerpts=max_excerpts)
+            verified = verify_and_hydrate_citations(content, files, max_excerpts=max_excerpts, partial=is_partial)
             if verified is None:
                 return None
             verified["gpu_elapsed_s"] = elapsed_s
             verified["model"] = status.model
             verified["max_tokens"] = max_tokens
+            verified["partial"] = is_partial
             return verified
         except urllib.error.HTTPError as exc:
             exc.close()
@@ -224,7 +229,13 @@ def _build_grounded_prompt(files: list[LoadedFile], question: str, diff_text: st
     return "\n\n".join(parts)
 
 
-def verify_and_hydrate_citations(gpu_answer: str, files: list[LoadedFile], *, max_excerpts: int = 8) -> dict[str, Any] | None:
+def verify_and_hydrate_citations(
+    gpu_answer: str,
+    files: list[LoadedFile],
+    *,
+    max_excerpts: int = 8,
+    partial: bool = False,
+) -> dict[str, Any] | None:
     """Deterministically verify every cited path#Lstart-Lend against disk and attach verbatim spans."""
     by_rel = {lf.rel_path: lf for lf in files}
     by_name = {lf.abs_path.name: lf for lf in files}
@@ -268,16 +279,21 @@ def verify_and_hydrate_citations(gpu_answer: str, files: list[LoadedFile], *, ma
                 cur_s, cur_e = s, e
         merged_spans.append((lf, cur_s, cur_e))
 
+    if partial and (len(merged_spans) < 4 or invalid_cites > 0):
+        return None
+
     excerpts: list[str] = []
     for lf, start, end in merged_spans[:max_excerpts]:
         snippet = "\n".join(f"{ln_no}: {ln}" for ln_no, ln in enumerate(lf.lines[start - 1 : end], start=start))
         excerpts.append(f"=== {lf.rel_path}#L{start}-L{end} ===\n{snippet}")
 
-    hydrated = (
-        f"[apprentice:gpu_verified spans={len(merged_spans)}]\n"
-        f"{gpu_answer}\n\n"
-        f"--- Verbatim Grounded Spans ---\n" + "\n\n".join(excerpts)
-    )
+    if partial:
+        uncovered = [lf.rel_path for lf in files if lf.rel_path not in by_file_ranges]
+        unc_tag = f" uncovered={','.join(uncovered)}" if uncovered else ""
+        header = f"[apprentice:gpu_partial spans={len(merged_spans)} covered={len(by_file_ranges)}/{len(files)}{unc_tag}]"
+    else:
+        header = f"[apprentice:gpu_verified spans={len(merged_spans)}]"
+    hydrated = f"{header}\n{gpu_answer}\n\n--- Verbatim Grounded Spans ---\n" + "\n\n".join(excerpts)
     return {
         "text": hydrated,
         "summary": gpu_answer,

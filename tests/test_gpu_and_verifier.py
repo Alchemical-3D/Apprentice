@@ -290,5 +290,26 @@ class TestGpuAndVerifier(unittest.TestCase):
                     self.assertIn("spans=12", res["text"])
 
 
+            # 3) Deep multi-file length cap with >=4 clean spans trims trailing stub & emits uncovered manifest
+            partial_reply = (
+                "- Issue 1 in pkg_0.py#L1-L2.\n"
+                "- Issue 2 in pkg_1.py#L1-L2.\n"
+                "- Issue 3 in pkg_2.py#L1-L2.\n"
+                "- Issue 4 in pkg_3.py#L1-L2.\n"
+                "- Incomplete dangling item **"
+            )
+            with _MockSidecarServer(partial_reply, finish_reason="length") as srv:
+                with mock.patch.dict(os.environ, {"APPRENTICE_SIDECAR_URL": srv.url}):
+                    rt = RuntimeState(gpu_gate="auto")
+                    res = decide_and_execute(
+                        {"action": "read", "repo": td, "paths": six_paths, "question": "Audit all 6 files"},
+                        rt,
+                    )
+                    self.assertTrue(res["ok"])
+                    self.assertEqual(res["telemetry"]["route"], "gpu_synthesis")
+                    self.assertIn("[apprentice:gpu_partial spans=4 covered=4/6 uncovered=pkg_4.py,pkg_5.py]", res["text"])
+                    self.assertNotIn("Incomplete dangling item", res["text"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -314,14 +314,17 @@ export default function apprenticeV2Extension(pi: ExtensionAPI): void {
     parameters: apprenticeReadSchema,
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
       try {
-        const res = await worker.call({
-          action: "read",
-          repo: ctx.cwd,
-          paths: params.paths,
-          question: params.question || lastUserPrompt,
-          diff: Boolean(params.diff),
-          host_turn: lastTurnMeta,
-        });
+        const res = await worker.call(
+          {
+            action: "read",
+            repo: ctx.cwd,
+            paths: params.paths,
+            question: params.question || lastUserPrompt,
+            diff: Boolean(params.diff),
+            host_turn: lastTurnMeta,
+          },
+          45000,
+        );
         return {
           content: [{ type: "text", text: String(res.text || res.error || "") }],
           details: { telemetry: res.telemetry },
