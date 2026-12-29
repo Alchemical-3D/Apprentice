@@ -284,7 +284,10 @@ def verify_and_hydrate_citations(
 
     excerpts: list[str] = []
     for lf, start, end in merged_spans[:max_excerpts]:
-        snippet = "\n".join(f"{ln_no}: {ln}" for ln_no, ln in enumerate(lf.lines[start - 1 : end], start=start))
+        show_end = min(end, start + 17)
+        snippet = "\n".join(f"{ln_no}: {ln}" for ln_no, ln in enumerate(lf.lines[start - 1 : show_end], start=start))
+        if end > show_end:
+            snippet += f"\n... [L{show_end + 1}-L{end} verified on disk]"
         excerpts.append(f"=== {lf.rel_path}#L{start}-L{end} ===\n{snippet}")
 
     if partial:

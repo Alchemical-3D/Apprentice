@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from apprentice.core.extract import collect_git_diff, extract_bundle, load_files
-from apprentice.core.gpu import SidecarClient
+from apprentice.core.gpu import SidecarClient, compute_gpu_max_tokens
 from apprentice.core.safety import ContainmentError, read_safe_text, redact_secrets, resolve_contained_path
 from apprentice.core.sieve import sieve_text
 from apprentice.core.signals import HostProfile, analyze_payload, estimate_tokens, evaluate_gpu_breakeven
@@ -265,9 +265,10 @@ def _handle_read_bundle(req: dict[str, Any], runtime: RuntimeState) -> dict[str,
         and all(s.is_prose_dense for _, s in file_sigs)
     )
     if runtime.gpu_allowed() and question and not all_dense_prose:
+        est_gpu_out = int(compute_gpu_max_tokens(raw_tok, len(files)) * 0.55)
         win, reason = evaluate_gpu_breakeven(
             raw_tokens=raw_tok,
-            target_out_tokens=280,
+            target_out_tokens=est_gpu_out,
             file_count=len(files),
             has_question=True,
             has_diff=bool(diff_text),
@@ -278,36 +279,23 @@ def _handle_read_bundle(req: dict[str, Any], runtime: RuntimeState) -> dict[str,
                 files=files, question=question, diff_text=diff_text, host=runtime.host
             )
             if gpu_res is not None:
-                if raw_bytes <= 10_000 and gpu_res.get("summary") and not gpu_res.get("partial"):
-                    full_bundle, _ = extract_bundle(
-                        files,
-                        question=question,
-                        diff_text=diff_text,
-                        diff_touched=diff_touched,
-                        all_dense=all_dense_prose,
+                gtxt = str(gpu_res["text"])
+                if len(gtxt.encode("utf-8", errors="replace")) < raw_bytes:
+                    if warnings:
+                        gtxt += "\n\n[warnings] " + "; ".join(warnings)
+                    return _ok_response(
+                        gtxt,
+                        tool="apprentice_read",
+                        route="gpu_synthesis",
+                        route_reason=f"gpu_win({reason},spans={gpu_res['verified_spans']},max_tok={gpu_res.get('max_tokens', 0)})",
+                        mode="gpu_multifile" if len(files) > 1 else "gpu_1file",
+                        tier="L",
+                        gpu_elapsed_s=float(gpu_res["gpu_elapsed_s"]),
+                        raw_bytes=raw_bytes,
+                        raw_tokens=raw_tok,
+                        anchored_pct=float(gpu_res["anchored_pct"]),
+                        warnings=warnings,
                     )
-                    gtxt = (
-                        f"[apprentice:gpu_verified spans={gpu_res['verified_spans']}]\n"
-                        f"{gpu_res['summary']}\n\n"
-                        f"--- Complete #L Files (No Re-Read Needed) ---\n{full_bundle}"
-                    )
-                else:
-                    gtxt = str(gpu_res["text"])
-                if warnings:
-                    gtxt += "\n\n[warnings] " + "; ".join(warnings)
-                return _ok_response(
-                    gtxt,
-                    tool="apprentice_read",
-                    route="gpu_synthesis",
-                    route_reason=f"gpu_win({reason},spans={gpu_res['verified_spans']},max_tok={gpu_res.get('max_tokens', 0)})",
-                    mode="gpu_multifile" if len(files) > 1 else "gpu_1file",
-                    tier="L",
-                    gpu_elapsed_s=float(gpu_res["gpu_elapsed_s"]),
-                    raw_bytes=raw_bytes,
-                    raw_tokens=raw_tok,
-                    anchored_pct=float(gpu_res["anchored_pct"]),
-                    warnings=warnings,
-                )
 
     # 3) Deterministic AST/structural extract or lossless passthrough
     out, meta = extract_bundle(

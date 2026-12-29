@@ -185,18 +185,11 @@ def evaluate_gpu_breakeven(
     """Decide from live host-speed economics whether local GPU earns its latency."""
     if not has_question:
         return False, "no_question"
-    if not host.primary_is_local:
-        min_tokens = 7500
-    elif file_count >= 3 or has_diff:
-        min_tokens = 1450
-    elif file_count == 2:
-        min_tokens = 2600
-    else:
-        min_tokens = 3600
+    min_tokens = 3200 if host.primary_is_local else 7500
     if raw_tokens < min_tokens:
         return False, f"below_gpu_floor({raw_tokens}<{min_tokens})"
 
-    out_tok = max(160, min(420, target_out_tokens))
+    out_tok = max(160, min(1600, target_out_tokens))
     est_gpu_s = (
         host.sidecar_overhead_s
         + (raw_tokens / max(200.0, host.sidecar_prefill_tps))

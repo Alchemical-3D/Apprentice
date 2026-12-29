@@ -26,24 +26,24 @@ class TestRouterAndSignals(unittest.TestCase):
         self.assertTrue(win_local, "Local slower primary should earn GPU synthesis on multi-file diff")
 
         win_local_3f, _ = evaluate_gpu_breakeven(
-            raw_tokens=1550,
-            target_out_tokens=280,
+            raw_tokens=3400,
+            target_out_tokens=600,
             file_count=4,
             has_question=True,
             has_diff=False,
             host=local,
         )
-        self.assertTrue(win_local_3f, "Local primary should earn concise GPU diagnosis on 3+ file bundle >= 1450 tok")
+        self.assertTrue(win_local_3f, "Local primary should earn GPU synthesis on multi-file bundle >= 3200 tok")
 
         win_local_small, _ = evaluate_gpu_breakeven(
-            raw_tokens=1150,
-            target_out_tokens=280,
+            raw_tokens=2500,
+            target_out_tokens=500,
             file_count=4,
             has_question=True,
             has_diff=False,
             host=local,
         )
-        self.assertFalse(win_local_small, "Small <=1450 tok multi-file bundle should stay instant 0-GPU passthrough")
+        self.assertFalse(win_local_small, "Small <=3200 tok (<=10KB passthrough) bundle should stay instant 0-GPU")
 
         cloud = HostProfile()
         cloud.configure_transport("https://api.openai.com/v1")
@@ -131,6 +131,56 @@ class TestRouterAndSignals(unittest.TestCase):
             self.assertTrue(telem["route_reason"])
             self.assertIn("ALPHA = 1", res["text"])
             self.assertIn("BETA = 2", res["text"])
+
+    def test_router_no_bloat_guard_falls_back_when_gpu_output_exceeds_raw_bytes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            paths = []
+            for idx in range(4):
+                p = Path(td) / f"mod_{idx}.py"
+                p.write_text(
+                    "\n".join(f"def helper_{idx}_{i}(x: int) -> int:\n    return x + {i}" for i in range(65)) + "\n",
+                    encoding="utf-8",
+                )
+                paths.append(p.name)
+
+            class _StubSidecar:
+                def __init__(self, reply: str) -> None:
+                    self._reply = reply
+
+                def synthesize_grounded(self, **_kwargs: object) -> dict[str, object]:
+                    return {
+                        "text": self._reply,
+                        "summary": self._reply,
+                        "verified_spans": 4,
+                        "invalid_cites": 0,
+                        "anchored_pct": 100.0,
+                        "gpu_elapsed_s": 1.2,
+                        "max_tokens": 900,
+                        "partial": False,
+                    }
+
+            # Case 1: GPU output is larger than raw input -> must fall back to deterministic 0-GPU
+            rt_bloat = RuntimeState(gpu_gate="auto")
+            rt_bloat.sidecar = _StubSidecar("x" * 40_000)  # type: ignore[assignment]
+            res_bloat = decide_and_execute(
+                {"action": "read", "repo": td, "paths": paths, "question": "Summarize helper functions"},
+                rt_bloat,
+            )
+            self.assertTrue(res_bloat["ok"])
+            self.assertEqual(res_bloat["telemetry"]["tier"], "0-GPU")
+            self.assertNotEqual(res_bloat["telemetry"]["route"], "gpu_synthesis")
+
+            # Case 2: GPU output genuinely shrinks raw input -> returns gpu_synthesis
+            rt_lean = RuntimeState(gpu_gate="auto")
+            rt_lean.sidecar = _StubSidecar("[apprentice:gpu_verified spans=4]\n- mod_0.py#L1-L2")  # type: ignore[assignment]
+            res_lean = decide_and_execute(
+                {"action": "read", "repo": td, "paths": paths, "question": "Summarize helper functions"},
+                rt_lean,
+            )
+            self.assertTrue(res_lean["ok"])
+            self.assertEqual(res_lean["telemetry"]["route"], "gpu_synthesis")
+            self.assertEqual(res_lean["telemetry"]["tier"], "L")
+            self.assertGreater(res_lean["telemetry"]["net_tokens_saved"], 0)
 
 
 if __name__ == "__main__":
