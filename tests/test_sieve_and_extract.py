@@ -295,6 +295,97 @@ class TestSieveAndExtract(unittest.TestCase):
             self.assertIn("[fan_generic pump_warm]", names)
             self.assertIn("[gcode_macro M106]", names)
 
+    def test_sieve_folds_verbose_passing_tests_and_preserves_failures(self) -> None:
+        from apprentice.core.signals import analyze_payload
+
+        lines = []
+        for i in range(60):
+            lines.append(f"test_check_{i:03d} (pkg.TestSuite.test_check_{i:03d})")
+            lines.append(f"Verify invariant {i} holds across module. ... ok")
+        lines.extend(["", "-" * 70, "Ran 60 tests in 4.120s", "", "OK"])
+        raw = "\n".join(lines)
+        self.assertTrue(analyze_payload(raw).is_log_like)
+        out, folded, _ = sieve_text(raw)
+        self.assertTrue(folded)
+        self.assertLess(len(out), len(raw) * 0.30)
+        self.assertIn("Ran 60 tests in 4.120s", out)
+
+        failing = lines[:40] + [
+            "test_fail_case (pkg.TestSuite.test_fail_case)",
+            "Must preserve failing test output. ... FAIL",
+            "Traceback (most recent call last):",
+            '  File "apprentice/core/safety.py", line 75, in resolve_contained_path',
+            "AssertionError: expected block",
+        ] + lines[40:-1] + ["FAILED (failures=1)"]
+        fout, ffolded, _ = sieve_text("\n".join(failing))
+        self.assertTrue(ffolded)
+        for token in ("test_fail_case", "FAIL", "AssertionError: expected block", "FAILED (failures=1)"):
+            self.assertIn(token, fout)
+
+    def test_dep_path_sieve_isolation_traceback_and_json_guards(self) -> None:
+        from apprentice.core.router import RuntimeState, decide_and_execute
+        from apprentice.core.signals import DEP_PATH_RE
+
+        rt = RuntimeState(gpu_gate="off")
+        with tempfile.TemporaryDirectory() as td:
+            # Mixed .venv flood + identical-template real rg lines: fold .venv ONLY, keep 100% of rg lines
+            dep = [f"./site/.venv/lib/python3.14/site-packages/pkg_{i}/mod_{i}.py" for i in range(120)]
+            rg = [f"./src/mod_{i}.py:{i+10}: verify spec clause alpha_{i} value {i * 7}." for i in range(190)]
+            res_mix = decide_and_execute(
+                {"action": "filter_result", "tool_name": "bash", "text": "\n".join(dep + rg), "repo": td},
+                rt,
+            )
+            self.assertEqual(res_mix["telemetry"]["route"], "cpu_sieve")
+            for ln in rg:
+                self.assertIn(ln, res_mix["text"])
+
+            # Traceback inside .venv MUST stay intact
+            tb = dep[:50] + [
+                "Traceback (most recent call last):",
+                '  File "/proj/.venv/lib/python3.14/site-packages/mkdocs/config.py", line 88, in load_config',
+                "ValueError: bad anchor",
+            ] + dep[50:]
+            res_tb = decide_and_execute(
+                {"action": "filter_result", "tool_name": "bash", "text": "\n".join(tb), "repo": td},
+                rt,
+            )
+            self.assertEqual(res_tb["telemetry"]["route"], "cpu_sieve")
+            self.assertIn("mkdocs/config.py", res_tb["text"])
+            self.assertIn("ValueError: bad anchor", res_tb["text"])
+
+            # Whole pretty-printed JSON manifest MUST stay passthrough; NDJSON logs & unittest+JSON still sieve
+            js = ["{"] + [f'  "pkg_{i}": "node_modules/pkg_{i}/dist/index.js",' for i in range(120)] + ['  "ok": true', "}"]
+            res_js = decide_and_execute(
+                {"action": "filter_result", "tool_name": "bash", "text": "\n".join(js), "repo": td},
+                rt,
+            )
+            self.assertEqual(res_js["telemetry"]["route"], "passthrough")
+
+            nd = [f'{{"ts":"2026-12-29T10:00:{i%60:02d}Z","level":"INFO","job":{i}}}' for i in range(120)]
+            nd.insert(50, '{"ts":"2026-12-29T10:01:00Z","level":"ERROR","msg":"disk full"}')
+            res_nd = decide_and_execute(
+                {"action": "filter_result", "tool_name": "bash", "text": "\n".join(nd), "repo": td},
+                rt,
+            )
+            self.assertEqual(res_nd["telemetry"]["route"], "cpu_sieve")
+            self.assertIn("disk full", res_nd["text"])
+
+            ut_js = (
+                [f"test_mod_{i:02d} (test_suite.TestApp.test_mod_{i:02d}) ... ok" for i in range(50)]
+                + ["{"] + [f'  "field_{k}": "value_{k}",' for k in range(25)] + ['  "ok": true', "}"]
+                + ["", "-" * 70, "Ran 50 tests in 2.1s", "", "OK"]
+            )
+            res_uj = decide_and_execute(
+                {"action": "filter_result", "tool_name": "bash", "text": "\n".join(ut_js), "repo": td},
+                rt,
+            )
+            self.assertEqual(res_uj["telemetry"]["route"], "cpu_sieve")
+            self.assertIn("Ran 50 tests in 2.1s", res_uj["text"])
+
+            # Non-dep directory names never false-match
+            self.assertFalse(DEP_PATH_RE.search("./revenue/report.md"))
+            self.assertFalse(DEP_PATH_RE.search("./event/handler.py"))
+
 
 if __name__ == "__main__":
     unittest.main()

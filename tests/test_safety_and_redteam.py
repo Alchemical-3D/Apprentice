@@ -423,6 +423,27 @@ class TestSafetyAndRedTeam(unittest.TestCase):
                     self.assertIsNotNone(parsed["symEscape"])
                     self.assertIsNotNone(parsed["outside"])
 
+                    # Python containment & load_files parity against the exact same Pi skills tree
+                    from apprentice.core.extract import load_files
+
+                    old_agent_env = os.environ.get("PI_CODING_AGENT_DIR")
+                    os.environ["PI_CODING_AGENT_DIR"] = str(pi_agent)
+                    try:
+                        self.assertEqual(resolve_contained_path(ws, str(pack_skill)), pack_skill.resolve())
+                        self.assertEqual(resolve_contained_path(ws, str(top_skill)), top_skill.resolve())
+                        loaded_sk, sk_warns = load_files(ws, [str(pack_skill), str(top_skill)])
+                        self.assertEqual(len(loaded_sk), 2)
+                        self.assertEqual(sk_warns, [])
+                        self.assertTrue(all(lf.rel_path.startswith(".pi/agent/") for lf in loaded_sk))
+                        for blocked_p in (auth_file, sess_file, evil_env, sym_escape, outside):
+                            with self.assertRaises(ContainmentError):
+                                resolve_contained_path(ws, str(blocked_p))
+                    finally:
+                        if old_agent_env is None:
+                            os.environ.pop("PI_CODING_AGENT_DIR", None)
+                        else:
+                            os.environ["PI_CODING_AGENT_DIR"] = old_agent_env
+
 
 if __name__ == "__main__":
     unittest.main()

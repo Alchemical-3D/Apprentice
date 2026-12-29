@@ -245,9 +245,9 @@ class TestGpuAndVerifier(unittest.TestCase):
     def test_gpu_dynamic_ceiling_scales_and_rejects_length_truncation(self) -> None:
         from apprentice.core.gpu import compute_gpu_max_tokens
 
-        self.assertEqual(compute_gpu_max_tokens(1500, 2), 600)
-        self.assertGreater(compute_gpu_max_tokens(6000, 5), 1500)
-        self.assertEqual(compute_gpu_max_tokens(20000, 6), 2400)
+        self.assertEqual(compute_gpu_max_tokens(1500, 2), 800)
+        self.assertGreater(compute_gpu_max_tokens(6000, 5), 2400)
+        self.assertEqual(compute_gpu_max_tokens(20000, 6), 3600)
 
         with tempfile.TemporaryDirectory() as td:
             paths = _make_large_repo(td)
@@ -333,6 +333,43 @@ class TestGpuAndVerifier(unittest.TestCase):
             assert rr is not None
             for idx in range(5):
                 self.assertIn(f"=== pkg_{idx}.py#", rr["text"])
+
+    def test_special_filename_citations_partial_precision_and_duplicate_basenames(self) -> None:
+        from apprentice.core.extract import load_files
+
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td)
+            amp = p / "docs" / "ALPHA_&_DIRECTION.md"
+            amp.parent.mkdir(parents=True)
+            amp.write_text("\n".join(f"alpha line {i}" for i in range(1, 50)) + "\n", encoding="utf-8")
+            s1 = p / "a" / "SKILL.md"
+            s2 = p / "b" / "SKILL.md"
+            for sf, tag in ((s1, "alpha"), (s2, "beta")):
+                sf.parent.mkdir(parents=True)
+                sf.write_text("\n".join(f"{tag} line {i}" for i in range(1, 50)) + "\n", encoding="utf-8")
+            loaded, warns = load_files(p, ["docs/ALPHA_&_DIRECTION.md", "a/SKILL.md", "b/SKILL.md"])
+            self.assertEqual(len(loaded), 3)
+            self.assertEqual(warns, [])
+
+            good_partial = (
+                "- Note 1 (`ALPHA_&_DIRECTION.md#L5-L8`).\n"
+                "- Note 2 (`docs/ALPHA_&_DIRECTION.md#L20-L24`).\n"
+                "- Note 3 (`a/SKILL.md#L10-L12`).\n"
+                "- Note 4 (`b/SKILL.md#L15-L18`).\n"
+                "- Minor stray (`NONEXISTENT.md#L9`).\n"
+            )
+            ok = verify_and_hydrate_citations(good_partial, loaded, max_excerpts=8, partial=True)
+            self.assertIsNotNone(ok)
+            assert ok is not None
+            self.assertIn("ALPHA_&_DIRECTION.md#L", ok["text"])
+            self.assertIn("a/SKILL.md#L", ok["text"])
+            self.assertIn("b/SKILL.md#L", ok["text"])
+
+            # >20% invalid citations on partial MUST still fail closed
+            bad_partial = good_partial + "- Extra bad (`FAKE2.md#L4`).\n"
+            self.assertIsNone(verify_and_hydrate_citations(bad_partial, loaded, max_excerpts=8, partial=True))
+            # Ambiguous bare basename across duplicate SKILL.md MUST NOT randomly match
+            self.assertIsNone(verify_and_hydrate_citations("- Ambiguous (`SKILL.md#L10`).", loaded))
 
 
 if __name__ == "__main__":

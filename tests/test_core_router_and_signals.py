@@ -48,26 +48,38 @@ class TestRouterAndSignals(unittest.TestCase):
         cloud = HostProfile()
         cloud.configure_transport("https://api.openai.com/v1")
         cloud.record_primary_turn(output_tokens=200, elapsed_s=1.1, input_tokens=3000)
-        win_cloud_mid, reason_mid = evaluate_gpu_breakeven(
-            raw_tokens=4500,
+        win_cloud_small, reason_small = evaluate_gpu_breakeven(
+            raw_tokens=4000,
             target_out_tokens=500,
             file_count=3,
             has_question=True,
             has_diff=True,
             host=cloud,
         )
-        self.assertFalse(win_cloud_mid, f"Fast cloud primary should avoid GPU stall on mid-size payload: {reason_mid}")
+        self.assertFalse(win_cloud_small, f"Fast cloud primary should stay instant below 4500-tok floor: {reason_small}")
 
-        # Fast cloud primary protects against local GPU latency inversion even on large payloads
+        # Efficiency > Speed: large paid-API bundles earn free local GPU compression when sidecar is healthy
         win_cloud_large, _ = evaluate_gpu_breakeven(
             raw_tokens=20000,
-            target_out_tokens=600,
+            target_out_tokens=1200,
             file_count=4,
             has_question=True,
             has_diff=True,
             host=cloud,
         )
-        self.assertFalse(win_cloud_large, "Fast cloud primary should avoid slower local GPU stall")
+        self.assertTrue(win_cloud_large, "Large cloud API bundle should earn local GPU quota savings")
+
+        # Stalled/crawling sidecar still fails closed even on large bundles
+        crawling = HostProfile(primary_is_local=False, sidecar_gen_tps=12.0, sidecar_prefill_tps=500.0)
+        win_crawl, _ = evaluate_gpu_breakeven(
+            raw_tokens=12000,
+            target_out_tokens=1200,
+            file_count=4,
+            has_question=True,
+            has_diff=False,
+            host=crawling,
+        )
+        self.assertFalse(win_crawl, "Crawling sidecar exceeding latency sanity cap must be skipped")
 
         # When cloud host operates in slower deep-reasoning regime, GPU dynamically re-activates on large bundles
         slow_cloud = HostProfile()
@@ -199,6 +211,34 @@ class TestRouterAndSignals(unittest.TestCase):
             self.assertEqual(res["telemetry"]["route"], "passthrough")
             self.assertNotIn("omitted_index", res["text"])
             self.assertIn("doc_4.md#L1-L60", res["text"])
+
+    def test_exhaustive_doc_audit_passthrough_vs_targeted_fallback_telemetry(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td)
+            for idx in range(3):
+                (p / f"guide_{idx}.md").write_text(
+                    "\n".join(f"Paragraph {idx}-{i}: detailed hardware specification and assembly guidance." for i in range(160)) + "\n",
+                    encoding="utf-8",
+                )
+            (p / "hardware.cfg").write_text(
+                "\n".join(f"[fan_generic f{i}]\npin: PF{i % 9}\nshutdown_speed: 0" for i in range(40)) + "\n",
+                encoding="utf-8",
+            )
+            paths = ["guide_0.md", "guide_1.md", "guide_2.md", "hardware.cfg"]
+            res_ex = decide_and_execute(
+                {"action": "read", "repo": td, "paths": paths, "question": "Review docs for contradictions and defects."},
+                RuntimeState(gpu_gate="auto"),
+            )
+            self.assertTrue(res_ex["ok"])
+            self.assertEqual(res_ex["telemetry"]["route"], "passthrough")
+            self.assertIn("passthrough_exhaustive", res_ex["telemetry"]["route_reason"])
+
+            res_tgt = decide_and_execute(
+                {"action": "read", "repo": td, "paths": paths, "question": "Which pin does f0 use?"},
+                RuntimeState(gpu_gate="auto"),
+            )
+            self.assertTrue(res_tgt["ok"])
+            self.assertIn("+gpu_fb(", res_tgt["telemetry"]["route_reason"])
 
 
 if __name__ == "__main__":

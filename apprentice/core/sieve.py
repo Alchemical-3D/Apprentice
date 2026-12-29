@@ -5,14 +5,15 @@ from __future__ import annotations
 import re
 from collections import Counter
 
-from apprentice.core.signals import normalize_template
+from apprentice.core.signals import DEP_PATH_RE, normalize_template
 
 _CRITICAL_LINE_RE = re.compile(
     r"(?i)(?:\b(?:error|err|fail(?:ed|ure|ing)?|fatal|critical|exception|traceback|assertionerror|assert|panic|segfault|denied|forbidden|timeout|timed\s+out|unhandled|abort(?:ed)?|exit\s+code\s+[1-9]|returncode=[1-9]|status=[45]\d\d|http/\d\.\d\s+[45]\d\d|warn(?:ing)?)\b|^\s*(?:File\s+\"|Caused by:|E\s+|FAILED\s+|ERROR\s+|@@\s|---\s|\+\+\+\s|>\s+\S))"
 )
 _PASS_NOISE_RE = re.compile(
-    r"(?i)(?:^\s*(?:ok\b|pass(?:ed)?\b|\.+\s*$|\[\s*(?:ok|pass|info|debug|trace)\s*\]|info\b|debug\b)|\[\s*(?:info|debug|trace|ok|pass)\s*\]|\b(?:info|debug|trace)\b.*\b(?:pass|ok|hit|chunk|probe|heartbeat|upload)\b)"
+    r"(?i)(?:^\s*(?:ok\b|pass(?:ed)?\b|\.+\s*$|\[\s*(?:ok|pass|info|debug|trace)\s*\]|info\b|debug\b)|\[\s*(?:info|debug|trace|ok|pass)\s*\]|\b(?:info|debug|trace)\b.*\b(?:pass|ok|hit|chunk|probe|heartbeat|upload)\b|(?:\.\.\.\s+ok|PASSED(?:\s+\[\s*\d+%\])?)\s*$|^---\s+PASS:|^\s*✓\s+)"
 )
+_UNITTEST_HDR_RE = re.compile(r"^\s*test_\w+\s+\([^)]+\)\s*$")
 
 
 def sieve_text(
@@ -23,6 +24,7 @@ def sieve_text(
     max_template_examples: int = 2,
     min_shrink_ratio: float = 0.75,
     label: str = "",
+    noise_only: bool = False,
 ) -> tuple[str, bool, dict[str, int]]:
     """Fold repetitive stream noise while preserving every error, warning, and #L range.
 
@@ -51,20 +53,27 @@ def sieve_text(
                 keep[ctx] = True
 
     seen_examples: Counter[str] = Counter()
+    verified_noise = [False] * total
     for idx, tpl in enumerate(templates):
         if keep[idx] or not tpl:
             continue
-        freq = tpl_counts[tpl]
-        is_routine = bool(_PASS_NOISE_RE.search(lines[idx]))
-        if freq <= max_template_examples and not is_routine:
+        ln = lines[idx]
+        is_dep = not ln.lstrip().startswith(('"', "{", "[")) and bool(DEP_PATH_RE.search(ln))
+        is_routine = bool(_PASS_NOISE_RE.search(ln)) or is_dep
+        if not is_routine and idx + 1 < total and _UNITTEST_HDR_RE.match(ln) and not keep[idx + 1] and _PASS_NOISE_RE.search(lines[idx + 1]):
+            is_routine = True
+        if is_routine:
+            verified_noise[idx] = True
+        elif noise_only or tpl_counts[tpl] <= max_template_examples:
             keep[idx] = True
-        elif not is_routine and seen_examples[tpl] < 1:
+        elif seen_examples[tpl] < 1:
             keep[idx] = True
             seen_examples[tpl] += 1
 
     out_lines: list[str] = []
     idx = 0
     folded_total = 0
+    verified_folded_bytes = 0
     while idx < total:
         if keep[idx]:
             out_lines.append(lines[idx])
@@ -81,6 +90,7 @@ def sieve_text(
             out_lines.extend(lines[start:idx])
             continue
         folded_total += span_len
+        verified_folded_bytes += sum(len(lines[k].encode("utf-8", errors="replace")) + 1 for k in range(start, idx) if verified_noise[k])
         top_tpl, top_n = block_tpls.most_common(1)[0] if block_tpls else ("<blank>", span_len)
         preview = top_tpl[:110] + ("..." if len(top_tpl) > 110 else "")
         out_lines.append(
@@ -98,7 +108,8 @@ def sieve_text(
     candidate = header + "\n" + "\n".join(out_lines)
     raw_bytes = len(text.encode("utf-8", errors="replace"))
     out_bytes = len(candidate.encode("utf-8", errors="replace"))
-    if raw_bytes > 0 and (out_bytes / raw_bytes) > min_shrink_ratio:
+    saved_bytes = raw_bytes - out_bytes
+    if raw_bytes > 0 and (out_bytes / raw_bytes) > min_shrink_ratio and not (verified_folded_bytes >= 4_000 and saved_bytes >= 3_500):
         return text, False, {"total_lines": total, "kept_lines": total, "folded_lines": 0}
     return candidate, True, {
         "total_lines": total,

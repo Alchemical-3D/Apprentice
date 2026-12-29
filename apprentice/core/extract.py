@@ -8,7 +8,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from apprentice.core.safety import ContainmentError, read_safe_text, redact_secrets, resolve_contained_path
+from apprentice.core.safety import ContainmentError, pi_skill_rel_path, read_safe_text, redact_secrets, resolve_contained_path
 from apprentice.core.signals import analyze_payload, estimate_tokens
 
 _STOP_WORDS = frozenset(
@@ -150,7 +150,10 @@ def load_files(repo_root: Path, raw_paths: list[str], *, max_files: int = 24) ->
     for path in expand_target_paths(root, raw_paths, max_files=max_files):
         try:
             res, text, red_n = read_safe_text(root, path)
-            rel = res.relative_to(root).as_posix()
+            try:
+                rel = res.relative_to(root).as_posix()
+            except ValueError:
+                rel = pi_skill_rel_path(res) or res.as_posix()
             files.append(LoadedFile(rel, res, text, text.splitlines(), red_n))
         except (ContainmentError, ValueError, FileNotFoundError, OSError) as exc:
             warnings.append(str(exc))
@@ -244,7 +247,7 @@ def extract_bundle(
     question: str | None = None,
     diff_text: str = "",
     diff_touched: dict[str, set[int]] | None = None,
-    token_budget: int = 4500,
+    token_budget: int = 6000,
     passthrough_bytes: int = 10_000,
     all_dense: bool | None = None,
 ) -> tuple[str, dict[str, int | float | str]]:
@@ -254,12 +257,12 @@ def extract_bundle(
         diff_text.encode("utf-8", errors="replace")
     )
 
-    # Lossless passthrough for small batches or dense prose document bundles (<= 26 KB)
+    # Lossless passthrough for small batches or dense prose document bundles (<= 36 KB)
     if all_dense is None:
         all_dense = (
             bool(files)
             and not diff_text
-            and total_raw_bytes <= 26_000
+            and total_raw_bytes <= 36_000
             and all(analyze_payload(f.text, ext=f.abs_path.suffix).is_prose_dense for f in files)
         )
     if total_raw_bytes <= passthrough_bytes or all_dense:

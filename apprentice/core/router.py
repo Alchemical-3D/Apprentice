@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+import re
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +13,11 @@ from apprentice.core.gpu import SidecarClient, compute_gpu_max_tokens
 from apprentice.core.safety import ContainmentError, read_safe_text, redact_secrets, resolve_contained_path
 from apprentice.core.sieve import sieve_text
 from apprentice.core.signals import HostProfile, analyze_payload, estimate_tokens, evaluate_gpu_breakeven
+
+_EXHAUSTIVE_DOC_AUDIT_RE = re.compile(
+    r"(?i)(?:\b(?:contradict\w*|mismatche?s?|stale|inconsistenc\w*|incorrect|unsupport\w*|exhaustive|comprehensive|accuracy)\b"
+    r"|\b(?:all|every|full|entire|thorough|complete)\b.{0,40}\b(?:defect|issue|error|bug|doc|documentation|claim|reference|review|audit)s?\b)"
+)
 
 
 @dataclass
@@ -118,7 +124,7 @@ def _handle_filter_result(req: dict[str, Any], runtime: RuntimeState) -> dict[st
         if not sig.is_code_like and sig.raw_bytes >= 2_500 and (
             sig.is_log_like or sig.redundancy_score >= 0.45 or (sig.line_count >= 45 and sig.template_redundancy >= 0.30)
         ):
-            sieved, did_fold, stats = sieve_text(clean_text)
+            sieved, did_fold, stats = sieve_text(clean_text, noise_only=sig.is_noise_stream)
             if did_fold:
                 return _ok_response(
                     sieved,
@@ -257,14 +263,24 @@ def _handle_read_bundle(req: dict[str, Any], runtime: RuntimeState) -> dict[str,
                 warnings=warnings,
             )
 
-    # 2) Dynamic host-aware GPU breakeven synthesis (with CPU #L grounding verification & silent fallback)
+    # 2) Lossless passthrough for exhaustive documentation audits (<=52 KB) to prevent guaranteed double-reads
+    doc_bytes = sum(s.raw_bytes for lf, s in file_sigs if s.is_prose_dense or lf.abs_path.suffix.lower() in (".md", ".rst", ".txt"))
+    exhaustive_doc = (
+        bool(file_sigs)
+        and not diff_text
+        and bool(question)
+        and raw_bytes <= 52_000
+        and doc_bytes >= int(raw_bytes * 0.65)
+        and bool(_EXHAUSTIVE_DOC_AUDIT_RE.search(question))
+    )
     all_dense_prose = (
         bool(file_sigs)
         and not diff_text
-        and raw_bytes <= 26_000
+        and raw_bytes <= 36_000
         and all(s.is_prose_dense for _, s in file_sigs)
     )
-    if runtime.gpu_allowed() and question and not all_dense_prose:
+    gpu_diag: dict[str, Any] = {}
+    if runtime.gpu_allowed() and question and not exhaustive_doc and not (all_dense_prose and raw_bytes <= 26_000):
         est_gpu_out = int(compute_gpu_max_tokens(raw_tok, len(files)) * 0.55)
         win, reason = evaluate_gpu_breakeven(
             raw_tokens=raw_tok,
@@ -276,7 +292,7 @@ def _handle_read_bundle(req: dict[str, Any], runtime: RuntimeState) -> dict[str,
         )
         if win:
             gpu_res = runtime.sidecar.synthesize_grounded(
-                files=files, question=question, diff_text=diff_text, host=runtime.host
+                files=files, question=question, diff_text=diff_text, host=runtime.host, diag=gpu_diag
             )
             if gpu_res is not None:
                 gtxt = str(gpu_res["text"])
@@ -296,26 +312,30 @@ def _handle_read_bundle(req: dict[str, Any], runtime: RuntimeState) -> dict[str,
                         anchored_pct=float(gpu_res["anchored_pct"]),
                         warnings=warnings,
                     )
+                gpu_diag = {"reason": "no_bloat_guard", "gpu_elapsed_s": float(gpu_res["gpu_elapsed_s"])}
 
     # 3) Deterministic AST/structural extract or lossless passthrough
-    pass_bytes = 32_000 if (not question and not diff_text) else 10_000
+    pass_bytes = 52_000 if (exhaustive_doc or (not question and not diff_text)) else 10_000
     out, meta = extract_bundle(
         files,
         question=question or None,
         diff_text=diff_text,
         diff_touched=diff_touched,
         passthrough_bytes=pass_bytes,
-        all_dense=all_dense_prose,
+        all_dense=all_dense_prose or exhaustive_doc,
     )
     if warnings:
         out += "\n\n[warnings] " + "; ".join(warnings)
     is_pass = str(meta["strategy"]).startswith("passthrough")
+    strat = "passthrough_exhaustive" if exhaustive_doc else str(meta["strategy"])
+    fb_tag = f"+gpu_fb({gpu_diag['reason']})" if gpu_diag.get("reason") else ""
     return _ok_response(
         out,
         tool="apprentice_read",
         route="passthrough" if is_pass else "cpu_extract",
-        route_reason=f"{meta['strategy']}(files={len(files)},blocks={meta['blocks_kept']}/{meta['blocks_total']})",
+        route_reason=f"{strat}(files={len(files)},blocks={meta['blocks_kept']}/{meta['blocks_total']}){fb_tag}",
         mode="passthrough" if is_pass else "extract",
+        gpu_elapsed_s=float(gpu_diag.get("gpu_elapsed_s") or 0.0),
         raw_bytes=raw_bytes,
         raw_tokens=raw_tok,
         anchored_pct=float(meta["anchored_pct"]),

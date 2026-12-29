@@ -23,7 +23,7 @@ _DEFAULT_LOOPBACK_URLS = (
     "http://127.0.0.1:1234/v1",
     "http://127.0.0.1:11434/v1",
 )
-_CITE_RE = re.compile(r"([A-Za-z0-9_./-]+\.[A-Za-z0-9_+-]+)#L(\d+)(?:-L?(\d+))?")
+_CITE_RE = re.compile(r"([A-Za-z0-9_./&+@~%-]+\.[A-Za-z0-9_+-]+)#L(\d+)(?:-L?(\d+))?")
 
 
 @dataclass
@@ -38,7 +38,7 @@ class SidecarStatus:
 
 def compute_gpu_max_tokens(raw_tokens: int, file_count: int) -> int:
     """Scale sidecar safety ceiling dynamically with bundle size so EOS stops natural answers without clipping."""
-    return max(600, min(2400, int(max(0, raw_tokens) * 0.25) + (max(1, file_count) * 60)))
+    return max(800, min(3600, int(max(0, raw_tokens) * 0.35) + (max(1, file_count) * 120)))
 
 
 class SidecarClient:
@@ -113,18 +113,27 @@ class SidecarClient:
         host: HostProfile | None = None,
         timeout_s: float | None = None,
         max_input_chars: int = 96_000,
+        diag: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         """Run single-flight grounded synthesis on local GPU, verified on CPU against disk."""
+        def _fail(reason: str, elapsed: float = 0.0) -> None:
+            if diag is not None:
+                diag["reason"] = reason
+                diag["gpu_elapsed_s"] = elapsed
+
         status = self.probe(timeout_s=0.15)
         if not status.available:
+            _fail("sidecar_unavailable")
             return None
         if not self._gpu_slot.acquire(blocking=False):
+            _fail("gpu_busy")
             return None
+        t0 = time.monotonic()
         try:
             prompt_text = _build_grounded_prompt(files, question, diff_text, max_chars=max_input_chars)
             raw_tokens = estimate_tokens(prompt_text)
             max_tokens = compute_gpu_max_tokens(raw_tokens, len(files))
-            eff_timeout = float(timeout_s) if timeout_s is not None else round(18.0 + (max_tokens / 110.0), 1)
+            eff_timeout = float(timeout_s) if timeout_s is not None else min(48.0, round(20.0 + (max_tokens / 100.0), 1))
             broad = len(files) >= 4 or raw_tokens > 4500
             sys_prompt = (
                 "Extract objective facts, concrete values, and explicit defects as concise bullets (no headers, no speculation, no editorial filler, no code blocks). "
@@ -161,6 +170,7 @@ class SidecarClient:
 
             choices = raw_resp.get("choices") if isinstance(raw_resp, dict) else None
             if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+                _fail("malformed_choices", elapsed_s)
                 return None
             finish_reason = str(choices[0].get("finish_reason") or "").strip().lower()
             is_partial = finish_reason == "length"
@@ -172,6 +182,7 @@ class SidecarClient:
                     kept_lines.pop()
                 content = "\n".join(kept_lines).strip()
             if not content:
+                _fail("partial_empty" if is_partial else "empty_content", elapsed_s)
                 return None
             content, _ = redact_secrets(content)
 
@@ -185,6 +196,7 @@ class SidecarClient:
             max_excerpts = min(14, max(8, len(files) * 2))
             verified = verify_and_hydrate_citations(content, files, max_excerpts=max_excerpts, partial=is_partial)
             if verified is None:
+                _fail("partial_verify_rejected" if is_partial else "verify_rejected", elapsed_s)
                 return None
             verified["gpu_elapsed_s"] = elapsed_s
             verified["model"] = status.model
@@ -193,6 +205,7 @@ class SidecarClient:
             return verified
         except urllib.error.HTTPError as exc:
             exc.close()
+            _fail(f"http_{exc.code}", round(time.monotonic() - t0, 3))
             return None
         except (
             urllib.error.URLError,
@@ -204,6 +217,7 @@ class SidecarClient:
             TypeError,
             ValueError,
         ):
+            _fail("timeout_or_transport", round(time.monotonic() - t0, 3))
             return None
         finally:
             self._gpu_slot.release()
@@ -238,7 +252,10 @@ def verify_and_hydrate_citations(
 ) -> dict[str, Any] | None:
     """Deterministically verify every cited path#Lstart-Lend against disk and attach verbatim spans."""
     by_rel = {lf.rel_path: lf for lf in files}
-    by_name = {lf.abs_path.name: lf for lf in files}
+    name_counts: dict[str, int] = {}
+    for lf in files:
+        name_counts[lf.abs_path.name] = name_counts.get(lf.abs_path.name, 0) + 1
+    by_name = {lf.abs_path.name: lf for lf in files if name_counts[lf.abs_path.name] == 1}
 
     matches = list(_CITE_RE.finditer(gpu_answer))
     if not matches:
@@ -249,10 +266,16 @@ def verify_and_hydrate_citations(
     invalid_cites = 0
 
     for m in matches:
-        raw_ref = m.group(1).lstrip("./")
+        raw_ref = m.group(1)
+        clean_ref = raw_ref.lstrip("./")
         start = int(m.group(2))
         end = int(m.group(3) or start)
-        lf = by_rel.get(raw_ref) or by_name.get(raw_ref.split("/")[-1])
+        lf = by_rel.get(raw_ref) or by_rel.get(clean_ref) or by_name.get(clean_ref.split("/")[-1])
+        if lf is None and "/" in clean_ref:
+            suf = "/" + clean_ref
+            hits = [cand for cand in files if cand.rel_path.endswith(suf)]
+            if len(hits) == 1:
+                lf = hits[0]
         if lf is None:
             invalid_cites += 1
             continue
@@ -283,7 +306,7 @@ def verify_and_hydrate_citations(
         per_file_spans.append(f_spans)
         merged_spans.extend(f_spans)
 
-    if partial and (len(merged_spans) < 4 or invalid_cites > 0):
+    if partial and (len(merged_spans) < 4 or (invalid_cites * 4) > valid_cites):
         return None
 
     selected_spans: list[tuple[LoadedFile, int, int]] = []

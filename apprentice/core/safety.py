@@ -29,6 +29,21 @@ SENSITIVE_GLOB_RE = re.compile(
     r"(?i)^(?:\.env\..+|client_secret.*\.json|.*(?:oauth|service.?account|credential).*\.json|id_(?:rsa|ed25519|ecdsa).*)$"
 )
 SENSITIVE_DIR_PARTS = frozenset({".ssh", ".gnupg", ".aws"})
+_PI_SKILL_REL_RE = re.compile(r"^(?:[^/\\]+[/\\])?skills[/\\]")
+
+
+def pi_skill_rel_path(resolved: Path) -> str | None:
+    """Return portable `.pi/agent/...` rel path if `resolved` is inside Pi's skills tree, else None."""
+    env_dir = os.environ.get("PI_CODING_AGENT_DIR")
+    agent_dir = Path(env_dir).expanduser() if env_dir else (Path.home() / ".pi" / "agent")
+    try:
+        agent_real = Path(os.path.realpath(str(agent_dir)))
+        rel = resolved.relative_to(agent_real).as_posix()
+    except (OSError, ValueError):
+        return None
+    if _PI_SKILL_REL_RE.match(rel):
+        return f".pi/agent/{rel}"
+    return None
 
 _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("PEM_KEY", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----")),
@@ -75,13 +90,14 @@ def resolve_contained_path(repo_root: str | Path, raw_path: str | Path) -> Path:
         raise ContainmentError(f"Blocked sensitive path: {candidate.name}")
 
     resolved = Path(os.path.realpath(str(candidate)))
+    if is_sensitive_path(resolved):
+        raise ContainmentError(f"Blocked sensitive symlink target: {resolved.name}")
+
     try:
         resolved.relative_to(root)
     except ValueError as exc:
-        raise ContainmentError(f"Path escapes workspace root: {raw_path}") from exc
-
-    if is_sensitive_path(resolved):
-        raise ContainmentError(f"Blocked sensitive symlink target: {resolved.name}")
+        if pi_skill_rel_path(resolved) is None:
+            raise ContainmentError(f"Path escapes workspace root: {raw_path}") from exc
     return resolved
 
 

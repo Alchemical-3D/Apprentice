@@ -28,6 +28,13 @@ _LOG_PREFIX_RE = re.compile(
     r"(?i)^\s*(?:\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}|\[?(?:INFO|DEBUG|TRACE|WARN|WARNING|ERROR|PASS|OK|FAIL)\b)"
 )
 _DIFF_HEADER_RE = re.compile(r"(?m)^(?:diff --git |@@ -\d+,\d+ \+\d+,\d+ @@)")
+_TEST_PASS_LINE_RE = re.compile(
+    r"(?:\.\.\.\s+ok|PASSED(?:\s+\[\s*\d+%\])?)\s*$|^---\s+PASS:|^\s*✓\s+"
+)
+_JSON_KV_RE = re.compile(r'^\s+"[A-Za-z0-9_.-]+"\s*:')
+DEP_PATH_RE = re.compile(
+    r"(?:^|[\s'\"(=:])(?:\.?[/\\])?(?:[^\s:]+[/\\])?(?:\.venv|venv|node_modules|site-packages|__pycache__|\.pytest_cache|\.mypy_cache|\.tox|\.ruff_cache)(?:[/\\]|$)"
+)
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "0.0.0.0"})
 _DOC_EXTS = frozenset({".md", ".rst", ".adoc"})
 _CODE_EXTS = frozenset(
@@ -35,7 +42,7 @@ _CODE_EXTS = frozenset(
         ".py", ".pyi", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
         ".go", ".rs", ".java", ".kt", ".c", ".cc", ".cpp", ".h", ".hpp",
         ".cs", ".rb", ".php", ".swift", ".scala", ".sh", ".bash", ".zsh",
-        ".sql", ".json", ".toml", ".yaml", ".yml", ".xml", ".html", ".css", ".scss",
+        ".sql", ".json", ".toml", ".yaml", ".yml", ".cfg", ".ini", ".conf", ".xml", ".html", ".css", ".scss",
     }
 )
 
@@ -52,6 +59,7 @@ class PayloadSignals:
     is_prose_dense: bool
     is_log_like: bool
     is_code_like: bool = False
+    is_noise_stream: bool = False
 
 
 @dataclass
@@ -139,26 +147,30 @@ def analyze_payload(text: str, *, ext: str = "") -> PayloadSignals:
     low_ext = ext.lower()
     is_doc = low_ext in _DOC_EXTS
     is_code = low_ext in _CODE_EXTS
+    log_ratio = 0.0
     if not is_code and not is_doc and non_empty:
         log_hits = sum(1 for ln in non_empty if _LOG_PREFIX_RE.search(ln))
         log_ratio = log_hits / len(non_empty)
+        stripped = text.strip()
         if _DIFF_HEADER_RE.search(text[:4096]) and log_ratio < 0.15:
             is_code = True
         elif len(non_empty) >= 12 and log_ratio < 0.15:
             code_hits = sum(1 for ln in non_empty if _CODE_LINE_RE.search(_LINE_NUM_PREFIX_RE.sub("", ln)))
-            if (code_hits / len(non_empty)) >= 0.14:
+            json_obj = stripped.startswith(("{", "[")) and stripped.endswith(("}", "]")) and (sum(1 for ln in non_empty if _JSON_KV_RE.match(ln)) / len(non_empty)) >= 0.30
+            if (code_hits / len(non_empty)) >= 0.14 or json_obj:
                 is_code = True
     if is_doc:
         is_prose_dense = sig_ratio < 0.20
     else:
         prose_txt = low_ext == ".txt" and tpl_red < 0.25
         is_prose_dense = (prose_txt or (not is_code and avg_len >= 68 and tpl_red < 0.18)) and tpl_red < 0.25 and sig_ratio < 0.15
-    is_log_like = (
-        not is_code
-        and not is_doc
-        and line_count >= 35
-        and (tpl_red >= 0.38 or (red_score >= 0.56 and sig_ratio >= 0.02))
+    noise_hits = 0 if (is_code or is_doc) else sum(
+        1 for ln in non_empty
+        if _TEST_PASS_LINE_RE.search(ln) or (not ln.lstrip().startswith(('"', "{", "[")) and DEP_PATH_RE.search(ln))
     )
+    log_by_stats = line_count >= 35 and (tpl_red >= 0.38 or (red_score >= 0.56 and sig_ratio >= 0.02))
+    is_noise_stream = not is_code and not is_doc and noise_hits >= 10 and log_ratio < 0.15
+    is_log_like = not is_code and not is_doc and (is_noise_stream or log_by_stats)
     return PayloadSignals(
         raw_bytes=raw_bytes,
         line_count=line_count,
@@ -170,6 +182,7 @@ def analyze_payload(text: str, *, ext: str = "") -> PayloadSignals:
         is_prose_dense=is_prose_dense,
         is_log_like=is_log_like,
         is_code_like=is_code,
+        is_noise_stream=is_noise_stream,
     )
 
 
@@ -185,17 +198,21 @@ def evaluate_gpu_breakeven(
     """Decide from live host-speed economics whether local GPU earns its latency."""
     if not has_question:
         return False, "no_question"
-    min_tokens = 3200 if host.primary_is_local else 7500
+    min_tokens = 3200 if host.primary_is_local else 4500
     if raw_tokens < min_tokens:
         return False, f"below_gpu_floor({raw_tokens}<{min_tokens})"
 
-    out_tok = max(160, min(1600, target_out_tokens))
+    out_tok = max(160, min(1400, target_out_tokens))
+    saved_in_tok = max(0, raw_tokens - out_tok)
+    min_saved = 1800 if host.primary_is_local else 2800
+    if saved_in_tok < min_saved or saved_in_tok < int(raw_tokens * 0.35):
+        return False, f"low_token_savings({saved_in_tok}<{min_saved})"
+
     est_gpu_s = (
         host.sidecar_overhead_s
         + (raw_tokens / max(200.0, host.sidecar_prefill_tps))
         + (out_tok / max(10.0, host.sidecar_gen_tps))
     )
-    saved_in_tok = max(0, raw_tokens - out_tok)
     avoided_turns = max(1, min(3, file_count - 1)) if (file_count >= 2 or has_diff) else 0
     saved_out_tok = (220 if (file_count >= 3 or has_diff) else 140) + (140 * avoided_turns)
     est_primary_saved_s = (
@@ -203,7 +220,8 @@ def evaluate_gpu_breakeven(
         + (saved_out_tok / max(10.0, host.primary_gen_tps))
         + (avoided_turns * host.primary_turn_overhead_s)
     )
-    margin = 0.90 if host.primary_is_local else 0.70
-    win = est_gpu_s < (margin * est_primary_saved_s)
-    reason = f"gpu={est_gpu_s:.2f}s_vs_saved={est_primary_saved_s:.2f}s(local={host.primary_is_local},files={file_count})"
+    # Efficiency > Speed: take strong quota savings unless local sidecar is genuinely stalling
+    max_gpu_s = max(22.0, 1.5 * est_primary_saved_s) if host.primary_is_local else max(24.0, 2.0 * est_primary_saved_s)
+    win = est_gpu_s <= max_gpu_s
+    reason = f"gpu={est_gpu_s:.2f}s_cap={max_gpu_s:.1f}s_save={saved_in_tok}t(local={host.primary_is_local},files={file_count})"
     return win, reason

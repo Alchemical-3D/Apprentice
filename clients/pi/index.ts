@@ -305,7 +305,7 @@ export default function apprenticeV2Extension(pi: ExtensionAPI): void {
     description: "Read files/diff (#L).",
     promptSnippet: "Batch-read (#L)",
     promptGuidelines: [
-      "Prefer apprentice_read for 2+ files or diff.",
+      "Prefer apprentice_read for 2+ files/diff (omit question for verbatim batch).",
     ],
     parameters: apprenticeReadSchema,
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
@@ -319,7 +319,7 @@ export default function apprenticeV2Extension(pi: ExtensionAPI): void {
             diff: Boolean(params.diff),
             host_turn: lastTurnMeta,
           },
-          45000,
+          60000,
         );
         return {
           content: [{ type: "text", text: String(res.text || res.error || "") }],
