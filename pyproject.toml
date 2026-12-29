@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "apprentice-sidecar"
-version = "2.0.3"
+version = "2.0.0"
 description = "Clean-sheet pure-stdlib efficiency and speed sidecar for coding agents (Pi-first, MCP, CLI)."
 readme = "README.md"
 license = { file = "LICENSE" }

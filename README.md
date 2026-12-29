@@ -12,12 +12,12 @@ Most context-saving tools fail in one of two ways. Either they bloat Turn 1 with
 
 ## Architecture ("Lens + Scalpel")
 
-The entire production footprint stays under strict automated CI ratchets (`scripts/check_metrics_drift.py#L13-L16`): at most `2,200` production LOC, `900` AST branches, `1` custom Pi tool, and `120` estimated Turn-1 tokens. Current hardened measurements sit at `1,967` LOC and `561` AST branches (`REGRESSION_RADAR.md#L81-L81`), compared against `19,702` LOC and `8,514` AST branches in the archived v1 baseline (`REGRESSION_RADAR.md#L121-L121`).
+The entire production footprint stays under strict automated CI ratchets (`scripts/check_metrics_drift.py#L13-L16`): at most `2,200` production LOC, `900` AST branches, `1` custom Pi tool, and `120` estimated Turn-1 tokens. Benchmarked Golden Standard v2 measurements recorded `1,967` LOC and `561` AST branches (`REGRESSION_RADAR.md#L81-L81`), compared against `19,702` LOC and `8,514` AST branches in the archived v1 baseline (`REGRESSION_RADAR.md#L121-L121`).
 
-- **Single Authoritative Router (`apprentice/core/router.py#L334-L398`):** Every Pi, MCP, and CLI call passes through `decide_and_execute`. Client wrappers do not run competing routing heuristics, so one auditable telemetry record explains every decision.
-- **Pi-First Client (`clients/pi/index.ts#L194-L248`):** A lightweight `tool_call` containment guard blocks sensitive files before they hit disk reads, while a `tool_result` lens applies deterministic CPU log sieving on repetitive command output and leaves clean native `read` results untouched for safe edits. For multi-file bundles and diffs, Pi exposes one compact `apprentice_read` tool (`clients/pi/index.ts#L239-L248`).
-- **Dynamic Host-Speed GPU Breakeven (`apprentice/core/signals.py#L151-L191`):** Local GPU synthesis only activates when a user question is present and estimated sidecar time beats the primary model's saved prefill and turn latency (`margin = 0.90` on local primaries and `0.70` on cloud primaries). Cloud primaries require at least `7,500` input tokens before invoking a local GPU, while local primaries scale by bundle shape (`1,450` tokens when `file_count >= 3` or `has_diff` is set, `2,600` when `file_count == 2`, and `3,600` for a single file).
-- **Single-Flight Sidecar with Verbatim Grounding (`apprentice/core/gpu.py#L39-L65`, `apprentice/core/gpu.py#L209-L269`):** A `threading.Semaphore(1)` slot prevents VRAM thrashing, health probes time out at `0.15` seconds with a `30.0` second TTL, and `verify_and_hydrate_citations` checks every cited `path#Lstart-Lend` against disk before returning hydrated excerpts (`anchored_pct` = `100.0`). If verification fails or the sidecar is offline, the router falls back cleanly to deterministic 0-GPU extraction.
+- **Single Authoritative Router (`apprentice/core/router.py#L336-L400`):** Every Pi, MCP, and CLI call passes through `decide_and_execute`. Client wrappers do not run competing routing heuristics, so one auditable telemetry record explains every decision.
+- **Pi-First Client (`clients/pi/index.ts#L261-L315`):** A lightweight `tool_call` containment guard blocks sensitive files before they hit disk reads, while a `tool_result` lens applies deterministic CPU log sieving on repetitive command output and leaves clean native `read` results untouched for safe edits. For multi-file bundles and diffs, Pi exposes one compact `apprentice_read` tool (`clients/pi/index.ts#L306-L315`).
+- **Dynamic Host-Speed GPU Breakeven (`apprentice/core/signals.py#L176-L216`):** Local GPU synthesis only activates when a user question is present and estimated sidecar time beats the primary model's saved prefill and turn latency (`margin = 0.90` on local primaries and `0.70` on cloud primaries). Cloud primaries require at least `7,500` input tokens before invoking a local GPU, while local primaries scale by bundle shape (`1,450` tokens when `file_count >= 3` or `has_diff` is set, `2,600` when `file_count == 2`, and `3,600` for a single file).
+- **Single-Flight Sidecar with Verbatim Grounding (`apprentice/core/gpu.py#L39-L70`, `apprentice/core/gpu.py#L232-L303`):** A `threading.Semaphore(1)` slot prevents VRAM thrashing, output budgets scale dynamically from `600` to `2400` tokens (`compute_gpu_max_tokens`), health probes time out at `0.15` seconds with a `30.0` second TTL, and `verify_and_hydrate_citations` checks every cited `path#Lstart-Lend` against disk before returning hydrated excerpts (`anchored_pct` = `100.0`). If verification fails or the sidecar is offline, the router falls back cleanly to deterministic 0-GPU extraction.
 - **Immutable Safety Floor (`apprentice/core/safety.py#L9-L47`):** Path traversal escapes, embedded null bytes, sensitive credential files (`SENSITIVE_BASENAMES`, `SENSITIVE_SUFFIXES`, `SENSITIVE_GLOB_RE`, `SENSITIVE_DIR_PARTS`), and inline API keys or private keys (`_SECRET_PATTERNS`) are blocked or redacted across file reads, git diffs, log sieves, and sidecar responses.
 
 ## Quick Start
@@ -66,10 +66,10 @@ All runtime switches work through standard environment variables, so you don't n
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
 | `APPRENTICE_GPU_GATE` | `auto` (`apprentice/core/router.py#L19-L24`) | Set to `off`, `0`, `0gpu`, `false`, or `disabled` to force strict 0-GPU execution. |
-| `APPRENTICE_SIDECAR_URL` | Loopback probe (`apprentice/core/gpu.py#L21-L25`, `apprentice/core/gpu.py#L49-L54`) | Explicit `http` or `https` OpenAI-compatible sidecar URL. When unset, probes `http://127.0.0.1:8080/v1`, `http://127.0.0.1:1234/v1`, and `http://127.0.0.1:11434/v1`. |
-| `APPRENTICE_SIDECAR_MODEL` | Auto-selected (`apprentice/core/gpu.py#L64-L64`) | Pin a specific model ID on your OpenAI-compatible sidecar server. |
-| `APPRENTICE_PYTHON` | `python3` / `python` (`clients/pi/index.ts#L38-L38`) | Override the Python executable launched by the Pi extension worker. |
-| `APPRENTICE_REPO_ROOT` | Auto-resolved (`clients/pi/index.ts#L102-L103`) | Override the repository root passed into `PYTHONPATH` by the Pi client. |
+| `APPRENTICE_SIDECAR_URL` | Loopback probe (`apprentice/core/gpu.py#L21-L25`, `apprentice/core/gpu.py#L54-L59`) | Explicit `http` or `https` OpenAI-compatible sidecar URL. When unset, probes `http://127.0.0.1:8080/v1`, `http://127.0.0.1:1234/v1`, and `http://127.0.0.1:11434/v1`. |
+| `APPRENTICE_SIDECAR_MODEL` | Auto-selected (`apprentice/core/gpu.py#L69-L69`) | Pin a specific model ID on your OpenAI-compatible sidecar server. |
+| `APPRENTICE_PYTHON` | `python3` / `python` (`clients/pi/index.ts#L44-L44`) | Override the Python executable launched by the Pi extension worker. |
+| `APPRENTICE_REPO_ROOT` | Auto-resolved (`clients/pi/index.ts#L118-L119`) | Override the repository root passed into `PYTHONPATH` by the Pi client. |
 
 ## Measured Benchmark Performance
 
@@ -89,7 +89,7 @@ All comparisons come from the sealed `GOLDEN STANDARD v2` evaluation harness (`R
 
 > [!IMPORTANT]
 >
-> Efficiency gains depend on workload shape. Repetitive logs and multi-file sweeps compress heavily, whereas small clean files and single-quote lookups stay near parity because Apprentice intentionally steps aside rather than spending extra round-trips on Do-No-Harm tasks. On fast cloud primaries, the `7,500`-token breakeven floor (`apprentice/core/signals.py#L163-L164`) keeps local GPU calls from stalling wall-clock latency unless a payload is genuinely large.
+> Efficiency gains depend on workload shape. Repetitive logs and multi-file sweeps compress heavily, whereas small clean files and single-quote lookups stay near parity because Apprentice intentionally steps aside rather than spending extra round-trips on Do-No-Harm tasks. On fast cloud primaries, the `7,500`-token breakeven floor (`apprentice/core/signals.py#L188-L189`) keeps local GPU calls from stalling wall-clock latency unless a payload is genuinely large.
 
 ## Verification and CI
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__version__ = "2.0.3"
+__version__ = "2.0.0"
 
 from apprentice.core.router import RuntimeState, decide_and_execute
 
