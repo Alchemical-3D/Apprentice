@@ -127,9 +127,9 @@ class SidecarClient:
             eff_timeout = float(timeout_s) if timeout_s is not None else round(18.0 + (max_tokens / 110.0), 1)
             broad = len(files) >= 4 or raw_tokens > 4500
             sys_prompt = (
-                "Return dense 1-line bullets only (`- <finding> (`path#Lstart-Lend`)`), NO markdown headers, "
-                "NO multi-sentence paragraphs, NO code blocks. Cover ALL relevant provided files using ONLY "
-                "facts from the files. Never invent symbols, values, or line numbers."
+                "Return concise bullets (no headers, no essay filler, no code blocks). "
+                "Cover ALL relevant provided files using ONLY facts from the files, and cite every finding as `path#Lstart-Lend`. "
+                "Never invent symbols, values, or line numbers."
                 if broad
                 else (
                     "Be concise and direct (short bullets, NO code blocks). "
