@@ -224,20 +224,40 @@ class TestRouterAndSignals(unittest.TestCase):
                 "\n".join(f"[fan_generic f{i}]\npin: PF{i % 9}\nshutdown_speed: 0" for i in range(40)) + "\n",
                 encoding="utf-8",
             )
+            class _OfflineSidecar:
+                def __init__(self) -> None:
+                    self.calls = 0
+
+                def synthesize_grounded(self, **kwargs: object) -> None:
+                    self.calls += 1
+                    diag = kwargs.get("diag")
+                    if isinstance(diag, dict):
+                        diag["reason"] = "offline"
+                        diag["gpu_elapsed_s"] = 0.0
+                    return None
+
             paths = ["guide_0.md", "guide_1.md", "guide_2.md", "hardware.cfg"]
+            rt_ex = RuntimeState(gpu_gate="auto")
+            stub_ex = _OfflineSidecar()
+            rt_ex.sidecar = stub_ex  # type: ignore[assignment]
             res_ex = decide_and_execute(
                 {"action": "read", "repo": td, "paths": paths, "question": "Review docs for contradictions and defects."},
-                RuntimeState(gpu_gate="auto"),
+                rt_ex,
             )
             self.assertTrue(res_ex["ok"])
+            self.assertEqual(stub_ex.calls, 0)
             self.assertEqual(res_ex["telemetry"]["route"], "passthrough")
             self.assertIn("passthrough_exhaustive", res_ex["telemetry"]["route_reason"])
 
+            rt_tgt = RuntimeState(gpu_gate="auto")
+            stub_tgt = _OfflineSidecar()
+            rt_tgt.sidecar = stub_tgt  # type: ignore[assignment]
             res_tgt = decide_and_execute(
                 {"action": "read", "repo": td, "paths": paths, "question": "Which pin does f0 use?"},
-                RuntimeState(gpu_gate="auto"),
+                rt_tgt,
             )
             self.assertTrue(res_tgt["ok"])
+            self.assertEqual(stub_tgt.calls, 1)
             self.assertIn("+gpu_fb(", res_tgt["telemetry"]["route_reason"])
 
 
